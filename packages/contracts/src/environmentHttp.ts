@@ -74,6 +74,7 @@ import {
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
+import { SkillDigest, SkillId, SkillSyncPayload, SkillSyncResult } from "./skillsSync.ts";
 import { TagSyncPayload, TagSyncResult } from "./tags.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -389,6 +390,21 @@ export class EnvironmentHttpForbiddenError extends Schema.TaggedError<
 ) {
   [HttpServerRespondable.symbol]() {
     return HttpServerResponse.schemaJson(EnvironmentHttpForbiddenError)(this, { status: 403 });
+  }
+}
+
+export class EnvironmentHttpNotFoundError extends Schema.TaggedError<
+  EnvironmentHttpNotFoundError,
+  { readonly brand: unique symbol }
+>()(
+  "EnvironmentHttpNotFoundError",
+  {
+    message: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(EnvironmentHttpNotFoundError)(this, { status: 404 });
   }
 }
 
@@ -1203,6 +1219,34 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
       error: [
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("skillsSync", "/peer/skills/sync", {
+      headers: OptionalBearerHeaders,
+      payload: SkillSyncPayload,
+      success: SkillSyncResult,
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("skillsBlob", "/peer/skills/blob/:skillId/:digest", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({
+        skillId: SkillId,
+        digest: SkillDigest,
+      }),
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
+        EnvironmentHttpNotFoundError,
         EnvironmentHttpInternalServerError,
       ],
     }),

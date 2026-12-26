@@ -84,7 +84,19 @@ describe("filterSettingsSections", () => {
   it("matches translated labels and their English aliases", () => {
     const sections = [{ rows: [{ id: "SettingsSkills", label: "Skills" }] }];
     const t = translateUi.bind(null, "zh-CN");
-    for (const query of ["技能", "技能管理", "Skills"]) {
+    for (const query of [
+      "技能",
+      "技能管理",
+      "Skills",
+      "sync",
+      "workbench",
+      "scope",
+      "conflict",
+      "技能工作台",
+      "同步",
+      "作用域",
+      "冲突",
+    ]) {
       expect(filterSettingsSections(sections, query, t)).toEqual(sections);
     }
     const general = [{ rows: [{ id: "SettingsOrganization", label: "General" }] }];

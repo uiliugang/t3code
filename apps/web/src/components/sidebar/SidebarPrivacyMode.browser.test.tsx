@@ -60,9 +60,10 @@ async function closeMenu() {
 it("shows every shortcut directly when they fit, overflows excess shortcuts into the menu, and keeps privacy mode out of it", async () => {
   using _cleanup = { [Symbol.dispose]: cleanup };
   // Wide footer: every available shortcut renders directly with no ellipsis button.
-  await using wideScreen = await renderFooter("w-64");
+  await using wideScreen = await renderFooter("w-72");
   for (const name of [
     "Settings",
+    "Skills",
     "Pull requests",
     "Requirements & deliveries",
     "Usage",
@@ -186,6 +187,7 @@ it("navigates overflow shortcut menu items one row per arrow key", async () => {
 
   const menuItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
   expect(menuItems.map((el) => el.textContent?.trim())).toEqual([
+    "Pull requests",
     "Requirements & deliveries",
     "Usage",
     "Archived",
@@ -196,5 +198,7 @@ it("navigates overflow shortcut menu items one row per arrow key", async () => {
   expect(document.activeElement).toBe(menuItems[1]);
   await userEvent.keyboard("{ArrowDown}");
   expect(document.activeElement).toBe(menuItems[2]);
+  await userEvent.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(menuItems[3]);
   await closeMenu();
 });

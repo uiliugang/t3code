@@ -1,0 +1,750 @@
+import {
+  type EnvironmentId,
+  type OrchestrationV2AppThread,
+  type Project,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
+  type RepositoryIdentity,
+  resolveActiveRepositoryBindings,
+  resolveRepositoryKey,
+  type ServerProvider,
+  type ServerSettings,
+  type SkillCliExport,
+  type SkillDigest,
+  type SkillId,
+  type SkillSyncedState,
+  type TagId,
+  type TagRegistrySnapshot,
+} from "@t3tools/contracts";
+import type { McpProviderManagedSkillsPlan } from "@t3tools/provider-core/server/mcpSession";
+import {
+  type ExternalEffectiveSkillInput,
+  type LocalSkillPackage,
+  normalizeEffectiveSkillProviderKind,
+  resolveEffectiveSkills,
+  resolveThreadEffectiveTagIds,
+} from "@t3tools/shared/effectiveSkills";
+import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
+import type * as Path from "effect/Path";
+import type * as Scope from "effect/Scope";
+
+import { managedSkillsWarmFingerprint } from "../mcp/resolveAgentTools.ts";
+import type * as SkillProjectionRegistry from "./SkillProjectionRegistry.ts";
+
+const compareStrings = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
+
+const CLAUDE_EXPORT_DIR_PATTERN = /(?:^|[\\/])\.claude[\\/]skills$/i;
+const CODEX_EXPORT_DIR_PATTERN = /(?:^|[\\/])(?:\.agents|\.codex)[\\/]skills$/i;
+const PROJECT_SKILL_SCOPES: ReadonlySet<string> = new Set(["project", "repo", "local"]);
+
+function normalizePathForComparison(value: string): string {
+  const trimmed = value.trim().replaceAll("\\", "/");
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/g, "") : trimmed;
+}
+
+function isPathInside(parent: string, child: string): boolean {
+  const normalizedParent = normalizePathForComparison(parent);
+  const normalizedChild = normalizePathForComparison(child);
+  if (normalizedParent.length === 0 || normalizedChild.length === 0) return false;
+  return normalizedChild === normalizedParent || normalizedChild.startsWith(`${normalizedParent}/`);
+}
+
+function isClaudeCliExport(
+  cliExport: SkillCliExport,
+  providerInstanceId: ProviderInstanceId,
+): boolean {
+  if (cliExport.status !== "exported") return false;
+  return (
+    cliExport.targetId === providerInstanceId ||
+    cliExport.targetId === "claude-user" ||
+    cliExport.targetId.startsWith("claude") ||
+    CLAUDE_EXPORT_DIR_PATTERN.test(cliExport.directory)
+  );
+}
+
+function isCodexCliExport(
+  cliExport: SkillCliExport,
+  providerInstanceId: ProviderInstanceId,
+): boolean {
+  if (cliExport.status !== "exported") return false;
+  return (
+    cliExport.targetId === "directory:shared" ||
+    cliExport.targetId === providerInstanceId ||
+    cliExport.targetId === "codex-shared" ||
+    cliExport.targetId.startsWith("codex") ||
+    CODEX_EXPORT_DIR_PATTERN.test(cliExport.directory)
+  );
+}
+
+interface ResolveThreadEffectiveTagsInput {
+  readonly thread: Pick<
+    OrchestrationV2AppThread,
+    "projectId" | "workspace" | "workspaceConfiguration" | "scratchTags" | "inheritedTagIds"
+  >;
+  readonly environmentId: EnvironmentId;
+  readonly tagSnapshot: TagRegistrySnapshot;
+  readonly project?: Project | undefined;
+  readonly isScratch?: boolean | undefined;
+  readonly resolveRepositoryIdentity?:
+    | ((workspaceRoot: string) => Effect.Effect<RepositoryIdentity | null | undefined>)
+    | undefined;
+}
+
+export const resolveThreadEffectiveTags = Effect.fn(
+  "EffectiveSkillResolver.resolveThreadEffectiveTags",
+)(function* (input: ResolveThreadEffectiveTagsInput) {
+  const tagsById = new Map(input.tagSnapshot.tags.map((tag) => [tag.id, tag]));
+  const repositoryKeys = new Set<string>();
+  const project = input.project;
+  const singleRepoIdentity =
+    project?.repositoryIdentity != null && (project.workspaceConfig?.roots.length ?? 0) <= 1
+      ? project.repositoryIdentity
+      : null;
+
+  // Helper shares the enclosing resolveThreadEffectiveTags span.
+  const addRepositoryPath = Effect.fnUntraced(function* (sourcePath: string) {
+    let identity: RepositoryIdentity | null | undefined =
+      singleRepoIdentity !== null &&
+      project !== undefined &&
+      normalizePathForComparison(sourcePath) === normalizePathForComparison(project.workspaceRoot)
+        ? singleRepoIdentity
+        : undefined;
+    if (identity === undefined && input.resolveRepositoryIdentity !== undefined) {
+      identity = yield* input
+        .resolveRepositoryIdentity(sourcePath)
+        .pipe(Effect.orElseSucceed(() => undefined));
+    }
+    repositoryKeys.add(
+      resolveRepositoryKey({
+        environmentId: input.environmentId,
+        workspaceRoot: sourcePath,
+        repositoryIdentity: identity,
+      }),
+    );
+  });
+
+  const bindings = input.thread.workspace?.bindings;
+  if (bindings !== undefined && bindings.length > 0) {
+    for (const binding of bindings) {
+      yield* addRepositoryPath(binding.sourcePathAtBind);
+    }
+  } else {
+    const roots = input.thread.workspaceConfiguration?.roots ?? project?.workspaceConfig?.roots;
+    if (roots !== undefined && roots.length > 0) {
+      for (const root of roots) {
+        yield* addRepositoryPath(root.sourcePath);
+      }
+    } else if (project !== undefined && input.isScratch !== true) {
+      yield* addRepositoryPath(project.workspaceRoot);
+    }
+  }
+
+  const repositoryTagIds: Array<TagId> = [];
+  if (repositoryKeys.size > 0) {
+    for (const binding of resolveActiveRepositoryBindings(input.tagSnapshot)) {
+      if (repositoryKeys.has(binding.repositoryKey)) {
+        repositoryTagIds.push(binding.tagId);
+      }
+    }
+  }
+
+  // Only manual scratch tags authorize skills; auto-recommended tags never carry security scope.
+  const scratchTagIds =
+    input.thread.scratchTags?.source === "manual" ? input.thread.scratchTags.tagIds : [];
+  const inheritedParentTagIds = input.thread.inheritedTagIds ?? [];
+
+  const resolved = resolveThreadEffectiveTagIds({
+    repositoryTagIds,
+    scratchTagIds,
+    inheritedParentTagIds,
+    tagsById,
+  });
+
+  return {
+    ...resolved,
+    sortedActiveTagIds: Array.from(resolved.activeTagIds).sort(compareStrings),
+  };
+});
+
+interface LegacySkillBindingHint {
+  readonly skillId: SkillId;
+  readonly targetId: string;
+  readonly directory: string;
+  readonly entryName: string;
+}
+
+interface EvaluateManagedSkillsInput {
+  readonly environmentId: EnvironmentId;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly providerKind: ProviderDriverKind;
+  readonly thread: OrchestrationV2AppThread;
+  readonly settings: ServerSettings;
+  readonly syncedState: SkillSyncedState;
+  readonly tagSnapshot: TagRegistrySnapshot;
+  readonly stateDir: string;
+  readonly project?: Project | undefined;
+  readonly isScratch?: boolean | undefined;
+  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  readonly activeLeasedVersions?: ReadonlySet<string> | undefined;
+  readonly legacyBindings?: ReadonlyArray<LegacySkillBindingHint> | undefined;
+  readonly resolveRepositoryIdentity?:
+    | ((workspaceRoot: string) => Effect.Effect<RepositoryIdentity | null | undefined>)
+    | undefined;
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+}
+
+interface EvaluatedManagedSkills {
+  readonly providerKind: ReturnType<typeof normalizeEffectiveSkillProviderKind>;
+  readonly nativeProjectionEntries: ReadonlyArray<{
+    readonly skillId: SkillId;
+    readonly digest: SkillDigest;
+    readonly declaredName: string;
+    readonly packageDir: string;
+  }>;
+  readonly previewPlan: McpProviderManagedSkillsPlan;
+  readonly warmKey: string;
+}
+
+const canonicalFilePath = (
+  fileSystem: FileSystem.FileSystem,
+  pathApi: Pick<Path.Path, "join" | "dirname" | "basename" | "resolve">,
+  filePath: string,
+) =>
+  fileSystem.realPath(filePath).pipe(
+    Effect.catch(() =>
+      fileSystem.realPath(pathApi.dirname(filePath)).pipe(
+        Effect.map((realDir) => pathApi.join(realDir, pathApi.basename(filePath))),
+        Effect.orElseSucceed(() => pathApi.resolve(filePath)),
+      ),
+    ),
+  );
+
+const canonicalDirectoryPath = (
+  fileSystem: FileSystem.FileSystem,
+  pathApi: Pick<Path.Path, "resolve">,
+  dirPath: string,
+) => fileSystem.realPath(dirPath).pipe(Effect.orElseSucceed(() => pathApi.resolve(dirPath)));
+
+function extractProviderSnapshotSkills(input: {
+  readonly providers: ReadonlyArray<ServerProvider> | undefined;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly threadCwds: ReadonlyArray<string>;
+  readonly skillsRoots: ReadonlyArray<string>;
+}): {
+  readonly projectSkills: ReadonlyArray<ExternalEffectiveSkillInput>;
+  readonly providerNativeSkills: ReadonlyArray<ExternalEffectiveSkillInput>;
+} {
+  const provider = input.providers?.find((entry) => entry.instanceId === input.providerInstanceId);
+  if (provider === undefined) {
+    return { projectSkills: [], providerNativeSkills: [] };
+  }
+  const normalizedThreadCwds = new Set(input.threadCwds.map(normalizePathForComparison));
+  const workspaceSnapshot =
+    normalizedThreadCwds.size === 0
+      ? undefined
+      : provider.workspaceSnapshots?.find((snapshot) =>
+          normalizedThreadCwds.has(normalizePathForComparison(snapshot.cwd)),
+        );
+  const rawSkills = workspaceSnapshot?.skills ?? provider.skills;
+  const projectSkills: Array<ExternalEffectiveSkillInput> = [];
+  const providerNativeSkills: Array<ExternalEffectiveSkillInput> = [];
+
+  for (const skill of rawSkills) {
+    if (!skill.enabled) continue;
+    if (input.skillsRoots.some((root) => isPathInside(root, skill.path))) continue;
+    const isProjectSkill =
+      skill.scope !== undefined
+        ? PROJECT_SKILL_SCOPES.has(skill.scope.toLowerCase())
+        : input.threadCwds.some((cwd) => isPathInside(cwd, skill.path));
+    const entry: ExternalEffectiveSkillInput = {
+      name: skill.name,
+      ...(skill.description === undefined ? {} : { description: skill.description }),
+      packageDir: skill.path,
+      disableModelInvocation: skill.userInvocationOnly === true,
+      userInvocable: skill.userInvocable ?? true,
+    };
+    if (isProjectSkill) {
+      projectSkills.push(entry);
+    } else {
+      providerNativeSkills.push(entry);
+    }
+  }
+
+  return { projectSkills, providerNativeSkills };
+}
+
+export const evaluateManagedSkillsForSession = Effect.fn(
+  "EffectiveSkillResolver.evaluateManagedSkillsForSession",
+)(function* (input: EvaluateManagedSkillsInput): Effect.fn.Return<EvaluatedManagedSkills> {
+  const pathApi = input.path;
+  const skillsRoot = pathApi.join(input.stateDir, "skills");
+  const canonicalSkillsRoot = yield* canonicalDirectoryPath(input.fileSystem, pathApi, skillsRoot);
+  const skillsRoots = Array.from(new Set([skillsRoot, canonicalSkillsRoot]));
+  const versionsRoot = pathApi.join(skillsRoot, "versions");
+
+  const resolvedTags = yield* resolveThreadEffectiveTags({
+    thread: input.thread,
+    environmentId: input.environmentId,
+    tagSnapshot: input.tagSnapshot,
+    project: input.project,
+    isScratch: input.isScratch,
+    resolveRepositoryIdentity: input.resolveRepositoryIdentity,
+  });
+
+  const threadCwd =
+    input.thread.worktreePath ??
+    input.project?.workspaceRoot ??
+    input.thread.projectWorkspaceRoot ??
+    null;
+  const threadCwds =
+    threadCwd === null
+      ? []
+      : Array.from(
+          new Set([threadCwd, yield* canonicalDirectoryPath(input.fileSystem, pathApi, threadCwd)]),
+        );
+  const { projectSkills, providerNativeSkills } = extractProviderSnapshotSkills({
+    providers: input.providers,
+    providerInstanceId: input.providerInstanceId,
+    threadCwds,
+    skillsRoots,
+  });
+
+  const installationsBySkillId = new Map(
+    input.syncedState.installations
+      .filter((installation) => installation.environmentId === input.environmentId)
+      .map((installation) => [installation.skillId, installation]),
+  );
+  const cliExportsBySkillId = new Map<SkillId, Array<SkillCliExport>>();
+  for (const [skillId, installation] of installationsBySkillId) {
+    if (installation.cliExports.length > 0) {
+      cliExportsBySkillId.set(skillId, [...installation.cliExports]);
+    }
+  }
+  for (const legacyBinding of input.legacyBindings ?? []) {
+    const existing = cliExportsBySkillId.get(legacyBinding.skillId) ?? [];
+    const normalizedDir = normalizePathForComparison(legacyBinding.directory);
+    const alreadyPresent = existing.some(
+      (entry) =>
+        entry.status === "exported" &&
+        (entry.targetId === legacyBinding.targetId ||
+          normalizePathForComparison(entry.directory) === normalizedDir) &&
+        entry.entryName === legacyBinding.entryName,
+    );
+    if (!alreadyPresent) {
+      existing.push({
+        targetId: legacyBinding.targetId,
+        directory: legacyBinding.directory,
+        entryName: legacyBinding.entryName,
+        exportedDigest: null,
+        status: "exported",
+      });
+      cliExportsBySkillId.set(legacyBinding.skillId, existing);
+    }
+  }
+  const localPackages: ReadonlyArray<LocalSkillPackage> = input.syncedState.releases.map(
+    (release) => ({
+      release,
+      packageDir: pathApi.join(versionsRoot, release.skillId, release.digest),
+    }),
+  );
+
+  const tagsById = new Map(input.tagSnapshot.tags.map((tag) => [tag.id, tag]));
+  const effective = resolveEffectiveSkills({
+    currentEnvironmentId: input.environmentId,
+    peerTrusted: true,
+    bridgeOptedIn: input.settings.skillSyncBridgeOptIn === true,
+    provider: input.providerKind,
+    definitions: input.syncedState.definitions,
+    installationsBySkillId,
+    localPackages,
+    tagsById,
+    activeTagIds: resolvedTags.activeTagIds,
+    projectSkills,
+    providerNativeSkills,
+    environmentDisabledManagedSkillIds: input.settings.disabledManagedSkillIds,
+    projectDisabledManagedSkillIds:
+      input.settings.projectSettingsOverrides[input.thread.projectId]?.disabledManagedSkillIds,
+    environmentDisabledSkills: input.settings.disabledSkills,
+    projectDisabledSkills:
+      input.settings.projectSettingsOverrides[input.thread.projectId]?.disabledSkills,
+    threadToolOverrides: input.thread.toolOverrides,
+  });
+
+  const providerKind = normalizeEffectiveSkillProviderKind(input.providerKind);
+  const nativeProjectionEntries = effective.enabledManaged.flatMap((skill) =>
+    skill.deliveryMode === "native-projection" && skill.digest !== null && skill.packageDir !== null
+      ? [
+          {
+            skillId: skill.skillId,
+            digest: skill.digest,
+            declaredName: skill.declaredName,
+            packageDir: skill.packageDir,
+          },
+        ]
+      : [],
+  );
+  const mcpFallbackSkills = effective.enabledManaged.filter(
+    (skill) => skill.deliveryMode === "mcp-fallback",
+  );
+  const definitionsById = new Map(
+    input.syncedState.definitions.map((definition) => [definition.id, definition]),
+  );
+  const tagMatchedSkillIds = mcpFallbackSkills
+    .filter((skill) => definitionsById.get(skill.skillId)?.scope.value.tags.mode === "selected")
+    .map((skill) => skill.skillId)
+    .sort(compareStrings);
+
+  let claudeExportDedupeNames: ReadonlyArray<string> | undefined;
+  let codexExtraRoots: ReadonlyArray<string> | undefined;
+  let codexDisabledNames: ReadonlyArray<string> | undefined;
+  let codexDisabledPaths: ReadonlyArray<string> | undefined;
+
+  if (providerKind === "claudeAgent") {
+    const projectDeclaredNames = new Set(
+      projectSkills.map((skill) => skill.name.trim().toLowerCase()),
+    );
+    const dedupeNames = new Set<string>();
+    for (const skill of effective.skills) {
+      if (skill.origin !== "managed") continue;
+      if (skill.disabledReason === "shadowed-by-project-skill") continue;
+      const cliExports = cliExportsBySkillId.get(skill.skillId);
+      if (cliExports === undefined) continue;
+      for (const cliExport of cliExports) {
+        if (!isClaudeCliExport(cliExport, input.providerInstanceId)) continue;
+        if (projectDeclaredNames.has(cliExport.entryName.toLowerCase())) continue;
+        dedupeNames.add(cliExport.entryName);
+      }
+    }
+    if (dedupeNames.size > 0) {
+      claudeExportDedupeNames = Array.from(dedupeNames).sort(compareStrings);
+    }
+  } else if (providerKind === "codex") {
+    const enabledRootSet = new Set<string>();
+
+    const fileExists = (filePath: string) =>
+      input.fileSystem.exists(filePath).pipe(Effect.orElseSucceed(() => false));
+
+    for (const entry of nativeProjectionEntries) {
+      if (yield* fileExists(pathApi.join(entry.packageDir, "SKILL.md"))) {
+        const canonical = yield* canonicalDirectoryPath(
+          input.fileSystem,
+          pathApi,
+          entry.packageDir,
+        );
+        enabledRootSet.add(canonical);
+      }
+    }
+
+    const installedRootBySkillId = new Map<SkillId, string>();
+    for (const definition of input.syncedState.definitions) {
+      if (definition.deleted.value !== null) continue;
+      const installation = installationsBySkillId.get(definition.id);
+      if (installation === undefined || installation.installedDigest === null) {
+        continue;
+      }
+      const dir = pathApi.join(versionsRoot, definition.id, installation.installedDigest);
+      if (yield* fileExists(pathApi.join(dir, "SKILL.md"))) {
+        const canonical = yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir);
+        installedRootBySkillId.set(definition.id, canonical);
+      }
+    }
+
+    // Only mount roots actually enabled & leased by this thread so every mounted Codex extraRoot
+    // corresponds to an active SkillProjectionRegistry lease.
+    const sortedRoots = Array.from(enabledRootSet).sort(compareStrings);
+    if (sortedRoots.length > 0) {
+      codexExtraRoots = sortedRoots;
+    }
+
+    const managedCodexExportDirs = new Set<string>();
+    for (const cliExports of cliExportsBySkillId.values()) {
+      for (const cliExport of cliExports) {
+        if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
+        const exportDir = pathApi.join(cliExport.directory, cliExport.entryName);
+        managedCodexExportDirs.add(normalizePathForComparison(exportDir));
+        managedCodexExportDirs.add(
+          normalizePathForComparison(
+            yield* canonicalDirectoryPath(input.fileSystem, pathApi, exportDir),
+          ),
+        );
+      }
+    }
+
+    const activeEnabledNames = new Set<string>();
+    for (const skill of effective.skills) {
+      if (!skill.enabled) continue;
+      if (skill.origin === "provider-native" && skill.packageDir !== null) {
+        const normalizedRaw = normalizePathForComparison(skill.packageDir);
+        const normalizedCanonical = normalizePathForComparison(
+          yield* canonicalFilePath(input.fileSystem, pathApi, skill.packageDir),
+        );
+        const isManagedExportCopy = [...managedCodexExportDirs].some(
+          (exportDir) =>
+            isPathInside(exportDir, normalizedRaw) || isPathInside(exportDir, normalizedCanonical),
+        );
+        if (isManagedExportCopy) continue;
+      }
+      activeEnabledNames.add(skill.declaredName.toLowerCase());
+      activeEnabledNames.add(skill.invocationName.toLowerCase());
+      for (const alias of skill.aliases) activeEnabledNames.add(alias.toLowerCase());
+    }
+
+    const disabledNameSet = new Set<string>();
+    const disabledPathSet = new Set<string>();
+    const disabledByNameSkillIds = new Set<string>();
+
+    const addCodexExportDisabledPaths = Effect.fnUntraced(function* (skillId: SkillId) {
+      const cliExports = cliExportsBySkillId.get(skillId);
+      if (cliExports === undefined) return;
+      for (const cliExport of cliExports) {
+        if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
+        const exportDir = pathApi.join(cliExport.directory, cliExport.entryName);
+        const exportSkillFile = pathApi.join(exportDir, "SKILL.md");
+        const canonicalExportPath = yield* canonicalFilePath(
+          input.fileSystem,
+          pathApi,
+          exportSkillFile,
+        );
+        // Legacy migrated symlink exports may resolve to an active enabled version root; skip those.
+        if (enabledRootSet.has(pathApi.dirname(canonicalExportPath))) continue;
+        disabledPathSet.add(canonicalExportPath);
+        const canonicalParentDir = yield* canonicalDirectoryPath(
+          input.fileSystem,
+          pathApi,
+          cliExport.directory,
+        );
+        const symlinkExportPath = pathApi.join(canonicalParentDir, cliExport.entryName, "SKILL.md");
+        if (symlinkExportPath !== canonicalExportPath) {
+          disabledPathSet.add(symlinkExportPath);
+        }
+      }
+    });
+
+    for (const skill of effective.skills) {
+      if (skill.origin !== "managed") continue;
+      if (skill.enabled) {
+        yield* addCodexExportDisabledPaths(skill.skillId);
+        continue;
+      }
+      const hasEnabledNameConflict =
+        activeEnabledNames.has(skill.declaredName.toLowerCase()) ||
+        activeEnabledNames.has(skill.invocationName.toLowerCase());
+      if (!hasEnabledNameConflict) {
+        disabledNameSet.add(skill.declaredName);
+        disabledByNameSkillIds.add(skill.skillId);
+      } else {
+        const installedRoot = installedRootBySkillId.get(skill.skillId);
+        if (installedRoot !== undefined && !enabledRootSet.has(installedRoot)) {
+          disabledPathSet.add(
+            yield* canonicalFilePath(
+              input.fileSystem,
+              pathApi,
+              pathApi.join(installedRoot, "SKILL.md"),
+            ),
+          );
+        }
+        yield* addCodexExportDisabledPaths(skill.skillId);
+      }
+    }
+
+    const releasesByKey = new Map(
+      input.syncedState.releases.map((release) => [
+        `${release.skillId}/${release.digest}`,
+        release,
+      ]),
+    );
+    for (const versionKey of input.activeLeasedVersions ?? []) {
+      const slashIndex = versionKey.indexOf("/");
+      if (slashIndex <= 0 || slashIndex === versionKey.length - 1) continue;
+      const skillId = versionKey.slice(0, slashIndex);
+      const digest = versionKey.slice(slashIndex + 1);
+      const dir = pathApi.join(versionsRoot, skillId, digest);
+      const skillFile = pathApi.join(dir, "SKILL.md");
+      if (!(yield* fileExists(skillFile))) continue;
+      const canonicalDir = yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir);
+      if (enabledRootSet.has(canonicalDir)) continue;
+      if (disabledByNameSkillIds.has(skillId)) {
+        const leasedRelease = releasesByKey.get(versionKey);
+        if (leasedRelease !== undefined && !disabledNameSet.has(leasedRelease.declaredName)) {
+          if (!activeEnabledNames.has(leasedRelease.declaredName.toLowerCase())) {
+            disabledNameSet.add(leasedRelease.declaredName);
+          } else {
+            disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, skillFile));
+          }
+        }
+        continue;
+      }
+      disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, skillFile));
+    }
+
+    if (disabledNameSet.size > 0) {
+      codexDisabledNames = Array.from(disabledNameSet).sort(compareStrings);
+    }
+    if (disabledPathSet.size > 0) {
+      codexDisabledPaths = Array.from(disabledPathSet).sort(compareStrings);
+    }
+  }
+
+  const previewPlan: McpProviderManagedSkillsPlan = {
+    setFingerprint: effective.setFingerprint,
+    contentFingerprint: effective.contentFingerprint,
+    activeTagIds: resolvedTags.sortedActiveTagIds,
+    skills: effective.skills,
+    enabledManaged: effective.enabledManaged,
+    mcpFallbackSkills,
+    ...(tagMatchedSkillIds.length === 0 ? {} : { tagMatchedSkillIds }),
+    ...(claudeExportDedupeNames === undefined ? {} : { claudeExportDedupeNames }),
+    ...(codexExtraRoots === undefined ? {} : { codexExtraRoots }),
+    ...(codexDisabledNames === undefined ? {} : { codexDisabledNames }),
+    ...(codexDisabledPaths === undefined ? {} : { codexDisabledPaths }),
+  };
+
+  return {
+    providerKind,
+    nativeProjectionEntries,
+    previewPlan,
+    warmKey: managedSkillsWarmFingerprint(previewPlan) ?? "",
+  };
+});
+
+function stripDroppedNativeSkills(
+  plan: McpProviderManagedSkillsPlan,
+  droppedSkillIds: ReadonlySet<SkillId>,
+): McpProviderManagedSkillsPlan {
+  if (droppedSkillIds.size === 0) return plan;
+  return {
+    ...plan,
+    skills: plan.skills.map((skill) =>
+      skill.origin === "managed" &&
+      skill.deliveryMode === "native-projection" &&
+      droppedSkillIds.has(skill.skillId)
+        ? { ...skill, enabled: false }
+        : skill,
+    ),
+    enabledManaged: plan.enabledManaged.filter(
+      (skill) =>
+        !(skill.deliveryMode === "native-projection" && droppedSkillIds.has(skill.skillId)),
+    ),
+  };
+}
+
+function unleasedFallbackPlan(
+  plan: McpProviderManagedSkillsPlan,
+  providerKind: EvaluatedManagedSkills["providerKind"],
+): McpProviderManagedSkillsPlan {
+  return {
+    ...plan,
+    skills: plan.skills.map((skill) =>
+      skill.origin === "managed" && skill.deliveryMode === "native-projection"
+        ? { ...skill, enabled: false }
+        : skill,
+    ),
+    enabledManaged: plan.enabledManaged.filter(
+      (skill) => skill.deliveryMode !== "native-projection",
+    ),
+    claudePluginDir: undefined,
+    piProjectionDir: undefined,
+    ...(providerKind === "codex" ? { codexExtraRoots: [] } : {}),
+  };
+}
+
+export const leaseManagedSkillsPlan = Effect.fn("EffectiveSkillResolver.leaseManagedSkillsPlan")(
+  function* (
+    evaluated: EvaluatedManagedSkills,
+    projectionRegistry: SkillProjectionRegistry.SkillProjectionRegistry["Service"],
+  ): Effect.fn.Return<McpProviderManagedSkillsPlan, never, Scope.Scope> {
+    if (evaluated.nativeProjectionEntries.length === 0) {
+      return evaluated.previewPlan;
+    }
+
+    const projectionKind =
+      evaluated.providerKind === "claudeAgent"
+        ? ("claude" as const)
+        : evaluated.providerKind === "codex"
+          ? ("codex" as const)
+          : evaluated.providerKind === "pi"
+            ? ("pi" as const)
+            : null;
+    if (projectionKind === null) {
+      return evaluated.previewPlan;
+    }
+
+    let healthyEntries = evaluated.nativeProjectionEntries;
+    let basePlan = evaluated.previewPlan;
+    if (projectionRegistry.filterHealthyEntries !== undefined) {
+      const partitioned = yield* projectionRegistry.filterHealthyEntries(
+        projectionKind,
+        evaluated.nativeProjectionEntries,
+      );
+      if (partitioned.dropped.length > 0) {
+        yield* Effect.logWarning(
+          "Skipping missing or corrupted managed skill entries before projection lease.",
+          {
+            providerKind: evaluated.providerKind,
+            dropped: partitioned.dropped.map((item) => ({
+              skillId: item.entry.skillId,
+              digest: item.entry.digest,
+              reason: item.reason,
+            })),
+          },
+        );
+        const droppedIds = new Set(partitioned.dropped.map((item) => item.entry.skillId));
+        basePlan = stripDroppedNativeSkills(basePlan, droppedIds);
+      }
+      healthyEntries = partitioned.healthy;
+    }
+
+    if (healthyEntries.length === 0) {
+      return unleasedFallbackPlan(basePlan, evaluated.providerKind);
+    }
+
+    if (evaluated.providerKind === "claudeAgent") {
+      const lease = yield* projectionRegistry
+        .leaseClaudePluginProjection(healthyEntries)
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to lease Claude managed skills projection.", { cause }).pipe(
+              Effect.as(undefined),
+            ),
+          ),
+        );
+      return lease === undefined
+        ? unleasedFallbackPlan(basePlan, evaluated.providerKind)
+        : { ...basePlan, claudePluginDir: lease.directory };
+    }
+
+    if (evaluated.providerKind === "codex") {
+      const lease = yield* projectionRegistry.leaseCodexVersionRoots(healthyEntries).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to lease Codex managed skills version roots.", {
+            cause,
+          }).pipe(Effect.as(undefined)),
+        ),
+      );
+      if (lease === undefined) {
+        return unleasedFallbackPlan(basePlan, evaluated.providerKind);
+      }
+      const leasedRoots = Array.from(new Set(lease.roots)).sort(compareStrings);
+      return {
+        ...basePlan,
+        codexExtraRoots: leasedRoots,
+      };
+    }
+
+    const lease = yield* projectionRegistry
+      .leasePiProjection(healthyEntries)
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to lease Pi managed skills projection.", { cause }).pipe(
+            Effect.as(undefined),
+          ),
+        ),
+      );
+    return lease === undefined
+      ? unleasedFallbackPlan(basePlan, evaluated.providerKind)
+      : { ...basePlan, piProjectionDir: lease.directory };
+  },
+);

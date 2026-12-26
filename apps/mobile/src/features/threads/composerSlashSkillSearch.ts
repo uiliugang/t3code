@@ -3,7 +3,10 @@ import { providerSkillSearchText } from "@t3tools/client-runtime/providerSkills"
 import { scoreQueryMatch } from "@t3tools/shared/searchRanking";
 
 /** Lower is better; `null` when the skill does not match. */
-export function scoreSlashSkillQuery(skill: ServerProviderSkill, query: string): number | null {
+export function scoreSlashSkillQuery(
+  skill: ServerProviderSkill & { readonly aliases?: ReadonlyArray<string> | undefined },
+  query: string,
+): number | null {
   if (!skill.enabled) return null;
   const normalizedQuery = providerSkillSearchText(query);
   const skillQuery =
@@ -13,6 +16,17 @@ export function scoreSlashSkillQuery(skill: ServerProviderSkill, query: string):
         ? normalizedQuery.slice("skill:".length)
         : normalizedQuery;
   if (!skillQuery) return 0;
+  const aliasScores = (skill.aliases ?? []).map((alias) =>
+    scoreQueryMatch({
+      value: providerSkillSearchText(alias),
+      query: skillQuery,
+      exactBase: 1,
+      prefixBase: 3,
+      boundaryBase: 5,
+      includesBase: 7,
+      boundaryMarkers: ["-", "_", "/", ":"],
+    }),
+  );
   const scores = [
     scoreQueryMatch({
       value: providerSkillSearchText(skill.name),
@@ -21,8 +35,9 @@ export function scoreSlashSkillQuery(skill: ServerProviderSkill, query: string):
       prefixBase: 2,
       boundaryBase: 4,
       includesBase: 6,
-      boundaryMarkers: ["-", "_", "/"],
+      boundaryMarkers: ["-", "_", "/", ":"],
     }),
+    ...aliasScores,
     scoreQueryMatch({
       value: providerSkillSearchText(skill.displayName),
       query: skillQuery,

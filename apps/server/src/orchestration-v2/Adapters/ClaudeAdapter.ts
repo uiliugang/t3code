@@ -3085,6 +3085,8 @@ export function makeClaudeQueryOptions(input: {
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
+  /** Session-scoped managed skill plugin projection directories (e.g. `t3` local plugin). */
+  readonly managedPluginDirectories?: ReadonlyArray<string>;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
   /**
@@ -3137,8 +3139,14 @@ export function makeClaudeQueryOptions(input: {
   if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
     extraArgs["thinking-display"] = "summarized";
   }
-  const pluginDirectories =
-    input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
+  const pluginDirectories = [
+    ...new Set([
+      ...(input.settings === undefined
+        ? []
+        : claudeLaunchArgPluginDirectories(input.settings.launchArgs)),
+      ...(input.managedPluginDirectories ?? []),
+    ]),
+  ];
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
@@ -3439,6 +3447,8 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__list_scheduled_tasks",
   "mcp__t3-code__list_managed_skills",
   "mcp__t3-code__inspect_skill",
+  "mcp__t3-code__t3_skill_list",
+  "mcp__t3-code__t3_skill_read",
   "mcp__t3-code__t3_background_wait",
   "mcp__t3-code__t3_bot_status",
   "mcp__t3-code__t3_thread_list",
@@ -3478,12 +3488,16 @@ export function claudeMcpQueryOverrides(input: {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly sdkSettings?: ClaudeSdkSettings;
+  readonly managedPluginDir?: string;
+  readonly managedSkillsSetFingerprint?: string;
 } {
   const session = input.mcpSession;
   if (session === undefined) {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const managedPluginDir = tools.managedSkills?.claudePluginDir?.trim() || undefined;
+  const managedSkillsSetFingerprint = tools.managedSkills?.setFingerprint || undefined;
   const mcpAllowedTools = input.readOnlySandbox
     ? // This operation authorizes a task and destination server-side without granting local writes.
       [
@@ -3509,23 +3523,26 @@ export function claudeMcpQueryOverrides(input: {
       },
     },
     ...claudeToolSwitchSettings(tools),
+    ...(managedPluginDir === undefined ? {} : { managedPluginDir }),
+    ...(managedSkillsSetFingerprint === undefined ? {} : { managedSkillsSetFingerprint }),
   };
 }
 
 function claudeToolSwitchSettings(tools: McpProviderSession.McpProviderSessionTools) {
   const serversOff = tools.disabledAgentMcpServers ?? [];
-  if (tools.disabledSkills.length === 0 && serversOff.length === 0) return {};
+  const skillsOff = [
+    ...new Set([...tools.disabledSkills, ...(tools.managedSkills?.claudeExportDedupeNames ?? [])]),
+  ].toSorted();
+  if (skillsOff.length === 0 && serversOff.length === 0) return {};
   return {
     sdkSettings: {
       // The flag-settings layer outranks the user's and project's
-      // settings files, so an "off" here hides the skill from both the
-      // model and the slash menu whatever those files say.
-      ...(tools.disabledSkills.length === 0
+      // settings files, so an "off" here hides external/disabled skills from
+      // both the model and the slash menu while leaving local plugins active.
+      ...(skillsOff.length === 0
         ? {}
         : {
-            skillOverrides: Object.fromEntries(
-              tools.disabledSkills.map((name) => [name, "off" as const]),
-            ),
+            skillOverrides: Object.fromEntries(skillsOff.map((name) => [name, "off" as const])),
           }),
       // Claude merges this list from every settings source, so a server from `.claude.json`, a
       // repository's `.mcp.json` or a plugin stays out without editing that file.
@@ -4772,6 +4789,8 @@ export function claudeEffectiveQueryPolicyKey(
     readonly allowedTools?: ReadonlyArray<string>;
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly sdkSettings?: ClaudeSdkSettings;
+    readonly managedPluginDir?: string;
+    readonly managedSkillsSetFingerprint?: string;
   },
   workspaceRevisionId?: string,
   environment?: Readonly<Record<string, string>>,
@@ -4792,6 +4811,14 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
+    // Managed skill set changes reopen warm queries; pure digest upgrades keep setFingerprint intact.
+    ...(mcpOverrides.managedSkillsSetFingerprint === undefined &&
+    mcpOverrides.managedPluginDir === undefined
+      ? {}
+      : {
+          managedSkillsSetFingerprint: mcpOverrides.managedSkillsSetFingerprint ?? null,
+          hasManagedPlugin: mcpOverrides.managedPluginDir !== undefined,
+        }),
     // The subagent env vars and tool exclusions also load at process start, so a change reopens the query.
     nativeSubagentPolicy: disableNativeSubagents
       ? null
@@ -16816,6 +16843,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onStop,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
+            ...(mcpOverrides.managedPluginDir === undefined
+              ? {}
+              : { managedPluginDirectories: [mcpOverrides.managedPluginDir] }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
           });

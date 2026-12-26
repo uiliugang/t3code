@@ -67,4 +67,24 @@ describe("matchInlineSkills", () => {
       expect([...matchInlineSkills(text, [design], { leadingSlash: true })], text).toEqual([]);
     }
   });
+
+  it("matches skills by aliases while keeping primary name precedence", () => {
+    const managed = { name: "t3:dcim", aliases: ["dcim"] };
+    const projectReview = { name: "review" };
+    const managedReview = { name: "t3:review", aliases: ["review"] };
+
+    expect([
+      ...matchInlineSkills(
+        "/DCIM run $t3:dcim and $dcim plus $review and $t3:review",
+        [managedReview, projectReview, managed],
+        { leadingSlash: true },
+      ),
+    ]).toEqual([
+      { start: 0, end: 5, skill: managed, rawText: "/DCIM" },
+      { start: 10, end: 18, skill: managed, rawText: "$t3:dcim" },
+      { start: 23, end: 28, skill: managed, rawText: "$dcim" },
+      { start: 34, end: 41, skill: projectReview, rawText: "$review" },
+      { start: 46, end: 56, skill: managedReview, rawText: "$t3:review" },
+    ]);
+  });
 });

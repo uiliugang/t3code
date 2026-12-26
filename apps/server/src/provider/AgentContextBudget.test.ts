@@ -26,6 +26,8 @@ import * as BrowserBackendRegistry from "../preview/BrowserBackendRegistry.ts";
 import * as SkillManager from "../skills/SkillManager.ts";
 import * as SkillHost from "../skills/SkillHost.ts";
 import * as SkillPackages from "../skills/SkillPackages.ts";
+import * as SkillProjectionRegistry from "../skills/SkillProjectionRegistry.ts";
+import * as SkillSyncStore from "../skills/SkillSyncStore.ts";
 import * as RequirementIssueService from "../sourceControl/IssueService.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
@@ -319,6 +321,8 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerForkSkills = SkillManager.layer.pipe(
   Layer.provideMerge(SkillHost.layer),
   Layer.provideMerge(SkillPackages.layer),
+  Layer.provideMerge(SkillSyncStore.layer),
+  Layer.provideMerge(SkillProjectionRegistry.layer),
 );
 
 const layerForkIssues = Layer.mergeAll(DeliveryAutomationService.layer, IssueService.layer).pipe(

@@ -7,6 +7,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  SkillId,
   SourceControlProviderKind,
   WorkspaceRootId,
   type ServerSettings,
@@ -524,6 +525,8 @@ describe("settings transfer", () => {
         ...source,
         botWatchdogSemanticInspection: true,
         botAutoTriageNewIssues: true,
+        disabledManagedSkillIds: [SkillId.make("550e8400-e29b-41d4-a716-446655440001")],
+        skillSyncBridgeOptIn: true,
         requireConnectDeviceApproval: true,
         enablePreviewTunnel: false,
         zenCookieAutoSync: {
@@ -563,6 +566,11 @@ describe("settings transfer", () => {
     expect(parsed).toEqual(file);
     expect(parsed).toHaveProperty("server.botWatchdogSemanticInspection", true);
     expect(parsed).toHaveProperty("server.botAutoTriageNewIssues", true);
+    expect(parsed).toHaveProperty("server.disabledManagedSkillIds", [
+      "550e8400-e29b-41d4-a716-446655440001",
+    ]);
+    expect(file.server).not.toHaveProperty("skillSyncBridgeOptIn");
+    expect(contents).not.toContain("skillSyncBridgeOptIn");
     expect(contents).not.toContain("must-not-export");
     expect(contents).not.toContain("/private/path");
     expect(contents).not.toContain("privatePath");
@@ -836,6 +844,7 @@ describe("settings transfer", () => {
     for (const server of [
       { providerInstances: source.providerInstances },
       { worktreesDirectory: "/unsafe" },
+      { skillSyncBridgeOptIn: true },
     ]) {
       expect(() => parseSettingsFile(JSON.stringify({ ...file, server }))).toThrow(
         "Invalid settings file",

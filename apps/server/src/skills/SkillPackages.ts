@@ -9,7 +9,14 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as YAML from "yaml";
-import { SkillManagerError, type SkillSource } from "@t3tools/contracts";
+import {
+  SkillManagerError,
+  type IsoDateTime,
+  type SkillId,
+  type SkillNativeFeature,
+  type SkillRelease,
+  type SkillSource,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
 import { officialNpmRegistryArgs } from "@t3tools/shared/npmRegistry";
@@ -46,6 +53,7 @@ interface PackageFile {
   readonly text: string;
   readonly truncated: boolean;
 }
+export const SKILL_RELEASE_CACHE_FILE = ".t3-release.json";
 export const MAX_SKILL_TEXT_FILE_BYTES = 256 * 1024;
 // Reading a slice of a long document may inspect a bigger file, but never unbounded.
 const MAX_PAGED_SKILL_TEXT_FILE_BYTES = 4 * 1024 * 1024;
@@ -64,23 +72,26 @@ export function validateRelativeSkillPath(
   if (segments.some((segment) => segment === "" || segment === "." || segment === ".."))
     return "Skill file paths cannot contain empty, `.` or `..` segments.";
   if (options?.forbidReserved) {
-    const name = segments.at(-1) ?? "";
+    const lowerSegments = segments.map((segment) => segment.toLowerCase());
+    const lowerName = lowerSegments.at(-1) ?? "";
     if (
-      segments.some((segment) => RESERVED_SKILL_SEGMENTS.has(segment)) ||
-      name === ".DS_Store" ||
-      (segments.at(-2) === "__pycache__" && name.endsWith(".pyc"))
+      relativePath.toLowerCase() === SKILL_RELEASE_CACHE_FILE.toLowerCase() ||
+      lowerSegments.some((segment) => RESERVED_SKILL_SEGMENTS.has(segment)) ||
+      lowerName === ".ds_store" ||
+      (lowerSegments.at(-2) === "__pycache__" && lowerName.endsWith(".pyc"))
     )
       return "This skill file path is reserved for skill tooling.";
   }
   return null;
 }
-interface PackageContents {
+export interface PackageContents {
   readonly name: string;
   readonly description: string;
   readonly digest: string;
   readonly directory: string;
   readonly version?: string;
   readonly files: ReadonlyArray<PackageFile>;
+  readonly totalBytes: number;
   readonly truncated: boolean;
 }
 export class SkillPackages extends Context.Service<
@@ -95,6 +106,13 @@ export class SkillPackages extends Context.Service<
       destination?: string,
       includeRuntimeCache?: boolean,
     ) => Effect.Effect<PackageContents, SkillManagerError>;
+    readonly extractRelease: (input: {
+      readonly directory: string;
+      readonly skillId: SkillId;
+      readonly createdAt: IsoDateTime;
+      readonly label?: string | undefined;
+      readonly inspected?: PackageContents | undefined;
+    }) => Effect.Effect<SkillRelease, SkillManagerError>;
     readonly readFileText: (
       directory: string,
       relativePath: string,
@@ -131,19 +149,24 @@ const make = Effect.gen(function* () {
   const skillInstallerNode = yield* makeSkillInstallerNode;
   const inside = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
 
+  // Shared by metadata and release extraction under the caller's span.
+  const readFrontmatter = Effect.fnUntraced(function* (directory: string) {
+    if (Number((yield* fs.stat(path.join(directory, "SKILL.md"))).size) > 1024 * 1024)
+      return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });
+    const contents = yield* fs.readFileString(path.join(directory, "SKILL.md"));
+    const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(contents);
+    if (!match?.[1])
+      return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });
+    return yield* Effect.try({
+      try: () => YAML.parse(match[1]!) as unknown,
+      catch: (cause) =>
+        new SkillManagerError({ operation: "metadata", reason: "invalid-package", cause }),
+    });
+  });
+
   const readMetadata = Effect.fn("SkillPackages.readMetadata", { attributes: routineSpan })(
     function* (directory: string) {
-      if (Number((yield* fs.stat(path.join(directory, "SKILL.md"))).size) > 1024 * 1024)
-        return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });
-      const contents = yield* fs.readFileString(path.join(directory, "SKILL.md"));
-      const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(contents);
-      if (!match?.[1])
-        return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });
-      const data = yield* Effect.try({
-        try: () => YAML.parse(match[1]!),
-        catch: (cause) =>
-          new SkillManagerError({ operation: "metadata", reason: "invalid-package", cause }),
-      });
+      const data = yield* readFrontmatter(directory);
       return yield* decodeMetadata(data);
     },
   );
@@ -280,6 +303,8 @@ const make = Effect.gen(function* () {
       const next = new Set([...ancestors, real]);
       for (const name of (yield* fs.readDirectory(directory)).toSorted()) {
         if (name === ".git" || name === "node_modules") continue;
+        // Cached release metadata lives inside immutable version directories and must not perturb digests.
+        if (relative === "" && name === SKILL_RELEASE_CACHE_FILE) continue;
         const file = path.join(directory, name);
         const target = destination ? path.join(destination, relative, name) : undefined;
         if (!inside(sourceRoot, yield* fs.realPath(file)))
@@ -343,8 +368,75 @@ const make = Effect.gen(function* () {
       directory: destination ?? sourceRoot,
       ...(selected.version ? { version: selected.version } : {}),
       files: manifest,
+      totalBytes: bytes,
       truncated,
     };
+  }, Effect.mapError(mapError));
+
+  const extractRelease = Effect.fn("SkillPackages.extractRelease")(function* (input: {
+    readonly directory: string;
+    readonly skillId: SkillId;
+    readonly createdAt: IsoDateTime;
+    readonly label?: string | undefined;
+    readonly inspected?: PackageContents | undefined;
+  }) {
+    const pkg = input.inspected ?? (yield* inspect(input.directory));
+    const frontmatter = yield* readFrontmatter(input.directory);
+    const record =
+      typeof frontmatter === "object" && frontmatter !== null
+        ? (frontmatter as Record<string, unknown>)
+        : {};
+    const rawHooks = record.hooks;
+    const hasHooks = Array.isArray(rawHooks)
+      ? rawHooks.length > 0
+      : typeof rawHooks === "object" && rawHooks !== null
+        ? Object.keys(rawHooks).length > 0
+        : typeof rawHooks === "string"
+          ? rawHooks.trim().length > 0
+          : rawHooks === true;
+    const rawAllowedTools = record["allowed-tools"] ?? record.allowedTools;
+    const allowedTools = Array.isArray(rawAllowedTools)
+      ? rawAllowedTools
+          .filter((entry): entry is string => typeof entry === "string")
+          .map((entry) => entry.trim())
+          .filter((entry) => entry.length > 0)
+      : typeof rawAllowedTools === "string"
+        ? rawAllowedTools
+            .split(",")
+            .map((entry) => entry.trim())
+            .filter((entry) => entry.length > 0)
+        : [];
+    const rawContext = record.context;
+    const contextMode = rawContext === "fork" || rawContext === "inline" ? rawContext : undefined;
+    const disableModelInvocation = record["disable-model-invocation"] === true;
+    const userInvocable = record["user-invocable"] !== false;
+    const hasScripts = pkg.files.some((file) => file.path.startsWith("scripts/"));
+    const hasReferences = pkg.files.some((file) => file.path.startsWith("references/"));
+    const nativeFeaturesRequired: Array<SkillNativeFeature> = [];
+    if (hasHooks) nativeFeaturesRequired.push("hooks");
+    if (allowedTools.length > 0) nativeFeaturesRequired.push("allowed-tools");
+    if (contextMode === "fork") nativeFeaturesRequired.push("context-fork");
+    const label = input.label ?? pkg.version;
+    return {
+      skillId: input.skillId,
+      digest: pkg.digest,
+      createdAt: input.createdAt,
+      ...(label !== undefined ? { label } : {}),
+      declaredName: pkg.name,
+      description: pkg.description,
+      capabilities: {
+        hasScripts,
+        hasReferences,
+        hasHooks,
+        ...(allowedTools.length > 0 ? { allowedTools } : {}),
+        ...(contextMode !== undefined ? { contextMode } : {}),
+        disableModelInvocation,
+        userInvocable,
+        nativeFeaturesRequired,
+      },
+      fileCount: pkg.files.length,
+      totalBytes: pkg.totalBytes,
+    } satisfies SkillRelease;
   }, Effect.mapError(mapError));
   const diagnose = Effect.fn("SkillPackages.diagnose")(function* (source: SkillSource) {
     if (!source.enabled)
@@ -556,6 +648,7 @@ const make = Effect.gen(function* () {
     fetchAll,
     prepare,
     inspect,
+    extractRelease,
     readFileText,
     matchesDigest,
     metadata,

@@ -73,7 +73,11 @@ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  formatManagedSkillsIndexForPlan,
+  resolveExplicitManagedSkillPrompt,
+  t3OrchestrationSystemPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -5468,6 +5472,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             Effect.orElseSucceed(() => false),
           )
         : false;
+      const managedSkillsIndex = mcpAvailable
+        ? formatManagedSkillsIndexForPlan(mcpSession?.tools?.managedSkills)
+        : null;
       const instructions = [
         buildRuntimeInstructions({
           harness: "OpenCode",
@@ -5483,6 +5490,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         mcpAvailable
           ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
           : undefined,
+        managedSkillsIndex ?? undefined,
       ]
         .filter((part) => part !== undefined && part.length > 0)
         .join("\n\n");
@@ -5763,8 +5771,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (!sending()) return;
         return yield* client.session.compact({ sessionID, id }).pipe(Effect.asVoid);
       }
+      const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+      const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+        prompt: turnInput.message.text,
+        managedSkills: mcpSession?.tools?.managedSkills,
+        readManagedSkill: mcpSession?.readManagedSkill,
+        localExecutionAvailable:
+          !connection.external && mcpSession?.localExecutionAvailable !== false,
+        fallbackReadFile: (filePath) =>
+          fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+      });
       const location = { directory: turnInput.runtimePolicy.cwd ?? host.paths.cwd };
-      const command = bare ? commandOf(text) : undefined;
+      const command = bare && invokedSkill.matched === null ? commandOf(text) : undefined;
       if (command !== undefined) {
         const commands = yield* client.command.list({ location }).pipe(
           Effect.timeout(INVENTORY_TIMEOUT),
@@ -5882,9 +5900,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           );
         }
       }
-      const skills = yield* skillsMentioned(location, text);
+      const skills = invokedSkill.matched !== null ? [] : yield* skillsMentioned(location, text);
       const files = yield* promptFiles(turnInput.message.attachments);
-      const messageText = turnInput.resume ? "" : yield* promptText(turnInput);
+      const messageText = turnInput.resume
+        ? ""
+        : yield* promptText(
+            invokedSkill.matched === null
+              ? turnInput
+              : {
+                  ...turnInput,
+                  message: { ...turnInput.message, text: invokedSkill.text },
+                },
+          );
       yield* turnInput.onPromptOffer ?? Effect.void;
       if (!sending()) return;
       return yield* client.session
@@ -6259,19 +6286,32 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             }
           };
           const { files, messageText, skills } = yield* Effect.gen(function* () {
+            const mcpSession = yield* mcpSessions.read(steerInput.threadId);
+            const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+              prompt: steerInput.message.text,
+              managedSkills: mcpSession?.tools?.managedSkills,
+              readManagedSkill: mcpSession?.readManagedSkill,
+              localExecutionAvailable:
+                !connection.external && mcpSession?.localExecutionAvailable !== false,
+              fallbackReadFile: (filePath) =>
+                fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+            });
             const files = yield* promptFiles(steerInput.message.attachments);
             const messageText = trimMessageText(
               yield* providerMessageTextWithAttachmentPaths({
-                text: steerInput.message.text,
+                text: invokedSkill.text,
                 attachments: steerInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
               }),
             );
-            const skills = yield* skillsMentioned(
-              { directory: directoryOf(turn.input.runtimePolicy.cwd) },
-              steerInput.message.text,
-            );
+            const skills =
+              invokedSkill.matched !== null
+                ? []
+                : yield* skillsMentioned(
+                    { directory: directoryOf(turn.input.runtimePolicy.cwd) },
+                    steerInput.message.text,
+                  );
             return { files, messageText, skills };
           }).pipe(
             Effect.onInterrupt(() =>

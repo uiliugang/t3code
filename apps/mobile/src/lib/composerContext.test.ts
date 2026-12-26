@@ -296,6 +296,29 @@ describe("mobile composer context", () => {
     expect(prompt).toContain("4 | build failed\n5 | retry");
     expect(prompt).not.toContain('unavailable="true"');
   });
+
+  it("maps Claude managed t3:<name> aliases in composerSkillLabels without overriding primary names", () => {
+    const managedDcim = {
+      name: "t3:dcim",
+      aliases: ["dcim"],
+      enabled: true,
+    };
+    const managedReview = {
+      name: "t3:review",
+      aliases: ["review"],
+      enabled: true,
+    };
+    const projectReview = {
+      name: "review",
+      displayName: "Project Review",
+      enabled: true,
+    };
+    const labels = composerSkillLabels([managedReview, projectReview, managedDcim]);
+    expect(labels.get("t3:dcim")).toBe("t3:dcim");
+    expect(labels.get("dcim")).toBe("t3:dcim");
+    expect(labels.get("review")).toBe("Project Review");
+    expect(labels.get("t3:review")).toBe("t3:review");
+  });
 });
 
 describe("host context compatibility", () => {

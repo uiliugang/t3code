@@ -56,6 +56,7 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
   ServerProvider,
+  TagId,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -79,6 +80,7 @@ import type {
 import {
   executeAtomQuery,
   isAtomCommandInterrupted,
+  runAtomCommand,
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -350,6 +352,7 @@ import { PastedSecretChips } from "./PastedSecretChips";
 import { AddSecretDialog } from "./AddSecretDialog";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
+import { skillAtoms } from "../../state/skills";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { closeOpenPopups } from "../ui/open-popups";
 import { Spinner } from "../ui/spinner";
@@ -375,9 +378,10 @@ import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads
 import {
   findUserInvocableProviderSkill,
   providerSkillInstructions,
-  resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import { useComposerEffectiveSkills } from "../../hooks/useComposerEffectiveSkills";
+import { isComposerManagedSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import {
   useHasSoftwareKeyboard,
@@ -549,6 +553,7 @@ export interface ChatComposerProps {
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
   activeThreadShell: ThreadShell | null;
+  inheritedParentTagIds?: ReadonlyArray<TagId> | undefined;
   threadSyncPhase: ThreadSyncPhase | null;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   readPromptHistory: () => ComposerPromptHistory;
@@ -695,13 +700,18 @@ export interface ChatComposerProps {
   onFileOpen: (attachment: ChatFileAttachment) => void;
 }
 
+const buildComposerSkillSessionKey = (
+  environmentId: EnvironmentId,
+  gitCwd: string | null,
+  composerSessionKey: string,
+): string => `${environmentId}:${gitCwd ?? ""}:${composerSessionKey}`;
+
 const LazyComposerAddProviderDialog = lazy(() =>
   import("./ComposerAddProviderDialog").then((module) => ({
     default: module.ComposerAddProviderDialog,
   })),
 );
 
-const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
 
 // Component-local cursor clamp cache: avoids re-tokenizing unchanged prompts on caret moves
@@ -1413,9 +1423,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const compactCommandAvailable = providerSupportsManualCompaction(selectedProviderEntry);
   const resolvedCompactDisabledReason =
     compactDisabledReason ?? (noProviderAvailable ? "Compacting is unavailable right now" : null);
-  const selectedProviderSkills = selectedProviderStatus
-    ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
-    : NO_PROVIDER_SKILLS;
+  const selectedProviderSkills = useComposerEffectiveSkills({
+    environmentId,
+    providerStatus: selectedProviderStatus,
+    cwd: gitCwd,
+    activeProjectId,
+    activeThreadShell: props.activeThreadShell,
+    inheritedParentTagIds: props.inheritedParentTagIds,
+    draftId,
+    serverSettings: settings,
+  });
   const selectedProviderSlashCommands = selectedProviderStatus
     ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SLASH_COMMANDS;
@@ -2659,7 +2676,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }) => {
       if (
         !composerEditorRef.current ||
-        input.sessionKey !== `${environmentId}:${gitCwd}:${composerSessionKey}` ||
+        input.sessionKey !==
+          buildComposerSkillSessionKey(environmentId, gitCwd, composerSessionKey) ||
         input.targetKey !== attachmentTargetKey ||
         promptRef.current !== input.prompt
       )
@@ -2810,25 +2828,54 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (item.type === "skill") {
       if (snapshot.value[trigger.rangeStart] === ":") {
-        if (!environmentId || !gitCwd) return;
+        const managedSkill = isComposerManagedSkill(item.skill) ? item.skill : null;
+        if (!environmentId || (managedSkill === null && !gitCwd)) return;
         const workKey = attachmentTargetKey;
         if (pendingDraftWork.has(workKey)) return;
         void pendingDraftWork.readSkillText(workKey, async () => {
-          const result = await executeAtomQuery(
-            appAtomRegistry,
-            projectEnvironment.readFile({
-              environmentId,
-              input: { cwd: gitCwd, relativePath: item.skill.path },
-            }),
-            { refresh: true, signal: AbortSignal.timeout(15_000) },
-          );
+          let instructions: string | null = null;
+          if (managedSkill !== null) {
+            const result = await runAtomCommand(
+              appAtomRegistry,
+              skillAtoms.readPackageFile,
+              {
+                environmentId,
+                input: {
+                  skillId: managedSkill.managedSkillId,
+                  ...(managedSkill.managedDigest != null
+                    ? { digest: managedSkill.managedDigest }
+                    : {}),
+                  file: "SKILL.md",
+                },
+              },
+              { reportFailure: false, signal: AbortSignal.timeout(15_000) },
+            );
+            instructions =
+              result._tag === "Success"
+                ? providerSkillInstructions({
+                    contents: result.value.text,
+                    exists: true,
+                    truncated: result.value.truncated,
+                  })
+                : null;
+          } else {
+            const result = await executeAtomQuery(
+              appAtomRegistry,
+              projectEnvironment.readFile({
+                environmentId,
+                input: { cwd: gitCwd!, relativePath: item.skill.path },
+              }),
+              { refresh: true, signal: AbortSignal.timeout(15_000) },
+            );
+            instructions =
+              result._tag === "Success" ? providerSkillInstructions(result.value) : null;
+          }
           insertSkillText({
-            sessionKey: `${environmentId}:${gitCwd}:${composerSessionKey}`,
+            sessionKey: buildComposerSkillSessionKey(environmentId, gitCwd, composerSessionKey),
             targetKey: workKey,
             prompt: snapshot.value,
             trigger,
-            instructions:
-              result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+            instructions,
           });
         });
         return;

@@ -502,7 +502,7 @@ export const CodexDriver: ProviderDriver<
             Effect.map((capabilities) => withCodexNativeLatestVersion(capabilities, httpClient)),
           );
 
-    const skillNamesByCwd = new Map<string, ReadonlySet<string>>();
+    const workspaceSkillNamesByCwd = new Map<string, ReadonlySet<string>>();
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
@@ -532,7 +532,7 @@ export const CodexDriver: ProviderDriver<
               Effect.map((value) => value.models),
             ),
             compatibility: installation.compatibility,
-            skillNamesByCwd,
+            workspaceSkillNamesByCwd,
           },
         ),
     });
@@ -695,7 +695,7 @@ export const CodexDriver: ProviderDriver<
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.timeout(resolveProviderProbeTimeoutMs("codex", 20_000, processEnv)),
               Effect.tap((skills) =>
-                Effect.sync(() => skillNamesByCwd.set(cwd, enabledSkillNames(skills))),
+                Effect.sync(() => workspaceSkillNamesByCwd.set(cwd, enabledSkillNames(skills))),
               ),
             ),
           ]).pipe(

@@ -67,6 +67,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
+  BookOpenIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
   ClipboardListIcon,
@@ -2269,6 +2270,26 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:skills",
+    searchTerms: [
+      "skills",
+      "skill",
+      "workbench",
+      "sync",
+      "marketplace",
+      "plugins",
+      "技能",
+      "技能工作台",
+    ],
+    title: gt`Open skills`,
+    icon: <BookOpenIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/skills" });
+    },
+  });
 
   actionItems.push({
     kind: "action",

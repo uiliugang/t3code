@@ -84,7 +84,9 @@ import {
 import { parseActiveThreadPath, type HardwareKeyboardCommand } from "./hardwareKeyboardCommands";
 import { threadJumpIndex } from "./threadKeyboardShortcuts";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
-import { openSettings } from "../settings/settings-navigation";
+import { rootStackState } from "../../lib/root-stack-reset";
+import { openSettings, settingsOpenIn } from "../settings/settings-navigation";
+import { isWorkspaceOverlayRoute } from "../layout/workspace-overlay-routes";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
@@ -107,6 +109,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   appearance: "paintbrush",
   toggleBoringSidebar: "folder",
   environments: "desktopcomputer",
+  skills: "doc.text",
   workItems: "checkmark.circle",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
@@ -398,6 +401,48 @@ export function CommandPalette(props: {
         title: t("Manage environments"),
         searchTerms: ["connections", "server", "remote"],
         run: () => openSettings(navigation, "SettingsEnvironments"),
+      },
+      {
+        key: "skills",
+        kind: "action",
+        title: gt`Open skills`,
+        searchTerms: [
+          "skills",
+          "skill",
+          "workbench",
+          "sync",
+          "marketplace",
+          "plugins",
+          "技能",
+          "技能工作台",
+        ],
+        run: () => {
+          const state = rootStackState(navigation);
+          const activeRoutes =
+            state?.routes
+              .slice(0, state.index + 1)
+              .filter((route) => !isWorkspaceOverlayRoute(route.name)) ?? [];
+          if (activeRoutes.some((route) => route.name === "Skills")) {
+            navigation.navigate("Skills");
+            return;
+          }
+          if (
+            settingsOpenIn(activeRoutes) ||
+            activeRoutes.some((route) => route.name === "SettingsSkills")
+          ) {
+            const currentSkills = activeRoutes.find((route) => route.name === "SettingsSkills");
+            const currentParams = currentSkills?.params as
+              | ReactNavigation.RootParamList["SettingsSkills"]
+              | undefined;
+            if (currentSkills && currentParams?.mode !== "legacy") {
+              openSettings(navigation, "SettingsSkills", currentParams);
+            } else {
+              openSettings(navigation, "SettingsSkills");
+            }
+            return;
+          }
+          navigation.navigate("Skills");
+        },
       },
       {
         key: "workItems",

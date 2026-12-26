@@ -11,13 +11,33 @@ import {
   scoreQueryMatch,
 } from "@t3tools/shared/searchRanking";
 
-export function scoreProviderSkill(skill: ServerProviderSkill, rawQuery: string): number | null {
+type SearchableProviderSkill = ServerProviderSkill & {
+  readonly aliases?: ReadonlyArray<string> | undefined;
+};
+
+export function scoreProviderSkill(
+  skill: SearchableProviderSkill,
+  rawQuery: string,
+): number | null {
   const query = providerSkillSearchText(rawQuery);
   const normalizedName = providerSkillSearchText(skill.name);
   const normalizedLabel = providerSkillSearchText(formatProviderSkillDisplayName(skill));
   const normalizedShortDescription = providerSkillSearchText(skill.shortDescription);
   const normalizedDescription = providerSkillSearchText(skill.description);
   const normalizedScope = providerSkillSearchText(skill.scope);
+
+  const aliasScores = (skill.aliases ?? []).map((alias) =>
+    scoreQueryMatch({
+      value: providerSkillSearchText(alias),
+      query,
+      exactBase: 1,
+      prefixBase: 3,
+      boundaryBase: 5,
+      includesBase: 7,
+      fuzzyBase: 105,
+      boundaryMarkers: ["-", "_", "/", ":"],
+    }),
+  );
 
   const scores = [
     scoreQueryMatch({
@@ -28,8 +48,9 @@ export function scoreProviderSkill(skill: ServerProviderSkill, rawQuery: string)
       boundaryBase: 4,
       includesBase: 6,
       fuzzyBase: 100,
-      boundaryMarkers: ["-", "_", "/"],
+      boundaryMarkers: ["-", "_", "/", ":"],
     }),
+    ...aliasScores,
     scoreQueryMatch({
       value: normalizedLabel,
       query,
@@ -71,11 +92,11 @@ export function scoreProviderSkill(skill: ServerProviderSkill, rawQuery: string)
   return Math.min(...scores);
 }
 
-export function searchProviderSkills(
-  skills: ReadonlyArray<ServerProviderSkill>,
+export function searchProviderSkills<Skill extends SearchableProviderSkill>(
+  skills: ReadonlyArray<Skill>,
   query: string,
   limit = Number.POSITIVE_INFINITY,
-): ServerProviderSkill[] {
+): Skill[] {
   const enabledSkills = dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable));
   const normalizedQuery = normalizeSearchQuery(query, { trimLeadingPattern: /^\p{Sc}+/u });
 
@@ -84,7 +105,7 @@ export function searchProviderSkills(
   }
 
   const ranked: Array<{
-    item: ServerProviderSkill;
+    item: Skill;
     score: number;
     tieBreaker: string;
   }> = [];

@@ -23,6 +23,27 @@ import {
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
 } from "./auth.ts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH,
+  SKILL_BLOB_MAX_BYTES,
+  SKILL_BLOB_MAX_CHUNKS,
+  SkillBlobAbortTransferInput,
+  SkillBlobReadChunkInput,
+  SkillBlobWriteChunkInput,
+  SkillCliExportInput,
+  SkillClientSyncApplyInput,
+  SkillId,
+  SkillReadPackageFileInput,
+  SkillResolveConflictInput,
+  SkillTransferId,
+  SkillUpdatePolicyOrScopeInput,
+  TagClientSyncApplyInput,
+  TagId,
+  TagName,
+  TrimmedNonEmptyString,
+} from "./index.ts";
 import { RequirementIssueError } from "./issues.ts";
 import { WorkItemCreateMcmPlanInput } from "./workItem.ts";
 
@@ -243,5 +264,250 @@ describe("Bot router pre-triage RPC", () => {
     const decode = Schema.decodeUnknownExit(rpc.payloadSchema);
     expect(Exit.isSuccess(decode({ itemId: "triage:1", action: "clarify" }))).toBe(true);
     expect(Exit.isSuccess(decode({ itemId: "triage:1", action: "publish" }))).toBe(false);
+  });
+});
+
+describe("Skill & tag Client Bridge WS RPC contracts", () => {
+  it("registers every skill sync/blob/file RPC and tags.syncApply with exact scopes and bounded schemas", () => {
+    const skillManagedMethods = [
+      WS_METHODS.skillsSyncSummary,
+      WS_METHODS.skillsSyncApply,
+      WS_METHODS.skillsUpdatePolicyOrScope,
+      WS_METHODS.skillsResolveConflict,
+      WS_METHODS.skillsSetCliExport,
+      WS_METHODS.skillsBlobReadChunk,
+      WS_METHODS.skillsBlobWriteChunk,
+      WS_METHODS.skillsBlobAbortTransfer,
+      WS_METHODS.skillsReadPackageFile,
+    ] as const;
+
+    expect(WsRpcGroup.requests.get(WS_METHODS.skillsSyncSubscribe)).toBeDefined();
+    for (const method of skillManagedMethods) {
+      expect(WsRpcGroup.requests.get(method), method).toBeDefined();
+      expect(clientRpcRequiredScopes(method, undefined)).toEqual([AuthProvidersManageScope]);
+    }
+
+    expect(WsRpcGroup.requests.get(WS_METHODS.tagsSyncApply)).toBeDefined();
+    expect(clientRpcRequiredScopes(WS_METHODS.tagsSyncApply, undefined)).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
+
+    const envId = EnvironmentId.make("env-bridge-a");
+    const skillId = SkillId.make("skill-demo");
+    const now = IsoDateTime.make("2026-12-25T12:00:00.000Z");
+
+    const decodeSyncApply = Schema.decodeUnknownExit(SkillClientSyncApplyInput);
+    expect(
+      Exit.isSuccess(
+        decodeSyncApply({
+          definitions: [],
+          revocations: [
+            {
+              skillId,
+              clock: { physicalMs: 100, logical: 0, environmentId: envId },
+              revokedAt: now,
+            },
+          ],
+          sourceEnvironmentId: envId,
+          sourceBridgeOptedIn: true,
+        }),
+      ),
+    ).toBe(true);
+    expect(Exit.isSuccess(decodeSyncApply({ definitions: [] }))).toBe(true);
+
+    const decodeUpdate = Schema.decodeUnknownExit(SkillUpdatePolicyOrScopeInput);
+    expect(
+      Exit.isSuccess(
+        decodeUpdate({
+          skillId,
+          policy: "notify",
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          name: "Demo",
+          description: "Updated",
+        }),
+      ),
+    ).toBe(true);
+    expect(Exit.isFailure(decodeUpdate({ skillId, name: "   " }))).toBe(true);
+
+    const decodeResolve = Schema.decodeUnknownExit(SkillResolveConflictInput);
+    expect(Exit.isSuccess(decodeResolve({ skillId, resolution: { mode: "publish-local" } }))).toBe(
+      true,
+    );
+    expect(
+      Exit.isSuccess(
+        decodeResolve({ skillId, resolution: { mode: "save-as-copy", newName: "demo-copy_1" } }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeResolve({ skillId, resolution: { mode: "save-as-copy", newName: "../escape" } }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeResolve({ skillId, resolution: { mode: "save-as-copy", newName: "a/b" } }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeResolve({ skillId, resolution: { mode: "rollback", digest: "../bad" } }),
+      ),
+    ).toBe(true);
+
+    const decodeCliExport = Schema.decodeUnknownExit(SkillCliExportInput);
+    expect(
+      Exit.isSuccess(
+        decodeCliExport({ skillId, targetId: "claude", enabled: true, entryName: "demo" }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeCliExport({ skillId, targetId: "claude", enabled: true, entryName: "../bad" }),
+      ),
+    ).toBe(true);
+
+    const decodeReadChunk = Schema.decodeUnknownExit(SkillBlobReadChunkInput);
+    expect(Exit.isSuccess(decodeReadChunk({ skillId, digest: "digest-1", chunkIndex: 0 }))).toBe(
+      true,
+    );
+    expect(
+      Exit.isSuccess(
+        decodeReadChunk({ skillId, digest: "digest-1", chunkIndex: SKILL_BLOB_MAX_CHUNKS - 1 }),
+      ),
+    ).toBe(true);
+    expect(Exit.isFailure(decodeReadChunk({ skillId, digest: "digest-1", chunkIndex: -1 }))).toBe(
+      true,
+    );
+    expect(
+      Exit.isFailure(
+        decodeReadChunk({ skillId, digest: "digest-1", chunkIndex: SKILL_BLOB_MAX_CHUNKS }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(decodeReadChunk({ skillId: "../escape", digest: "d", chunkIndex: 0 })),
+    ).toBe(true);
+
+    const decodeTransferId = Schema.decodeUnknownExit(SkillTransferId);
+    expect(Exit.isSuccess(decodeTransferId("a".repeat(128)))).toBe(true);
+    for (const badTransferId of ["../escape", "a/b", "a".repeat(129)]) {
+      expect(Exit.isFailure(decodeTransferId(badTransferId))).toBe(true);
+    }
+
+    const decodeWriteChunk = Schema.decodeUnknownExit(SkillBlobWriteChunkInput);
+    const validChunk = {
+      skillId,
+      digest: "digest-1",
+      chunkIndex: 0,
+      totalChunks: 2,
+      totalBytes: 1024,
+      dataBase64: "AAAA",
+    };
+    expect(Exit.isSuccess(decodeWriteChunk({ transferId: "tx-1", chunk: validChunk }))).toBe(true);
+    expect(Exit.isFailure(decodeWriteChunk({ transferId: "   ", chunk: validChunk }))).toBe(true);
+    for (const badTransferId of ["../escape", "a/b", "a".repeat(129)]) {
+      expect(
+        Exit.isFailure(decodeWriteChunk({ transferId: badTransferId, chunk: validChunk })),
+      ).toBe(true);
+    }
+    expect(
+      Exit.isFailure(
+        decodeWriteChunk({
+          transferId: "tx-1",
+          chunk: { ...validChunk, totalChunks: SKILL_BLOB_MAX_CHUNKS + 1 },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeWriteChunk({
+          transferId: "tx-1",
+          chunk: { ...validChunk, totalBytes: 0 },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeWriteChunk({
+          transferId: "tx-1",
+          chunk: { ...validChunk, totalBytes: SKILL_BLOB_MAX_BYTES + 1 },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeWriteChunk({
+          transferId: "tx-1",
+          chunk: { ...validChunk, chunkIndex: 2 },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeWriteChunk({
+          transferId: "tx-1",
+          chunk: {
+            ...validChunk,
+            dataBase64: "A".repeat(SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH + 4),
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    const decodeAbort = Schema.decodeUnknownExit(SkillBlobAbortTransferInput);
+    expect(Exit.isSuccess(decodeAbort({ transferId: "tx-1" }))).toBe(true);
+    expect(Exit.isFailure(decodeAbort({ transferId: "" }))).toBe(true);
+    for (const badTransferId of ["../escape", "a/b", "a".repeat(129)]) {
+      expect(Exit.isFailure(decodeAbort({ transferId: badTransferId }))).toBe(true);
+    }
+
+    const decodeReadFile = Schema.decodeUnknownExit(SkillReadPackageFileInput);
+    expect(
+      Exit.isSuccess(
+        decodeReadFile({
+          skillId,
+          digest: "digest-1",
+          file: "SKILL.md",
+          startLine: 1,
+          maxLines: 200,
+          maxBytes: 4096,
+        }),
+      ),
+    ).toBe(true);
+    expect(Exit.isFailure(decodeReadFile({ skillId, startLine: 0 }))).toBe(true);
+    expect(Exit.isFailure(decodeReadFile({ skillId, maxLines: 2001 }))).toBe(true);
+    expect(Exit.isFailure(decodeReadFile({ skillId, maxBytes: 256 * 1024 + 1 }))).toBe(true);
+
+    const decodeTagSyncApply = Schema.decodeUnknownExit(TagClientSyncApplyInput);
+    const tagPayload = {
+      payload: {
+        tags: [
+          {
+            id: TagId.make("tag-1"),
+            name: TagName.make("Core"),
+            normalizedName: "core",
+            color: "blue" as const,
+            sortOrder: 0,
+            pinnedAt: null,
+            createdAt: now,
+            updatedAt: now,
+            updatedByEnvironmentId: envId,
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+        ],
+        repositoryTags: [
+          {
+            repositoryKey: TrimmedNonEmptyString.make("github.com/org/repo"),
+            tagId: TagId.make("tag-1"),
+            updatedAt: now,
+            updatedByEnvironmentId: envId,
+            deletedAt: null,
+          },
+        ],
+      },
+      sourceEnvironmentId: envId,
+    };
+    expect(Exit.isSuccess(decodeTagSyncApply(tagPayload))).toBe(true);
   });
 });

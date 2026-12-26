@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   androidWorkspaceNavigationTabs,
   androidWorkspaceSelectedTab,
+  androidWorkspaceSettingsOpen,
   androidWorkspaceTabNavigationState,
   type AndroidWorkspaceNavigationTab,
 } from "../features/layout/workspace/android-workspace-tabs";
@@ -32,9 +33,11 @@ const options = {
     "PullRequest",
     "PullRequestFile",
     "PullRequestReviewers",
+    "Skills",
     "Settings",
     "SettingsEnvironments",
     "SettingsAppearance",
+    "SettingsSkills",
     "SettingsOpenSourceLicenses",
     "SettingsUsage",
     "SettingsUsageAccount",
@@ -209,5 +212,30 @@ describe("Android Settings tab", () => {
       "usage",
       "settings",
     ]);
+  });
+
+  it("treats standalone Skills as a workspace route and keeps Settings selected only under SettingsSkills", () => {
+    const root = router.getInitialState(options);
+    const settingsSkills = apply(
+      openTab(root, "settings"),
+      StackActions.push("SettingsSkills", { mode: "workbench" }),
+    );
+    expect(androidWorkspaceSettingsOpen(settingsSkills)).toBe(true);
+
+    const standaloneSkills = apply(root, StackActions.push("Skills"));
+    expect(androidWorkspaceSettingsOpen(standaloneSkills)).toBe(false);
+
+    const legacyOverStandaloneSkills = apply(
+      standaloneSkills,
+      StackActions.push("SettingsSkills", { mode: "legacy" }),
+    );
+    expect(androidWorkspaceSettingsOpen(legacyOverStandaloneSkills)).toBe(false);
+    expect(names(apply(legacyOverStandaloneSkills, StackActions.pop()))).toEqual([
+      "Home",
+      "Skills",
+    ]);
+
+    const skillsOverSettings = apply(settingsSkills, StackActions.push("Skills"));
+    expect(androidWorkspaceSettingsOpen(skillsOverSettings)).toBe(false);
   });
 });

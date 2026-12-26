@@ -4,9 +4,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import {
+  CodexSettings,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
+  IsoDateTime,
+  MessageId,
   type ModelSelection,
+  NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
@@ -15,6 +20,13 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  RunAttemptId,
+  RunId,
+  type ServerProvider,
+  SkillId,
+  type SkillSyncedState,
+  TagId,
+  type TagRegistrySnapshot,
   ThreadId,
   ServerSettingsError,
   type ThreadToolOverrides,
@@ -25,6 +37,7 @@ import {
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -33,10 +46,13 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -53,7 +69,16 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as SkillManager from "../skills/SkillManager.ts";
+import * as SkillProjectionRegistry from "../skills/SkillProjectionRegistry.ts";
+import * as TagService from "../tags/TagService.ts";
+import * as CodexSampleUsage from "../usage/CodexSampleUsage.ts";
+import * as CodexAdapter from "./Adapters/CodexAdapter.ts";
+import { makeFakeCodexClient } from "./Adapters/CodexFakeClient.ts";
 import {
   codexViewedIdlePolicy,
   CodexProviderCapabilities,
@@ -87,6 +112,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
+const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const layerTestDatabase = SqlitePersistence.layerMemory;
 const layerTestStores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
   Layer.provide(layerTestDatabase),
@@ -699,6 +725,12 @@ function layerTest(input: {
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly skillManagerLayer?: Layer.Layer<SkillManager.SkillManager>;
+  readonly skillProjectionRegistryLayer?: Layer.Layer<SkillProjectionRegistry.SkillProjectionRegistry>;
+  readonly tagServiceLayer?: Layer.Layer<TagService.TagService>;
+  readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
+  readonly providerRegistryLayer?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
+  readonly managedFoldersLayer?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -831,6 +863,14 @@ function layerTest(input: {
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           layerTestProjectService,
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
+          ...(input.skillManagerLayer === undefined ? [] : [input.skillManagerLayer]),
+          ...(input.skillProjectionRegistryLayer === undefined
+            ? []
+            : [input.skillProjectionRegistryLayer]),
+          ...(input.tagServiceLayer === undefined ? [] : [input.tagServiceLayer]),
+          ...(input.serverConfigLayer === undefined ? [] : [input.serverConfigLayer]),
+          ...(input.providerRegistryLayer === undefined ? [] : [input.providerRegistryLayer]),
+          ...(input.managedFoldersLayer === undefined ? [] : [input.managedFoldersLayer]),
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
@@ -4797,4 +4837,1409 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect(
+  "Codex warm session preserves v1 lease and avoids thread/resume across real installedDigest v1 -> v2 upgrade via ProviderSessionManager + SkillProjectionRegistry + CodexAdapter",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-psm-codex-v1v2-" });
+      const envId = EnvironmentId.make("environment-provider-session-manager");
+      const skillId = SkillId.make("common-tool");
+      const v1 = "digest-v1";
+      const v2 = "digest-v2";
+      const v1Dir = path.join(stateDir, "skills", "versions", skillId, v1);
+      const v2Dir = path.join(stateDir, "skills", "versions", skillId, v2);
+      for (const [dir, body] of [
+        [v1Dir, "v1 instructions"],
+        [v2Dir, "v2 instructions"],
+      ] as const) {
+        yield* fs.makeDirectory(dir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(dir, "SKILL.md"),
+          `---\nname: common-tool\ndescription: Common tool\n---\n${body}\n`,
+        );
+      }
+      const realV1Dir = yield* fs.realPath(v1Dir);
+      const realV2Dir = yield* fs.realPath(v2Dir);
+      const realV1File = yield* fs.realPath(path.join(v1Dir, "SKILL.md"));
+
+      const now = yield* DateTime.now;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+      const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envId };
+      const buildState = (installedDigest: string): SkillSyncedState => ({
+        environmentId: envId,
+        definitions: [
+          {
+            id: skillId,
+            createdAt: nowIso,
+            createdByEnvironmentId: envId,
+            meta: {
+              value: {
+                name: "common-tool",
+                description: "Common tool",
+                source: {
+                  kind: "local",
+                  sourceId: "local",
+                  locator: "/tmp/common-tool",
+                  requestedSkill: "common-tool",
+                },
+                policy: "manual",
+              },
+              clock,
+            },
+            desiredRelease: {
+              value: {
+                digest: installedDigest,
+                changeKind: "manual",
+                updatedByEnvironmentId: envId,
+              },
+              clock,
+            },
+            propagation: { value: { mode: "local-only", originEnvironmentId: envId }, clock },
+            scope: {
+              value: { environments: { mode: "all" }, tags: { mode: "all" } },
+              clock,
+            },
+            deleted: { value: null, clock },
+          },
+        ],
+        installations: [
+          {
+            skillId,
+            environmentId: envId,
+            installedDigest,
+            actualDigest: installedDigest,
+            availableUpstreamDigest: null,
+            status: "installed",
+            failureReason: null,
+            failureDetail: null,
+            localVersions: [v1, v2],
+            cliExports: [],
+            lastSyncedAt: nowIso,
+          },
+        ],
+        releases: [v1, v2].map((digest) => ({
+          skillId,
+          digest,
+          createdAt: nowIso,
+          declaredName: "common-tool",
+          description: "Common tool",
+          capabilities: {
+            hasScripts: false,
+            hasReferences: false,
+            hasHooks: false,
+            disableModelInvocation: false,
+            userInvocable: true,
+            nativeFeaturesRequired: [],
+          },
+          fileCount: 1,
+          totalBytes: 64,
+        })),
+      });
+
+      const currentSyncedState = yield* Ref.make(buildState(v1));
+      const syncPubSub = yield* PubSub.unbounded<SkillSyncedState>();
+      const fakeSkillManager = {
+        listSyncedState: Ref.get(currentSyncedState),
+        syncedChanges: Stream.concat(
+          Stream.fromEffect(Ref.get(currentSyncedState)),
+          Stream.fromPubSub(syncPubSub),
+        ),
+      } as unknown as SkillManager.SkillManager["Service"];
+
+      const testServerConfig = ServerConfig.ServerConfig.of({
+        ...(yield* ServerConfig.ServerConfig.pipe(
+          Effect.provide(ServerConfig.layerTest(stateDir, { prefix: "t3-psm-cfg-" })),
+        )),
+        stateDir,
+      });
+      const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+        Effect.provide(
+          SkillProjectionRegistry.layer.pipe(
+            Layer.provide(Layer.succeed(ServerConfig.ServerConfig, testServerConfig)),
+          ),
+        ),
+      );
+      const sharedMcpSessions = yield* McpProviderSessions.McpProviderSessions.pipe(
+        Effect.provide(McpProviderSessions.layer),
+      );
+      const sharedIdAllocator = yield* IdAllocator.IdAllocatorV2.pipe(
+        Effect.provide(IdAllocator.layer),
+      );
+      const fake = yield* makeFakeCodexClient({
+        onRequest: (method, params, ctrl, fallback) =>
+          method === "thread/unsubscribe"
+            ? ctrl
+                .emitNotification("thread/closed", {
+                  threadId: (params as { readonly threadId: string }).threadId,
+                })
+                .pipe(Effect.as({ status: "unsubscribed" }))
+            : fallback(),
+      });
+      const codexAdapter = yield* CodexAdapter.makeCodexAdapter({
+        instanceId: modelSelection.instanceId,
+        settings: DEFAULT_CODEX_SETTINGS,
+        environment: {},
+        clientFactory: { open: () => Effect.succeed(fake.client) },
+        digest: yield* Digest.Digest,
+        fileSystem: fs,
+        idAllocator: sharedIdAllocator,
+        serverConfig: testServerConfig,
+        sampleUsage: yield* CodexSampleUsage.CodexSampleUsage.pipe(
+          Effect.provide(CodexSampleUsage.layer),
+          Effect.provideService(ServerConfig.ServerConfig, testServerConfig),
+        ),
+      }).pipe(Effect.provideService(McpProviderSessions.McpProviderSessions, sharedMcpSessions));
+
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+
+        const thread1Id = ThreadId.make("thread-codex-warm-v1");
+        const thread2Id = ThreadId.make("thread-codex-fresh-v2");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: thread1Id, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: thread2Id, now }),
+          ],
+        });
+
+        const runtime = yield* manager.open({
+          threadId: thread1Id,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const pThread1 = yield* runtime.ensureThread({
+          threadId: thread1Id,
+          modelSelection,
+          runtimePolicy,
+        });
+        const appThread1 = yield* projectionStore.getThread(thread1Id);
+        const fingerprintBeforeUpgrade = (yield* mcpSessions.read(thread1Id))?.tools?.fingerprint;
+        assert.isDefined(fingerprintBeforeUpgrade);
+        assert.deepEqual(
+          [...(yield* projectionRegistry.activeLeasedVersions)],
+          [`${skillId}/${v1}`],
+        );
+
+        // Turn 1 on T1 with S@v1.
+        yield* runtime.startTurn({
+          threadId: thread1Id,
+          appThread: appThread1,
+          providerThread: pThread1,
+          runId: RunId.make("run:codex-v1-1"),
+          runOrdinal: 1,
+          attemptId: RunAttemptId.make("attempt:codex-v1-1"),
+          rootNodeId: NodeId.make("node:codex-v1-1"),
+          providerTurnOrdinal: 1,
+          message: {
+            messageId: MessageId.make("msg:codex-v1-1"),
+            text: "Turn 1",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        const nativeThread1Id = pThread1.nativeThreadRef!.nativeId;
+        yield* fake.controller.emitNotification("turn/completed", {
+          threadId: nativeThread1Id,
+          turn: { id: "fake-codex-turn-1", items: [], status: "completed", error: null },
+        });
+        yield* Effect.yieldNow;
+
+        // Upgrade installedDigest v1 -> v2 and publish syncedChanges.
+        const upgraded = buildState(v2);
+        yield* Ref.set(currentSyncedState, upgraded);
+        yield* PubSub.publish(syncPubSub, upgraded);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        // Turn 2 on warm T1: must keep v1 lease, keep tools.fingerprint, and trigger 0 thread/resume!
+        yield* runtime.startTurn({
+          threadId: thread1Id,
+          appThread: appThread1,
+          providerThread: pThread1,
+          runId: RunId.make("run:codex-v1-2"),
+          runOrdinal: 2,
+          attemptId: RunAttemptId.make("attempt:codex-v1-2"),
+          rootNodeId: NodeId.make("node:codex-v1-2"),
+          providerTurnOrdinal: 2,
+          message: {
+            messageId: MessageId.make("msg:codex-v1-2"),
+            text: "Turn 2",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.equal(
+          (yield* mcpSessions.read(thread1Id))?.tools?.fingerprint,
+          fingerprintBeforeUpgrade,
+        );
+        assert.deepEqual(
+          [...(yield* projectionRegistry.activeLeasedVersions)],
+          [`${skillId}/${v1}`],
+        );
+        assert.equal(
+          fake.controller.requests().filter((r) => r.method === "thread/resume").length,
+          0,
+        );
+        yield* fake.controller.emitNotification("turn/completed", {
+          threadId: nativeThread1Id,
+          turn: { id: "fake-codex-turn-2", items: [], status: "completed", error: null },
+        });
+        yield* Effect.yieldNow;
+
+        // A brand-new Thread T2 started after the upgrade gets v2 and masks T1's leased v1 path,
+        // without copying v1 into T2's desired extraRoots.
+        yield* manager.open({
+          threadId: thread2Id,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const pThread2 = yield* runtime.ensureThread({
+          threadId: thread2Id,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.deepEqual(
+          [...(yield* projectionRegistry.activeLeasedVersions)].toSorted(),
+          [`${skillId}/${v1}`, `${skillId}/${v2}`].toSorted(),
+        );
+        const thread2StartConfig = (
+          fake.controller
+            .requests()
+            .filter((r) => r.method === "thread/start")
+            .at(-1)?.params as { readonly config?: Record<string, unknown> }
+        )?.config;
+        assert.deepEqual(thread2StartConfig?.skills, {
+          config: [{ path: realV1File, enabled: false }],
+        });
+        const rootsWithBoth = (
+          fake.controller.requests().findLast((r) => r.method === "skills/extraRoots/set")
+            ?.params as { readonly extraRoots: ReadonlyArray<string> }
+        )?.extraRoots;
+        assert.deepEqual(rootsWithBoth, [realV1Dir, realV2Dir].toSorted());
+
+        // Unloading T1 removes v1 from shared extraRoots while keeping T2's v2 mounted!
+        yield* runtime.unloadThread!({ providerThread: pThread1, awaitClosed: true });
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const rootsAfterT1Unload = (
+          fake.controller.requests().findLast((r) => r.method === "skills/extraRoots/set")
+            ?.params as { readonly extraRoots: ReadonlyArray<string> }
+        )?.extraRoots;
+        assert.deepEqual(rootsAfterT1Unload, [realV2Dir]);
+        assert.isDefined(pThread2.nativeThreadRef?.nativeId);
+
+        yield* manager.close(providerSessionId);
+        assert.deepEqual([...(yield* projectionRegistry.activeLeasedVersions)], []);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            registryLayer: ProviderAdapterRegistry.layerSingle(codexAdapter),
+            mcpProviderSessionsLayer: Layer.succeed(
+              McpProviderSessions.McpProviderSessions,
+              sharedMcpSessions,
+            ),
+            skillManagerLayer: Layer.succeed(SkillManager.SkillManager, fakeSkillManager),
+            skillProjectionRegistryLayer: Layer.succeed(
+              SkillProjectionRegistry.SkillProjectionRegistry,
+              projectionRegistry,
+            ),
+            serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, testServerConfig),
+            managedFoldersLayer: Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+              isScratchProject: () => Effect.succeed(true),
+            } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "Codex prevents out-of-scope skill v1 -> v2 leakage on shared app-server via name disable and reloads conflict exact-path threads when shadowed by a project skill",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-psm-codex-leak-" });
+      const envId = EnvironmentId.make("environment-provider-session-manager");
+      const dcimTagId = TagId.make("tag-dcim");
+      const dcimSkillId = SkillId.make("dcim-ops");
+      const v1 = "digest-dcim-v1";
+      const v2 = "digest-dcim-v2";
+      const v1Dir = path.join(stateDir, "skills", "versions", dcimSkillId, v1);
+      const v2Dir = path.join(stateDir, "skills", "versions", dcimSkillId, v2);
+      for (const [dir, body] of [
+        [v1Dir, "dcim v1"],
+        [v2Dir, "dcim v2"],
+      ] as const) {
+        yield* fs.makeDirectory(dir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(dir, "SKILL.md"),
+          `---\nname: dcim-ops\ndescription: DCIM ops\n---\n${body}\n`,
+        );
+      }
+      const realV1File = yield* fs.realPath(path.join(v1Dir, "SKILL.md"));
+      const realV2File = yield* fs.realPath(path.join(v2Dir, "SKILL.md"));
+
+      const now = yield* DateTime.now;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+      const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envId };
+      const buildState = (installedDigest: string): SkillSyncedState => ({
+        environmentId: envId,
+        definitions: [
+          {
+            id: dcimSkillId,
+            createdAt: nowIso,
+            createdByEnvironmentId: envId,
+            meta: {
+              value: {
+                name: "dcim-ops",
+                description: "DCIM ops",
+                source: {
+                  kind: "local",
+                  sourceId: "local",
+                  locator: "/tmp/dcim-ops",
+                  requestedSkill: "dcim-ops",
+                },
+                policy: "manual",
+              },
+              clock,
+            },
+            desiredRelease: {
+              value: {
+                digest: installedDigest,
+                changeKind: "manual",
+                updatedByEnvironmentId: envId,
+              },
+              clock,
+            },
+            propagation: { value: { mode: "local-only", originEnvironmentId: envId }, clock },
+            scope: {
+              value: {
+                environments: { mode: "all" },
+                tags: { mode: "selected", ids: [dcimTagId] },
+              },
+              clock,
+            },
+            deleted: { value: null, clock },
+          },
+        ],
+        installations: [
+          {
+            skillId: dcimSkillId,
+            environmentId: envId,
+            installedDigest,
+            actualDigest: installedDigest,
+            availableUpstreamDigest: null,
+            status: "installed",
+            failureReason: null,
+            failureDetail: null,
+            localVersions: [v1, v2],
+            cliExports: [],
+            lastSyncedAt: nowIso,
+          },
+        ],
+        releases: [v1, v2].map((digest) => ({
+          skillId: dcimSkillId,
+          digest,
+          createdAt: nowIso,
+          declaredName: "dcim-ops",
+          description: "DCIM ops",
+          capabilities: {
+            hasScripts: false,
+            hasReferences: false,
+            hasHooks: false,
+            disableModelInvocation: false,
+            userInvocable: true,
+            nativeFeaturesRequired: [],
+          },
+          fileCount: 1,
+          totalBytes: 64,
+        })),
+      });
+
+      const currentSyncedState = yield* Ref.make(buildState(v1));
+      const syncPubSub = yield* PubSub.unbounded<SkillSyncedState>();
+      const fakeSkillManager = {
+        listSyncedState: Ref.get(currentSyncedState),
+        syncedChanges: Stream.concat(
+          Stream.fromEffect(Ref.get(currentSyncedState)),
+          Stream.fromPubSub(syncPubSub),
+        ),
+      } as unknown as SkillManager.SkillManager["Service"];
+
+      const tagSnapshot: TagRegistrySnapshot = {
+        tags: [
+          {
+            id: dcimTagId,
+            name: "dcim",
+            normalizedName: "dcim",
+            color: "blue",
+            sortOrder: 0,
+            pinnedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            updatedByEnvironmentId: envId,
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+        ],
+        repositoryTags: [],
+      };
+      const fakeTagService = {
+        snapshot: Effect.succeed(tagSnapshot),
+        changes: Stream.fromEffect(Effect.succeed(tagSnapshot)),
+      } as unknown as TagService.TagService["Service"];
+
+      const shadowCwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-psm-shadow-cwd-" });
+      const emptyProviderRegistry = yield* ProviderRegistry.ProviderRegistry.pipe(
+        Effect.provide(ProviderRegistry.layerEmpty),
+      );
+      const fakeProviderRegistry = ProviderRegistry.ProviderRegistry.of({
+        ...emptyProviderRegistry,
+        getProviders: Effect.succeed([
+          {
+            instanceId: modelSelection.instanceId,
+            driver: CODEX_DRIVER,
+            enabled: true,
+            installed: true,
+            version: "1.0.0",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: nowIso,
+            models: [],
+            slashCommands: [],
+            skills: [],
+            workspaceSnapshots: [
+              {
+                cwd: shadowCwd,
+                checkedAt: nowIso,
+                skills: [
+                  {
+                    name: "dcim-ops",
+                    path: `${shadowCwd}/.agents/skills/dcim-ops/SKILL.md`,
+                    scope: "project",
+                    enabled: true,
+                  },
+                ],
+                slashCommands: [],
+              },
+            ],
+          } satisfies ServerProvider,
+        ]),
+      });
+
+      const testServerConfig = ServerConfig.ServerConfig.of({
+        ...(yield* ServerConfig.ServerConfig.pipe(
+          Effect.provide(ServerConfig.layerTest(stateDir, { prefix: "t3-psm-leak-cfg-" })),
+        )),
+        stateDir,
+      });
+      const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+        Effect.provide(
+          SkillProjectionRegistry.layer.pipe(
+            Layer.provide(Layer.succeed(ServerConfig.ServerConfig, testServerConfig)),
+          ),
+        ),
+      );
+      const sharedMcpSessions = yield* McpProviderSessions.McpProviderSessions.pipe(
+        Effect.provide(McpProviderSessions.layer),
+      );
+      const sharedIdAllocator = yield* IdAllocator.IdAllocatorV2.pipe(
+        Effect.provide(IdAllocator.layer),
+      );
+      const fake = yield* makeFakeCodexClient({
+        onRequest: (method, params, ctrl, fallback) =>
+          method === "thread/unsubscribe"
+            ? ctrl
+                .emitNotification("thread/closed", {
+                  threadId: (params as { readonly threadId: string }).threadId,
+                })
+                .pipe(Effect.as({ status: "unsubscribed" }))
+            : fallback(),
+      });
+      const codexAdapter = yield* CodexAdapter.makeCodexAdapter({
+        instanceId: modelSelection.instanceId,
+        settings: DEFAULT_CODEX_SETTINGS,
+        environment: {},
+        clientFactory: { open: () => Effect.succeed(fake.client) },
+        digest: yield* Digest.Digest,
+        fileSystem: fs,
+        idAllocator: sharedIdAllocator,
+        serverConfig: testServerConfig,
+        sampleUsage: yield* CodexSampleUsage.CodexSampleUsage.pipe(
+          Effect.provide(CodexSampleUsage.layer),
+          Effect.provideService(ServerConfig.ServerConfig, testServerConfig),
+        ),
+      }).pipe(Effect.provideService(McpProviderSessions.McpProviderSessions, sharedMcpSessions));
+
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+
+        const threadAId = ThreadId.make("thread-untagged-no-conflict");
+        const threadBId = ThreadId.make("thread-tagged-dcim");
+        const threadCId = ThreadId.make("thread-untagged-project-shadow");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const baseA = yield* makeThreadCreatedEvent({ idAllocator, threadId: threadAId, now });
+        const baseB = yield* makeThreadCreatedEvent({ idAllocator, threadId: threadBId, now });
+        const baseC = yield* makeThreadCreatedEvent({ idAllocator, threadId: threadCId, now });
+        yield* eventSink.write({
+          events: [
+            baseA,
+            {
+              ...baseB,
+              payload: {
+                ...baseB.payload,
+                scratchTags: { tagIds: [dcimTagId], source: "manual" as const, updatedAt: nowIso },
+              },
+            },
+            {
+              ...baseC,
+              payload: {
+                ...baseC.payload,
+                worktreePath: shadowCwd,
+              },
+            },
+          ],
+        });
+
+        const runtime = yield* manager.open({
+          threadId: threadAId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const pThreadA = yield* runtime.ensureThread({
+          threadId: threadAId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* manager.open({
+          threadId: threadCId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy: { ...runtimePolicy, cwd: shadowCwd },
+        });
+        const pThreadC = yield* runtime.ensureThread({
+          threadId: threadCId,
+          modelSelection,
+          runtimePolicy: { ...runtimePolicy, cwd: shadowCwd },
+        });
+
+        const startConfigs = fake.controller
+          .requests()
+          .filter((r) => r.method === "thread/start")
+          .map((r) => (r.params as { readonly config?: Record<string, unknown> }).config);
+        // Thread A (no conflict): disables dcim-ops by name (blocks all future versions).
+        assert.deepEqual(startConfigs[0]?.skills, {
+          config: [{ name: "dcim-ops", enabled: false }],
+        });
+        // Thread C (shadowed by project skill dcim-ops): disables managed dcim-ops@v1 by exact path.
+        assert.deepEqual(startConfigs[1]?.skills, {
+          config: [{ path: realV1File, enabled: false }],
+        });
+
+        // Upgrade dcim-ops v1 -> v2, emit syncedChanges, and start Thread B (#dcim) on the same shared app-server.
+        const upgraded = buildState(v2);
+        yield* Ref.set(currentSyncedState, upgraded);
+        yield* PubSub.publish(syncPubSub, upgraded);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        yield* manager.open({
+          threadId: threadBId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const pThreadB = yield* runtime.ensureThread({
+          threadId: threadBId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.isDefined(pThreadB.nativeThreadRef?.nativeId);
+
+        // Thread A Turn 2: dcim-ops@v2 is already blocked by name -> 0 reloads, 0 leaks!
+        const appThreadA = yield* projectionStore.getThread(threadAId);
+        yield* runtime.startTurn({
+          threadId: threadAId,
+          appThread: appThreadA,
+          providerThread: pThreadA,
+          runId: RunId.make("run:thread-a-2"),
+          runOrdinal: 1,
+          attemptId: RunAttemptId.make("attempt:thread-a-2"),
+          rootNodeId: NodeId.make("node:thread-a-2"),
+          providerTurnOrdinal: 1,
+          message: {
+            messageId: MessageId.make("msg:thread-a-2"),
+            text: "Check status",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.equal(
+          fake.controller
+            .requests()
+            .filter(
+              (r) =>
+                r.method === "thread/resume" &&
+                (r.params as { readonly threadId?: string }).threadId ===
+                  pThreadA.nativeThreadRef?.nativeId,
+            ).length,
+          0,
+        );
+        assert.isFalse(
+          yield* codexAdapter.needsOwnTurn!({
+            text: "Run $dcim-ops",
+            providerThreadId: pThreadA.id,
+          }),
+        );
+        yield* fake.controller.emitNotification("turn/completed", {
+          threadId: pThreadA.nativeThreadRef!.nativeId,
+          turn: { id: "fake-codex-turn-1", items: [], status: "completed", error: null },
+        });
+        yield* Effect.yieldNow;
+
+        // Thread C Turn 2 (project skill shadows managed dcim-ops): exact conflict path changed to v2,
+        // so warmKey invalidates and triggers thread/resume with exact v2 path disabled!
+        const appThreadC = yield* projectionStore.getThread(threadCId);
+        yield* runtime.startTurn({
+          threadId: threadCId,
+          appThread: appThreadC,
+          providerThread: pThreadC,
+          runId: RunId.make("run:thread-c-2"),
+          runOrdinal: 1,
+          attemptId: RunAttemptId.make("attempt:thread-c-2"),
+          rootNodeId: NodeId.make("node:thread-c-2"),
+          providerTurnOrdinal: 1,
+          message: {
+            messageId: MessageId.make("msg:thread-c-2"),
+            text: "Use project skill",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection,
+          runtimePolicy: { ...runtimePolicy, cwd: shadowCwd },
+        });
+        const threadCResumes = fake.controller
+          .requests()
+          .filter(
+            (r) =>
+              r.method === "thread/resume" &&
+              (r.params as { readonly threadId?: string }).threadId ===
+                pThreadC.nativeThreadRef?.nativeId,
+          );
+        assert.equal(threadCResumes.length, 1);
+        const resumedConfigC = (
+          threadCResumes[0]?.params as { readonly config?: Record<string, unknown> }
+        )?.config;
+        assert.deepEqual(resumedConfigC?.skills, {
+          config: [{ path: realV2File, enabled: false }],
+        });
+        // Verify shared Codex app-server only mounts active leased v2 root (v1 is never left mounted).
+        const extraRootsCalls = fake.controller
+          .requests()
+          .filter((r) => r.method === "skills/extraRoots/set");
+        const lastExtraRoots = (
+          extraRootsCalls.at(-1)?.params as
+            | { readonly extraRoots?: ReadonlyArray<string> }
+            | undefined
+        )?.extraRoots;
+        assert.deepEqual(lastExtraRoots, [path.dirname(realV2File)]);
+
+        yield* manager.close(providerSessionId);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            registryLayer: ProviderAdapterRegistry.layerSingle(codexAdapter),
+            mcpProviderSessionsLayer: Layer.succeed(
+              McpProviderSessions.McpProviderSessions,
+              sharedMcpSessions,
+            ),
+            skillManagerLayer: Layer.succeed(SkillManager.SkillManager, fakeSkillManager),
+            skillProjectionRegistryLayer: Layer.succeed(
+              SkillProjectionRegistry.SkillProjectionRegistry,
+              projectionRegistry,
+            ),
+            tagServiceLayer: Layer.succeed(TagService.TagService, fakeTagService),
+            providerRegistryLayer: Layer.succeed(
+              ProviderRegistry.ProviderRegistry,
+              fakeProviderRegistry,
+            ),
+            serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, testServerConfig),
+            managedFoldersLayer: Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+              isScratchProject: () => Effect.succeed(true),
+            } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 prevents skill lease leaks on interrupted prepare or failed reused open and retains retired leases while a live session survives",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-psm-lease-lifecycle-" });
+      const envId = EnvironmentId.make("environment-provider-session-manager");
+      const dcimTagId = TagId.make("tag-dcim");
+      const commonSkillId = SkillId.make("common-tool");
+      const dcimSkillId = SkillId.make("dcim-ops");
+      const digestCommon = "digest-common-1";
+      const digestDcim = "digest-dcim-1";
+      for (const [skillId, digest, name] of [
+        [commonSkillId, digestCommon, "common-tool"],
+        [dcimSkillId, digestDcim, "dcim-ops"],
+      ] as const) {
+        const dir = path.join(stateDir, "skills", "versions", skillId, digest);
+        yield* fs.makeDirectory(dir, { recursive: true });
+        yield* fs.writeFileString(path.join(dir, "SKILL.md"), `---\nname: ${name}\n---\n`);
+      }
+
+      const now = yield* DateTime.now;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+      const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envId };
+      const syncedState: SkillSyncedState = {
+        environmentId: envId,
+        definitions: [
+          {
+            id: commonSkillId,
+            createdAt: nowIso,
+            createdByEnvironmentId: envId,
+            meta: {
+              value: {
+                name: "common-tool",
+                description: "Common",
+                source: {
+                  kind: "local",
+                  sourceId: "local",
+                  locator: "/tmp/common",
+                  requestedSkill: "common-tool",
+                },
+                policy: "manual",
+              },
+              clock,
+            },
+            desiredRelease: {
+              value: { digest: digestCommon, changeKind: "manual", updatedByEnvironmentId: envId },
+              clock,
+            },
+            propagation: { value: { mode: "local-only", originEnvironmentId: envId }, clock },
+            scope: { value: { environments: { mode: "all" }, tags: { mode: "all" } }, clock },
+            deleted: { value: null, clock },
+          },
+          {
+            id: dcimSkillId,
+            createdAt: nowIso,
+            createdByEnvironmentId: envId,
+            meta: {
+              value: {
+                name: "dcim-ops",
+                description: "DCIM",
+                source: {
+                  kind: "local",
+                  sourceId: "local",
+                  locator: "/tmp/dcim",
+                  requestedSkill: "dcim-ops",
+                },
+                policy: "manual",
+              },
+              clock,
+            },
+            desiredRelease: {
+              value: { digest: digestDcim, changeKind: "manual", updatedByEnvironmentId: envId },
+              clock,
+            },
+            propagation: { value: { mode: "local-only", originEnvironmentId: envId }, clock },
+            scope: {
+              value: {
+                environments: { mode: "all" },
+                tags: { mode: "selected", ids: [dcimTagId] },
+              },
+              clock,
+            },
+            deleted: { value: null, clock },
+          },
+        ],
+        installations: [
+          {
+            skillId: commonSkillId,
+            environmentId: envId,
+            installedDigest: digestCommon,
+            actualDigest: digestCommon,
+            availableUpstreamDigest: null,
+            status: "installed",
+            failureReason: null,
+            failureDetail: null,
+            localVersions: [digestCommon],
+            cliExports: [],
+            lastSyncedAt: nowIso,
+          },
+          {
+            skillId: dcimSkillId,
+            environmentId: envId,
+            installedDigest: digestDcim,
+            actualDigest: digestDcim,
+            availableUpstreamDigest: null,
+            status: "installed",
+            failureReason: null,
+            failureDetail: null,
+            localVersions: [digestDcim],
+            cliExports: [],
+            lastSyncedAt: nowIso,
+          },
+        ],
+        releases: [
+          {
+            skillId: commonSkillId,
+            digest: digestCommon,
+            createdAt: nowIso,
+            declaredName: "common-tool",
+            description: "Common",
+            capabilities: {
+              hasScripts: false,
+              hasReferences: false,
+              hasHooks: false,
+              disableModelInvocation: false,
+              userInvocable: true,
+              nativeFeaturesRequired: [],
+            },
+            fileCount: 1,
+            totalBytes: 64,
+          },
+          {
+            skillId: dcimSkillId,
+            digest: digestDcim,
+            createdAt: nowIso,
+            declaredName: "dcim-ops",
+            description: "DCIM",
+            capabilities: {
+              hasScripts: false,
+              hasReferences: false,
+              hasHooks: false,
+              disableModelInvocation: false,
+              userInvocable: true,
+              nativeFeaturesRequired: [],
+            },
+            fileCount: 1,
+            totalBytes: 64,
+          },
+        ],
+      };
+
+      const tagSnapshot: TagRegistrySnapshot = {
+        tags: [
+          {
+            id: dcimTagId,
+            name: "dcim",
+            normalizedName: "dcim",
+            color: "blue",
+            sortOrder: 0,
+            pinnedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            updatedByEnvironmentId: envId,
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+        ],
+        repositoryTags: [],
+      };
+
+      const testServerConfig = ServerConfig.ServerConfig.of({
+        ...(yield* ServerConfig.ServerConfig.pipe(
+          Effect.provide(ServerConfig.layerTest(stateDir, { prefix: "t3-psm-lease-cfg-" })),
+        )),
+        stateDir,
+      });
+      const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+        Effect.provide(
+          SkillProjectionRegistry.layer.pipe(
+            Layer.provide(Layer.succeed(ServerConfig.ServerConfig, testServerConfig)),
+          ),
+        ),
+      );
+      const fakeSkillManager = {
+        listSyncedState: Effect.succeed(syncedState),
+        syncedChanges: Stream.fromEffect(Effect.succeed(syncedState)),
+      } as unknown as SkillManager.SkillManager["Service"];
+      const fakeTagService = {
+        snapshot: Effect.succeed(tagSnapshot),
+        changes: Stream.fromEffect(Effect.succeed(tagSnapshot)),
+      } as unknown as TagService.TagService["Service"];
+
+      const state = yield* Ref.make(emptyState);
+      const pauseSetArmed = yield* Ref.make(false);
+      const pauseSetHit = yield* Deferred.make<void>();
+      const neverResume = yield* Deferred.make<void>();
+      const failOpenRef = yield* Ref.make(false);
+
+      const rawMcpSessions = yield* McpProviderSessions.McpProviderSessions.pipe(
+        Effect.provide(McpProviderSessions.layer),
+      );
+      const pausingSessions = McpProviderSessions.McpProviderSessions.of({
+        ...rawMcpSessions,
+        set: (config) =>
+          Effect.gen(function* () {
+            if (yield* Ref.getAndSet(pauseSetArmed, false)) {
+              yield* Deferred.succeed(pauseSetHit, undefined);
+              yield* Deferred.await(neverResume);
+            }
+            return yield* rawMcpSessions.set(config);
+          }),
+      });
+      const pausingSessionsLayer = Layer.succeed(
+        McpProviderSessions.McpProviderSessions,
+        pausingSessions,
+      );
+
+      const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+      const claudeSelection: ModelSelection = {
+        instanceId: claudeInstanceId,
+        model: "claude-sonnet-4-6",
+      };
+      const baseClaudeAdapter = yield* makeProviderAdapter(state, {
+        capabilities: ExclusiveCapabilities,
+      }).pipe(Effect.provide(pausingSessionsLayer));
+      const claudeAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+        ...baseClaudeAdapter,
+        instanceId: claudeInstanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        openSession: (openInput) =>
+          Ref.get(failOpenRef).pipe(
+            Effect.flatMap((fail) =>
+              fail
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: ProviderDriverKind.make("claudeAgent"),
+                      detail: "simulated open failure",
+                    }),
+                  )
+                : baseClaudeAdapter.openSession(openInput),
+            ),
+          ),
+      };
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const mcpRegistry = yield* McpSessionRegistry.McpSessionRegistry;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+
+        // 1. Interrupted prepareMcpSession must NOT leak the newly leased Claude projection.
+        const interruptedThreadId = ThreadId.make("thread-lease-interrupted");
+        const interruptedSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: claudeInstanceId,
+          threadId: interruptedThreadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: interruptedThreadId,
+              now,
+            }),
+          ],
+        });
+        yield* Ref.set(pauseSetArmed, true);
+        const interruptedFiber = yield* manager
+          .open({
+            threadId: interruptedThreadId,
+            providerSessionId: interruptedSessionId,
+            modelSelection: claudeSelection,
+            runtimePolicy,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(pauseSetHit);
+        yield* Fiber.interrupt(interruptedFiber);
+
+        assert.equal((yield* projectionRegistry.activeLeasedProjections).size, 0);
+        assert.equal((yield* projectionRegistry.activeLeasedVersions).size, 0);
+
+        // 2. Failed open() with a REUSED credential (prepared.issued === false) must still release
+        //    its skill lease when no other live session holds the thread.
+        const failedReuseThreadId = ThreadId.make("thread-lease-failed-reuse");
+        const failedReuseSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: claudeInstanceId,
+          threadId: failedReuseThreadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: failedReuseThreadId,
+              now,
+            }),
+          ],
+        });
+        const preIssued = yield* mcpRegistry.issue({
+          threadId: failedReuseThreadId,
+          providerInstanceId: claudeInstanceId,
+          browserToolsAvailable: true,
+          capabilities: new Set([
+            "orchestration",
+            "worktree",
+            "pull-requests",
+            "issues",
+            "preview",
+          ]),
+          subagent: false,
+        });
+        yield* mcpSessions.set(preIssued.config);
+        yield* Ref.set(failOpenRef, true);
+        const openFailure = yield* Effect.exit(
+          manager.open({
+            threadId: failedReuseThreadId,
+            providerSessionId: failedReuseSessionId,
+            modelSelection: claudeSelection,
+            runtimePolicy,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(openFailure));
+        assert.equal((yield* projectionRegistry.activeLeasedProjections).size, 0);
+        assert.equal((yield* projectionRegistry.activeLeasedVersions).size, 0);
+        yield* Ref.set(failOpenRef, false);
+
+        // 3. Refreshing managed skills on a live session (e.g. before Claude rejects replacement due
+        //    to background work) must retain the old projection lease in retiredSkillScopesByThread
+        //    until the session actually closes, then release BOTH scopes cleanly.
+        const liveThreadId = ThreadId.make("thread-lease-live-retained");
+        const liveSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: claudeInstanceId,
+          threadId: liveThreadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: liveThreadId, now })],
+        });
+        yield* manager.open({
+          threadId: liveThreadId,
+          providerSessionId: liveSessionId,
+          modelSelection: claudeSelection,
+          runtimePolicy,
+        });
+        const initialMcp = yield* mcpSessions.read(liveThreadId);
+        assert.isDefined(initialMcp?.tools?.managedSkills?.claudePluginDir);
+        const initialProjections = [...(yield* projectionRegistry.activeLeasedProjections)];
+        assert.equal(initialProjections.length, 1);
+
+        // Trigger refreshGatewayTools with #dcim tag added -> leases a second projection while the
+        // live session is still attached.
+        const baseThread = yield* projectionStore.getThread(liveThreadId);
+        const updatedMcp = yield* initialMcp!.refreshGatewayTools!({
+          ...baseThread,
+          scratchTags: { tagIds: [dcimTagId], source: "manual", updatedAt: nowIso },
+        });
+        assert.isDefined(updatedMcp?.tools?.managedSkills?.claudePluginDir);
+        assert.notEqual(
+          updatedMcp?.tools?.managedSkills?.claudePluginDir,
+          initialMcp?.tools?.managedSkills?.claudePluginDir,
+        );
+        // BOTH the old (retired) and new projections remain leased while the live session survives!
+        const duringLiveProjections = yield* projectionRegistry.activeLeasedProjections;
+        assert.equal(duringLiveProjections.size, 2);
+        assert.isTrue(duringLiveProjections.has(initialProjections[0]!));
+
+        // Closing the session releases BOTH the active lease and all retired scopes (zero leak).
+        yield* manager.close(liveSessionId);
+        assert.equal((yield* projectionRegistry.activeLeasedProjections).size, 0);
+        assert.equal((yield* projectionRegistry.activeLeasedVersions).size, 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            registryLayer: ProviderAdapterRegistry.layerSingle(claudeAdapter),
+            mcpProviderSessionsLayer: pausingSessionsLayer,
+            serverSettingsLayer: ServerSettings.layerTest(DEFAULT_SERVER_SETTINGS),
+            skillManagerLayer: Layer.succeed(SkillManager.SkillManager, fakeSkillManager),
+            skillProjectionRegistryLayer: Layer.succeed(
+              SkillProjectionRegistry.SkillProjectionRegistry,
+              projectionRegistry,
+            ),
+            tagServiceLayer: Layer.succeed(TagService.TagService, fakeTagService),
+            serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, testServerConfig),
+            managedFoldersLayer: Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+              isScratchProject: () => Effect.succeed(true),
+            } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "MCP-fallback warm session refreshes skill v1 -> v2 and disableModelInvocation immediately without disconnecting (M2)",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-psm-mcp-fallback-m2-" });
+      const envId = EnvironmentId.make("env-local");
+      const now = yield* DateTime.now;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+      const skillId = SkillId.make("ops-check");
+      const digestV1 = "digest-ops-v1";
+      const digestV2 = "digest-ops-v2";
+
+      const v1Dir = path.join(stateDir, "skills", "versions", skillId, digestV1);
+      const v2Dir = path.join(stateDir, "skills", "versions", skillId, digestV2);
+      yield* fs.makeDirectory(v1Dir, { recursive: true });
+      yield* fs.makeDirectory(v2Dir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(v1Dir, "SKILL.md"),
+        "---\nname: ops-check\ndescription: Ops v1\n---\nV1\n",
+      );
+      yield* fs.writeFileString(
+        path.join(v2Dir, "SKILL.md"),
+        "---\nname: ops-check\ndescription: Ops v2 manual only\ndisable-model-invocation: true\n---\nV2\n",
+      );
+
+      const makeSynced = (digest: string, disableModelInvocation: boolean): SkillSyncedState => {
+        const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envId };
+        return {
+          environmentId: envId,
+          definitions: [
+            {
+              id: skillId,
+              createdAt: nowIso,
+              createdByEnvironmentId: envId,
+              meta: {
+                value: {
+                  name: "ops-check",
+                  description: disableModelInvocation ? "Ops v2 manual only" : "Ops v1",
+                  source: {
+                    kind: "local",
+                    sourceId: "local",
+                    locator: "/tmp/ops-check",
+                    requestedSkill: "ops-check",
+                  },
+                  policy: "manual",
+                },
+                clock,
+              },
+              desiredRelease: {
+                value: { digest, changeKind: "manual", updatedByEnvironmentId: envId },
+                clock,
+              },
+              propagation: { value: { mode: "local-only", originEnvironmentId: envId }, clock },
+              scope: { value: { environments: { mode: "all" }, tags: { mode: "all" } }, clock },
+              deleted: { value: null, clock },
+            },
+          ],
+          installations: [
+            {
+              skillId,
+              environmentId: envId,
+              installedDigest: digest,
+              actualDigest: digest,
+              availableUpstreamDigest: null,
+              status: "installed",
+              failureReason: null,
+              failureDetail: null,
+              localVersions: [digest],
+              cliExports: [],
+              lastSyncedAt: nowIso,
+            },
+          ],
+          releases: [
+            {
+              skillId,
+              digest,
+              createdAt: nowIso,
+              declaredName: "ops-check",
+              description: disableModelInvocation ? "Ops v2 manual only" : "Ops v1",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              fileCount: 1,
+              totalBytes: 64,
+            },
+          ],
+        };
+      };
+
+      const syncedRef = yield* SubscriptionRef.make<SkillSyncedState>(makeSynced(digestV1, false));
+      const testServerConfig = ServerConfig.ServerConfig.of({
+        ...(yield* ServerConfig.ServerConfig.pipe(
+          Effect.provide(ServerConfig.layerTest(stateDir, { prefix: "t3-psm-m2-cfg-" })),
+        )),
+        stateDir,
+      });
+      const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+        Effect.provide(
+          SkillProjectionRegistry.layer.pipe(
+            Layer.provide(Layer.succeed(ServerConfig.ServerConfig, testServerConfig)),
+          ),
+        ),
+      );
+      const fakeSkillManager = {
+        listSyncedState: SubscriptionRef.get(syncedRef),
+        syncedChanges: SubscriptionRef.changes(syncedRef),
+      } as unknown as SkillManager.SkillManager["Service"];
+      const fakeTagService = {
+        snapshot: Effect.succeed({ tags: [], repositoryTags: [] } satisfies TagRegistrySnapshot),
+        changes: Stream.fromEffect(
+          Effect.succeed({ tags: [], repositoryTags: [] } satisfies TagRegistrySnapshot),
+        ),
+      } as unknown as TagService.TagService["Service"];
+
+      const state = yield* Ref.make(emptyState);
+      const rawMcpSessions = yield* McpProviderSessions.McpProviderSessions.pipe(
+        Effect.provide(McpProviderSessions.layer),
+      );
+      const mcpSessionsLayer = Layer.succeed(
+        McpProviderSessions.McpProviderSessions,
+        rawMcpSessions,
+      );
+
+      const agInstanceId = ProviderInstanceId.make("antigravity");
+      const agSelection: ModelSelection = {
+        instanceId: agInstanceId,
+        model: "gemini-3-flash",
+      };
+      const baseAdapter = yield* makeProviderAdapter(state, {
+        capabilities: ExclusiveCapabilities,
+      }).pipe(Effect.provide(mcpSessionsLayer));
+      const agAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+        ...baseAdapter,
+        instanceId: agInstanceId,
+        driver: ProviderDriverKind.make("antigravity"),
+        openSession: (openInput) =>
+          baseAdapter.openSession(openInput).pipe(
+            Effect.map((runtime) => ({
+              ...runtime,
+              instanceId: agInstanceId,
+              driver: ProviderDriverKind.make("antigravity"),
+            })),
+          ),
+      };
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+
+        const threadId = ThreadId.make("thread-m2-mcp-fallback");
+        const sessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: agInstanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+
+        const runtime1 = yield* manager.open({
+          threadId,
+          providerSessionId: sessionId,
+          modelSelection: agSelection,
+          runtimePolicy,
+        });
+        const initialMcp = yield* mcpSessions.read(threadId);
+        assert.equal(initialMcp?.tools?.managedSkills?.mcpFallbackSkills.length, 1);
+        assert.equal(initialMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV1);
+        assert.equal(
+          initialMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
+          false,
+        );
+
+        // Upgrade skill v1 -> v2 with disableModelInvocation: true while warm session stays open.
+        yield* SubscriptionRef.set(syncedRef, makeSynced(digestV2, true));
+        yield* Effect.yieldNow;
+
+        const thread = yield* projectionStore.getThread(threadId);
+        const refreshed = yield* initialMcp!.refreshGatewayTools!(thread);
+        assert.equal(refreshed?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV2);
+        assert.equal(
+          refreshed?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
+          true,
+        );
+
+        // Stored mcpSession matches immediately and warm open() reuses the live session without disconnecting.
+        const storedMcp = yield* mcpSessions.read(threadId);
+        assert.equal(storedMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV2);
+        assert.equal(
+          storedMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
+          true,
+        );
+
+        const runtime2 = yield* manager.open({
+          threadId,
+          providerSessionId: sessionId,
+          modelSelection: agSelection,
+          runtimePolicy,
+        });
+        assert.equal(runtime2.providerSession.id, runtime1.providerSession.id);
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+        const afterOpenMcp = yield* mcpSessions.read(threadId);
+        assert.equal(afterOpenMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV2);
+        assert.equal(
+          afterOpenMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
+          true,
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            registryLayer: ProviderAdapterRegistry.layerSingle(agAdapter),
+            mcpProviderSessionsLayer: mcpSessionsLayer,
+            serverSettingsLayer: ServerSettings.layerTest(DEFAULT_SERVER_SETTINGS),
+            skillManagerLayer: Layer.succeed(SkillManager.SkillManager, fakeSkillManager),
+            skillProjectionRegistryLayer: Layer.succeed(
+              SkillProjectionRegistry.SkillProjectionRegistry,
+              projectionRegistry,
+            ),
+            tagServiceLayer: Layer.succeed(TagService.TagService, fakeTagService),
+            serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, testServerConfig),
+            managedFoldersLayer: Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+              isScratchProject: () => Effect.succeed(true),
+            } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

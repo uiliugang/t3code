@@ -17,6 +17,7 @@ import {
   ProviderSessionId,
   RunId,
   type RuntimeMode,
+  SkillId,
   ThreadId,
 } from "@t3tools/contracts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -3976,6 +3977,146 @@ describe("AntigravityAdapter forwarded child tool calls", () => {
             : [],
         );
         assert.deepEqual(rootReadStatuses, ["running", "completed"]);
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter managed skills MCP fallback", () => {
+  it.effect(
+    "injects <t3_managed_skills> index, avoids repeat drift, and injects <t3_invoked_skill> for explicit /name and $name including disableModelInvocation skills",
+    () =>
+      Effect.gen(function* () {
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const threadId = ThreadId.make("thread-antigravity-managed-skills");
+        const instanceId = ProviderInstanceId.make("antigravity-skills-test");
+        const indexedSkill = {
+          skillId: SkillId.make("sk-review"),
+          origin: "managed" as const,
+          declaredName: "review",
+          invocationName: "review",
+          aliases: [],
+          description: "Review pull requests carefully",
+          digest: "digest-review-v1",
+          packageDir: "/state/skills/versions/sk-review/digest-review-v1",
+          deliveryMode: "mcp-fallback" as const,
+          eligible: true,
+          enabled: true,
+          disableModelInvocation: false,
+          userInvocable: true,
+        };
+        const manualSkill = {
+          skillId: SkillId.make("sk-deploy"),
+          origin: "managed" as const,
+          declaredName: "deploy-prod",
+          invocationName: "deploy-prod",
+          aliases: [],
+          description: "Manual production deploy",
+          digest: "digest-deploy-v1",
+          packageDir: "/state/skills/versions/sk-deploy/digest-deploy-v1",
+          deliveryMode: "mcp-fallback" as const,
+          eligible: true,
+          enabled: true,
+          disableModelInvocation: true,
+          userInvocable: true,
+        };
+        const extraSkill = {
+          skillId: SkillId.make("sk-audit"),
+          origin: "managed" as const,
+          declaredName: "audit-db",
+          invocationName: "audit-db",
+          aliases: [],
+          description: "Audit database migrations",
+          digest: "digest-audit-v1",
+          packageDir: "/state/skills/versions/sk-audit/digest-audit-v1",
+          deliveryMode: "mcp-fallback" as const,
+          eligible: true,
+          enabled: true,
+          disableModelInvocation: false,
+          userInvocable: true,
+        };
+        const setSession = (skills: ReadonlyArray<typeof indexedSkill>) =>
+          mcpSessions.set({
+            environmentId: EnvironmentId.make("env-local"),
+            threadId,
+            providerSessionId: "session-ag-skills",
+            providerInstanceId: instanceId,
+            endpoint: "http://127.0.0.1:43111/mcp",
+            authorizationHeader: "Bearer ag-skills-token",
+            browserToolsAvailable: false,
+            capabilities: new Set(["orchestration"]),
+            tools: {
+              servers: [],
+              disabledSkills: [],
+              fingerprint: `skills-${skills.length}`,
+              managedSkills: {
+                setFingerprint: `set-${skills.length}`,
+                contentFingerprint: `content-${skills.length}`,
+                activeTagIds: [],
+                skills,
+                enabledManaged: skills,
+                mcpFallbackSkills: skills,
+              },
+            },
+            readManagedSkill: ({ skillId, file }) =>
+              Effect.succeed(
+                skillId === manualSkill.skillId && file === "SKILL.md"
+                  ? {
+                      text: "# Deploy Prod\nConfirm canary health before rollout.",
+                      directory: manualSkill.packageDir!,
+                    }
+                  : undefined,
+              ),
+          });
+        yield* setSession([indexedSkill, manualSkill]);
+
+        const seenPrompts: Array<string> = [];
+        const agy = yield* openAgyHarness({
+          threadId,
+          instanceId,
+          runtime: {
+            onPrompt: (request) =>
+              Effect.sync(() => {
+                const firstText = request.prompt.find((block) => block.type === "text");
+                seenPrompts.push(firstText && firstText.type === "text" ? firstText.text : "");
+                return END_TURN;
+              }),
+          },
+        });
+
+        // Turn 1: injects <t3_managed_skills> with indexedSkill only (omits disableModelInvocation manualSkill).
+        yield* agy.thread.turn("Help me review this diff");
+        assert.equal(seenPrompts.length, 1);
+        assert.include(seenPrompts[0]!, "<t3_managed_skills>");
+        assert.include(seenPrompts[0]!, "- review: Review pull requests carefully");
+        assert.notInclude(seenPrompts[0]!, "deploy-prod");
+
+        // Turn 2: unchanged managed skills index is NOT re-injected.
+        yield* agy.thread.turn("Check tests next");
+        assert.equal(seenPrompts.length, 2);
+        assert.notInclude(seenPrompts[1]!, "<t3_managed_skills>");
+        assert.equal(seenPrompts[1], "Check tests next");
+
+        // Turn 3: explicit /deploy-prod injects <t3_invoked_skill> even though disableModelInvocation is true.
+        yield* agy.thread.turn("/deploy-prod us-east-1");
+        assert.equal(seenPrompts.length, 3);
+        assert.include(
+          seenPrompts[2]!,
+          `<t3_invoked_skill name="deploy-prod" dir="${manualSkill.packageDir}" local_execution_available="true">`,
+        );
+        assert.include(seenPrompts[2]!, "Confirm canary health before rollout.");
+        assert.include(seenPrompts[2]!, "us-east-1");
+
+        // Turn 4: unmatched native slash command passes through verbatim.
+        yield* agy.thread.turn("/help");
+        assert.equal(seenPrompts.length, 4);
+        assert.equal(seenPrompts[3], "/help");
+
+        // Turn 5: changing effective managed skills re-injects updated <t3_managed_skills>.
+        yield* setSession([indexedSkill, manualSkill, extraSkill]);
+        yield* agy.thread.turn("Check migrations");
+        assert.equal(seenPrompts.length, 5);
+        assert.include(seenPrompts[4]!, "<t3_managed_skills>");
+        assert.include(seenPrompts[4]!, "- audit-db: Audit database migrations");
       }).pipe(Effect.provide(layerSession)),
   );
 });

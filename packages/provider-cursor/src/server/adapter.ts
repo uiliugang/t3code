@@ -64,7 +64,11 @@ import {
   rewriteCursorSkillMentions,
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
-import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  formatManagedSkillsIndexForPlan,
+  resolveExplicitManagedSkillPrompt,
+  t3OrchestrationPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1138,6 +1142,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly device: boolean;
           readonly browser: boolean;
           readonly backgroundWait: boolean;
+          readonly managedSkillsIndex: string | null;
           readonly runtime: string | undefined;
         } | null>(null);
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
@@ -2662,6 +2667,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   device: false,
                   browser: false,
                   backgroundWait: false,
+                  managedSkillsIndex: null,
                   runtime: undefined,
                 });
                 yield* Ref.update(interruptedPrompt, (current) =>
@@ -3060,14 +3066,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         });
         const resolveUserMessage = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+          mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
           mcpServers: Record<string, McpServerConfig> | undefined,
           hasDeviceTools: boolean,
           hasBrowserTools: boolean,
+          managedSkillsIndex: string | null,
           delivered: {
             readonly orchestration: boolean;
             readonly device: boolean;
             readonly browser: boolean;
             readonly backgroundWait: boolean;
+            readonly managedSkillsIndex: string | null;
             readonly runtime: string | undefined;
           },
           interrupted: string | undefined,
@@ -3082,12 +3091,21 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 Effect.orElseSucceed(() => false),
               )
             : false;
+          const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+            prompt: rawText,
+            managedSkills: mcpSession?.tools?.managedSkills,
+            readManagedSkill: mcpSession?.readManagedSkill,
+            localExecutionAvailable: mcpSession?.localExecutionAvailable !== false,
+            fallbackReadFile: (filePath) =>
+              fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+          });
+          const skillResolvedText =
+            invokedSkill.matched !== null
+              ? invokedSkill.text
+              : yield* resolveCursorSkillText(rawText, turnInput.runtimePolicy.cwd ?? undefined);
           const newText = t3OrchestrationPrompt({
             prompt: yield* providerMessageTextWithAttachmentPaths({
-              text: yield* resolveCursorSkillText(
-                rawText,
-                turnInput.runtimePolicy.cwd ?? undefined,
-              ),
+              text: skillResolvedText,
               attachments: turnInput.message.attachments,
               resolveAttachmentPath: host.resolveAttachmentPath,
               resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -3101,6 +3119,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             browserInstructionsDelivered: delivered.browser,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
+            managedSkillsIndex,
+            deliveredManagedSkillsIndex: delivered.managedSkillsIndex,
           });
           const userText =
             interrupted === undefined
@@ -3200,6 +3220,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     device: false,
                     browser: false,
                     backgroundWait: false,
+                    managedSkillsIndex: null,
                     runtime: undefined,
                   };
             const interrupted = yield* Ref.get(interruptedPrompt);
@@ -3240,6 +3261,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 mcpServers !== undefined && mcpSession?.capabilities?.has("device") === true;
               const hasBrowserTools =
                 mcpServers !== undefined && mcpSession?.capabilities?.has("preview") === true;
+              const managedSkillsIndex =
+                mcpServers === undefined
+                  ? null
+                  : formatManagedSkillsIndexForPlan(mcpSession?.tools?.managedSkills);
               // A replay resends the stopped request as written, T3 instructions included.
               const { message, prompt, runtimeInstructions } =
                 resume === "native"
@@ -3259,9 +3284,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                       }
                     : yield* resolveUserMessage(
                         turnInput,
+                        mcpSession,
                         mcpServers,
                         hasDeviceTools,
                         hasBrowserTools,
+                        managedSkillsIndex,
                         delivered,
                         dropped?.text,
                       );
@@ -3309,6 +3336,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 mcpServers,
                 hasDeviceTools,
                 hasBrowserTools,
+                managedSkillsIndex,
                 message,
                 prompt,
                 runtimeInstructions,
@@ -3323,6 +3351,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               mcpServers,
               hasDeviceTools,
               hasBrowserTools,
+              managedSkillsIndex,
               message,
               prompt,
               runtimeInstructions,
@@ -3365,6 +3394,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 browser: !compacted && hasBrowserTools,
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
+                managedSkillsIndex: compacted
+                  ? null
+                  : (managedSkillsIndex ?? delivered.managedSkillsIndex),
                 runtime: compacted ? undefined : delivered.runtime,
               });
             }
@@ -3712,11 +3744,24 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 });
               }
               // The live run already has the runtime instructions from startTurn.
+              const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+              const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+                prompt: turnInput.message.text,
+                managedSkills: mcpSession?.tools?.managedSkills,
+                readManagedSkill: mcpSession?.readManagedSkill,
+                localExecutionAvailable: mcpSession?.localExecutionAvailable !== false,
+                fallbackReadFile: (filePath) =>
+                  fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+              });
+              const skillResolvedText =
+                invokedSkill.matched !== null
+                  ? invokedSkill.text
+                  : yield* resolveCursorSkillText(
+                      turnInput.message.text,
+                      context.input.runtimePolicy.cwd ?? undefined,
+                    );
               const text = yield* providerMessageTextWithAttachmentPaths({
-                text: yield* resolveCursorSkillText(
-                  turnInput.message.text,
-                  context.input.runtimePolicy.cwd ?? undefined,
-                ),
+                text: skillResolvedText,
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -3930,6 +3975,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     device: false,
                     browser: false,
                     backgroundWait: false,
+                    managedSkillsIndex: null,
                     runtime: undefined,
                   }),
                   Ref.set(interruptedPrompt, null),

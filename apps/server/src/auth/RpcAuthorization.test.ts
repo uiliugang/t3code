@@ -25,6 +25,7 @@ import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
+  SkillId,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -1380,4 +1381,280 @@ it.effect("requires provider management to send /logout through chat", () =>
       "manager",
     ]);
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "denies read-only tokens on skill sync/blob/file RPCs and tags.syncApply while allowing exact scopes",
+  () =>
+    Effect.gen(function* () {
+      const tested = [
+        WS_METHODS.skillsSyncSubscribe,
+        WS_METHODS.skillsSyncSummary,
+        WS_METHODS.skillsSyncApply,
+        WS_METHODS.skillsUpdatePolicyOrScope,
+        WS_METHODS.skillsResolveConflict,
+        WS_METHODS.skillsSetCliExport,
+        WS_METHODS.skillsBlobReadChunk,
+        WS_METHODS.skillsBlobWriteChunk,
+        WS_METHODS.skillsBlobAbortTransfer,
+        WS_METHODS.skillsReadPackageFile,
+        WS_METHODS.tagsSyncApply,
+      ] as const;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+            !(tested as ReadonlyArray<string>).includes(tag),
+        ),
+      );
+      const envId = EnvironmentId.make("env-auth-test");
+      const skillId = SkillId.make("skill-auth-test");
+      const handled: Array<string> = [];
+      const dummyInstallation = {
+        skillId,
+        environmentId: envId,
+        installedDigest: "digest-1",
+        actualDigest: "digest-1",
+        availableUpstreamDigest: null,
+        status: "installed" as const,
+        failureReason: null,
+        failureDetail: null,
+        localVersions: ["digest-1"],
+        cliExports: [],
+        lastSyncedAt: null,
+      };
+      const dummyDefinition = {
+        id: skillId,
+        createdAt: "2026-12-25T12:00:00.000Z",
+        createdByEnvironmentId: envId,
+        meta: {
+          value: {
+            name: "Auth Skill",
+            description: "Desc",
+            source: {
+              kind: "local" as const,
+              sourceId: "local",
+              locator: "/tmp/skill",
+              requestedSkill: "",
+            },
+            policy: "manual" as const,
+          },
+          clock: { physicalMs: 1, logical: 0, environmentId: envId },
+        },
+        desiredRelease: {
+          value: {
+            digest: "digest-1",
+            changeKind: "manual" as const,
+            updatedByEnvironmentId: envId,
+          },
+          clock: { physicalMs: 1, logical: 0, environmentId: envId },
+        },
+        propagation: {
+          value: { mode: "trusted-all" as const },
+          clock: { physicalMs: 1, logical: 0, environmentId: envId },
+        },
+        scope: {
+          value: { environments: { mode: "all" as const }, tags: { mode: "all" as const } },
+          clock: { physicalMs: 1, logical: 0, environmentId: envId },
+        },
+        deleted: {
+          value: null,
+          clock: { physicalMs: 1, logical: 0, environmentId: envId },
+        },
+      };
+      const handlers = group.toLayer({
+        [WS_METHODS.skillsSyncSubscribe]: () =>
+          Stream.sync(() => {
+            handled.push(WS_METHODS.skillsSyncSubscribe);
+            return { environmentId: envId, definitions: [], installations: [], releases: [] };
+          }),
+        [WS_METHODS.skillsSyncSummary]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsSyncSummary);
+            return { environmentId: envId, items: [], skillSyncBridgeOptIn: false };
+          }),
+        [WS_METHODS.skillsSyncApply]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsSyncApply);
+            return {
+              changed: { definitions: [] },
+              snapshot: { definitions: [] },
+              conflicts: [],
+              revokedSkillIds: [],
+              clockSkewWarnings: 0,
+            };
+          }),
+        [WS_METHODS.skillsUpdatePolicyOrScope]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsUpdatePolicyOrScope);
+            return { definition: dummyDefinition, installation: dummyInstallation };
+          }),
+        [WS_METHODS.skillsResolveConflict]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsResolveConflict);
+            return { definition: dummyDefinition, installation: dummyInstallation };
+          }),
+        [WS_METHODS.skillsSetCliExport]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsSetCliExport);
+            return dummyInstallation;
+          }),
+        [WS_METHODS.skillsBlobReadChunk]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsBlobReadChunk);
+            return {
+              skillId,
+              digest: "digest-1",
+              chunkIndex: 0,
+              totalChunks: 1,
+              totalBytes: 4,
+              dataBase64: "AAAA",
+            };
+          }),
+        [WS_METHODS.skillsBlobWriteChunk]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsBlobWriteChunk);
+            return {
+              completed: true,
+              receivedChunks: 1,
+              totalChunks: 1,
+              installedDigest: "digest-1",
+            };
+          }),
+        [WS_METHODS.skillsBlobAbortTransfer]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsBlobAbortTransfer);
+          }),
+        [WS_METHODS.skillsReadPackageFile]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsReadPackageFile);
+            return {
+              skillId,
+              digest: "digest-1",
+              file: "SKILL.md",
+              directory: "/tmp/skill",
+              text: "content",
+              truncated: false,
+              files: ["SKILL.md"],
+            };
+          }),
+        [WS_METHODS.tagsSyncApply]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.tagsSyncApply);
+            return {
+              changed: { tags: [], repositoryTags: [] },
+              snapshot: { tags: [], repositoryTags: [] },
+            };
+          }),
+      });
+
+      const clientWith = (scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+        RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+        );
+
+      const chunkInput = {
+        transferId: "tx-auth-1",
+        chunk: {
+          skillId,
+          digest: "digest-1",
+          chunkIndex: 0,
+          totalChunks: 1,
+          totalBytes: 4,
+          dataBase64: "AAAA",
+        },
+      };
+      const tagSyncInput = { payload: { tags: [], repositoryTags: [] } };
+
+      const readOnly = yield* clientWith([AuthOrchestrationReadScope]);
+      expect(
+        yield* readOnly[WS_METHODS.skillsSyncSubscribe]({}).pipe(Stream.runCollect, Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthProvidersManageScope,
+      });
+      for (const call of [
+        readOnly[WS_METHODS.skillsSyncSummary]({}),
+        readOnly[WS_METHODS.skillsSyncApply]({ definitions: [] }),
+        readOnly[WS_METHODS.skillsUpdatePolicyOrScope]({ skillId, policy: "manual" }),
+        readOnly[WS_METHODS.skillsResolveConflict]({
+          skillId,
+          resolution: { mode: "publish-local" },
+        }),
+        readOnly[WS_METHODS.skillsSetCliExport]({ skillId, targetId: "claude", enabled: true }),
+        readOnly[WS_METHODS.skillsBlobReadChunk]({ skillId, digest: "digest-1", chunkIndex: 0 }),
+        readOnly[WS_METHODS.skillsBlobWriteChunk](chunkInput),
+        readOnly[WS_METHODS.skillsBlobAbortTransfer]({ transferId: "tx-auth-1" }),
+        readOnly[WS_METHODS.skillsReadPackageFile]({ skillId }),
+      ]) {
+        expect(yield* call.pipe(Effect.flip)).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          requiredPermission: AuthProvidersManageScope,
+        });
+      }
+      expect(
+        yield* readOnly[WS_METHODS.tagsSyncApply](tagSyncInput).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationOperateScope,
+      });
+      expect(handled).toEqual([]);
+
+      // Operating threads allows tags.syncApply, but still cannot touch skills.* without providers:manage.
+      const operator = yield* clientWith([AuthOrchestrationOperateScope]);
+      yield* operator[WS_METHODS.tagsSyncApply](tagSyncInput);
+      expect(
+        yield* operator[WS_METHODS.skillsReadPackageFile]({ skillId }).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthProvidersManageScope,
+      });
+      expect(handled).toEqual([WS_METHODS.tagsSyncApply]);
+
+      // Provider manager allows every skills.* RPC, but not tags.syncApply without orchestration:operate.
+      const providerManager = yield* clientWith([AuthProvidersManageScope]);
+      expect(
+        yield* providerManager[WS_METHODS.tagsSyncApply](tagSyncInput).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationOperateScope,
+      });
+      expect(
+        Array.from(
+          yield* providerManager[WS_METHODS.skillsSyncSubscribe]({}).pipe(Stream.runCollect),
+        ),
+      ).toHaveLength(1);
+      yield* providerManager[WS_METHODS.skillsSyncSummary]({});
+      yield* providerManager[WS_METHODS.skillsSyncApply]({ definitions: [] });
+      yield* providerManager[WS_METHODS.skillsUpdatePolicyOrScope]({ skillId, policy: "manual" });
+      yield* providerManager[WS_METHODS.skillsResolveConflict]({
+        skillId,
+        resolution: { mode: "publish-local" },
+      });
+      yield* providerManager[WS_METHODS.skillsSetCliExport]({
+        skillId,
+        targetId: "claude",
+        enabled: true,
+      });
+      yield* providerManager[WS_METHODS.skillsBlobReadChunk]({
+        skillId,
+        digest: "digest-1",
+        chunkIndex: 0,
+      });
+      yield* providerManager[WS_METHODS.skillsBlobWriteChunk](chunkInput);
+      yield* providerManager[WS_METHODS.skillsBlobAbortTransfer]({ transferId: "tx-auth-1" });
+      yield* providerManager[WS_METHODS.skillsReadPackageFile]({ skillId });
+      expect(handled).toEqual([
+        WS_METHODS.tagsSyncApply,
+        WS_METHODS.skillsSyncSubscribe,
+        WS_METHODS.skillsSyncSummary,
+        WS_METHODS.skillsSyncApply,
+        WS_METHODS.skillsUpdatePolicyOrScope,
+        WS_METHODS.skillsResolveConflict,
+        WS_METHODS.skillsSetCliExport,
+        WS_METHODS.skillsBlobReadChunk,
+        WS_METHODS.skillsBlobWriteChunk,
+        WS_METHODS.skillsBlobAbortTransfer,
+        WS_METHODS.skillsReadPackageFile,
+      ]);
+    }).pipe(Effect.scoped),
 );

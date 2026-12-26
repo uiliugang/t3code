@@ -36,6 +36,8 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** False when the calling agent runs without shared access to this server's local filesystem. */
+  readonly localExecutionAvailable?: boolean;
 }
 
 export interface McpClientCaller {
@@ -47,6 +49,8 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
+  /** Server-authenticated environmentId of the linked peer, bound when the link paired. */
+  readonly peerEnvironmentId?: EnvironmentId | undefined;
   /** When a peer link's session ends unless it is used again, answered as `T3-Link-Expires-At`. */
   readonly linkExpiresAt?: DateTime.Utc | undefined;
   /**

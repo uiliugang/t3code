@@ -151,7 +151,6 @@ import {
   type PreviewAnnotationPayload,
   ProviderInstanceId,
   type ServerProvider,
-  type ServerProviderSkill,
   type ScopedThreadRef,
   type TerminalSummary,
   type ThreadId,
@@ -365,9 +364,10 @@ import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatc
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import {
   findUserInvocableProviderSkill,
-  resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import type { ComposerEffectiveSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
+import { useComposerEffectiveSkills } from "../hooks/useComposerEffectiveSkills";
 import { vcsEnvironment } from "../state/vcs";
 import {
   type EnvironmentPresentation,
@@ -564,7 +564,6 @@ const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 
 const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
-const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const EMPTY_TURN_ITEMS: ThreadStructure["turnItems"] = [];
 const EMPTY_RUNS: ThreadStructure["runs"] = [];
 const EMPTY_AUTO_UPDATE_ENVIRONMENTS: ReadonlyArray<EnvironmentPresentation> = [];
@@ -867,7 +866,7 @@ export default function ChatView(props: ChatViewProps) {
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
   const composerRef = useComposerHandleContext() ?? localComposerRef;
-  const queuedRunEditSkillsRef = useRef<ReadonlyArray<ServerProviderSkill>>([]);
+  const queuedRunEditSkillsRef = useRef<ReadonlyArray<ComposerEffectiveSkill>>([]);
   const queuedRunEdit = useQueuedRunEdit({
     environmentId,
     routeThreadRef,
@@ -2257,9 +2256,16 @@ export default function ChatView(props: ChatViewProps) {
     (boundWorkspace ? resolveWorkspaceCwd(boundWorkspace) : undefined) ??
     activeThread?.worktreePath ??
     pinnedProjectCwd;
-  const timelineSkills = activeProviderStatus
-    ? resolveProviderSkillsForCwd(activeProviderStatus, gitCwd)
-    : EMPTY_PROVIDER_SKILLS;
+  const timelineSkills = useComposerEffectiveSkills({
+    environmentId,
+    providerStatus: activeProviderStatus,
+    cwd: gitCwd,
+    activeProjectId: activeProject?.id ?? null,
+    activeThreadShell,
+    inheritedParentTagIds: serverProjection?.thread.inheritedTagIds,
+    draftId,
+    serverSettings: settings,
+  });
   const isLeadingSlashSkill = (name: string) =>
     findUserInvocableProviderSkill(timelineSkills, name, { caseInsensitive: true }) !== undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queued edits read the active provider's skills after this render
@@ -5179,6 +5185,7 @@ export default function ChatView(props: ChatViewProps) {
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadShell={activeThreadShell}
+                                inheritedParentTagIds={serverProjection?.thread.inheritedTagIds}
                                 threadSyncPhase={
                                   activeEnvironmentUnavailable ? null : threadSyncPhase
                                 }

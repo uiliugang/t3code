@@ -58,6 +58,10 @@ import {
   scoreQueryMatch,
 } from "@t3tools/shared/searchRanking";
 import {
+  isComposerManagedSkill,
+  type ComposerEffectiveSkill,
+} from "@t3tools/client-runtime/composerEffectiveSkills";
+import {
   providerSkillInstructions,
   dedupeProviderSkillsByName,
   dedupeSlashMenuItems,
@@ -68,6 +72,7 @@ import {
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import {
   formatComposerModelMention,
   rankComposerModelMentions,
@@ -92,6 +97,7 @@ import { awaitAtomResult, settleAsyncResult } from "@t3tools/client-runtime/stat
 import * as Effect from "effect/Effect";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { projectEnvironment } from "../../state/projects";
+import { skillAtoms } from "../../state/skills";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { startComposerDraftOperation } from "../../state/composerDraftOperations";
 
@@ -316,6 +322,7 @@ export function useComposerCommandMenu({
   pullRequestRepository = null,
   threadPullRequests,
   selectedProviderStatus,
+  skills: providedSkills,
   hasThread,
   hasCompactableConversation,
   offersUsageLimits = false,
@@ -346,6 +353,7 @@ export function useComposerCommandMenu({
   readonly pullRequestRepository?: string | null;
   readonly threadPullRequests?: ReadonlyArray<ThreadPullRequestLink>;
   readonly selectedProviderStatus: ServerProvider | null;
+  readonly skills?: ReadonlyArray<ComposerEffectiveSkill> | undefined;
   readonly hasThread: boolean;
   readonly hasCompactableConversation: boolean;
   readonly offersUsageLimits?: boolean;
@@ -385,9 +393,12 @@ export function useComposerCommandMenu({
   const setSelection = (next: ComposerEditorSelection) =>
     setLocalSelection({ ownerKey, start: next.start, end: next.end });
 
-  const skills = selectedProviderStatus
-    ? resolveProviderSkillsForCwd(selectedProviderStatus, projectCwd)
-    : [];
+  const skills: ReadonlyArray<ComposerEffectiveSkill> =
+    providedSkills !== undefined
+      ? providedSkills
+      : selectedProviderStatus
+        ? resolveProviderSkillsForCwd(selectedProviderStatus, projectCwd)
+        : [];
   const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
   const refreshWorkspaceSnapshot = useAtomRefresh(
     environmentId && projectCwd && selectedProviderInstanceId
@@ -482,7 +493,7 @@ export function useComposerCommandMenu({
                 ...selectedProviderStatus,
                 slashCommands: getProviderSlashCommandsForSlashMenu(
                   resolveProviderSlashCommandsForCwd(selectedProviderStatus, projectCwd),
-                  visibleSkills,
+                  skills,
                   selectedProviderStatus.driver,
                 ),
               }
@@ -523,7 +534,7 @@ export function useComposerCommandMenu({
           id: `skill:${skill.name}`,
           type: "skill" as const,
           skill,
-          label: skill.displayName ?? skill.name,
+          label: formatProviderSkillDisplayName(skill),
           description: skill.shortDescription ?? skill.description ?? "",
         }));
       }
@@ -534,7 +545,19 @@ export function useComposerCommandMenu({
         tieBreaker: string;
       }> = [];
       for (const skill of enabledSkills) {
-        const displayLabel = providerSkillSearchText(skill.displayName ?? skill.name);
+        const displayLabel = providerSkillSearchText(formatProviderSkillDisplayName(skill));
+        const aliasScores = (skill.aliases ?? []).map((alias) =>
+          scoreQueryMatch({
+            value: providerSkillSearchText(alias),
+            query: normalizedQuery,
+            exactBase: 1,
+            prefixBase: 3,
+            boundaryBase: 5,
+            includesBase: 7,
+            fuzzyBase: 105,
+            boundaryMarkers: ["-", "_", "/", ":"],
+          }),
+        );
         const scores = [
           scoreQueryMatch({
             value: providerSkillSearchText(skill.name),
@@ -544,8 +567,9 @@ export function useComposerCommandMenu({
             boundaryBase: 4,
             includesBase: 6,
             fuzzyBase: 100,
-            boundaryMarkers: ["-", "_", "/"],
+            boundaryMarkers: ["-", "_", "/", ":"],
           }),
+          ...aliasScores,
           scoreQueryMatch({
             value: displayLabel,
             query: normalizedQuery,
@@ -590,7 +614,7 @@ export function useComposerCommandMenu({
         id: `skill:${skill.name}`,
         type: "skill" as const,
         skill,
-        label: skill.displayName ?? skill.name,
+        label: formatProviderSkillDisplayName(skill),
         description: skill.shortDescription ?? skill.description ?? "",
       }));
     }
@@ -657,7 +681,7 @@ export function useComposerCommandMenu({
     }) => {
       if (
         ownerKey !== input.ownerKey ||
-        input.workspaceKey !== `${environmentId}:${projectCwd}` ||
+        input.workspaceKey !== `${environmentId}:${projectCwd ?? ""}` ||
         draftMessage !== input.prompt ||
         getComposerDraftSnapshot(input.ownerKey).text !== input.prompt ||
         selection.start !== input.trigger.rangeEnd ||
@@ -715,20 +739,44 @@ export function useComposerCommandMenu({
         return;
     }
     if (item.type === "skill" && text[active.rangeStart] === ":") {
-      if (!environmentId || !projectCwd || !ownerKey) return;
+      const managedSkill = isComposerManagedSkill(item.skill) ? item.skill : null;
+      if (!environmentId || (managedSkill === null && !projectCwd) || !ownerKey) return;
       if (appAtomRegistry.get(composerContextImportsAtom)[ownerKey]) return;
       const operation = startComposerDraftOperation(ownerKey);
       const skillTrigger = active;
+      const workspaceKey = `${environmentId}:${projectCwd ?? ""}`;
       setComposerContextImporting(ownerKey, true);
       void settleAsyncResult(() =>
         Effect.runPromiseExit(
-          awaitAtomResult(
-            appAtomRegistry,
-            projectEnvironment.readFile({
-              environmentId,
-              input: { cwd: projectCwd, relativePath: item.skill.path },
-            }),
-            { refresh: true },
+          (managedSkill !== null
+            ? skillAtoms.readPackageFile
+                .run(appAtomRegistry, {
+                  environmentId,
+                  input: {
+                    skillId: managedSkill.managedSkillId,
+                    ...(managedSkill.managedDigest != null
+                      ? { digest: managedSkill.managedDigest }
+                      : {}),
+                    file: "SKILL.md",
+                  },
+                })
+                .pipe(
+                  Effect.map((result) =>
+                    providerSkillInstructions({
+                      contents: result.text,
+                      exists: true,
+                      truncated: result.truncated,
+                    }),
+                  ),
+                )
+            : awaitAtomResult(
+                appAtomRegistry,
+                projectEnvironment.readFile({
+                  environmentId,
+                  input: { cwd: projectCwd!, relativePath: item.skill.path },
+                }),
+                { refresh: true },
+              ).pipe(Effect.map((file) => providerSkillInstructions(file)))
           ).pipe(Effect.timeout("15 seconds")),
           { signal: operation.signal },
         ),
@@ -737,11 +785,10 @@ export function useComposerCommandMenu({
           if (operation.signal.aborted) return;
           insertSkillText({
             ownerKey,
-            workspaceKey: `${environmentId}:${projectCwd}`,
+            workspaceKey,
             prompt: text,
             trigger: skillTrigger,
-            instructions:
-              result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+            instructions: result._tag === "Success" ? result.value : null,
           });
         })
         .finally(() => {

@@ -16,6 +16,7 @@ import {
 } from "@dnd-kit/sortable";
 import {
   ArchiveIcon,
+  BookOpenIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
   ClipboardListIcon,
@@ -33,6 +34,7 @@ import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { hasMcpFailuresAtom } from "../../state/presentation";
 import { cn } from "../../lib/utils";
 import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../../privacy/privacyMode";
@@ -45,7 +47,9 @@ import { useRequirementsRouteTarget } from "../../lib/requirementsRoute";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import type { MergedSkillsRegistry } from "@t3tools/client-runtime/state/skills";
 import { issueEnvironment } from "../../state/issues";
+import { hasSkillAttentionAtom } from "../../state/skills";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarShortcut, type SidebarShortcutIndicator } from "./SidebarShortcut";
 import { computeVisibleSidebarShortcutCount, useSidebarPreferences } from "./sidebarPreferences";
@@ -192,6 +196,7 @@ export function SidebarBrandWidthProbe({
 
 type SidebarShortcutId =
   | "settings"
+  | "skills"
   | "bot"
   | "pullRequests"
   | "requirements"
@@ -208,16 +213,20 @@ interface SidebarShortcutItem {
   readonly onIntent?: (() => void) | undefined;
 }
 
+const NO_SKILL_ATTENTION_ATOM = Atom.make(false);
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   archivedActive = false,
   onToggleArchived,
   preferredEnvironmentId,
   visibleEnvironmentIds,
+  mergedSkillsRegistry,
 }: {
   archivedActive?: boolean;
   onToggleArchived?: (() => void) | undefined;
   preferredEnvironmentId?: EnvironmentId | null | undefined;
   visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
+  mergedSkillsRegistry?: MergedSkillsRegistry | undefined;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -249,6 +258,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
     pathname === "/bot" && new URLSearchParams(searchStr).get("view") === "ledger";
   const resolveRequirementsTarget = useRequirementsRouteTarget();
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
+  const liveHasSkillAttention = useAtomValue(
+    mergedSkillsRegistry === undefined ? hasSkillAttentionAtom : NO_SKILL_ATTENTION_ATOM,
+  );
+  const hasSkillAttention =
+    mergedSkillsRegistry !== undefined
+      ? mergedSkillsRegistry.conflictCount > 0 || mergedSkillsRegistry.failedCount > 0
+      : liveHasSkillAttention;
   const pullRequestsSupported = usePullRequestsSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
@@ -275,6 +291,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
     closeMobileSidebar();
     void navigate({ to: "/settings" });
   };
+  const handleSkillsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/skills" });
+  };
 
   const handleUsageClick = () => {
     if (isMobile) {
@@ -283,6 +303,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
     void navigate({ to: "/usage" });
   };
 
+  const skillsShortcutIndicator: SidebarShortcutIndicator | undefined = hasSkillAttention
+    ? "warning"
+    : undefined;
   const shortcuts: SidebarShortcutItem[] = [
     {
       id: "settings",
@@ -291,6 +314,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       current: pathname.startsWith("/settings"),
       indicator: hasMcpFailures ? "warning" : undefined,
       onClick: handleSettingsClick,
+    },
+    {
+      id: "skills",
+      icon: <BookOpenIcon />,
+      label: gt`Skills`,
+      current: pathname === "/skills" || pathname.startsWith("/skills/"),
+      indicator: skillsShortcutIndicator,
+      onClick: handleSkillsClick,
     },
   ];
   // The Bot entry now lives pinned at the top of the sidebar thread list (`SidebarBotTopEntry`),
@@ -580,12 +611,14 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
   isElectron,
   preferredEnvironmentId,
   visibleEnvironmentIds,
+  mergedSkillsRegistry,
 }: {
   archivedActive?: boolean;
   onToggleArchived?: (() => void) | undefined;
   isElectron?: boolean;
   preferredEnvironmentId?: EnvironmentId | null | undefined;
   visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
+  mergedSkillsRegistry?: MergedSkillsRegistry | undefined;
 }) {
   return (
     <SidebarFooter className="@container">
@@ -606,6 +639,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
           onToggleArchived={onToggleArchived}
           preferredEnvironmentId={preferredEnvironmentId}
           visibleEnvironmentIds={visibleEnvironmentIds}
+          mergedSkillsRegistry={mergedSkillsRegistry}
         />
       </div>
     </SidebarFooter>

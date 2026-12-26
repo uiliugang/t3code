@@ -38,4 +38,25 @@ describe("searchProviderSkills", () => {
     expect(searchProviderSkills([korean, french], "café")).toEqual([french]);
     expect(searchProviderSkills([composed], "café".normalize("NFD"))).toEqual([composed]);
   });
+
+  it("ranks Claude managed skills highly when searching by declaredName aliases", () => {
+    const managedDcim = {
+      ...makeSkill({ name: "t3:dcim", description: "Rack alarms" }),
+      aliases: ["dcim"],
+    };
+    const otherDcim = makeSkill({ name: "dcim-helper", description: "Helper" });
+    const managedAlpha = {
+      ...makeSkill({ name: "t3:skill-alpha", description: "Alpha workflow" }),
+      aliases: ["skill-alpha"],
+    };
+
+    expect(
+      searchProviderSkills([otherDcim, managedDcim, managedAlpha], "dcim").map((s) => s.name),
+    ).toEqual(["t3:dcim", "dcim-helper"]);
+    expect(
+      searchProviderSkills([otherDcim, managedDcim, managedAlpha], "skill-alpha").map(
+        (s) => s.name,
+      ),
+    ).toEqual(["t3:skill-alpha"]);
+  });
 });

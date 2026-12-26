@@ -8,6 +8,7 @@ import {
   SecretProviderKind,
   ServerSettings,
   ServerSettingsPatch,
+  SkillId,
   UsageLimitSourceId,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -1114,6 +1115,24 @@ describe("virtual model role selections", () => {
       providerInstanceOrder: [claude, codex, claude],
     });
     expect(patched.providerInstanceOrder).toEqual([claude, codex]);
+  });
+
+  it("applies disabledManagedSkillIds and skillSyncBridgeOptIn patches", () => {
+    const skillA = SkillId.make("550e8400-e29b-41d4-a716-446655440001");
+    const skillB = SkillId.make("550e8400-e29b-41d4-a716-446655440002");
+    const enabled = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      disabledManagedSkillIds: [skillA, skillB],
+      skillSyncBridgeOptIn: true,
+    });
+    expect(enabled.disabledManagedSkillIds).toEqual([skillA, skillB]);
+    expect(enabled.skillSyncBridgeOptIn).toBe(true);
+
+    const cleared = applyServerSettingsPatch(enabled, {
+      disabledManagedSkillIds: [],
+      skillSyncBridgeOptIn: false,
+    });
+    expect(cleared.disabledManagedSkillIds).toEqual([]);
+    expect(cleared.skillSyncBridgeOptIn).toBe(false);
   });
 });
 

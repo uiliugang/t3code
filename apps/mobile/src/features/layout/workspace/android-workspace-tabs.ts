@@ -12,7 +12,7 @@ import { rememberedSettingsPage, workspaceSelectionsIn } from "./workspace-tab-n
 /** Settings joins the list tabs in the wide Android navigation rail. */
 export type AndroidWorkspaceNavigationTab = WorkspaceTab | "settings";
 
-const WORKSPACE_ROUTES = new Set(["Home", "Thread", "Bot", "PullRequest", "Issue"]);
+const WORKSPACE_ROUTES = new Set(["Home", "Thread", "Bot", "PullRequest", "Issue", "Skills"]);
 
 /**
  * Wide rails keep Settings pinned at the end. The Material bottom bar fits five destinations, so

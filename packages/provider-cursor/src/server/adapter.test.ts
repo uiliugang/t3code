@@ -6,6 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CheckpointId,
+  type EffectiveSkill,
   EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -16,6 +17,7 @@ import {
   ProviderSessionId,
   RunAttemptId,
   RunId,
+  SkillId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -2183,6 +2185,108 @@ describe("CursorAdapter", () => {
 
         yield* turn.interrupt();
         assert.equal(cancelled, 1);
+      }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect(
+    "injects <t3_invoked_skill> on live steers for explicit MCP-fallback managed skills including disableModelInvocation",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const threadId = ThreadId.make("cursor-steer-managed-skill");
+        const steered: Array<string> = [];
+        const finished = yield* Deferred.make<ReturnType<typeof cursorRunResult>>();
+
+        const manualManagedSkill: EffectiveSkill = {
+          skillId: SkillId.make("sk-deploy-prod"),
+          origin: "managed",
+          declaredName: "deploy-prod",
+          invocationName: "deploy-prod",
+          aliases: [],
+          description: "Production rollout protocol.",
+          digest: "digest-deploy-1",
+          packageDir: "/state/skills/versions/sk-deploy-prod/digest-deploy-1",
+          deliveryMode: "mcp-fallback",
+          eligible: true,
+          enabled: true,
+          disableModelInvocation: true,
+          userInvocable: true,
+        };
+
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make(`env-${threadId}`),
+          threadId,
+          providerSessionId: `session-${threadId}`,
+          providerInstanceId: CURSOR_INSTANCE,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer synthetic-cursor-token",
+          browserToolsAvailable: false,
+          localExecutionAvailable: true,
+          tools: {
+            servers: [],
+            disabledSkills: [],
+            fingerprint: "fp-steer-tools",
+            managedSkills: {
+              setFingerprint: "fp-steer-1",
+              contentFingerprint: "cfp-steer-1",
+              activeTagIds: [],
+              skills: [manualManagedSkill],
+              enabledManaged: [manualManagedSkill],
+              mcpFallbackSkills: [manualManagedSkill],
+            },
+          },
+          readManagedSkill: ({ skillId, file }) =>
+            Effect.succeed(
+              skillId === manualManagedSkill.skillId && file === "SKILL.md"
+                ? {
+                    text: "# Deploy Prod\nConfirm canary health before promoting traffic.",
+                    directory: "/state/skills/versions/sk-deploy-prod/digest-deploy-1",
+                  }
+                : undefined,
+            ),
+        });
+
+        const { workspace, thread } = yield* openCursorHarness({
+          threadId,
+          agentId: "native-cursor-steer-managed",
+          onSend: ({ agentId }) =>
+            Effect.succeed({
+              agentId,
+              runId: "native-cursor-steer-managed-run",
+              wait: Deferred.await(finished),
+              cancel: Deferred.succeed(
+                finished,
+                cursorRunResult("cancelled", { id: "native-cursor-steer-managed-run" }),
+              ),
+              steer: (text) =>
+                Effect.sync(() => {
+                  steered.push(text);
+                  return "complete_delivered" as const;
+                }),
+            }),
+        });
+
+        const reviewDir = path.join(workspace, ".cursor", "skills", "review");
+        yield* fileSystem.makeDirectory(reviewDir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          path.join(reviewDir, "SKILL.md"),
+          "# Review\nReview workspace changes.",
+        );
+
+        const turn = yield* thread.startTurn("Start working.");
+        yield* turn.steer("/deploy-prod canary-eu-1");
+        assert.equal(
+          steered.at(-1),
+          '<t3_invoked_skill name="deploy-prod" dir="/state/skills/versions/sk-deploy-prod/digest-deploy-1" local_execution_available="true">\n# Deploy Prod\nConfirm canary health before promoting traffic.\n</t3_invoked_skill>\n\ncanary-eu-1',
+        );
+
+        // Unmatched native skill mentions still fall back to resolveCursorSkillText.
+        yield* turn.steer("$review Check the diff.");
+        assert.equal(steered.at(-1), "/review Check the diff.");
+
+        yield* turn.interrupt();
       }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 

@@ -4,6 +4,7 @@ import {
   AuthStandardClientScopes,
   type AuthCreatePairingCredentialInput,
   EnvironmentHttpApi,
+  EnvironmentId,
   MCP_PEER_LINK_SOFTWARE_ID,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -48,12 +49,17 @@ const notLinked: McpOAuthHttp.McpOAuthCloudLinkState = {
 };
 
 const makeLayerRoutes = (
-  capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
+  capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"], selfEnvId: EnvironmentId) => void,
   linkState: McpOAuthHttp.McpOAuthCloudLinkState,
 ) =>
   Layer.mergeAll(
     Layer.effectDiscard(
-      EnvironmentAuth.EnvironmentAuth.pipe(Effect.tap((auth) => Effect.sync(() => capture(auth)))),
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const selfEnvId = yield* identity.getEnvironmentId;
+        capture(auth, selfEnvId);
+      }),
     ),
     HttpApiBuilder.layer(AuthTestApi).pipe(
       Layer.provide(AuthHttp.layer),
@@ -97,14 +103,20 @@ const form = (body: Record<string, string>) => ({
 type Handler = (request: Request) => Effect.Effect<Response>;
 
 const withRoutes = <A, E>(
-  use: (handler: Handler, auth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E>,
+  use: (
+    handler: Handler,
+    auth: EnvironmentAuth.EnvironmentAuth["Service"],
+    selfEnvironmentId: EnvironmentId,
+  ) => Effect.Effect<A, E>,
   linkState = notLinked,
 ) =>
   Effect.gen(function* () {
     const clock = yield* Clock.Clock;
     let routerAuth: EnvironmentAuth.EnvironmentAuth["Service"] | undefined;
-    const layerRoutes = makeLayerRoutes((auth) => {
+    let selfEnvironmentId: EnvironmentId | undefined;
+    const layerRoutes = makeLayerRoutes((auth, selfEnvId) => {
       routerAuth = auth;
+      selfEnvironmentId = selfEnvId;
     }, linkState).pipe(Layer.provideMerge(Layer.succeed(Clock.Clock, clock)));
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
@@ -112,7 +124,7 @@ const withRoutes = <A, E>(
         Effect.gen(function* () {
           const handler: Handler = (request) => Effect.promise(() => web.handler(request));
           yield* handler(at("/.well-known/oauth-authorization-server"));
-          return yield* use(handler, routerAuth!);
+          return yield* use(handler, routerAuth!, selfEnvironmentId!);
         }),
       (web) => Effect.promise(() => web.dispose()),
     );
@@ -902,3 +914,77 @@ it("matches loopback redirects on everything but the port, and https redirects e
   expect(matches("https://bot.example/cb", "https://bot.example/cb?x=1")).toBe(false);
   expect(matches("https://bot.example/cb", "https://evil.example/cb")).toBe(false);
 });
+
+it.effect(
+  "binds peer_environment_id into peer-link OAuth tokens and rejects self-registration",
+  () =>
+    withRoutes((handler, auth, selfEnvironmentId) =>
+      Effect.gen(function* () {
+        const selfRejected = yield* handler(
+          at("/oauth/mcp/register", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: encodeJson({
+              client_name: "T3 Code · Self Peer",
+              software_id: MCP_PEER_LINK_SOFTWARE_ID,
+              peer_environment_id: selfEnvironmentId,
+              redirect_uris: [REDIRECT],
+            }),
+          }),
+        );
+        expect(selfRejected.status).toBe(400);
+
+        const peerEnvId = EnvironmentId.make("env-remote-peer-oauth");
+        const registered = yield* handler(
+          at("/oauth/mcp/register", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: encodeJson({
+              client_name: "T3 Code · Remote Peer",
+              software_id: MCP_PEER_LINK_SOFTWARE_ID,
+              peer_environment_id: peerEnvId,
+              redirect_uris: [REDIRECT],
+            }),
+          }),
+        );
+        expect(registered.status).toBe(201);
+        const { client_id: clientId } = yield* json<{ client_id: string }>(registered);
+
+        const params = authorizeParams(clientId);
+        const pairing = yield* auth.issuePairingCredential({
+          access: "full-access",
+          purpose: "peer-link",
+        });
+        const approved = yield* decide(handler, params, {
+          _tag: "pairing-code",
+          access: "full-access",
+          code: pairing.credential,
+        });
+        expect(approved.status).toBe(200);
+        const code = new URL(approved.redirectTo!).searchParams.get("code")!;
+
+        const tokenResponse = yield* handler(
+          at(
+            "/oauth/mcp/token",
+            form({
+              grant_type: "authorization_code",
+              code,
+              redirect_uri: params.redirect_uri,
+              client_id: clientId,
+              code_verifier: verifier,
+              resource: `${ORIGIN}/mcp`,
+            }),
+          ),
+        );
+        expect(tokenResponse.status).toBe(200);
+        const { access_token: accessToken } = yield* json<{ access_token: string }>(tokenResponse);
+        const caller = yield* auth.authenticateMcpClient(
+          HttpServerRequest.fromWeb(
+            at("/mcp", { headers: { authorization: `Bearer ${accessToken}` } }),
+          ),
+        );
+        expect(caller.peerLink).toBe(true);
+        expect(caller.peerEnvironmentId).toBe(peerEnvId);
+      }),
+    ),
+);

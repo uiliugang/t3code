@@ -717,6 +717,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   scratchTags: Schema.optional(Schema.NullOr(ScratchThreadTagAssignment)),
+  /** Canonical tags inherited from a same-project, same-environment parent thread (subagents). */
+  inheritedTagIds: Schema.optional(Schema.Array(TagId)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
@@ -3708,6 +3710,8 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    /** Only the server sets this, for repo-less scheduled tasks carrying explicit tags. */
+    scratchTags: Schema.optional(ScratchThreadTagAssignment),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, for a thread whose agents may not write the workspace. */
@@ -4226,6 +4230,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentRunId: RunId,
     parentNodeId: NodeId,
     projectId: Schema.optional(ProjectId),
+    /** Canonical parent tags inherited only on same-project, same-environment delegation. */
+    inheritedTagIds: Schema.optional(Schema.Array(TagId)),
     task: TrimmedNonEmptyString,
     delegationProfileName: Schema.optional(TrimmedNonEmptyString),
     title: Schema.optional(TrimmedNonEmptyString),

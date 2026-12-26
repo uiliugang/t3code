@@ -4,6 +4,8 @@ import { routineSpan } from "@t3tools/shared/observability";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   isOrchestrationV2WorkActive,
   ModelSelection,
   nativePromptSuggestionsEnabled,
@@ -21,6 +23,9 @@ import {
   ProviderSessionId,
   type RunId,
   type ServerSettings as ServerSettingsValue,
+  type SkillDigest,
+  type SkillId,
+  type TagRegistrySnapshot,
   ThreadId,
   type OrchestrationV2TurnItem,
   type ProviderThreadId,
@@ -41,6 +46,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -60,14 +66,20 @@ import {
   providerTurnsTotal,
   withMetrics,
 } from "../observability/Metrics.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+  type McpProviderManagedSkillsPlan,
   type McpProviderSessionConfig,
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
@@ -84,6 +96,13 @@ import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import {
+  evaluateManagedSkillsForSession,
+  leaseManagedSkillsPlan,
+} from "../skills/EffectiveSkillResolver.ts";
+import * as SkillManager from "../skills/SkillManager.ts";
+import * as SkillProjectionRegistry from "../skills/SkillProjectionRegistry.ts";
+import * as TagService from "../tags/TagService.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -577,6 +596,24 @@ export const layerWithOptions = (
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+      const pathService = yield* Effect.serviceOption(Path.Path);
+      const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+      const serverIdentity = yield* Effect.serviceOption(
+        ServerEnvironment.ServerEnvironmentIdentity,
+      );
+      const skillManager = yield* Effect.serviceOption(SkillManager.SkillManager);
+      const skillProjectionRegistry = yield* Effect.serviceOption(
+        SkillProjectionRegistry.SkillProjectionRegistry,
+      );
+      const tagService = yield* Effect.serviceOption(TagService.TagService);
+      const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+      const repositoryIdentityResolver = yield* Effect.serviceOption(
+        RepositoryIdentityResolver.RepositoryIdentityResolver,
+      );
+      const managedFolders = yield* Effect.serviceOption(
+        ManagedProjectFolders.ManagedProjectFolders,
+      );
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const selfInvocation = yield* resolveOptionalSelfInvocation;
       const withEnvironmentReferences = Effect.fn(
@@ -603,7 +640,12 @@ export const layerWithOptions = (
             missing: expanded.missing,
           });
         }
-        return agentTools(expanded.servers, tools.disabledSkills, tools.disabledAgentMcpServers);
+        return agentTools(
+          expanded.servers,
+          tools.disabledSkills,
+          tools.disabledAgentMcpServers,
+          tools.managedSkills,
+        );
       });
       const eventSink = yield* EventSink.EventSinkV2;
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
@@ -654,25 +696,299 @@ export const layerWithOptions = (
           ).flatMap(([name, config]) => (config.transport ? [name] : [])),
         ),
       });
-      const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
+      interface ThreadManagedSkillLease {
+        readonly providerInstanceId: ProviderInstanceId;
+        readonly warmKey: string;
+        readonly plan: McpProviderManagedSkillsPlan;
+        readonly scope: Scope.Closeable;
+      }
+      type ResolvedThreadManagedSkills =
+        | { readonly _tag: "unchanged"; readonly plan: McpProviderManagedSkillsPlan | undefined }
+        | { readonly _tag: "leased"; readonly lease: ThreadManagedSkillLease };
+      const threadSkillLeases = new Map<ThreadId, ThreadManagedSkillLease>();
+      // Old scopes retired while a live session may still run on them (e.g. Claude background work).
+      const retiredSkillScopesByThread = new Map<ThreadId, Set<Scope.Closeable>>();
+      const discardUncommittedSkillLease = (resolved: ResolvedThreadManagedSkills | undefined) =>
+        resolved?._tag === "leased"
+          ? Scope.close(resolved.lease.scope, Exit.void).pipe(Effect.ignore)
+          : Effect.void;
+      const releaseRetiredSkillScopes = Effect.fn(
+        "ProviderSessionManagerV2.releaseRetiredSkillScopes",
+      )(function* (threadId: ThreadId) {
+        const retired = retiredSkillScopesByThread.get(threadId);
+        if (retired === undefined || retired.size === 0) return;
+        retiredSkillScopesByThread.delete(threadId);
+        yield* Effect.forEach(
+          retired,
+          (scope) => Scope.close(scope, Exit.void).pipe(Effect.ignore),
+          { concurrency: "unbounded", discard: true },
+        );
+      });
+      const releaseThreadSkillLease = Effect.fn("ProviderSessionManagerV2.releaseThreadSkillLease")(
         function* (threadId: ThreadId) {
-          if (Option.isNone(serverSettings))
+          const lease = threadSkillLeases.get(threadId);
+          if (lease !== undefined) {
+            threadSkillLeases.delete(threadId);
+            yield* Scope.close(lease.scope, Exit.void).pipe(Effect.ignore);
+          }
+          yield* releaseRetiredSkillScopes(threadId);
+        },
+      );
+      const releaseAllThreadSkillLeases = Effect.gen(function* () {
+        const scopes: Array<Scope.Closeable> = [];
+        for (const lease of threadSkillLeases.values()) scopes.push(lease.scope);
+        threadSkillLeases.clear();
+        for (const retired of retiredSkillScopesByThread.values()) {
+          for (const scope of retired) scopes.push(scope);
+        }
+        retiredSkillScopesByThread.clear();
+        yield* Effect.forEach(
+          scopes,
+          (scope) => Scope.close(scope, Exit.void).pipe(Effect.ignore),
+          {
+            concurrency: "unbounded",
+            discard: true,
+          },
+        );
+      });
+      const skillsDependencyRevision = yield* Ref.make(0);
+      const managedSkillsInputKey = (
+        settings: ServerSettingsValue,
+        thread: OrchestrationV2AppThread,
+      ): string => {
+        const projectOverrides = settings.projectSettingsOverrides[thread.projectId];
+        return JSON.stringify({
+          projectId: thread.projectId,
+          worktreePath: thread.worktreePath,
+          bridge: settings.skillSyncBridgeOptIn === true,
+          envDisabled: [...settings.disabledManagedSkillIds].toSorted(),
+          projectDisabled: Object.entries(projectOverrides?.disabledManagedSkillIds ?? {}).toSorted(
+            ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
+          ),
+          scratchTags:
+            thread.scratchTags?.source === "manual"
+              ? [...thread.scratchTags.tagIds].toSorted()
+              : undefined,
+          inheritedTagIds:
+            thread.inheritedTagIds === undefined
+              ? undefined
+              : [...thread.inheritedTagIds].toSorted(),
+          threadManagedOverrides: Object.entries(
+            thread.toolOverrides?.managedSkillIds ?? {},
+          ).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+          bindings: thread.workspace?.bindings.map((binding) => binding.sourcePathAtBind),
+          roots: thread.workspaceConfiguration?.roots.map((root) => root.sourcePath),
+        });
+      };
+      const resolveThreadManagedSkills = Effect.fn(
+        "ProviderSessionManagerV2.resolveThreadManagedSkills",
+      )(function* (input: {
+        readonly threadId: ThreadId;
+        readonly providerInstanceId: ProviderInstanceId;
+        readonly settings: ServerSettingsValue;
+        readonly thread: OrchestrationV2AppThread;
+        readonly preserveWarmLease: boolean;
+      }): Effect.fn.Return<ResolvedThreadManagedSkills> {
+        if (
+          Option.isNone(skillManager) ||
+          Option.isNone(skillProjectionRegistry) ||
+          Option.isNone(serverConfig) ||
+          Option.isNone(pathService)
+        ) {
+          return { _tag: "unchanged", plan: undefined } as const;
+        }
+        const adapter = yield* registry
+          .get(input.providerInstanceId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (adapter === undefined) return { _tag: "unchanged", plan: undefined } as const;
+
+        const syncedState = yield* skillManager.value.listSyncedState.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not load synced skills state for provider session.", {
+              threadId: input.threadId,
+              cause,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
+        if (syncedState === undefined) {
+          return {
+            _tag: "unchanged",
+            plan: threadSkillLeases.get(input.threadId)?.plan,
+          } as const;
+        }
+        const tagSnapshot: TagRegistrySnapshot = Option.isSome(tagService)
+          ? yield* tagService.value.snapshot.pipe(
+              Effect.orElseSucceed((): TagRegistrySnapshot => ({ tags: [], repositoryTags: [] })),
+            )
+          : { tags: [], repositoryTags: [] };
+        const fallbackEnvId = Option.isSome(serverEnvironment)
+          ? yield* serverEnvironment.value.getEnvironmentId.pipe(
+              Effect.orElseSucceed(() => EnvironmentId.make("local")),
+            )
+          : Option.isSome(serverIdentity)
+            ? yield* serverIdentity.value.getEnvironmentId.pipe(
+                Effect.orElseSucceed(() => EnvironmentId.make("local")),
+              )
+            : EnvironmentId.make("local");
+        const environmentId = syncedState.environmentId ?? fallbackEnvId;
+        const project = Option.isSome(projectService)
+          ? Option.getOrUndefined(
+              yield* projectService.value
+                .getById(input.thread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            )
+          : undefined;
+        const isScratch = Option.isSome(managedFolders)
+          ? yield* managedFolders.value
+              .isScratchProject(input.thread.projectId)
+              .pipe(Effect.orElseSucceed(() => false))
+          : project !== undefined &&
+              (project.workspaceConfig === undefined ||
+                project.workspaceConfig.roots.length === 0) &&
+              Option.isSome(pathService)
+            ? yield* ManagedProjectFolders.isScratchWorkspaceRoot(
+                project.workspaceRoot,
+                serverConfig.value.baseDir,
+                pathService.value,
+                fileSystem,
+              ).pipe(Effect.orElseSucceed(() => false))
+            : false;
+        const providers = Option.isSome(providerRegistry)
+          ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        const activeLeasedVersions = yield* skillProjectionRegistry.value.activeLeasedVersions;
+        const evaluated = yield* evaluateManagedSkillsForSession({
+          environmentId,
+          providerInstanceId: input.providerInstanceId,
+          providerKind: adapter.driver,
+          thread: input.thread,
+          settings: input.settings,
+          syncedState,
+          tagSnapshot,
+          stateDir: serverConfig.value.stateDir,
+          project,
+          isScratch,
+          providers,
+          activeLeasedVersions,
+          resolveRepositoryIdentity: Option.isSome(repositoryIdentityResolver)
+            ? (workspaceRoot) => repositoryIdentityResolver.value.resolve(workspaceRoot)
+            : undefined,
+          fileSystem,
+          path: pathService.value,
+        });
+
+        const existingLease = threadSkillLeases.get(input.threadId);
+        if (
+          evaluated.nativeProjectionEntries.length > 0 &&
+          input.preserveWarmLease &&
+          existingLease !== undefined &&
+          existingLease.providerInstanceId === input.providerInstanceId &&
+          existingLease.warmKey === evaluated.warmKey
+        ) {
+          // Pure digest upgrades keep the warm session's existing native projection/version lease intact.
+          return { _tag: "unchanged", plan: existingLease.plan } as const;
+        }
+
+        const nextScope = yield* Scope.make();
+        const leasedPlan =
+          evaluated.nativeProjectionEntries.length === 0
+            ? evaluated.previewPlan
+            : yield* leaseManagedSkillsPlan(evaluated, skillProjectionRegistry.value).pipe(
+                Effect.provideService(Scope.Scope, nextScope),
+                Effect.onError(() => Scope.close(nextScope, Exit.void).pipe(Effect.ignore)),
+              );
+        return {
+          _tag: "leased",
+          lease: {
+            providerInstanceId: input.providerInstanceId,
+            warmKey: evaluated.warmKey,
+            plan: leasedPlan,
+            scope: nextScope,
+          },
+        } as const;
+      });
+      const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
+        function* (
+          threadId: ThreadId,
+          providerInstanceId?: ProviderInstanceId,
+          preserveWarmLease = false,
+        ) {
+          if (Option.isNone(serverSettings)) {
+            if (providerInstanceId !== undefined && Option.isSome(skillManager)) {
+              const thread = yield* projectionStore
+                .getThread(threadId)
+                .pipe(Effect.orElseSucceed(() => undefined));
+              const skillLease: ResolvedThreadManagedSkills =
+                thread === undefined
+                  ? { _tag: "unchanged", plan: undefined }
+                  : yield* resolveThreadManagedSkills({
+                      threadId,
+                      providerInstanceId,
+                      settings: DEFAULT_SERVER_SETTINGS,
+                      thread,
+                      preserveWarmLease,
+                    });
+              const managedSkills =
+                skillLease._tag === "leased" ? skillLease.lease.plan : skillLease.plan;
+              return {
+                mcpProject: undefined,
+                skillsInputKey:
+                  thread === undefined
+                    ? undefined
+                    : managedSkillsInputKey(DEFAULT_SERVER_SETTINGS, thread),
+                skillLease,
+                browser: true,
+                device: false,
+                tools:
+                  managedSkills === undefined
+                    ? EMPTY_MCP_PROVIDER_SESSION_TOOLS
+                    : agentTools([], [], [], managedSkills),
+              };
+            }
             return {
               mcpProject: undefined,
+              skillsInputKey: undefined,
+              skillLease: { _tag: "unchanged", plan: undefined } as ResolvedThreadManagedSkills,
               browser: true,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
             };
+          }
           let settingsRead: ServerSettingsValue | undefined;
+          let pendingSkillLease: ResolvedThreadManagedSkills | undefined;
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
             settingsRead = settings;
             const thread = yield* projectionStore.getThread(threadId);
+            const baseTools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
+              selfInvocation,
+            });
+            const skillLease: ResolvedThreadManagedSkills =
+              providerInstanceId === undefined
+                ? { _tag: "unchanged", plan: undefined }
+                : yield* resolveThreadManagedSkills({
+                    threadId,
+                    providerInstanceId,
+                    settings,
+                    thread,
+                    preserveWarmLease,
+                  });
+            pendingSkillLease = skillLease;
+            const managedSkills =
+              skillLease._tag === "leased" ? skillLease.lease.plan : skillLease.plan;
             const mcp = {
               mcpProject: mcpProjectFor(settings, thread),
-              tools: resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
-                selfInvocation,
-              }),
+              skillsInputKey: managedSkillsInputKey(settings, thread),
+              skillLease,
+              tools:
+                managedSkills === undefined
+                  ? baseTools
+                  : agentTools(
+                      baseTools.servers,
+                      baseTools.disabledSkills,
+                      baseTools.disabledAgentMcpServers,
+                      managedSkills,
+                    ),
             };
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
@@ -703,6 +1019,11 @@ export const layerWithOptions = (
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
             };
           }).pipe(
+            Effect.onError(() => {
+              const toDiscard = pendingSkillLease;
+              pendingSkillLease = undefined;
+              return discardUncommittedSkillLease(toDiscard);
+            }),
             Effect.catch((cause) =>
               Effect.gen(function* () {
                 yield* Effect.logWarning(
@@ -731,7 +1052,17 @@ export const layerWithOptions = (
                   browser: false,
                   device: false,
                   mcpProject: undefined,
-                  tools: agentTools([], [...lastKnown, ...threadOff], serversOff),
+                  skillsInputKey: undefined,
+                  skillLease: {
+                    _tag: "unchanged",
+                    plan: lastTools?.managedSkills,
+                  } as ResolvedThreadManagedSkills,
+                  tools: agentTools(
+                    [],
+                    [...lastKnown, ...threadOff],
+                    serversOff,
+                    lastTools?.managedSkills,
+                  ),
                 };
               }),
             ),
@@ -739,6 +1070,36 @@ export const layerWithOptions = (
         },
       );
       const layerScope = yield* Effect.scope;
+      const watcherRetrySchedule = Schedule.exponential("250 millis").pipe(
+        Schedule.modifyDelay(({ duration }) =>
+          Effect.succeed(Duration.min(duration, Duration.seconds(5))),
+        ),
+      );
+      const startDependencyWatcher = <A, E>(label: string, stream: Stream.Stream<A, E>) => {
+        let firstRun = true;
+        return Effect.suspend(() => {
+          const initial = firstRun;
+          firstRun = false;
+          return (initial ? stream.pipe(Stream.drop(1)) : stream).pipe(
+            Stream.runForEach(() => Ref.update(skillsDependencyRevision, (n) => n + 1)),
+          );
+        }).pipe(
+          Effect.tapError((cause) => Effect.logWarning(`${label} failed; retrying.`, { cause })),
+          // oxlint-disable-next-line t3code/no-unbounded-retry -- background sync watcher must survive transient SQLite errors until layerScope closes
+          Effect.retry({ schedule: watcherRetrySchedule }),
+          Effect.ignoreCause({ log: true }),
+          Effect.forkIn(layerScope),
+        );
+      };
+      if (Option.isSome(skillManager)) {
+        yield* startDependencyWatcher(
+          "Managed skills sync watcher",
+          skillManager.value.syncedChanges,
+        );
+      }
+      if (Option.isSome(tagService)) {
+        yield* startDependencyWatcher("Tag registry change watcher", tagService.value.changes);
+      }
       // Group signals stop providers before restart capture; drop post-signal events so recovery owns that state.
       const shutdownSignal = { received: false };
       const onShutdownSignal = () => {
@@ -756,6 +1117,46 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      const hasLiveSessionForThread = (
+        threadId: ThreadId,
+        excludeRuntime?: ProviderAdapter.ProviderAdapterSessionRuntime,
+      ) =>
+        Ref.get(sessions).pipe(
+          Effect.map((current) =>
+            Array.from(current.values()).some(
+              (entry) =>
+                (excludeRuntime === undefined || entry.runtime !== excludeRuntime) &&
+                entry.attachedThreadIds.has(threadId),
+            ),
+          ),
+        );
+      const commitThreadSkillLease = Effect.fn("ProviderSessionManagerV2.commitThreadSkillLease")(
+        function* (
+          threadId: ThreadId,
+          resolved: ResolvedThreadManagedSkills | undefined,
+          options?: { readonly retainPreviousWhileActive?: boolean },
+        ) {
+          if (resolved === undefined || resolved._tag !== "leased") return;
+          const previous = threadSkillLeases.get(threadId);
+          threadSkillLeases.set(threadId, resolved.lease);
+          const liveSessionActive = yield* hasLiveSessionForThread(threadId);
+          if (previous !== undefined && previous.scope !== resolved.lease.scope) {
+            if (options?.retainPreviousWhileActive === true && liveSessionActive) {
+              let retired = retiredSkillScopesByThread.get(threadId);
+              if (retired === undefined) {
+                retired = new Set();
+                retiredSkillScopesByThread.set(threadId, retired);
+              }
+              retired.add(previous.scope);
+              return;
+            }
+            yield* Scope.close(previous.scope, Exit.void).pipe(Effect.ignore);
+          }
+          if (!liveSessionActive) {
+            yield* releaseRetiredSkillScopes(threadId);
+          }
+        },
+      );
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const releaseCleanups = yield* FiberSet.make();
@@ -864,6 +1265,13 @@ export const layerWithOptions = (
       };
       const isMcpCredentialReserved = (threadId: ThreadId, mcpCredentialId: string) =>
         (mcpCredentialReservations.get(mcpReservationKey(threadId, mcpCredentialId)) ?? 0) > 0;
+      const hasReservedMcpCredentialForThread = (threadId: ThreadId) => {
+        const prefix = `${threadId}\0`;
+        for (const [key, count] of mcpCredentialReservations.entries()) {
+          if (count > 0 && key.startsWith(prefix)) return true;
+        }
+        return false;
+      };
       const mcpGateway = yield* Effect.serviceOption(McpGateway.McpGateway);
       const commandRelay = yield* Effect.serviceOption(CommandRelay.CommandRelay);
       const mcpGatewayEnabled =
@@ -888,6 +1296,7 @@ export const layerWithOptions = (
         mcpCredentialId === undefined
           ? mcpSessionRegistry.revokeThread(threadId).pipe(
               Effect.tap(() => mcpSessions.clear(threadId)),
+              Effect.tap(() => releaseThreadSkillLease(threadId)),
               Effect.tap(() =>
                 Option.isSome(mcpGateway) ? mcpGateway.value.forgetThread(threadId) : Effect.void,
               ),
@@ -902,44 +1311,214 @@ export const layerWithOptions = (
                 Effect.gen(function* () {
                   if ((yield* mcpSessions.read(threadId))?.providerSessionId === mcpCredentialId) {
                     yield* mcpSessions.clear(threadId);
+                    yield* releaseThreadSkillLease(threadId);
                   }
                 }),
               ),
             );
-      const gatewayHooks = (threadId: ThreadId, fingerprint: string | undefined) => {
-        if (Option.isNone(mcpGateway)) return {};
+      const gatewayHooks = (
+        threadId: ThreadId,
+        providerInstanceId: ProviderInstanceId,
+        fingerprint: string | undefined,
+        skillsInputKey: string | undefined,
+        skillsRevision: number,
+      ) => {
+        if (Option.isNone(mcpGateway) && Option.isNone(skillManager)) return {};
         const refreshGatewayTools = Effect.fn("ProviderSessionManagerV2.refreshGatewayTools")(
           function* (
             thread: OrchestrationV2AppThread,
           ): Effect.fn.Return<McpProviderSessionConfig | undefined> {
             const session = yield* mcpSessions.read(threadId);
-            if (!session || Option.isNone(serverSettings)) return session;
-            const settings = yield* serverSettings.value.getSettings.pipe(
-              Effect.orElseSucceed(() => undefined),
+            if (!session) return session;
+            const currentSkillsRevision = yield* Ref.get(skillsDependencyRevision);
+            const settings = Option.isSome(serverSettings)
+              ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+              : Option.isSome(skillManager)
+                ? DEFAULT_SERVER_SETTINGS
+                : undefined;
+            if (settings === undefined) return session;
+            const baseConfigured = Option.isSome(serverSettings)
+              ? resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
+                  selfInvocation,
+                })
+              : EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+            const currentSkillsInputKey = Option.isSome(skillManager)
+              ? managedSkillsInputKey(settings, thread)
+              : undefined;
+            const gatewayCanRefresh = Option.isSome(mcpGateway) && mcpGatewayEnabled;
+            const gatewayChanged = gatewayCanRefresh && baseConfigured.fingerprint !== fingerprint;
+            const skillsMaybeChanged =
+              Option.isSome(skillManager) &&
+              (currentSkillsRevision !== skillsRevision ||
+                baseConfigured.fingerprint !== fingerprint ||
+                currentSkillsInputKey !== skillsInputKey);
+            // Compare before shell expansion, skill evaluation, and OAuth routing so unchanged turns skip all three.
+            if (!gatewayChanged && !skillsMaybeChanged) return session;
+            let pendingSkillLease: ResolvedThreadManagedSkills | undefined;
+            let skillLeaseCommitted = false;
+            return yield* Effect.gen(function* () {
+              const resolvedManaged: ResolvedThreadManagedSkills = Option.isSome(skillManager)
+                ? yield* resolveThreadManagedSkills({
+                    threadId,
+                    providerInstanceId,
+                    settings,
+                    thread,
+                    preserveWarmLease: true,
+                  })
+                : { _tag: "unchanged", plan: session.tools?.managedSkills };
+              pendingSkillLease = resolvedManaged;
+              const managedSkills =
+                resolvedManaged._tag === "leased"
+                  ? resolvedManaged.lease.plan
+                  : resolvedManaged.plan;
+              const configured =
+                managedSkills === undefined
+                  ? baseConfigured
+                  : agentTools(
+                      baseConfigured.servers,
+                      baseConfigured.disabledSkills,
+                      baseConfigured.disabledAgentMcpServers,
+                      managedSkills,
+                    );
+              const nextHooks = gatewayHooks(
+                threadId,
+                providerInstanceId,
+                baseConfigured.fingerprint,
+                currentSkillsInputKey,
+                currentSkillsRevision,
+              );
+              const mcpFallbackSignature = (plan: McpProviderManagedSkillsPlan | undefined) =>
+                plan === undefined
+                  ? ""
+                  : JSON.stringify({
+                      contentFingerprint: plan.contentFingerprint,
+                      mcpFallbackSkills: plan.mcpFallbackSkills.map((skill) => [
+                        skill.skillId,
+                        skill.digest,
+                        skill.declaredName,
+                        skill.invocationName,
+                        skill.description,
+                        skill.disableModelInvocation,
+                        skill.userInvocable,
+                      ]),
+                    });
+              const mcpFallbackChanged =
+                mcpFallbackSignature(session.tools?.managedSkills) !==
+                mcpFallbackSignature(managedSkills);
+              if (!gatewayChanged && configured.fingerprint === session.tools?.fingerprint) {
+                if (mcpFallbackChanged) {
+                  const baseTools = session.tools ?? configured;
+                  const nextTools: McpProviderSessionTools =
+                    managedSkills === undefined
+                      ? (() => {
+                          const { managedSkills: _removed, ...rest } = baseTools;
+                          return { ...rest, fingerprint: configured.fingerprint };
+                        })()
+                      : { ...baseTools, managedSkills, fingerprint: configured.fingerprint };
+                  const updated = { ...session, ...nextHooks, tools: nextTools };
+                  yield* mcpSessions.set(updated);
+                  yield* Effect.uninterruptible(
+                    commitThreadSkillLease(threadId, resolvedManaged, {
+                      retainPreviousWhileActive: true,
+                    }).pipe(
+                      Effect.tap(() =>
+                        Effect.sync(() => {
+                          skillLeaseCommitted = true;
+                        }),
+                      ),
+                    ),
+                  );
+                  return updated;
+                }
+                const updated = { ...session, ...nextHooks };
+                yield* mcpSessions.set(updated);
+                yield* Effect.uninterruptible(
+                  resolvedManaged._tag === "leased" && !threadSkillLeases.has(threadId)
+                    ? commitThreadSkillLease(threadId, resolvedManaged, {
+                        retainPreviousWhileActive: true,
+                      }).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            skillLeaseCommitted = true;
+                          }),
+                        ),
+                      )
+                    : discardUncommittedSkillLease(resolvedManaged).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            pendingSkillLease = undefined;
+                          }),
+                        ),
+                      ),
+                );
+                return updated;
+              }
+              const tools = yield* withEnvironmentReferences(threadId, configured);
+              const routedTools = gatewayCanRefresh
+                ? yield* routeThroughGateway(session, tools)
+                : tools;
+              const updated = {
+                ...session,
+                ...(Option.isSome(serverSettings)
+                  ? { mcpProject: mcpProjectFor(settings, thread) }
+                  : {}),
+                ...nextHooks,
+                tools: routedTools,
+              };
+              yield* mcpSessions.set(updated);
+              yield* Effect.uninterruptible(
+                commitThreadSkillLease(threadId, resolvedManaged, {
+                  retainPreviousWhileActive: true,
+                }).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      skillLeaseCommitted = true;
+                    }),
+                  ),
+                ),
+              );
+              return updated;
+            }).pipe(
+              Effect.onExit((exit) =>
+                Exit.isFailure(exit) && !skillLeaseCommitted
+                  ? discardUncommittedSkillLease(pendingSkillLease)
+                  : Effect.void,
+              ),
             );
-            if (!mcpGatewayEnabled || settings === undefined) return session;
-            const configured = resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
-              selfInvocation,
-            });
-            // Compare before shell expansion and OAuth routing so unchanged turns do neither.
-            if (configured.fingerprint === fingerprint) return session;
-            const tools = yield* withEnvironmentReferences(threadId, configured);
-            const updated = {
-              ...session,
-              mcpProject: mcpProjectFor(settings, thread),
-              ...gatewayHooks(threadId, configured.fingerprint),
-              tools: yield* routeThroughGateway(session, tools),
-            };
-            yield* mcpSessions.set(updated);
-            return updated;
           },
           (effect) => mcpPrepareLock.withLock(threadId, effect),
         );
         return {
-          gatewaySignInRequired: (server: string) =>
-            mcpGateway.value.signInRequired(threadId, server),
+          ...(Option.isSome(mcpGateway)
+            ? {
+                gatewaySignInRequired: (server: string) =>
+                  mcpGateway.value.signInRequired(threadId, server),
+              }
+            : {}),
           refreshGatewayTools,
-          ...(mcpGatewayEnabled && Option.isSome(commandRelay)
+          ...(Option.isSome(skillManager)
+            ? {
+                readManagedSkill: (input: {
+                  readonly skillId: SkillId;
+                  readonly digest?: SkillDigest | undefined;
+                  readonly file?: string | undefined;
+                }) =>
+                  skillManager.value
+                    .readPackageFile({
+                      skillId: input.skillId,
+                      ...(input.digest === undefined ? {} : { digest: input.digest }),
+                      file: input.file ?? "SKILL.md",
+                    })
+                    .pipe(
+                      Effect.map((result) => ({
+                        text: result.text,
+                        directory: result.directory,
+                      })),
+                      Effect.orElseSucceed(() => undefined),
+                    ),
+              }
+            : {}),
+          ...(Option.isSome(mcpGateway) && mcpGatewayEnabled && Option.isSome(commandRelay)
             ? { relayCommands: commandRelay.value.relay }
             : {}),
         };
@@ -952,192 +1531,273 @@ export const layerWithOptions = (
       ): Effect.Effect<PreparedMcpCredential> =>
         mcpPrepareLock.withLock(
           threadId,
-          Effect.gen(function* () {
-            if (options?.shouldPrepare !== undefined && !(yield* options.shouldPrepare)) {
-              return { mcpCredentialId: undefined, issued: false };
-            }
-            // Live providers build MCP clients once; reuse credentials across workspace handoffs.
-            const {
-              mcpProject,
-              browser: browserToolsAvailable,
-              device: deviceToolsAvailable,
-              tools: configured,
-            } = yield* agentAccessSettings(threadId);
-            const routedFingerprint = mcpGatewayEnabled ? configured.fingerprint : undefined;
-            const tools = yield* withEnvironmentReferences(threadId, configured);
-            const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
-              "orchestration",
-              "worktree",
-              "pull-requests",
-              "issues",
-            ]);
-            if (browserToolsAvailable) capabilities.add("preview");
-            if (deviceToolsAvailable) capabilities.add("device");
-            const backgroundWait = yield* registry.get(providerInstanceId).pipe(
-              Effect.flatMap((adapter) => adapter.getCapabilities()),
-              Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
-              Effect.option,
-            );
-            if (Option.getOrElse(backgroundWait, () => false)) {
-              capabilities.add("background-wait");
-            }
-            const subagent = yield* projectionStore.getThread(threadId).pipe(
-              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-              Effect.orElseSucceed(() => false),
-            );
-            const existing = yield* mcpSessions.read(threadId);
-            if (existing !== undefined) {
-              // Reserve before async validation so release cannot revoke between validation and reservation.
-              reserveMcpCredential(threadId, existing.providerSessionId);
-              const rawToken = existing.authorizationHeader.replace(/^Bearer\s+/, "");
-              // Interrupted resolution must release the reservation before the caller learns of it.
-              const resolved = yield* mcpSessionRegistry
-                .resolve(rawToken)
-                .pipe(
-                  Effect.onInterrupt(() =>
-                    Effect.sync(() =>
-                      dropMcpCredentialReservation(threadId, existing.providerSessionId),
-                    ),
-                  ),
-                );
-              if (
-                resolved !== undefined &&
-                resolved.thread.threadId === threadId &&
-                resolved.thread.providerInstanceId === providerInstanceId &&
-                resolved.capabilities.has("preview") === browserToolsAvailable &&
-                resolved.capabilities.has("device") === deviceToolsAvailable &&
-                // A failed capability read cannot tell that the live credential is wrong.
-                (Option.isNone(backgroundWait) ||
-                  resolved.capabilities.has("background-wait") === backgroundWait.value) &&
-                // A credential issued while the lineage read failed is replaced once it works.
-                (resolved.thread.subagent === true) === subagent
-              ) {
-                // The credential stays; the user's tools are re-read on
-                // every prepare so a reopened process picks up an edit. Routing reads the
-                // secret store, so an interruption before the caller gets the credential
-                // releases the reservation, as during resolution.
-                yield* Effect.gen(function* () {
-                  yield* mcpSessions.set({
-                    ...existing,
-                    mcpProject,
-                    ...gatewayHooks(threadId, routedFingerprint),
-                    tools: yield* routeThroughGateway(existing, tools),
-                  });
-                }).pipe(
-                  Effect.onInterrupt(() =>
-                    Effect.sync(() =>
-                      dropMcpCredentialReservation(threadId, existing.providerSessionId),
-                    ),
-                  ),
-                );
-                return { mcpCredentialId: existing.providerSessionId, issued: false };
+          Effect.suspend(() => {
+            let pendingSkillLease: ResolvedThreadManagedSkills | undefined;
+            let skillLeaseCommitted = false;
+            let revokedExistingCredential = false;
+            return Effect.gen(function* () {
+              if (options?.shouldPrepare !== undefined && !(yield* options.shouldPrepare)) {
+                return { mcpCredentialId: undefined, issued: false };
               }
-              dropMcpCredentialReservation(threadId, existing.providerSessionId);
-            }
-            // The old bearer's gateway routes end with it, before routing the new one can be
-            // interrupted, so its open relays don't outlive the revocation.
-            yield* mcpSessionRegistry
-              .revokeThread(threadId)
-              .pipe(
+              const existing = yield* mcpSessions.read(threadId);
+              const currentSkillsRevision = yield* Ref.get(skillsDependencyRevision);
+              // Live providers build MCP clients once; reuse credentials across workspace handoffs.
+              const {
+                mcpProject,
+                skillsInputKey,
+                skillLease,
+                browser: browserToolsAvailable,
+                device: deviceToolsAvailable,
+                tools: configured,
+              } = yield* agentAccessSettings(threadId, providerInstanceId, existing !== undefined);
+              pendingSkillLease = skillLease;
+              const routedFingerprint = agentTools(
+                configured.servers,
+                configured.disabledSkills,
+                configured.disabledAgentMcpServers,
+              ).fingerprint;
+              const tools = yield* withEnvironmentReferences(threadId, configured);
+              const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
+                "orchestration",
+                "worktree",
+                "pull-requests",
+                "issues",
+              ]);
+              if (browserToolsAvailable) capabilities.add("preview");
+              if (deviceToolsAvailable) capabilities.add("device");
+              const backgroundWait = yield* registry.get(providerInstanceId).pipe(
+                Effect.flatMap((adapter) => adapter.getCapabilities()),
+                Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
+                Effect.option,
+              );
+              if (Option.getOrElse(backgroundWait, () => false)) {
+                capabilities.add("background-wait");
+              }
+              const subagent = yield* projectionStore.getThread(threadId).pipe(
+                Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
+                Effect.orElseSucceed(() => false),
+              );
+              if (existing !== undefined) {
+                // Reserve before async validation so release cannot revoke between validation and reservation.
+                reserveMcpCredential(threadId, existing.providerSessionId);
+                const rawToken = existing.authorizationHeader.replace(/^Bearer\s+/, "");
+                // Interrupted resolution must release the reservation before the caller learns of it.
+                const resolved = yield* mcpSessionRegistry
+                  .resolve(rawToken)
+                  .pipe(
+                    Effect.onInterrupt(() =>
+                      Effect.sync(() =>
+                        dropMcpCredentialReservation(threadId, existing.providerSessionId),
+                      ),
+                    ),
+                  );
+                if (
+                  resolved !== undefined &&
+                  resolved.thread.threadId === threadId &&
+                  resolved.thread.providerInstanceId === providerInstanceId &&
+                  resolved.capabilities.has("preview") === browserToolsAvailable &&
+                  resolved.capabilities.has("device") === deviceToolsAvailable &&
+                  // A failed capability read cannot tell that the live credential is wrong.
+                  (Option.isNone(backgroundWait) ||
+                    resolved.capabilities.has("background-wait") === backgroundWait.value) &&
+                  // A credential issued while the lineage read failed is replaced once it works.
+                  (resolved.thread.subagent === true) === subagent
+                ) {
+                  // The credential stays; the user's tools are re-read on
+                  // every prepare so a reopened process picks up an edit. Routing reads the
+                  // secret store, so an interruption before the caller gets the credential
+                  // releases the reservation, as during resolution.
+                  yield* Effect.gen(function* () {
+                    const routedTools = yield* routeThroughGateway(existing, tools);
+                    yield* mcpSessions.set({
+                      ...existing,
+                      mcpProject,
+                      ...gatewayHooks(
+                        threadId,
+                        providerInstanceId,
+                        routedFingerprint,
+                        skillsInputKey,
+                        currentSkillsRevision,
+                      ),
+                      tools: routedTools,
+                    });
+                    yield* Effect.uninterruptible(
+                      commitThreadSkillLease(threadId, pendingSkillLease, {
+                        retainPreviousWhileActive: true,
+                      }).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            skillLeaseCommitted = true;
+                          }),
+                        ),
+                      ),
+                    );
+                  }).pipe(
+                    Effect.onInterrupt(() =>
+                      Effect.sync(() =>
+                        dropMcpCredentialReservation(threadId, existing.providerSessionId),
+                      ),
+                    ),
+                  );
+                  return { mcpCredentialId: existing.providerSessionId, issued: false };
+                }
+                dropMcpCredentialReservation(threadId, existing.providerSessionId);
+              }
+              // The old bearer's gateway routes end with it, before routing the new one can be
+              // interrupted, so its open relays don't outlive the revocation.
+              yield* mcpSessionRegistry.revokeThread(threadId).pipe(
                 Effect.andThen(
                   Option.isSome(mcpGateway) ? mcpGateway.value.forgetThread(threadId) : Effect.void,
                 ),
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    revokedExistingCredential = true;
+                  }),
+                ),
                 Effect.uninterruptible,
               );
-            const credential = yield* mcpSessionRegistry.issue({
-              threadId,
-              providerInstanceId,
-              browserToolsAvailable,
-              capabilities,
-              subagent,
-            });
-            const issuedCredentialId = credential.config.providerSessionId;
-            // The caller only learns of this credential once prepare returns; end it here if
-            // an interrupt lands while publishing it so no issued bearer is left behind.
-            yield* Effect.gen(function* () {
-              yield* mcpSessions.set({
-                ...credential.config,
+              const credential = yield* mcpSessionRegistry.issue({
+                threadId,
+                providerInstanceId,
+                browserToolsAvailable,
+                capabilities,
                 subagent,
-                mcpProject,
-                ...gatewayHooks(threadId, routedFingerprint),
-                tools: yield* routeThroughGateway(credential.config, tools),
-                hasPendingWake: Effect.gen(function* () {
-                  // Before the watches: a command gone from here has already ended its watch.
-                  const agentEnds = [
-                    ...(agentPullRequestEnds.byThread.get(threadId)?.values() ?? []),
-                  ];
-                  const { thread, subagents } = yield* projectionStore.getThreadRecords(
-                    threadId,
-                    ["subagents"],
-                    { subagentStatuses: ACTIVE_SUBAGENT_STATUSES },
-                  );
-                  const runIds = subagents.flatMap((task) =>
-                    task.origin === "app_owned" && task.runId !== null ? [task.runId] : [],
-                  );
-                  if (runIds.length > 0) {
-                    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-                      runIds,
-                    });
-                    if (delegatedTaskWillWake({ thread, runs, subagents })) return true;
-                  }
-                  if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
-                  const watches = threadPullRequestsOf(thread).flatMap((link) =>
-                    link.watch !== undefined &&
-                    pullRequestWatchWillWake(link) &&
-                    !agentEnds.some((end) => AgentPullRequestEnds.endsPullRequest(end, link.number))
-                      ? [link.watch]
-                      : [],
-                  );
-                  if (watches.length === 0) return false;
-                  const { runs, providerThreads } = yield* projectionStore.getThreadRecords(
-                    threadId,
-                    ["runs", "providerThreads"],
-                    {
-                      latestStartedRunOnly: true,
-                      providerThreadIds:
-                        thread.activeProviderThreadId === null
-                          ? []
-                          : [thread.activeProviderThreadId],
-                    },
-                  );
-                  // A goal can span several runs, so its own start decides when the provider reports it.
-                  const goalStartedAt = providerThreads[0]?.goal?.startedAt;
-                  const runStartedAt = runs[0]?.startedAt;
-                  const since =
-                    goalStartedAt !== undefined
-                      ? Date.parse(goalStartedAt)
-                      : runStartedAt == null
-                        ? undefined
-                        : DateTime.toEpochMillis(runStartedAt);
-                  return (
-                    since !== undefined &&
-                    watches.some((watch) => watchRequestedSince(watch, since))
-                  );
-                }).pipe(Effect.orElseSucceed(() => false)),
               });
-              reserveMcpCredential(threadId, issuedCredentialId);
-            }).pipe(
-              Effect.onInterrupt(() =>
-                clearMcpSession(threadId, issuedCredentialId).pipe(
-                  Effect.andThen(
-                    Effect.gen(function* () {
-                      const currentConfig = yield* mcpSessions.read(threadId);
-                      if (
-                        currentConfig === undefined ||
-                        currentConfig.providerSessionId === issuedCredentialId ||
-                        currentConfig.providerSessionId === existing?.providerSessionId
-                      ) {
-                        yield* mcpSessions.clear(threadId);
-                      }
-                    }),
+              const issuedCredentialId = credential.config.providerSessionId;
+              // The caller only learns of this credential once prepare returns; end it here if
+              // an interrupt lands while publishing it so no issued bearer is left behind.
+              yield* Effect.gen(function* () {
+                const routedTools = yield* routeThroughGateway(credential.config, tools);
+                yield* mcpSessions.set({
+                  ...credential.config,
+                  subagent,
+                  mcpProject,
+                  ...gatewayHooks(
+                    threadId,
+                    providerInstanceId,
+                    routedFingerprint,
+                    skillsInputKey,
+                    currentSkillsRevision,
                   ),
-                  Effect.andThen(
-                    Effect.sync(() => dropMcpCredentialReservation(threadId, issuedCredentialId)),
+                  tools: routedTools,
+                  hasPendingWake: Effect.gen(function* () {
+                    // Before the watches: a command gone from here has already ended its watch.
+                    const agentEnds = [
+                      ...(agentPullRequestEnds.byThread.get(threadId)?.values() ?? []),
+                    ];
+                    const { thread, subagents } = yield* projectionStore.getThreadRecords(
+                      threadId,
+                      ["subagents"],
+                      { subagentStatuses: ACTIVE_SUBAGENT_STATUSES },
+                    );
+                    const runIds = subagents.flatMap((task) =>
+                      task.origin === "app_owned" && task.runId !== null ? [task.runId] : [],
+                    );
+                    if (runIds.length > 0) {
+                      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+                        runIds,
+                      });
+                      if (delegatedTaskWillWake({ thread, runs, subagents })) return true;
+                    }
+                    if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+                    const watches = threadPullRequestsOf(thread).flatMap((link) =>
+                      link.watch !== undefined &&
+                      pullRequestWatchWillWake(link) &&
+                      !agentEnds.some((end) =>
+                        AgentPullRequestEnds.endsPullRequest(end, link.number),
+                      )
+                        ? [link.watch]
+                        : [],
+                    );
+                    if (watches.length === 0) return false;
+                    const { runs, providerThreads } = yield* projectionStore.getThreadRecords(
+                      threadId,
+                      ["runs", "providerThreads"],
+                      {
+                        latestStartedRunOnly: true,
+                        providerThreadIds:
+                          thread.activeProviderThreadId === null
+                            ? []
+                            : [thread.activeProviderThreadId],
+                      },
+                    );
+                    // A goal can span several runs, so its own start decides when the provider reports it.
+                    const goalStartedAt = providerThreads[0]?.goal?.startedAt;
+                    const runStartedAt = runs[0]?.startedAt;
+                    const since =
+                      goalStartedAt !== undefined
+                        ? Date.parse(goalStartedAt)
+                        : runStartedAt == null
+                          ? undefined
+                          : DateTime.toEpochMillis(runStartedAt);
+                    return (
+                      since !== undefined &&
+                      watches.some((watch) => watchRequestedSince(watch, since))
+                    );
+                  }).pipe(Effect.orElseSucceed(() => false)),
+                });
+                yield* Effect.uninterruptible(
+                  Effect.sync(() => reserveMcpCredential(threadId, issuedCredentialId)).pipe(
+                    Effect.andThen(
+                      commitThreadSkillLease(threadId, pendingSkillLease, {
+                        retainPreviousWhileActive: true,
+                      }),
+                    ),
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        skillLeaseCommitted = true;
+                      }),
+                    ),
+                  ),
+                );
+              }).pipe(
+                Effect.onInterrupt(() =>
+                  Effect.sync(() =>
+                    dropMcpCredentialReservation(threadId, issuedCredentialId),
+                  ).pipe(
+                    Effect.andThen(clearMcpSession(threadId, issuedCredentialId)),
+                    Effect.andThen(
+                      Effect.gen(function* () {
+                        const currentConfig = yield* mcpSessions.read(threadId);
+                        if (
+                          currentConfig === undefined ||
+                          currentConfig.providerSessionId === issuedCredentialId ||
+                          currentConfig.providerSessionId === existing?.providerSessionId
+                        ) {
+                          yield* mcpSessions.clear(threadId);
+                        }
+                        if (
+                          !hasReservedMcpCredentialForThread(threadId) &&
+                          !(yield* hasLiveSessionForThread(threadId))
+                        ) {
+                          yield* releaseThreadSkillLease(threadId);
+                        }
+                      }),
+                    ),
                   ),
                 ),
+              );
+              return { mcpCredentialId: issuedCredentialId, issued: true };
+            }).pipe(
+              Effect.onExit((exit) =>
+                Exit.isFailure(exit) && !skillLeaseCommitted
+                  ? discardUncommittedSkillLease(pendingSkillLease).pipe(
+                      Effect.andThen(
+                        revokedExistingCredential
+                          ? Effect.gen(function* () {
+                              if (
+                                !hasReservedMcpCredentialForThread(threadId) &&
+                                !(yield* hasLiveSessionForThread(threadId))
+                              ) {
+                                yield* releaseThreadSkillLease(threadId);
+                              }
+                            })
+                          : Effect.void,
+                      ),
+                    )
+                  : Effect.void,
               ),
             );
-            return { mcpCredentialId: issuedCredentialId, issued: true };
           }),
         );
       const subscriberReleaseCleanup = new WeakMap<
@@ -2108,6 +2768,27 @@ export const layerWithOptions = (
                           : clearMcpSession(threadId, mcpCredentialId);
                       },
                       { discard: true },
+                    ).pipe(
+                      Effect.andThen(
+                        Effect.forEach(
+                          releasedThreadIds({
+                            entry,
+                            ...(input.detachedThreadId === undefined
+                              ? {}
+                              : { detachedThreadId: input.detachedThreadId }),
+                          }),
+                          (threadId) =>
+                            Effect.gen(function* () {
+                              if (
+                                !hasReservedMcpCredentialForThread(threadId) &&
+                                !(yield* hasLiveSessionForThread(threadId))
+                              ) {
+                                yield* releaseThreadSkillLease(threadId);
+                              }
+                            }),
+                          { discard: true },
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2606,6 +3287,12 @@ export const layerWithOptions = (
                 if (attachedTo !== undefined && Option.isSome(mcpGateway)) {
                   yield* mcpGateway.value.revokeCredential(mcpCredentialId);
                 }
+                if (
+                  !hasReservedMcpCredentialForThread(input.threadId) &&
+                  !(yield* hasLiveSessionForThread(input.threadId))
+                ) {
+                  yield* releaseThreadSkillLease(input.threadId);
+                }
               }),
             ),
           );
@@ -3002,9 +3689,17 @@ export const layerWithOptions = (
                 ),
                 Effect.flatMap((detached) =>
                   detached
-                    ? writeIdleDetachEvent({
-                        runtime: entry.runtime,
-                        threadId: input.threadId,
+                    ? Effect.gen(function* () {
+                        if (
+                          !hasReservedMcpCredentialForThread(input.threadId) &&
+                          !(yield* hasLiveSessionForThread(input.threadId))
+                        ) {
+                          yield* releaseThreadSkillLease(input.threadId);
+                        }
+                        yield* writeIdleDetachEvent({
+                          runtime: entry.runtime,
+                          threadId: input.threadId,
+                        });
                       })
                     : Effect.void,
                 ),
@@ -3863,6 +4558,7 @@ export const layerWithOptions = (
       }).pipe(Effect.withSpan("ProviderSessionManager.shutdown"));
       yield* Effect.addFinalizer(() =>
         shutdown.pipe(
+          Effect.ensuring(releaseAllThreadSkillLeases),
           Effect.ensuring(closeScopeWithin(sessionScopes, { reason: "server_shutdown" })),
         ),
       );
@@ -4105,7 +4801,14 @@ export const layerWithOptions = (
                     Effect.andThen(
                       prepared.issued
                         ? clearMcpSession(input.threadId, mcpCredentialId)
-                        : Effect.void,
+                        : Effect.gen(function* () {
+                            if (
+                              !hasReservedMcpCredentialForThread(input.threadId) &&
+                              !(yield* hasLiveSessionForThread(input.threadId))
+                            ) {
+                              yield* releaseThreadSkillLease(input.threadId);
+                            }
+                          }),
                     ),
                     Effect.ensuring(
                       closeScopeWithin(sessionScope, {
@@ -4657,6 +5360,11 @@ export const layerWithOptions = (
             // Plain detaches preserve credentials held by live shared providers across workspace handoffs.
             if (input.revokeMcpCredential === true) {
               yield* clearMcpSession(input.threadId);
+            } else if (
+              Option.isSome(detachResult) &&
+              detachResult.value.mcpCredentialId !== undefined
+            ) {
+              yield* releaseThreadSkillLease(input.threadId);
             }
             if (Option.isNone(detachResult)) {
               return;

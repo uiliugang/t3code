@@ -6,6 +6,7 @@ import {
 import { composeDelegatedTaskPrompt } from "@t3tools/provider-core/server/subagentProjection";
 import {
   CommandId,
+  EnvironmentId,
   ProviderDriverKind,
   type RunId,
   idleCompactionOf,
@@ -15,6 +16,7 @@ import {
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
   type OrchestrationV2RunStatus,
@@ -119,7 +121,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import { resolveThreadEffectiveTags } from "../skills/EffectiveSkillResolver.ts";
+import * as TagService from "../tags/TagService.ts";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
@@ -1788,6 +1799,71 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const tagService = yield* Effect.serviceOption(TagService.TagService);
+  const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const serverIdentity = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity);
+  const repositoryIdentityResolver = yield* Effect.serviceOption(
+    RepositoryIdentityResolver.RepositoryIdentityResolver,
+  );
+  const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathService = yield* Effect.serviceOption(Path.Path);
+  const resolveParentInheritedTagIds = Effect.fn(
+    "OrchestratorMcpService.resolveParentInheritedTagIds",
+  )(function* (parentThread: OrchestrationV2AppThread) {
+    const manualScratch =
+      parentThread.scratchTags?.source === "manual" ? parentThread.scratchTags.tagIds : [];
+    const parentInherited = parentThread.inheritedTagIds ?? [];
+    if (Option.isNone(tagService)) {
+      return Array.from(new Set([...manualScratch, ...parentInherited]));
+    }
+    const tagSnapshot = yield* tagService.value.snapshot.pipe(
+      Effect.orElseSucceed(() => ({ tags: [], repositoryTags: [] })),
+    );
+    const environmentId = Option.isSome(serverEnvironment)
+      ? yield* serverEnvironment.value.getEnvironmentId.pipe(
+          Effect.orElseSucceed(() => EnvironmentId.make("local")),
+        )
+      : Option.isSome(serverIdentity)
+        ? yield* serverIdentity.value.getEnvironmentId.pipe(
+            Effect.orElseSucceed(() => EnvironmentId.make("local")),
+          )
+        : EnvironmentId.make("local");
+    const parentProject = Option.getOrUndefined(
+      yield* projects
+        .getById(parentThread.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none())),
+    );
+    const isScratch = Option.isSome(managedFolders)
+      ? yield* managedFolders.value
+          .isScratchProject(parentThread.projectId)
+          .pipe(Effect.orElseSucceed(() => false))
+      : parentProject !== undefined &&
+          (parentProject.workspaceConfig === undefined ||
+            parentProject.workspaceConfig.roots.length === 0) &&
+          Option.isSome(serverConfig) &&
+          Option.isSome(pathService) &&
+          Option.isSome(fileSystem)
+        ? yield* ManagedProjectFolders.isScratchWorkspaceRoot(
+            parentProject.workspaceRoot,
+            serverConfig.value.baseDir,
+            pathService.value,
+            fileSystem.value,
+          ).pipe(Effect.orElseSucceed(() => false))
+        : false;
+    const resolved = yield* resolveThreadEffectiveTags({
+      thread: parentThread,
+      environmentId,
+      tagSnapshot,
+      project: parentProject,
+      isScratch,
+      resolveRepositoryIdentity: Option.isSome(repositoryIdentityResolver)
+        ? (workspaceRoot) => repositoryIdentityResolver.value.resolve(workspaceRoot)
+        : undefined,
+    });
+    return resolved.sortedActiveTagIds;
+  });
   const usageLimitSources = Option.getOrUndefined(
     yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources),
   );
@@ -4114,6 +4190,11 @@ const make = Effect.gen(function* () {
         }
       }
       const parentNodeId = parentRun.rootNodeId;
+      // Same-project, same-environment subagents inherit the parent's canonical tags; cross-project
+      // and remote delegations never inherit parent tags.
+      const inheritedTagIds = isCrossProject
+        ? []
+        : yield* resolveParentInheritedTagIds(parent.thread);
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -4131,6 +4212,7 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               ...(isCrossProject ? { projectId: targetProjectId } : {}),
+              ...(inheritedTagIds.length === 0 ? {} : { inheritedTagIds }),
               task: taskPrompt(input),
               ...(profile === undefined ? {} : { delegationProfileName: profile.name }),
               ...(title === undefined ? {} : { title }),

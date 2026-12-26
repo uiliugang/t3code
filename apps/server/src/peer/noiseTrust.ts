@@ -99,12 +99,19 @@ const posts = new Set([
   "/mcp",
   "/api/peer-link/client-pairing",
   "/peer/tags/sync",
+  "/peer/skills/sync",
 ]);
+const PEER_SKILLS_BLOB_ROUTE =
+  /^\/peer\/skills\/blob\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SSH_BRIDGE_PEER_PREFIX = /^\/api\/ssh-bridge\/[A-Za-z0-9_-]{8,64}(\/.*)$/;
 
 function isDirectPeerRoute(method: string, pathname: string, pathWithSearch: string) {
   if (method === "GET") {
-    return reads.has(pathname) || pathWithSearch === "/.well-known/t3/environment";
+    return (
+      reads.has(pathname) ||
+      pathWithSearch === "/.well-known/t3/environment" ||
+      PEER_SKILLS_BLOB_ROUTE.test(pathWithSearch)
+    );
   }
   return (
     method === "POST" &&

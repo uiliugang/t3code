@@ -37,6 +37,248 @@ export const IDLE_COMPACTION_TITLES = {
 
 const LEGACY_AUTOMATION_PREFIX = /^\[Triggered by schedule task: [^\r\n]+\]\r?\n\r?\n/;
 const LEGACY_AUTOMATION_MESSAGE_ID = /^scheduled-task-message:(.+):\d+:(?:scheduled|manual)$/;
+const INVOKED_SKILL_OPEN_TAG_PREFIX = "<t3_invoked_skill";
+const INVOKED_SKILL_CLOSE_TAG_PATTERN = /<\/t3_invoked_skill\s*>/gi;
+const XML_ATTR_PATTERN = /\s+([a-zA-Z_][a-zA-Z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const FENCE_OPEN_PATTERN = /^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)/;
+
+function unescapeXmlAttribute(value: string): string {
+  return value
+    .replaceAll("&quot;", '"')
+    .replaceAll("&apos;", "'")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+}
+
+function parseInvokedSkillProtocolName(rawAttrs: string): string | null {
+  const attrs = new Map<string, string>();
+  let consumed = 0;
+  XML_ATTR_PATTERN.lastIndex = 0;
+  while (true) {
+    const match = XML_ATTR_PATTERN.exec(rawAttrs);
+    if (match === null) break;
+    if (match.index !== consumed) return null;
+    consumed = XML_ATTR_PATTERN.lastIndex;
+    attrs.set(match[1]!.toLowerCase(), match[2] ?? match[3] ?? "");
+  }
+  if (rawAttrs.slice(consumed).trim().length > 0) return null;
+  const rawName = attrs.get("name");
+  const rawDir = attrs.get("dir");
+  const rawLocalExec = attrs.get("local_execution_available")?.toLowerCase();
+  if (
+    rawName === undefined ||
+    rawDir === undefined ||
+    (rawLocalExec !== "true" && rawLocalExec !== "false")
+  ) {
+    return null;
+  }
+  const decoded = unescapeXmlAttribute(rawName).trim();
+  return decoded.length > 0 ? decoded : null;
+}
+
+function findTagOpenEnd(text: string, startIndex: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = startIndex; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findFencedCodeBlockEnd(
+  text: string,
+  lineStart: number,
+  fenceChar: "`" | "~",
+  fenceLength: number,
+): number {
+  let pos = text.indexOf("\n", lineStart);
+  if (pos === -1) return text.length;
+  pos += 1;
+  while (pos < text.length) {
+    const nextNewline = text.indexOf("\n", pos);
+    const lineEnd = nextNewline === -1 ? text.length : nextNewline;
+    const line = text.slice(pos, lineEnd).replace(/\r$/, "");
+    let indent = 0;
+    while (indent < 3 && indent < line.length && line[indent] === " ") indent += 1;
+    let count = 0;
+    while (indent + count < line.length && line[indent + count] === fenceChar) count += 1;
+    if (count >= fenceLength && line.slice(indent + count).trim().length === 0) {
+      return nextNewline === -1 ? text.length : nextNewline + 1;
+    }
+    if (nextNewline === -1) return text.length;
+    pos = nextNewline + 1;
+  }
+  return text.length;
+}
+
+function findInlineCodeSpanEnd(text: string, start: number): number {
+  let tickCount = 0;
+  while (start + tickCount < text.length && text[start + tickCount] === "`") {
+    tickCount += 1;
+  }
+  let pos = start + tickCount;
+  while (pos < text.length) {
+    if (text[pos] === "`") {
+      let run = 0;
+      while (pos + run < text.length && text[pos + run] === "`") run += 1;
+      if (run === tickCount) return pos + run;
+      pos += run;
+    } else {
+      pos += 1;
+    }
+  }
+  return -1;
+}
+
+interface InvokedSkillWrapperSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly skillName: string;
+}
+
+function findInvokedSkillWrapperSpans(text: string): Array<InvokedSkillWrapperSpan> {
+  const spans: Array<InvokedSkillWrapperSpan> = [];
+  const lower = text.toLowerCase();
+  let pos = 0;
+
+  while (pos < text.length) {
+    // Skip fenced code blocks starting at a line boundary.
+    if (pos === 0 || text[pos - 1] === "\n") {
+      const lineEnd = text.indexOf("\n", pos);
+      const line = text.slice(pos, lineEnd === -1 ? text.length : lineEnd);
+      const fenceMatch = FENCE_OPEN_PATTERN.exec(line);
+      if (fenceMatch !== null) {
+        const fence = fenceMatch[1]!;
+        const fenceChar = fence[0] as "`" | "~";
+        const info = fenceMatch[2] ?? "";
+        if (fenceChar === "~" || !info.includes("`")) {
+          pos = findFencedCodeBlockEnd(text, pos, fenceChar, fence.length);
+          continue;
+        }
+      }
+    }
+
+    // Skip inline backtick code spans.
+    if (text[pos] === "`") {
+      const closeEnd = findInlineCodeSpanEnd(text, pos);
+      if (closeEnd !== -1) {
+        pos = closeEnd;
+        continue;
+      }
+      while (pos < text.length && text[pos] === "`") pos += 1;
+      continue;
+    }
+
+    // Match server-emitted `<t3_invoked_skill name="..." dir="..." local_execution_available="true|false">...</t3_invoked_skill>`.
+    if (
+      text[pos] === "<" &&
+      lower.startsWith(INVOKED_SKILL_OPEN_TAG_PREFIX, pos) &&
+      pos + INVOKED_SKILL_OPEN_TAG_PREFIX.length < text.length &&
+      /\s/.test(text[pos + INVOKED_SKILL_OPEN_TAG_PREFIX.length]!)
+    ) {
+      const attrsStart = pos + INVOKED_SKILL_OPEN_TAG_PREFIX.length;
+      const openEnd = findTagOpenEnd(text, attrsStart);
+      if (openEnd !== -1) {
+        const rawAttrs = text.slice(attrsStart, openEnd);
+        const skillName = parseInvokedSkillProtocolName(rawAttrs);
+        if (skillName !== null) {
+          INVOKED_SKILL_CLOSE_TAG_PATTERN.lastIndex = openEnd + 1;
+          const closeMatch = INVOKED_SKILL_CLOSE_TAG_PATTERN.exec(text);
+          if (closeMatch !== null) {
+            const end = closeMatch.index + closeMatch[0].length;
+            spans.push({ start: pos, end, skillName });
+            pos = end;
+            continue;
+          }
+        }
+      }
+    }
+
+    pos += 1;
+  }
+
+  return spans;
+}
+
+function joinAroundRemovedWrapper(before: string, after: string): string {
+  const beforeEndsLine = before.length === 0 || /(?:^|\n)[ \t]*$/.test(before);
+  const afterStartsLineEnd = after.length === 0 || /^[ \t]*(?:\r?\n|$)/.test(after);
+
+  if (beforeEndsLine && afterStartsLineEnd) {
+    let left = before.replace(/[ \t]+$/, "");
+    let right = after.replace(/^[ \t]+/, "");
+
+    if (left.length === 0) {
+      return right.replace(/^(?:[ \t]*\r?\n)+/, "");
+    }
+    if (right.length === 0) {
+      return left.replace(/(?:\r?\n[ \t]*)+$/, "");
+    }
+    const leftBreaks = left.match(/(?:\r?\n[ \t]*)+$/)?.[0] ?? "";
+    const rightBreaks = right.match(/^(?:[ \t]*\r?\n)+/)?.[0] ?? "";
+    const leftNewlineCount = (leftBreaks.match(/\n/g) ?? []).length;
+    const rightNewlineCount = (rightBreaks.match(/\n/g) ?? []).length;
+    left = left.slice(0, left.length - leftBreaks.length);
+    right = right.slice(rightBreaks.length);
+    if (left.length === 0) return right;
+    if (right.length === 0) return left;
+    const separator = leftNewlineCount >= 2 || rightNewlineCount >= 2 ? "\n\n" : "\n";
+    return `${left}${separator}${right}`;
+  }
+
+  const hasSpaceBefore = /[ \t]+$/.test(before);
+  const hasSpaceAfter = /^[ \t]+/.test(after);
+  const left = before.replace(/[ \t]+$/, "");
+  const right = after.replace(/^[ \t]+/, "");
+  if (
+    left.length > 0 &&
+    right.length > 0 &&
+    !left.endsWith("\n") &&
+    !right.startsWith("\n") &&
+    !right.startsWith("\r\n") &&
+    (hasSpaceBefore || hasSpaceAfter)
+  ) {
+    return `${left} ${right}`;
+  }
+  return `${left}${right}`;
+}
+
+function startsWithSkillInvocation(text: string, skillName: string): boolean {
+  const trimmed = text.trimStart();
+  if (trimmed.length === 0) return false;
+  const trigger = trimmed[0];
+  if (trigger !== "/" && trigger !== "$") return false;
+  const afterTrigger = trimmed.slice(1);
+  if (!afterTrigger.toLowerCase().startsWith(skillName.toLowerCase())) return false;
+  const boundary = afterTrigger[skillName.length];
+  return boundary === undefined || /\s/.test(boundary);
+}
+
+function stripInvokedSkillWrappers(text: string): string {
+  if (!/<t3_invoked_skill\s/i.test(text)) return text;
+  const spans = findInvokedSkillWrapperSpans(text);
+  if (spans.length === 0) return text;
+
+  const firstSkillName = spans[0]!.skillName;
+  let remaining = text.slice(0, spans[0]!.start);
+  for (let i = 0; i < spans.length; i += 1) {
+    const nextStart = i + 1 < spans.length ? spans[i + 1]!.start : text.length;
+    const segment = text.slice(spans[i]!.end, nextStart);
+    remaining = joinAroundRemovedWrapper(remaining, segment);
+  }
+
+  if (startsWithSkillInvocation(remaining, firstSkillName)) return remaining;
+  return remaining.length > 0 ? `/${firstSkillName} ${remaining}` : `/${firstSkillName}`;
+}
 
 export function fileQuotePreview(record: ReviewCommentContextRecord) {
   // A selection within an excerpt can have a zero-based index relative to that excerpt.
@@ -130,7 +372,7 @@ export function resolveUserMessagePresentation(message: {
   const guest = message.context?.guest;
   if (guest !== undefined) {
     return {
-      text: guest.text,
+      text: stripInvokedSkillWrappers(guest.text),
       attribution: "guest",
       scheduledTaskId: undefined,
       guestName: guest.name,
@@ -138,7 +380,7 @@ export function resolveUserMessagePresentation(message: {
   }
   if (message.scheduledTaskId !== undefined) {
     return {
-      text: message.text,
+      text: stripInvokedSkillWrappers(message.text),
       attribution: "automation",
       scheduledTaskId: message.scheduledTaskId,
     };
@@ -149,14 +391,16 @@ export function resolveUserMessagePresentation(message: {
     : undefined;
   if (legacyPrefix !== null && (legacyTaskId !== undefined || message.createdBy === "agent")) {
     return {
-      text: message.text.slice(legacyPrefix[0].length),
+      text: stripInvokedSkillWrappers(message.text.slice(legacyPrefix[0].length)),
       attribution: "automation",
       scheduledTaskId: legacyTaskId === undefined ? undefined : ScheduledTaskId.make(legacyTaskId),
     };
   }
   return {
     // The agent needs words to start a turn; people sent only the attachments.
-    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text,
+    text: isAttachmentOnlyBootstrapPrompt(message.text)
+      ? ""
+      : stripInvokedSkillWrappers(message.text),
     attribution:
       message.createdBy !== "agent"
         ? null

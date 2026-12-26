@@ -5,11 +5,12 @@ import {
   ProjectId,
   requiredScopesForServerSettingsPatch,
   ServerSettings,
+  SkillId,
   type McpServerConfig,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { applyThreadToolOverrides } from "./agentTools.ts";
+import { applyThreadToolOverrides, threadToolOverridesEqual } from "./agentTools.ts";
 import { resolveProjectSettings } from "./projectSettings.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
 
@@ -90,6 +91,29 @@ describe("project tools overrides", () => {
       "prepare-pr",
     ]);
   });
+
+  it("merges project disabledManagedSkillIds into a sorted SkillId array", () => {
+    const skillA = SkillId.make("550e8400-e29b-41d4-a716-446655440001");
+    const skillB = SkillId.make("550e8400-e29b-41d4-a716-446655440002");
+    const skillC = SkillId.make("550e8400-e29b-41d4-a716-446655440003");
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      disabledManagedSkillIds: [skillA, skillB],
+      projectSettingsOverrides: {
+        [projectId]: {
+          disabledManagedSkillIds: { [skillB]: false, [skillC]: true },
+        },
+      },
+    } satisfies ServerSettings;
+
+    const resolved = resolveProjectSettings(settings, projectId);
+    expect(resolved.sources.disabledManagedSkillIds).toBe("project");
+    expect(resolved.settings.disabledManagedSkillIds).toEqual([skillA, skillC]);
+    expect(resolveProjectSettings(settings, null).settings.disabledManagedSkillIds).toEqual([
+      skillA,
+      skillB,
+    ]);
+  });
 });
 
 describe("thread tool overrides", () => {
@@ -108,6 +132,38 @@ describe("thread tool overrides", () => {
       disabledSkills: ["grill-me"],
       mcpServers: { linear, supabase: { ...supabase, enabled: false } },
     });
+  });
+
+  it("compares managedSkillIds in threadToolOverridesEqual", () => {
+    const skillA = SkillId.make("550e8400-e29b-41d4-a716-446655440001");
+    expect(threadToolOverridesEqual({ managedSkillIds: { [skillA]: false } }, {})).toBe(false);
+    expect(
+      threadToolOverridesEqual(
+        { managedSkillIds: { [skillA]: true } },
+        { managedSkillIds: { [skillA]: true } },
+      ),
+    ).toBe(true);
+  });
+
+  it("merges managedSkillIds into disabledManagedSkillIds when effective tools carry it", () => {
+    const skillA = SkillId.make("550e8400-e29b-41d4-a716-446655440001");
+    const skillB = SkillId.make("550e8400-e29b-41d4-a716-446655440002");
+    const skillC = SkillId.make("550e8400-e29b-41d4-a716-446655440003");
+
+    expect(
+      applyThreadToolOverrides(
+        { ...effective, disabledManagedSkillIds: [skillA, skillB] },
+        { managedSkillIds: { [skillA]: true, [skillC]: false } },
+      ),
+    ).toEqual({
+      ...effective,
+      disabledManagedSkillIds: [skillB, skillC],
+    });
+
+    // When effective tools omit disabledManagedSkillIds, managedSkillIds does not synthesize it.
+    expect(applyThreadToolOverrides(effective, { managedSkillIds: { [skillA]: false } })).toBe(
+      effective,
+    );
   });
 });
 

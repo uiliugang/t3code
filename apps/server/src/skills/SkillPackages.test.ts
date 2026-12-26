@@ -360,11 +360,19 @@ it.effect("validates relative skill paths and pages text files by line", () =>
     expect(SkillPackages.validateRelativeSkillPath("references/lines.txt")).toBeNull();
     expect(SkillPackages.validateRelativeSkillPath(".gitignore")).toBeNull();
     for (const path of [
+      ".t3-release.json",
+      ".T3-RELEASE.JSON",
       ".git/config",
+      ".GIT/config",
       "node_modules/pkg/index.js",
+      "NODE_MODULES/pkg/index.js",
       ".cache/artifact",
+      ".CACHE/artifact",
       ".DS_Store",
+      ".ds_store",
+      ".DS_STORE",
       "references/__pycache__/module.pyc",
+      "references/__PYCACHE__/module.PYC",
     ])
       expect(
         SkillPackages.validateRelativeSkillPath(path, { forbidReserved: true }),

@@ -61,6 +61,25 @@ import {
   SkillCopyInput,
 } from "./skills.ts";
 import {
+  SkillBlobAbortTransferInput,
+  SkillBlobChunk,
+  SkillBlobReadChunkInput,
+  SkillBlobWriteChunkInput,
+  SkillBlobWriteChunkResult,
+  SkillCliExportInput,
+  SkillClientSyncApplyInput,
+  SkillClientSyncApplyResult,
+  SkillInstallation,
+  SkillReadPackageFileInput,
+  SkillReadPackageFileResult,
+  SkillResolveConflictInput,
+  SkillResolveConflictResult,
+  SkillSyncedState,
+  SkillSyncSummaryResult,
+  SkillUpdatePolicyOrScopeInput,
+  SkillUpdatePolicyOrScopeResult,
+} from "./skillsSync.ts";
+import {
   McpAppCallToolInput,
   McpAppCallToolResult,
   McpAppReadResourceInput,
@@ -90,6 +109,7 @@ import {
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
 import {
+  TagClientSyncApplyInput,
   TagCreateInput,
   TagDeleteInput,
   TagEntity,
@@ -97,6 +117,7 @@ import {
   TagRegistrySnapshot,
   TagReorderInput,
   TagSetRepositoryTagsInput,
+  TagSyncResult,
   TagUpdateInput,
 } from "./tags.ts";
 import { DesktopDiscoveredSshHostSchema } from "./ipc.ts";
@@ -872,17 +893,28 @@ export const WS_METHODS = {
   serverRemoveKeybinding: "server.removeKeybinding",
   serverRunStorageCleanup: "server.runStorageCleanup",
   skillsSubscribe: "skills.subscribe",
+  skillsSyncSubscribe: "skills.syncSubscribe",
+  skillsSyncSummary: "skills.syncSummary",
+  skillsSyncApply: "skills.syncApply",
   tagsSubscribe: "tags.subscribe",
   tagsCreate: "tags.create",
   tagsUpdate: "tags.update",
   tagsDelete: "tags.delete",
   tagsSetRepositoryTags: "tags.setRepositoryTags",
   tagsReorder: "tags.reorder",
+  tagsSyncApply: "tags.syncApply",
   skillsMutate: "skills.mutate",
   skillsInspect: "skills.inspect",
   skillsExport: "skills.export",
   skillsPreviewCopy: "skills.previewCopy",
   skillsCopy: "skills.copy",
+  skillsUpdatePolicyOrScope: "skills.updatePolicyOrScope",
+  skillsResolveConflict: "skills.resolveConflict",
+  skillsSetCliExport: "skills.setCliExport",
+  skillsBlobReadChunk: "skills.blobReadChunk",
+  skillsBlobWriteChunk: "skills.blobWriteChunk",
+  skillsBlobAbortTransfer: "skills.blobAbortTransfer",
+  skillsReadPackageFile: "skills.readPackageFile",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
@@ -1348,6 +1380,22 @@ const WsSkillsSubscribeRpc = Rpc.make(WS_METHODS.skillsSubscribe, {
   stream: true,
   error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
 });
+const WsSkillsSyncSubscribeRpc = Rpc.make(WS_METHODS.skillsSyncSubscribe, {
+  payload: Schema.Struct({}),
+  success: SkillSyncedState,
+  stream: true,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsSyncSummaryRpc = Rpc.make(WS_METHODS.skillsSyncSummary, {
+  payload: Schema.Struct({}),
+  success: SkillSyncSummaryResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsSyncApplyRpc = Rpc.make(WS_METHODS.skillsSyncApply, {
+  payload: SkillClientSyncApplyInput,
+  success: SkillClientSyncApplyResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
 const WsTagsSubscribeRpc = Rpc.make(WS_METHODS.tagsSubscribe, {
   payload: Schema.Struct({}),
   success: TagRegistrySnapshot,
@@ -1379,6 +1427,11 @@ const WsTagsReorderRpc = Rpc.make(WS_METHODS.tagsReorder, {
   success: TagRegistrySnapshot,
   error: Schema.Union([TagError, EnvironmentAuthorizationError]),
 });
+const WsTagsSyncApplyRpc = Rpc.make(WS_METHODS.tagsSyncApply, {
+  payload: TagClientSyncApplyInput,
+  success: TagSyncResult,
+  error: Schema.Union([TagError, EnvironmentAuthorizationError]),
+});
 const WsSkillsInspectRpc = Rpc.make(WS_METHODS.skillsInspect, {
   payload: SkillInspect,
   success: SkillInspection,
@@ -1402,6 +1455,41 @@ const WsSkillsPreviewCopyRpc = Rpc.make(WS_METHODS.skillsPreviewCopy, {
 const WsSkillsCopyRpc = Rpc.make(WS_METHODS.skillsCopy, {
   payload: SkillCopyInput,
   success: Schema.Void,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsUpdatePolicyOrScopeRpc = Rpc.make(WS_METHODS.skillsUpdatePolicyOrScope, {
+  payload: SkillUpdatePolicyOrScopeInput,
+  success: SkillUpdatePolicyOrScopeResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsResolveConflictRpc = Rpc.make(WS_METHODS.skillsResolveConflict, {
+  payload: SkillResolveConflictInput,
+  success: SkillResolveConflictResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsSetCliExportRpc = Rpc.make(WS_METHODS.skillsSetCliExport, {
+  payload: SkillCliExportInput,
+  success: SkillInstallation,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsBlobReadChunkRpc = Rpc.make(WS_METHODS.skillsBlobReadChunk, {
+  payload: SkillBlobReadChunkInput,
+  success: SkillBlobChunk,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsBlobWriteChunkRpc = Rpc.make(WS_METHODS.skillsBlobWriteChunk, {
+  payload: SkillBlobWriteChunkInput,
+  success: SkillBlobWriteChunkResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsBlobAbortTransferRpc = Rpc.make(WS_METHODS.skillsBlobAbortTransfer, {
+  payload: SkillBlobAbortTransferInput,
+  success: Schema.Void,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsReadPackageFileRpc = Rpc.make(WS_METHODS.skillsReadPackageFile, {
+  payload: SkillReadPackageFileInput,
+  success: SkillReadPackageFileResult,
   error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
 });
 const WsServerGetStorageCleanupReportRpc = Rpc.make(WS_METHODS.serverGetStorageCleanupReport, {
@@ -3717,11 +3805,21 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRemoveKeybindingRpc,
   WsServerRunStorageCleanupRpc,
   WsSkillsSubscribeRpc,
+  WsSkillsSyncSubscribeRpc,
+  WsSkillsSyncSummaryRpc,
+  WsSkillsSyncApplyRpc,
   WsSkillsMutateRpc,
   WsSkillsInspectRpc,
   WsSkillsExportRpc,
   WsSkillsPreviewCopyRpc,
   WsSkillsCopyRpc,
+  WsSkillsUpdatePolicyOrScopeRpc,
+  WsSkillsResolveConflictRpc,
+  WsSkillsSetCliExportRpc,
+  WsSkillsBlobReadChunkRpc,
+  WsSkillsBlobWriteChunkRpc,
+  WsSkillsBlobAbortTransferRpc,
+  WsSkillsReadPackageFileRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,
@@ -4051,4 +4149,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsTagsDeleteRpc,
   WsTagsSetRepositoryTagsRpc,
   WsTagsReorderRpc,
+  WsTagsSyncApplyRpc,
 ).middleware(RpcScopeAuthorization);

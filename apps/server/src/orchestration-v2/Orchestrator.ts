@@ -7,6 +7,7 @@ import type {
   ProjectId,
   ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts";
+import { resolveThreadEffectiveTagIds } from "@t3tools/shared/effectiveSkills";
 import { canManuallyContinueRun } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { routineSpan } from "@t3tools/shared/observability";
 import {
@@ -4872,6 +4873,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const project = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
+    const isScratchProject =
+      Option.isSome(project) &&
+      (project.value.workspaceConfig === undefined ||
+        project.value.workspaceConfig.roots.length === 0) &&
+      Option.isSome(serverConfig) &&
+      (yield* isScratchWorkspaceRoot(
+        project.value.workspaceRoot,
+        serverConfig.value.baseDir,
+        path,
+        fileSystem,
+      ));
+    let resolvedInitialScratchTags = isScratchProject ? command.scratchTags : undefined;
+    if (resolvedInitialScratchTags !== undefined && resolvedInitialScratchTags.tagIds.length > 0) {
+      if (Option.isSome(tagService)) {
+        const tagSnap = yield* tagService.value.snapshot.pipe(mapDispatchError(command));
+        const tagsById = new Map(tagSnap.tags.map((tag) => [tag.id, tag]));
+        const resolved = resolveThreadEffectiveTagIds({
+          repositoryTagIds: [],
+          scratchTagIds: resolvedInitialScratchTags.tagIds,
+          tagsById,
+        });
+        const activeIds = Array.from(resolved.activeTagIds).sort();
+        resolvedInitialScratchTags =
+          activeIds.length === 0
+            ? undefined
+            : {
+                ...resolvedInitialScratchTags,
+                tagIds: activeIds,
+              };
+      } else {
+        resolvedInitialScratchTags = {
+          ...resolvedInitialScratchTags,
+          tagIds: Array.from(new Set(resolvedInitialScratchTags.tagIds)),
+        };
+      }
+    }
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4893,6 +4930,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : { workspaceConfiguration: project.value.workspaceConfig }),
           }
         : {}),
+      ...(resolvedInitialScratchTags === undefined
+        ? {}
+        : { scratchTags: resolvedInitialScratchTags }),
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       activeProviderThreadId: null,
       pullRequests: [],
@@ -11836,8 +11876,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         createdBy: command.createdBy,
         creationSource: command.creationSource,
       });
+      let resolvedInheritedTagIds: ReadonlyArray<TagId> = [];
+      if (!isCrossProject) {
+        const rawInherited = command.inheritedTagIds ?? [
+          ...(parentProjection.thread.scratchTags?.source === "manual"
+            ? parentProjection.thread.scratchTags.tagIds
+            : []),
+          ...(parentProjection.thread.inheritedTagIds ?? []),
+        ];
+        if (rawInherited.length > 0) {
+          if (Option.isSome(tagService)) {
+            const tagSnap = yield* tagService.value.snapshot.pipe(mapDispatchError(command));
+            const tagsById = new Map(tagSnap.tags.map((tag) => [tag.id, tag]));
+            const resolved = resolveThreadEffectiveTagIds({
+              repositoryTagIds: [],
+              scratchTagIds: [],
+              inheritedParentTagIds: rawInherited,
+              tagsById,
+            });
+            resolvedInheritedTagIds = Array.from(resolved.activeTagIds).sort();
+          } else {
+            resolvedInheritedTagIds = Array.from(new Set(rawInherited));
+          }
+        }
+      }
+      const {
+        scratchTags: _droppedChildScratchTags,
+        inheritedTagIds: _droppedChildInheritedTagIds,
+        ...childWithoutInheritedTags
+      } = baseChildThread;
       const childThread: OrchestrationV2AppThread = {
-        ...baseChildThread,
+        ...childWithoutInheritedTags,
         ...(isCrossProject
           ? {
               projectId: command.projectId,
@@ -11845,7 +11914,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               worktreePath: null,
               workspace: undefined,
             }
-          : {}),
+          : resolvedInheritedTagIds.length === 0
+            ? {}
+            : { inheritedTagIds: resolvedInheritedTagIds }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined

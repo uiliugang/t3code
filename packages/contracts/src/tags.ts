@@ -145,6 +145,12 @@ export const TagReorderInput = Schema.Struct({
 });
 export type TagReorderInput = typeof TagReorderInput.Type;
 
+export const TagClientSyncApplyInput = Schema.Struct({
+  payload: TagSyncPayload,
+  sourceEnvironmentId: Schema.optional(EnvironmentId),
+});
+export type TagClientSyncApplyInput = typeof TagClientSyncApplyInput.Type;
+
 export class TagError extends Schema.TaggedError<TagError>()("TagError", {
   reason: Schema.Literals(["not_found", "conflict", "invalid", "storage"]),
   message: Schema.String,

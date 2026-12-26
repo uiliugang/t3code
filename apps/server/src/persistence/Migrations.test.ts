@@ -472,6 +472,40 @@ describe("runMigrations", () => {
         assert.strictEqual(after.length, 0);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect(
+    "adds nullable tag_ids_json column to scheduled_tasks in migration 210 without breaking existing rows",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 209 });
+        yield* sql`
+          INSERT INTO scheduled_tasks (
+            task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+            workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+            created_by, creation_source, created_at, updated_at, next_run_at,
+            last_run_at, last_run_status, last_run_error, run_count
+          ) VALUES (
+            'task-legacy', 'Legacy', 'Run check', 1, '{"type":"interval","everyMs":60000}',
+            'project:legacy', NULL, '{"type":"root"}',
+            '{"instanceId":"codex","model":"gpt-5"}', 'full-access', 'default',
+            'user', 'web', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+            NULL, NULL, 'never', NULL, 0
+          )
+        `;
+
+        yield* runMigrations({ toMigrationInclusive: 210 });
+        const columns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(scheduled_tasks)
+        `;
+        assert.isTrue(columns.some((col) => col.name === "tag_ids_json"));
+        const rows = yield* sql<{ readonly task_id: string; readonly tag_ids_json: string | null }>`
+          SELECT task_id, tag_ids_json FROM scheduled_tasks WHERE task_id = 'task-legacy'
+        `;
+        assert.strictEqual(rows.length, 1);
+        assert.strictEqual(rows[0]?.tag_ids_json, null);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

@@ -43,7 +43,9 @@ export interface ComposerEditorProps {
       ServerProviderSkill,
       "name" | "displayName" | "shortDescription" | "description" | "enabled" | "userInvocable"
     > &
-      Partial<Pick<ServerProviderSkill, "path">>
+      Partial<Pick<ServerProviderSkill, "path">> & {
+        readonly aliases?: ReadonlyArray<string> | undefined;
+      }
   >;
   readonly models?: ReadonlyArray<SelectableMarkdownModel>;
   readonly selection?: ComposerEditorSelection;

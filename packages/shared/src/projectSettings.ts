@@ -1,6 +1,9 @@
 import {
+  type DisabledManagedSkillIds,
+  type DisabledManagedSkillIdsProjectOverride,
   type DisabledSkills,
   type DisabledSkillsProjectOverride,
+  SkillId,
   type McpServerConfig,
   type McpServerProjectOverrides,
   type McpServers,
@@ -163,6 +166,14 @@ function resolveProjectOverrides(
       sources[key] = "project";
       continue;
     }
+    if (key === "disabledManagedSkillIds") {
+      effective[key] = mergeProjectDisabledManagedSkillIds(
+        settings.disabledManagedSkillIds,
+        overrides.disabledManagedSkillIds,
+      );
+      sources[key] = "project";
+      continue;
+    }
     effective[key] = value;
     sources[key] = "project";
   }
@@ -249,6 +260,21 @@ export function mergeProjectDisabledSkills(
     else disabled.delete(name.toLowerCase());
   }
   return [...disabled.values()].sort();
+}
+
+/** Applies exact SkillId switches over the environment's disabled managed skills list. */
+export function mergeProjectDisabledManagedSkillIds(
+  environment: DisabledManagedSkillIds,
+  project: DisabledManagedSkillIdsProjectOverride | undefined,
+): DisabledManagedSkillIds {
+  if (project === undefined) return environment;
+  const disabled = new Set(environment);
+  for (const [id, off] of Object.entries(project)) {
+    const skillId = SkillId.make(id);
+    if (off) disabled.add(skillId);
+    else disabled.delete(skillId);
+  }
+  return [...disabled].sort();
 }
 
 /** New name-only projects use their checkout until the first thread, even when the default is worktree. */

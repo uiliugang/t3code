@@ -1,9 +1,13 @@
 import type {
+  EffectiveSkill,
   EnvironmentId,
   OrchestrationV2AppThread,
   ProjectId,
   ProviderInstanceId,
   ResolvedMcpServer,
+  SkillDigest,
+  SkillId,
+  TagId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -32,6 +36,39 @@ export function parseMcpToolExposureMode(
 }
 
 /**
+ * Managed-skills activation plan for one provider session, derived by `resolveEffectiveSkills`
+ * and paired with leased immutable projections/version roots.
+ */
+export interface McpProviderManagedSkillsPlan {
+  /** Changes only when the enabled skill set, invocation names, or delivery modes change (no digest). */
+  readonly setFingerprint: string;
+  /** Changes when the enabled skill set or any enabled skill digest changes. */
+  readonly contentFingerprint: string;
+  /** Canonical active tag IDs resolved for this thread. */
+  readonly activeTagIds: ReadonlyArray<TagId>;
+  /** Full effective skills list (project, managed, provider-native) for MCP tools and UI. */
+  readonly skills: ReadonlyArray<EffectiveSkill>;
+  /** Enabled managed skills for this session. */
+  readonly enabledManaged: ReadonlyArray<EffectiveSkill>;
+  /** Enabled managed skills delivered via MCP fallback. */
+  readonly mcpFallbackSkills: ReadonlyArray<EffectiveSkill>;
+  /** Enabled MCP-fallback managed skill IDs matched by explicit tag-group scope. */
+  readonly tagMatchedSkillIds?: ReadonlyArray<SkillId> | undefined;
+  /** Leased Claude SDK local plugin projection directory (`t3` plugin). */
+  readonly claudePluginDir?: string | undefined;
+  /** External Claude CLI export entry names to disable via `sdkSettings.skillOverrides`. */
+  readonly claudeExportDedupeNames?: ReadonlyArray<string> | undefined;
+  /** Active managed immutable version roots to mount on the shared Codex app-server. */
+  readonly codexExtraRoots?: ReadonlyArray<string> | undefined;
+  /** Skill names to disable across all roots via Codex per-thread `skills.config`. */
+  readonly codexDisabledNames?: ReadonlyArray<string> | undefined;
+  /** Exact `SKILL.md` paths to disable via Codex per-thread `skills.config`. */
+  readonly codexDisabledPaths?: ReadonlyArray<string> | undefined;
+  /** Leased Pi `--skill` projection directory. */
+  readonly piProjectionDir?: string | undefined;
+}
+
+/**
  * The user's tools for one thread, resolved from settings and the thread's overrides when the
  * session is prepared. Adapters add the servers next to `t3-code` and hide
  * the skills where their provider can.
@@ -43,9 +80,12 @@ export interface McpProviderSessionTools {
   readonly disabledSkills: ReadonlyArray<string>;
   /** Servers of the agent's own config the session skips, sorted; absent means none. */
   readonly disabledAgentMcpServers?: ReadonlyArray<string>;
+  /** Session-scoped managed skills plan and projection/isolation bindings; absent when unavailable. */
+  readonly managedSkills?: McpProviderManagedSkillsPlan | undefined;
   /**
-   * Changes whenever `servers` or `disabledSkills` do, without exposing a
-   * secret. Adapters compare it to decide when a live process is stale.
+   * Changes whenever `servers`, `disabledSkills`, or warm-session-relevant `managedSkills`
+   * bindings do (excluding pure content digest upgrades), without exposing a secret.
+   * Adapters compare it to decide when a live process is stale.
    */
   readonly fingerprint: string;
 }
@@ -88,6 +128,16 @@ export interface McpProviderSessionConfig {
   ) => Effect.Effect<McpProviderSessionConfig>;
   /** The user's servers and skill switches; absent means none. */
   readonly tools?: McpProviderSessionTools;
+  /** False when the provider process cannot access this server's local filesystem directly. */
+  readonly localExecutionAvailable?: boolean | undefined;
+  /** Reads a managed skill package file through SkillManager for explicit `/<name>` / `$<name>` invocation. */
+  readonly readManagedSkill?:
+    | ((input: {
+        readonly skillId: SkillId;
+        readonly digest?: SkillDigest | undefined;
+        readonly file?: string | undefined;
+      }) => Effect.Effect<{ readonly text: string; readonly directory: string } | undefined>)
+    | undefined;
   readonly mcpProject?:
     | { readonly id: ProjectId; readonly servers: ReadonlySet<string> }
     | undefined;

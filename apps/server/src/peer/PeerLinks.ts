@@ -578,6 +578,7 @@ const make = Effect.gen(function* () {
       baseUrl: string,
       input: PeerLinkCreateInput,
       clientName: string,
+      selfEnvironmentId: EnvironmentId,
       bridgeToken?: string,
     ) {
       const effectiveUrl = yield* resolveTransportUrl(baseUrl);
@@ -590,6 +591,7 @@ const make = Effect.gen(function* () {
             client_name: clientName,
             redirect_uris: [LINK_REDIRECT_URI],
             software_id: MCP_PEER_LINK_SOFTWARE_ID,
+            peer_environment_id: selfEnvironmentId,
           },
         })
         .pipe(
@@ -891,6 +893,7 @@ const make = Effect.gen(function* () {
       primary,
       input,
       `${LINK_CLIENT_NAME_PREFIX}${self.label}`,
+      self.environmentId,
       input.bridgeToken,
     );
     const now = yield* DateTime.now;

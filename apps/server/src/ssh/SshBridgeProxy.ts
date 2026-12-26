@@ -79,10 +79,15 @@ const PEER_LINK_POST_PATHS = new Set<string>([
   "/mcp",
   "/api/peer-link/client-pairing",
   "/peer/tags/sync",
+  "/peer/skills/sync",
 ]);
+const PEER_LINK_SKILLS_BLOB_PATH =
+  /^\/peer\/skills\/blob\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
 function isBridgePeerLinkInnerRoute(method: string, innerPath: string): boolean {
-  if (method === "GET") return PEER_LINK_GET_PATHS.has(innerPath);
+  if (method === "GET") {
+    return PEER_LINK_GET_PATHS.has(innerPath) || PEER_LINK_SKILLS_BLOB_PATH.test(innerPath);
+  }
   if (method === "POST") {
     return (
       PEER_LINK_POST_PATHS.has(innerPath) || /^\/api\/attachments\/upload\/[^/]+$/.test(innerPath)

@@ -1,13 +1,16 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  AuthOrchestrationOperateScope,
   EnvironmentId,
   IsoDateTime,
+  mergeTagRegistries,
   normalizeTagName,
   PeerLinkError,
   ProjectIconColor,
   TagId,
   TagName,
   TrimmedNonEmptyString,
+  WS_METHODS,
   type TagEntity,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -17,14 +20,18 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as RpcTest from "effect/rpc/RpcTest";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as RpcInstrumentation from "../observability/RpcInstrumentation.ts";
 import { isPeerRoute, peerRequestHeaders } from "../peer/noiseTrust.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as Ws from "../ws.ts";
 import * as TagService from "./TagService.ts";
 import * as TagStore from "./TagStore.ts";
 import * as TagSync from "./TagSync.ts";
@@ -737,6 +744,126 @@ describe("TagStore & TagService", () => {
           yield* TestClock.adjust("60 seconds");
           assert.equal(resolveCalls, 4);
         }).pipe(Effect.provide(makeTagLayer("env-a"))),
+      ),
+  );
+
+  it.effect(
+    "supports Client Bridge incremental tags.syncApply reconciliation, idempotency, missing delta computation, and self sourceEnvironmentId hygiene",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const envA = EnvironmentId.make("env-bridge-a");
+          const envB = EnvironmentId.make("env-bridge-b");
+          const tagLayer = makeTagLayer(envA);
+          const rpcLayer = Ws.layerTagsWsRpc.pipe(
+            Layer.provideMerge(tagLayer),
+            Layer.merge(RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+            Layer.merge(
+              RpcInstrumentation.makeRpcInstrumentationLayer({
+                userAgent: undefined,
+                surface: undefined,
+              }),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const tags = yield* TagService.TagService;
+            const client = yield* RpcTest.makeClient(Ws.TagsWsRpcGroup);
+
+            // Env A already owns a local tag that Env B does not have yet.
+            const localOnlyOnA = yield* tags.create({
+              id: TagId.make("tag-local-a"),
+              name: TagName.make("LocalA"),
+              color: ProjectIconColor.make("blue"),
+              updatedAt: IsoDateTime.make("2026-12-25T01:00:00.000Z"),
+            });
+
+            const fromB: TagEntity = {
+              id: TagId.make("tag-remote-b"),
+              name: TagName.make("RemoteB"),
+              normalizedName: normalizeTagName("RemoteB"),
+              color: "emerald",
+              sortOrder: 1,
+              pinnedAt: null,
+              createdAt: IsoDateTime.make("2026-12-25T02:00:00.000Z"),
+              updatedAt: IsoDateTime.make("2026-12-25T02:00:00.000Z"),
+              updatedByEnvironmentId: envB,
+              deletedAt: null,
+              mergedIntoTagId: null,
+            };
+            const bindingFromB = {
+              repositoryKey: TrimmedNonEmptyString.make("github.com/org/bridge-repo"),
+              tagId: fromB.id,
+              updatedAt: IsoDateTime.make("2026-12-25T02:05:00.000Z"),
+              updatedByEnvironmentId: envB,
+              deletedAt: null,
+            };
+
+            const remotePayload = { tags: [fromB], repositoryTags: [bindingFromB] };
+            const first = yield* client[WS_METHODS.tagsSyncApply]({
+              payload: remotePayload,
+              sourceEnvironmentId: envB,
+            });
+            assert.deepEqual(
+              first.changed.tags.map((t) => t.id),
+              [fromB.id],
+            );
+            assert.equal(first.changed.repositoryTags.length, 1);
+            assert.deepEqual(
+              first.snapshot.tags.map((t) => t.id).toSorted(),
+              [localOnlyOnA.id, fromB.id].toSorted(),
+            );
+
+            // Client Bridge computes what B is missing from A's returned snapshot.
+            const missingOnB = mergeTagRegistries(remotePayload, first.snapshot).changed;
+            assert.deepEqual(
+              missingOnB.tags.map((t) => t.id),
+              [localOnlyOnA.id],
+            );
+
+            // Re-applying the exact same payload is idempotent (empty changed delta).
+            const second = yield* client[WS_METHODS.tagsSyncApply]({
+              payload: remotePayload,
+              sourceEnvironmentId: envB,
+            });
+            assert.equal(second.changed.tags.length, 0);
+            assert.equal(second.changed.repositoryTags.length, 0);
+            assert.equal(second.snapshot.tags.length, 2);
+
+            // Passing self environmentId as sourceEnvironmentId strips the self source marker so
+            // gossip delta events do not erroneously exclude self or break downstream fan-out.
+            const deltaFiber = yield* tags.syncChanges.pipe(
+              Stream.take(1),
+              Stream.runCollect,
+              Effect.forkChild,
+            );
+            yield* Effect.yieldNow;
+            const selfSourceTag: TagEntity = {
+              id: TagId.make("tag-self-source"),
+              name: TagName.make("SelfSource"),
+              normalizedName: normalizeTagName("SelfSource"),
+              color: "amber",
+              sortOrder: 2,
+              pinnedAt: null,
+              createdAt: IsoDateTime.make("2026-12-25T03:00:00.000Z"),
+              updatedAt: IsoDateTime.make("2026-12-25T03:00:00.000Z"),
+              updatedByEnvironmentId: envB,
+              deletedAt: null,
+              mergedIntoTagId: null,
+            };
+            yield* client[WS_METHODS.tagsSyncApply]({
+              payload: { tags: [selfSourceTag], repositoryTags: [] },
+              sourceEnvironmentId: envA,
+            });
+            const deltas = Array.from(yield* Fiber.join(deltaFiber));
+            assert.equal(deltas.length, 1);
+            assert.equal(deltas[0]?.sourcePeerEnvironmentId, undefined);
+            assert.deepEqual(
+              deltas[0]?.changed.tags.map((t) => t.id),
+              [selfSourceTag.id],
+            );
+          }).pipe(Effect.provide(rpcLayer));
+        }),
       ),
   );
 });

@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { ScheduledTaskUpsertSchedule } from "./scheduledTask.ts";
+import {
+  ScheduledTask,
+  ScheduledTaskUpsertInput,
+  ScheduledTaskUpsertSchedule,
+} from "./scheduledTask.ts";
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
+const decodeScheduledTask = Schema.decodeUnknownSync(ScheduledTask);
+const decodeUpsertInput = Schema.decodeUnknownSync(ScheduledTaskUpsertInput);
 
 describe("ScheduledTaskSchedule", () => {
   it("accepts a one-time run only with an offset", () => {
@@ -31,3 +37,43 @@ it.each(["literal", "{{body.bad", "{{unknown.field}}"])(
     ).toThrow();
   },
 );
+
+describe("ScheduledTask tagIds", () => {
+  const baseUpsert = {
+    title: "Daily check",
+    prompt: "Inspect status",
+    enabled: true,
+    schedule: { type: "interval" as const, everyMs: 60_000 },
+    projectId: "project-1",
+    workspaceStrategy: { type: "root" as const },
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    runtimeMode: "approval-required" as const,
+    interactionMode: "default" as const,
+  };
+
+  const baseTask = {
+    ...baseUpsert,
+    id: "task-1",
+    threadId: null,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    createdAt: "2026-12-25T00:00:00.000Z",
+    updatedAt: "2026-12-25T00:00:00.000Z",
+    nextRunAt: null,
+    lastRunAt: null,
+    lastRunStatus: "never" as const,
+    lastRunError: null,
+    runCount: 0,
+  };
+
+  it("supports optional tagIds on ScheduledTask and ScheduledTaskUpsertInput", () => {
+    expect(decodeScheduledTask(baseTask).tagIds).toBeUndefined();
+    expect(decodeScheduledTask({ ...baseTask, tagIds: ["tag-dcim", "tag-web"] }).tagIds).toEqual([
+      "tag-dcim",
+      "tag-web",
+    ]);
+    expect(decodeUpsertInput(baseUpsert).tagIds).toBeUndefined();
+    expect(decodeUpsertInput({ ...baseUpsert, tagIds: ["tag-dcim"] }).tagIds).toEqual(["tag-dcim"]);
+    expect(() => decodeUpsertInput({ ...baseUpsert, tagIds: ["  "] })).toThrow();
+  });
+});

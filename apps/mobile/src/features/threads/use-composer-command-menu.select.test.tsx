@@ -24,6 +24,14 @@ vi.mock("../../state/use-composer-drafts", async () => {
 });
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "context-id" }));
 vi.mock("../../state/projects", () => ({ projectEnvironment: { readFile: vi.fn() } }));
+vi.mock("../../state/skills", () => ({
+  skillAtoms: {
+    readPackageFile: {
+      label: "read-package-file",
+      run: vi.fn(),
+    },
+  },
+}));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     providersValueAtom: vi.fn(),
@@ -32,10 +40,11 @@ vi.mock("../../state/server", () => ({
 }));
 
 import { useComposerCommandMenu } from "./use-composer-command-menu";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, SkillId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 import { projectEnvironment } from "../../state/projects";
+import { skillAtoms } from "../../state/skills";
 import {
   getComposerDraftSnapshot,
   composerContextImportsAtom,
@@ -215,5 +224,137 @@ it.each([
   if (!fork) throw new Error("Expected /fork in the slash menu");
   await act(async () => menu?.onSelect(fork));
   expect(consumed).toBe(false);
+  act(() => root.unmount());
+});
+
+it("M1 & M3: supports Claude t3:<name> aliases, filters disabled managed slash commands, and expands :name managed skills via skills.readPackageFile without projectCwd", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const envId = EnvironmentId.make("env-mobile");
+  const dcimSkillId = SkillId.make("sk-dcim");
+  const blockedSkillId = SkillId.make("sk-blocked");
+  const effectiveSkills = [
+    {
+      name: "t3:dcim",
+      aliases: ["dcim"],
+      description: "Rack triage",
+      path: "managed://sk-dcim/dig-1/SKILL.md",
+      scope: "personal",
+      enabled: true,
+      managedSkillId: dcimSkillId,
+      managedDigest: "dig-1",
+      managedOrigin: "managed" as const,
+      managedDeliveryMode: "native-projection" as const,
+    },
+    {
+      name: "t3:stale-export",
+      aliases: ["stale-export"],
+      description: "Disabled managed skill",
+      path: "managed://sk-blocked/dig-2/SKILL.md",
+      scope: "personal",
+      enabled: false,
+      managedSkillId: blockedSkillId,
+      managedDigest: "dig-2",
+      managedOrigin: "managed" as const,
+      managedDeliveryMode: "native-projection" as const,
+    },
+  ];
+  const claudeProvider = {
+    instanceId: "claude-1",
+    driver: "claudeAgent",
+    slashCommands: [
+      { name: "t3:dcim" },
+      { name: "dcim" },
+      { name: "t3:stale-export" },
+      { name: "stale-export" },
+      { name: "compact" },
+    ],
+    skills: [],
+  } as unknown as NonNullable<
+    Parameters<typeof useComposerCommandMenu>[0]["selectedProviderStatus"]
+  >;
+
+  vi.mocked(serverEnvironment.providersValueAtom).mockReturnValue(Atom.make(null));
+  vi.mocked(projectEnvironment.readFile).mockClear();
+  const readPackageRun = vi.mocked(skillAtoms.readPackageFile.run);
+  readPackageRun.mockReset();
+  readPackageRun.mockReturnValue(
+    Effect.succeed({
+      skillId: dcimSkillId,
+      digest: "dig-1",
+      file: "SKILL.md",
+      directory: "/state/skills/versions/sk-dcim/dig-1",
+      text: "---\nname: dcim\n---\nCheck rack alarms first.\n",
+      truncated: false,
+      files: ["SKILL.md"],
+    }) as unknown as ReturnType<typeof skillAtoms.readPackageFile.run>,
+  );
+
+  const importFinished = Promise.withResolvers<void>();
+  appAtomRegistry.set(composerContextImportsAtom, {});
+  vi.mocked(setComposerContextImporting).mockImplementation((key, pending) => {
+    appAtomRegistry.set(composerContextImportsAtom, pending ? { [key]: true } : {});
+    if (!pending) importFinished.resolve();
+  });
+
+  const onChangeDraftMessage = vi.fn();
+  let menu: ReturnType<typeof useComposerCommandMenu> | undefined;
+  function Probe({ text }: { readonly text: string }) {
+    menu = useComposerCommandMenu({
+      draftMessage: text,
+      ownerKey: "scratch-draft",
+      environmentId: envId,
+      projectCwd: null,
+      hasThread: true,
+      hasCompactableConversation: true,
+      selectedProviderStatus: claudeProvider,
+      skills: effectiveSkills,
+      onChangeDraftMessage,
+      onOpenModelPicker: vi.fn(),
+    });
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+
+  // 1. Slash menu hides enabled aliases AND disabled managed export commands while keeping /compact and /skill:t3:dcim.
+  await act(async () => root.render(<Probe text="/" />));
+  const slashCommandIds = (menu?.items ?? []).map((item) => item.id);
+  expect(slashCommandIds).toContain("pcmd:compact");
+  expect(slashCommandIds).toContain("skill:t3:dcim");
+  expect(slashCommandIds).not.toContain("pcmd:t3:dcim");
+  expect(slashCommandIds).not.toContain("pcmd:dcim");
+  expect(slashCommandIds).not.toContain("pcmd:t3:stale-export");
+  expect(slashCommandIds).not.toContain("pcmd:stale-export");
+  expect(slashCommandIds).not.toContain("skill:t3:stale-export");
+
+  // 2. Typing `$dcim` matches `t3:dcim` via alias and inserts `$t3:dcim `.
+  await act(async () => root.render(<Probe key="dollar" text="Run $dcim" />));
+  const dollarItem = menu?.items.find((item) => item.id === "skill:t3:dcim");
+  expect(dollarItem).toBeDefined();
+  await act(async () => menu?.onSelect(dollarItem!));
+  expect(onChangeDraftMessage).toHaveBeenLastCalledWith("Run $t3:dcim ");
+
+  // 3. Typing `:dcim` with projectCwd = null expands via skills.readPackageFile (never projectEnvironment.readFile).
+  const colonText = "Run :dcim";
+  vi.mocked(getComposerDraftSnapshot).mockReturnValue({ text: colonText, attachments: [] });
+  await act(async () => root.render(<Probe key="colon" text={colonText} />));
+  const colonItem = menu?.items.find((item) => item.id === "skill:t3:dcim");
+  expect(colonItem).toBeDefined();
+  await act(async () => {
+    menu?.onSelect(colonItem!);
+    await importFinished.promise;
+  });
+
+  expect(readPackageRun).toHaveBeenCalledWith(appAtomRegistry, {
+    environmentId: envId,
+    input: {
+      skillId: dcimSkillId,
+      digest: "dig-1",
+      file: "SKILL.md",
+    },
+  });
+  expect(projectEnvironment.readFile).not.toHaveBeenCalled();
+  expect(onChangeDraftMessage).toHaveBeenLastCalledWith("Run Check rack alarms first.\n");
+
   act(() => root.unmount());
 });

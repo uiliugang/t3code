@@ -1,7 +1,9 @@
 import type { ServerProviderSkill } from "@t3tools/contracts";
 import { LEADING_SLASH_SKILL_PATTERN, SKILL_MENTION_PATTERN } from "./composerInlineTokens.ts";
 
-export type InlineSkill = Pick<ServerProviderSkill, "name" | "displayName">;
+export type InlineSkill = Pick<ServerProviderSkill, "name" | "displayName"> & {
+  readonly aliases?: ReadonlyArray<string> | undefined;
+};
 
 export interface MatchInlineSkillsOptions {
   /** Also match a leading `/skill` invocation at the start of `text` (user message opening). */
@@ -19,10 +21,18 @@ function findInlineSkill<Skill extends InlineSkill>(
   name: string,
   caseInsensitive: boolean,
 ): Skill | undefined {
-  const exact = skills.find((candidate) => candidate.name === name);
-  if (exact || !caseInsensitive) return exact;
+  const exactName = skills.find((candidate) => candidate.name === name);
+  if (exactName) return exactName;
+  const exactAlias = skills.find(
+    (candidate) => candidate.aliases?.some((alias) => alias === name) === true,
+  );
+  if (exactAlias || !caseInsensitive) return exactAlias;
   const lower = name.toLowerCase();
-  return skills.find((candidate) => candidate.name.toLowerCase() === lower);
+  const insensitiveName = skills.find((candidate) => candidate.name.toLowerCase() === lower);
+  if (insensitiveName) return insensitiveName;
+  return skills.find(
+    (candidate) => candidate.aliases?.some((alias) => alias.toLowerCase() === lower) === true,
+  );
 }
 
 export function* matchInlineSkills<Skill extends InlineSkill>(

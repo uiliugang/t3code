@@ -19,7 +19,10 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 
-import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
+import type {
+  McpProviderManagedSkillsPlan,
+  McpProviderSessionTools,
+} from "@t3tools/provider-core/server/mcpSession";
 import {
   MEITUAN_SSO_MCP_SERVER_NAME,
   resolveBuiltInMeituanMcpServers,
@@ -79,21 +82,78 @@ export function resolveAgentTools(
   return agentTools(servers, effective.disabledSkills, agentServersOff);
 }
 
+const MANAGED_VERSION_SKILL_MD_PATTERN = /\/skills\/versions\/([^/]+)\/[^/]+\/SKILL\.md$/i;
+
+function isEnabledManagedSkillVersionPath(
+  filePath: string,
+  enabledManagedSkillIds: ReadonlySet<string>,
+): boolean {
+  if (enabledManagedSkillIds.size === 0) return false;
+  const normalized = filePath.replaceAll("\\", "/");
+  const match = MANAGED_VERSION_SKILL_MD_PATTERN.exec(normalized);
+  return match !== null && enabledManagedSkillIds.has(match[1]!);
+}
+
+/**
+ * Warm-session fingerprint: excludes version paths of already-enabled managed skills so digest
+ * upgrades keep warm sessions alive, while retaining conflict exact paths with real digests.
+ */
+export function managedSkillsWarmFingerprint(
+  plan: McpProviderManagedSkillsPlan | undefined,
+): string | undefined {
+  if (plan === undefined) return undefined;
+  const enabledManagedSkillIds = new Set(plan.enabledManaged.map((skill) => skill.skillId));
+  const claudeExportDedupeNames = [...new Set(plan.claudeExportDedupeNames ?? [])].toSorted();
+  const codexDisabledNames = [...new Set(plan.codexDisabledNames ?? [])].toSorted();
+  const codexDisabledPaths = [
+    ...new Set(
+      (plan.codexDisabledPaths ?? [])
+        .filter((filePath) => !isEnabledManagedSkillVersionPath(filePath, enabledManagedSkillIds))
+        .map((filePath) => filePath.replaceAll("\\", "/")),
+    ),
+  ].toSorted();
+  if (
+    plan.setFingerprint.length === 0 &&
+    claudeExportDedupeNames.length === 0 &&
+    codexDisabledNames.length === 0 &&
+    codexDisabledPaths.length === 0
+  ) {
+    return undefined;
+  }
+  return JSON.stringify({
+    setFingerprint: plan.setFingerprint,
+    ...(claudeExportDedupeNames.length === 0 ? {} : { claudeExportDedupeNames }),
+    ...(codexDisabledNames.length === 0 ? {} : { codexDisabledNames }),
+    ...(codexDisabledPaths.length === 0 ? {} : { codexDisabledPaths }),
+  });
+}
+
 export function agentTools(
   servers: ReadonlyArray<ResolvedMcpServer>,
   skills: ReadonlyArray<string>,
   agentServersOff: ReadonlyArray<string> = [],
+  managedSkills?: McpProviderManagedSkillsPlan,
 ): McpProviderSessionTools {
   const disabledSkills = [...new Set(skills)].toSorted();
   const disabledAgentMcpServers = [...new Set(agentServersOff)].toSorted();
+  const managedSkillsKey = managedSkillsWarmFingerprint(managedSkills);
   const fingerprint =
-    servers.length === 0 && disabledSkills.length === 0 && disabledAgentMcpServers.length === 0
+    servers.length === 0 &&
+    disabledSkills.length === 0 &&
+    disabledAgentMcpServers.length === 0 &&
+    managedSkillsKey === undefined
       ? ""
-      : JSON.stringify({ servers, disabledSkills, disabledAgentMcpServers });
+      : JSON.stringify({
+          servers,
+          disabledSkills,
+          disabledAgentMcpServers,
+          ...(managedSkillsKey === undefined ? {} : { managedSkills: managedSkillsKey }),
+        });
   return {
     servers,
     disabledSkills,
     ...(disabledAgentMcpServers.length === 0 ? {} : { disabledAgentMcpServers }),
+    ...(managedSkills === undefined ? {} : { managedSkills }),
     fingerprint,
   };
 }

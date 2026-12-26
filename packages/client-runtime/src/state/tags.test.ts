@@ -5,6 +5,7 @@ import {
   CommandId,
   EnvironmentId,
   IsoDateTime,
+  mergeTagRegistries,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectIconColor,
   TagId,
@@ -12,6 +13,7 @@ import {
   TagName,
   ThreadId,
   WS_METHODS,
+  type TagClientSyncApplyInput,
   type TagCreateInput,
   type TagDeleteInput,
   type TagEntity,
@@ -48,6 +50,7 @@ import {
   getTagsForRepositoryKey,
   orderTagWriteTargets,
   partitionFilterTags,
+  reconcileConnectedTags,
   resolveActiveCanonicalTagIds,
   type TagFanoutTransport,
 } from "./tags.ts";
@@ -879,4 +882,411 @@ describe("createTagFanoutWriter", () => {
     expect(smallSplit.visible.map((t) => t.id)).toEqual([tFreq.id, tOrder1.id, tOrder0.id]);
     expect(smallSplit.overflow).toEqual([]);
   });
+});
+
+describe("reconcileConnectedTags", () => {
+  it.effect(
+    "backfills historical tags and repository bindings on cold connect and short-circuits once converged",
+    () =>
+      Effect.gen(function* () {
+        const dcimTag = makeTag({
+          id: "tag-dcim",
+          name: "dcim",
+          updatedAt: IsoDateTime.make("2026-12-20T08:00:00.000Z"),
+          updatedByEnvironmentId: envLocal,
+        });
+        const dcimBinding = {
+          repositoryKey: "github.com/org/dcim",
+          tagId: dcimTag.id,
+          updatedAt: IsoDateTime.make("2026-12-20T08:05:00.000Z"),
+          updatedByEnvironmentId: envLocal,
+          deletedAt: null,
+        };
+
+        const storeByEnv = new Map<EnvironmentId, TagRegistrySnapshot>([
+          [envLocal, { tags: [dcimTag], repositoryTags: [dcimBinding] }],
+          [envRemoteA, { tags: [], repositoryTags: [] }],
+        ]);
+        const applyCalls: Array<{
+          readonly environmentId: EnvironmentId;
+          readonly input: TagClientSyncApplyInput;
+        }> = [];
+
+        const syncApply = (environmentId: EnvironmentId, input: TagClientSyncApplyInput) =>
+          Effect.sync(() => {
+            applyCalls.push({ environmentId, input });
+            const current = storeByEnv.get(environmentId) ?? { tags: [], repositoryTags: [] };
+            const merged = mergeTagRegistries(current, input.payload);
+            storeByEnv.set(environmentId, merged.merged);
+            return { changed: merged.changed, snapshot: merged.merged };
+          });
+
+        const firstPass = yield* reconcileConnectedTags({
+          environments: [
+            {
+              environmentId: envLocal,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: storeByEnv.get(envLocal),
+            },
+            {
+              environmentId: envRemoteA,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: storeByEnv.get(envRemoteA),
+            },
+          ],
+          syncApply,
+        });
+
+        assert.deepEqual(firstPass.appliedEnvironmentIds, [envRemoteA]);
+        assert.deepEqual(firstPass.failures, []);
+        assert.equal(applyCalls.length, 1);
+        assert.equal(applyCalls[0]?.environmentId, envRemoteA);
+        assert.equal(applyCalls[0]?.input.sourceEnvironmentId, envLocal);
+        assert.deepEqual(
+          applyCalls[0]?.input.payload.tags.map((tag) => tag.id),
+          [dcimTag.id],
+        );
+        assert.deepEqual(applyCalls[0]?.input.payload.repositoryTags, [dcimBinding]);
+        assert.deepEqual(
+          storeByEnv.get(envRemoteA)?.tags.map((tag) => tag.id),
+          [dcimTag.id],
+        );
+        assert.deepEqual(storeByEnv.get(envRemoteA)?.repositoryTags, [dcimBinding]);
+
+        // Re-running once snapshots converged strictly short-circuits with zero RPC calls.
+        applyCalls.length = 0;
+        const secondPass = yield* reconcileConnectedTags({
+          environments: [
+            {
+              environmentId: envLocal,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: storeByEnv.get(envLocal),
+            },
+            {
+              environmentId: envRemoteA,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: storeByEnv.get(envRemoteA),
+            },
+          ],
+          syncApply,
+        });
+
+        assert.deepEqual(secondPass.appliedEnvironmentIds, []);
+        assert.equal(applyCalls.length, 0);
+      }),
+  );
+
+  it.effect(
+    "skips read-only and non-tag-capable environments and continues past single-environment errors",
+    () =>
+      Effect.gen(function* () {
+        const envReadOnly = EnvironmentId.make("env-readonly");
+        const envLegacy = EnvironmentId.make("env-legacy");
+        const sharedTag = makeTag({
+          id: "tag-shared",
+          name: "Shared",
+          updatedByEnvironmentId: envLocal,
+        });
+        const guestOnlyTag = makeTag({
+          id: "tag-guest",
+          name: "GuestOnly",
+          updatedByEnvironmentId: envReadOnly,
+        });
+        const legacyOnlyTag = makeTag({
+          id: "tag-legacy",
+          name: "LegacyOnly",
+          updatedByEnvironmentId: envLegacy,
+        });
+
+        const calledEnvIds: Array<EnvironmentId> = [];
+        const result = yield* reconcileConnectedTags({
+          environments: [
+            {
+              environmentId: envLocal,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: { tags: [sharedTag], repositoryTags: [] },
+            },
+            {
+              environmentId: envRemoteA,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: { tags: [], repositoryTags: [] },
+            },
+            {
+              environmentId: envRemoteB,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: { tags: [], repositoryTags: [] },
+            },
+            {
+              environmentId: envReadOnly,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: false,
+              snapshot: { tags: [guestOnlyTag], repositoryTags: [] },
+            },
+            {
+              environmentId: envLegacy,
+              capabilities: { repositoryTags: false },
+              hasWritePermission: true,
+              snapshot: { tags: [legacyOnlyTag], repositoryTags: [] },
+            },
+          ],
+          syncApply: (environmentId, input) => {
+            calledEnvIds.push(environmentId);
+            if (environmentId === envRemoteA) {
+              return Effect.fail(new TagError({ reason: "storage", message: "disk full" }));
+            }
+            return Effect.succeed({ changed: input.payload, snapshot: input.payload });
+          },
+          onError: () => Effect.void,
+        });
+
+        assert.deepEqual(result.skippedEnvironmentIds, [envReadOnly, envLegacy]);
+        assert.deepEqual(calledEnvIds, [envRemoteA, envRemoteB]);
+        assert.deepEqual(result.appliedEnvironmentIds, [envRemoteB]);
+        assert.equal(result.failures.length, 1);
+        assert.equal(result.failures[0]?.environmentId, envRemoteA);
+        // Neither read-only nor legacy environment tags leak into the merged snapshot.
+        assert.deepEqual(
+          result.mergedSnapshot.tags.map((tag) => tag.id),
+          [sharedTag.id],
+        );
+      }),
+  );
+
+  it.effect("exposes guarded syncApply and reconcileTags on createTagAtoms", () =>
+    Effect.gen(function* () {
+      const dcimTag = makeTag({
+        id: "tag-atom-dcim",
+        name: "dcim",
+        updatedByEnvironmentId: envLocal,
+      });
+      const rpcCalls: Array<{
+        readonly env: EnvironmentId;
+        readonly input: TagClientSyncApplyInput;
+      }> = [];
+
+      const makeSupervisor = (
+        environmentId: EnvironmentId,
+        snapshot: TagRegistrySnapshot,
+        permissions: ReadonlyArray<string>,
+      ) =>
+        Effect.gen(function* () {
+          const session = yield* SubscriptionRef.make(
+            Option.some({
+              transport: "noise",
+              authSessionState: {
+                authenticated: true,
+                permissions,
+              },
+              client: {
+                [WS_METHODS.tagsSubscribe]: () => Stream.succeed(snapshot),
+                [WS_METHODS.tagsSyncApply]: (input: TagClientSyncApplyInput) =>
+                  Effect.sync(() => {
+                    rpcCalls.push({ env: environmentId, input });
+                    const merged = mergeTagRegistries(snapshot, input.payload);
+                    return { changed: merged.changed, snapshot: merged.merged };
+                  }),
+              },
+            } as unknown as RpcSession.RpcSession),
+          );
+          return EnvironmentSupervisor.EnvironmentSupervisor.of({
+            target: new PrimaryConnectionTarget({
+              environmentId,
+              label: environmentId,
+              httpBaseUrl: "https://tags.example.test",
+              wsBaseUrl: "wss://tags.example.test",
+            }),
+            state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+              ...AVAILABLE_CONNECTION_STATE,
+              desired: true,
+              network: "online",
+              phase: "connected",
+              attempt: 1,
+              generation: 1,
+            }),
+            session,
+            prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+              Option.some({ transport: "noise" } as unknown as PreparedConnection),
+            ),
+            connect: Effect.void,
+            disconnect: Effect.void,
+            retryNow: Effect.void,
+          } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        });
+
+      const supervisors = new Map([
+        [
+          envLocal,
+          yield* makeSupervisor(envLocal, { tags: [dcimTag], repositoryTags: [] }, [
+            AuthOrchestrationOperateScope,
+          ]),
+        ],
+        [
+          envRemoteA,
+          yield* makeSupervisor(envRemoteA, { tags: [], repositoryTags: [] }, [
+            AuthOrchestrationOperateScope,
+          ]),
+        ],
+        [envRemoteB, yield* makeSupervisor(envRemoteB, { tags: [], repositoryTags: [] }, [])],
+      ]);
+      const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+        environmentId,
+        effect,
+      ) =>
+        Effect.provideService(
+          effect,
+          EnvironmentSupervisor.EnvironmentSupervisor,
+          supervisors.get(environmentId)!,
+        );
+      const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+        environmentId,
+        stream,
+      ) =>
+        Stream.provideService(
+          stream,
+          EnvironmentSupervisor.EnvironmentSupervisor,
+          supervisors.get(environmentId)!,
+        );
+      const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+        run,
+        followStream,
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      const atomRegistry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => atomRegistry.dispose()));
+
+      const runtime = Atom.runtime(
+        Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+      );
+      const tagAtoms = createTagAtoms(runtime, {
+        connectedEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
+          envLocal,
+          envRemoteA,
+          envRemoteB,
+        ]),
+      });
+
+      const result = yield* Effect.promise(() =>
+        runAtomCommand(
+          atomRegistry,
+          tagAtoms.reconcileTags,
+          {
+            environments: [
+              {
+                environmentId: envLocal,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: true,
+                snapshot: { tags: [dcimTag], repositoryTags: [] },
+              },
+              {
+                environmentId: envRemoteA,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: true,
+                snapshot: { tags: [], repositoryTags: [] },
+              },
+              {
+                environmentId: envRemoteB,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: false,
+                snapshot: { tags: [], repositoryTags: [] },
+              },
+            ],
+          },
+          { reportFailure: false },
+        ),
+      );
+
+      assert.equal(result._tag, "Success");
+      if (result._tag === "Success") {
+        assert.deepEqual(result.value.appliedEnvironmentIds, [envRemoteA]);
+        assert.deepEqual(result.value.skippedEnvironmentIds, [envRemoteB]);
+      }
+      assert.equal(rpcCalls.length, 1);
+      assert.equal(rpcCalls[0]?.env, envRemoteA);
+
+      // Direct syncApply on a read-only environment is blocked by AuthOrchestrationOperateScope.
+      const denied = yield* Effect.promise(() =>
+        runAtomCommand(
+          atomRegistry,
+          tagAtoms.syncApply,
+          {
+            environmentId: envRemoteB,
+            input: { payload: { tags: [dcimTag], repositoryTags: [] } },
+          },
+          { reportFailure: false },
+        ),
+      );
+      assert.equal(denied._tag, "Failure");
+      assert.equal(rpcCalls.length, 1);
+
+      // M2: Explicit reconcileTags input claiming hasWritePermission: true on a read-only session is still blocked by authorize().
+      rpcCalls.length = 0;
+      const guestOnlyTag = makeTag({
+        id: "tag-guest-unauthorized",
+        name: "GuestUnauthorized",
+        updatedByEnvironmentId: envRemoteB,
+      });
+      const intercepted = yield* Effect.promise(() =>
+        runAtomCommand(
+          atomRegistry,
+          tagAtoms.reconcileTags,
+          {
+            environments: [
+              {
+                environmentId: envLocal,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: true,
+                snapshot: { tags: [dcimTag], repositoryTags: [] },
+              },
+              {
+                environmentId: envRemoteA,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: true,
+                snapshot: { tags: [], repositoryTags: [] },
+              },
+              {
+                environmentId: envRemoteB,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: true,
+                snapshot: { tags: [guestOnlyTag], repositoryTags: [] },
+              },
+            ],
+          },
+          { reportFailure: false },
+        ),
+      );
+      assert.equal(intercepted._tag, "Success");
+      if (intercepted._tag === "Success") {
+        assert.deepEqual(intercepted.value.skippedEnvironmentIds, [envRemoteB]);
+        assert.deepEqual(intercepted.value.appliedEnvironmentIds, [envRemoteA]);
+        assert.deepEqual(
+          intercepted.value.mergedSnapshot.tags.map((tag) => tag.id),
+          [dcimTag.id],
+        );
+      }
+      assert.equal(rpcCalls.length, 1);
+      assert.equal(rpcCalls[0]?.env, envRemoteA);
+
+      // B2: Without pre-mounting environmentTagsAtom, reconcileTags transiently mounts and awaits the first frame.
+      rpcCalls.length = 0;
+      const unmountedReconcile = yield* Effect.promise(() =>
+        runAtomCommand(atomRegistry, tagAtoms.reconcileTags, undefined, {
+          reportFailure: false,
+        }),
+      );
+      assert.equal(unmountedReconcile._tag, "Success");
+      if (unmountedReconcile._tag === "Success") {
+        assert.deepEqual(unmountedReconcile.value.appliedEnvironmentIds, [envRemoteA]);
+        assert.deepEqual(unmountedReconcile.value.skippedEnvironmentIds, [envRemoteB]);
+      }
+      assert.equal(rpcCalls.length, 1);
+      assert.equal(rpcCalls[0]?.env, envRemoteA);
+    }),
+  );
 });

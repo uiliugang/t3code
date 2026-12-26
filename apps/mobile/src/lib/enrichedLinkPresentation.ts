@@ -144,6 +144,7 @@ export function rewriteLeadingSlashSkillForMarkdown(
   if (!skills?.length) return markdown;
   const inlineSkills = skills.map((skill) => ({
     name: skill.name,
+    ...(skill.aliases?.length ? { aliases: skill.aliases } : {}),
     ...(skill.displayName ? { displayName: skill.displayName } : {}),
   }));
   for (const match of matchInlineSkills(markdown, inlineSkills, { leadingSlash: true })) {
@@ -165,7 +166,9 @@ export function restoreLeadingSlashSkillLinks(text: string): string {
 }
 
 export function enrichedSkillLinkRegex(skills?: ReadonlyArray<SelectableMarkdownSkill>) {
-  const names = [...new Set(skills?.map((skill) => skill.name) ?? [])].filter(Boolean);
+  const names = [
+    ...new Set(skills?.flatMap((skill) => [skill.name, ...(skill.aliases ?? [])]) ?? []),
+  ].filter(Boolean);
   if (names.length === 0) return null;
   names.sort((a, b) => b.length - a.length);
   const alternatives = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
@@ -179,15 +182,24 @@ export function enrichedSkillReference(
 ) {
   const dollarMatch = /^\p{Sc}(.+)$/u.exec(url);
   if (dollarMatch) {
-    return skills?.find((skill) => skill.name === dollarMatch[1]);
+    const token = dollarMatch[1]!;
+    return (
+      skills?.find((skill) => skill.name === token) ??
+      skills?.find((skill) => skill.aliases?.includes(token) === true)
+    );
   }
   const rawText = parseLeadingSlashSkillHref(url);
   if (!rawText) return undefined;
   const name = rawText.slice(1);
-  const exact = skills?.find((skill) => skill.name === name);
+  const exact =
+    skills?.find((skill) => skill.name === name) ??
+    skills?.find((skill) => skill.aliases?.includes(name) === true);
   if (exact) return exact;
   const lower = name.toLowerCase();
-  return skills?.find((skill) => skill.name.toLowerCase() === lower);
+  return (
+    skills?.find((skill) => skill.name.toLowerCase() === lower) ??
+    skills?.find((skill) => skill.aliases?.some((alias) => alias.toLowerCase() === lower) === true)
+  );
 }
 
 /** What a skill chip copies: the original `/skill` text, or `$name` for `$skill` chips. */
