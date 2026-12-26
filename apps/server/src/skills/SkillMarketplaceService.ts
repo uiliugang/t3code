@@ -611,7 +611,9 @@ const make = Effect.gen(function* () {
         if (outcome.warning !== undefined) warnings.push(outcome.warning);
       }
 
-      const items = targetDescriptors.length > 1 ? sortMergedItems(mergedItems, sort) : mergedItems;
+      const dedupedItems = SkillMarketplaceAdapters.dedupeMarketplaceItems(mergedItems);
+      const items =
+        targetDescriptors.length > 1 ? sortMergedItems(dedupedItems, sort) : dedupedItems;
 
       return {
         items,
@@ -884,6 +886,95 @@ const make = Effect.gen(function* () {
                   operation: "install",
                   reason: "source-disabled",
                   diagnostics: "Meituan skills integration is disabled.",
+                });
+              }
+            }
+
+            const currentSnapshot = yield* skillManager.snapshot;
+            const { sourceKind, sourceRef } = entry;
+            if (sourceKind === "git" || sourceKind === "marketplace") {
+              const matchedSource = currentSnapshot.sources.find(
+                (source) =>
+                  source.id === sourceRef.sourceId &&
+                  (source.kind === sourceKind ||
+                    (sourceKind === "marketplace" && source.kind === "git")),
+              );
+              if (matchedSource === undefined) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "not-found",
+                  diagnostics: `Marketplace source "${sourceRef.sourceId}" is no longer configured.`,
+                });
+              }
+              if (!matchedSource.enabled) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "source-disabled",
+                  diagnostics: `Marketplace source "${matchedSource.label}" is disabled.`,
+                });
+              }
+            } else if (sourceKind === "mtskills") {
+              const matchedSource = currentSnapshot.sources.find(
+                (source) => source.id === sourceRef.sourceId && source.kind === "mtskills",
+              );
+              if (matchedSource === undefined) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "not-found",
+                  diagnostics: `Marketplace source "${sourceRef.sourceId}" is no longer configured.`,
+                });
+              }
+              if (!matchedSource.enabled) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "source-disabled",
+                  diagnostics: "Meituan skills source is disabled or not configured.",
+                });
+              }
+            } else if (sourceKind === "skillhub" || sourceKind === "clawhub") {
+              const matchedSource = currentSnapshot.sources.find(
+                (source) => source.id === sourceRef.sourceId && source.kind === sourceKind,
+              );
+              if (matchedSource === undefined && sourceRef.sourceId !== sourceKind) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "not-found",
+                  diagnostics: `Marketplace source "${sourceRef.sourceId}" is no longer configured.`,
+                });
+              }
+              if (matchedSource !== undefined && !matchedSource.enabled) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "source-disabled",
+                  diagnostics: `Marketplace source "${matchedSource.label}" is disabled.`,
+                });
+              }
+            } else if (sourceKind === "skills") {
+              const matchedSource =
+                currentSnapshot.sources.find(
+                  (source) => source.id === sourceRef.sourceId && source.kind === "skills",
+                ) ??
+                (sourceRef.sourceId === "skills-sh"
+                  ? currentSnapshot.sources.find(
+                      (source) => source.id === "community" && source.kind === "skills",
+                    )
+                  : undefined);
+              if (
+                matchedSource === undefined &&
+                sourceRef.sourceId !== "community" &&
+                sourceRef.sourceId !== "skills-sh"
+              ) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "not-found",
+                  diagnostics: `Marketplace source "${sourceRef.sourceId}" is no longer configured.`,
+                });
+              }
+              if (matchedSource !== undefined && !matchedSource.enabled) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "source-disabled",
+                  diagnostics: `Marketplace source "${matchedSource.label}" is disabled.`,
                 });
               }
             }

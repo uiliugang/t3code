@@ -81,6 +81,21 @@ function formatVersionLabel(version: string | undefined): string | null {
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
 
+function mergeSearchItems(
+  current: ReadonlyArray<MarketplaceSkillSummary>,
+  incoming: ReadonlyArray<MarketplaceSkillSummary>,
+): ReadonlyArray<MarketplaceSkillSummary> {
+  const seen = new Set(current.map(marketplaceItemKey));
+  const appended = incoming.filter((item) => {
+    const key = marketplaceItemKey(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (current.length === 0) return appended;
+  return appended.length > 0 ? [...current, ...appended] : current;
+}
+
 function AddCustomMarketplaceSourceDialog({
   environmentId,
   environmentLabel,
@@ -323,6 +338,7 @@ function SkillsDiscoverEnvironmentPane({
   const searchSeqRef = useRef(0);
   const searchAbortRef = useRef<AbortController | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  const selectedSummarySourceIdRef = useRef<string | null>(null);
 
   const catalogRequestKey = `${environmentId}\0${catalogNonce}`;
   const trimmedSubmittedQuery = submittedQuery.trim();
@@ -402,7 +418,7 @@ function SkillsDiscoverEnvironmentPane({
         setSettledSearchKey(searchRequestKey);
         setLoadingMore(false);
         if (result._tag === "Success") {
-          setItems(result.value.items);
+          setItems(mergeSearchItems([], result.value.items));
           setHasMore(result.value.hasMore);
           setWarnings(result.value.warnings);
           setPage(1);
@@ -452,7 +468,7 @@ function SkillsDiscoverEnvironmentPane({
       globalThis.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    if (submittedQuery === queryInput) {
+    if (submittedQuery.trim() === queryInput.trim()) {
       setSearchNonce((current) => current + 1);
       return;
     }
@@ -502,11 +518,7 @@ function SkillsDiscoverEnvironmentPane({
     setLoadingMore(false);
 
     if (result._tag === "Success") {
-      setItems((current) => {
-        const seen = new Set(current.map(marketplaceItemKey));
-        const appended = result.value.items.filter((item) => !seen.has(marketplaceItemKey(item)));
-        return appended.length > 0 ? [...current, ...appended] : current;
-      });
+      setItems((current) => mergeSearchItems(current, result.value.items));
       setHasMore(result.value.hasMore);
       setWarnings(result.value.warnings);
       setPage(nextPage);
@@ -537,6 +549,14 @@ function SkillsDiscoverEnvironmentPane({
     if (!confirmed) return;
 
     setRemovingSourceId(source.id);
+    if (selectedSummarySourceIdRef.current === source.id) {
+      selectedSummarySourceIdRef.current = null;
+      setSelectedSummary(null);
+      setMobilePreviewOpen(false);
+    } else {
+      setSelectedSummary((current) => (current?.sourceId === source.id ? null : current));
+    }
+
     const result = await actions.mutate({
       environmentId,
       input: {
@@ -554,9 +574,12 @@ function SkillsDiscoverEnvironmentPane({
       if (selectedSourceId === source.id) {
         setSelectedSourceId(null);
       }
-      setSelectedSummary((current) => (current?.sourceId === source.id ? null : current));
-      if (selectedSummary?.sourceId === source.id) {
+      if (selectedSummarySourceIdRef.current === source.id) {
+        selectedSummarySourceIdRef.current = null;
+        setSelectedSummary(null);
         setMobilePreviewOpen(false);
+      } else {
+        setSelectedSummary((current) => (current?.sourceId === source.id ? null : current));
       }
       setCatalogNonce((current) => current + 1);
       setSearchNonce((current) => current + 1);
@@ -642,7 +665,7 @@ function SkillsDiscoverEnvironmentPane({
           </InputGroup>
         </div>
 
-        <div className="w-32 shrink-0">
+        <div className="w-36 shrink-0">
           <Select
             value={sort}
             disabled={!canUseMarketplace}
@@ -741,10 +764,11 @@ function SkillsDiscoverEnvironmentPane({
                   <button
                     type="button"
                     aria-pressed={active}
+                    disabled={isRemoving}
                     data-marketplace-source={source.id}
                     onClick={() => setSelectedSourceId(source.id)}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50",
                       active
                         ? "border-foreground bg-foreground text-background"
                         : "border-border bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -890,6 +914,7 @@ function SkillsDiscoverEnvironmentPane({
                       const downloadsCount =
                         item.popularity?.installs ?? item.popularity?.downloads;
                       const starsCount = item.popularity?.stars;
+                      const isSourceRemoving = removingSourceId === item.sourceId;
 
                       return (
                         <button
@@ -897,13 +922,16 @@ function SkillsDiscoverEnvironmentPane({
                           type="button"
                           role="option"
                           aria-selected={selected}
+                          disabled={isSourceRemoving}
                           data-marketplace-row={item.slug}
                           onClick={() => {
+                            if (removingSourceId === item.sourceId) return;
+                            selectedSummarySourceIdRef.current = item.sourceId;
                             setSelectedSummary(item);
                             if (isCompactViewport) setMobilePreviewOpen(true);
                           }}
                           className={cn(
-                            "flex w-full cursor-pointer flex-col gap-2 rounded-lg px-3 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                            "flex w-full cursor-pointer flex-col gap-2 rounded-lg px-3 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50",
                             selected ? "bg-secondary text-foreground" : "hover:bg-secondary/60",
                           )}
                         >
@@ -986,7 +1014,7 @@ function SkillsDiscoverEnvironmentPane({
             </div>
 
             {!isCompactViewport ? (
-              <div className="min-h-0 overflow-y-auto">
+              <div className="flex h-full min-h-0 flex-col overflow-hidden">
                 {selectedSummary !== null && selectedInstalledMatch !== null ? (
                   <MarketplacePreviewDrawer
                     key={`${environmentId}:${marketplaceItemKey(selectedSummary)}`}
@@ -1017,7 +1045,7 @@ function SkillsDiscoverEnvironmentPane({
                       <SheetHeader>
                         <SheetTitle>{selectedSummary.name}</SheetTitle>
                       </SheetHeader>
-                      <div className="min-h-0 flex-1 overflow-y-auto">
+                      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                         <MarketplacePreviewDrawer
                           key={`${environmentId}:${marketplaceItemKey(selectedSummary)}`}
                           environmentId={environmentId}
@@ -1052,6 +1080,7 @@ function SkillsDiscoverEnvironmentPane({
           onAdded={(sourceId) => {
             setAddSourceOpen(false);
             setSelectedSourceId(sourceId);
+            selectedSummarySourceIdRef.current = null;
             setSelectedSummary(null);
             setMobilePreviewOpen(false);
             setCatalogNonce((current) => current + 1);

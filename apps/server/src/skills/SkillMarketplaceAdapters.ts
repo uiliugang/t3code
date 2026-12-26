@@ -239,19 +239,18 @@ function normalizeBaseUrl(raw: string | undefined, fallback: string): string {
   return trimmed.length > 0 ? trimmed : fallback;
 }
 
-function isJsonManifestUrl(raw: string): boolean {
-  if (raw.length === 0 || raw.startsWith("-")) return false;
-  const lower = raw.toLowerCase();
-  if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false;
-  try {
-    const parsed = new URL(raw);
-    return (
-      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-      parsed.pathname.toLowerCase().endsWith(".json")
-    );
-  } catch {
-    return false;
+export function dedupeMarketplaceItems(
+  items: ReadonlyArray<MarketplaceSkillSummary>,
+): ReadonlyArray<MarketplaceSkillSummary> {
+  const seen = new Set<string>();
+  const result: Array<MarketplaceSkillSummary> = [];
+  for (const item of items) {
+    const key = `${item.sourceId}\0${item.ref.kind}\0${item.ref.locator}\0${item.ref.requestedSkill ?? ""}\0${item.slug}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
   }
+  return result;
 }
 
 function splitGitLocatorRef(locator: string): {
@@ -542,7 +541,10 @@ const searchSkillHub = Effect.fn("SkillMarketplaceAdapters.searchSkillHub")(func
   const mapped = rawSkills
     .map((entry) => mapSkillHubItem(entry, input.descriptor, baseUrl))
     .filter((entry): entry is MarketplaceSkillSummary => entry !== null);
-  const filtered = input.verifiedOnly ? mapped.filter((entry) => entry.verified === true) : mapped;
+  const deduped = dedupeMarketplaceItems(mapped);
+  const filtered = input.verifiedOnly
+    ? deduped.filter((entry) => entry.verified === true)
+    : deduped;
 
   if (isTopBrowse) {
     return {
@@ -1197,7 +1199,7 @@ const loadCustomCatalog = Effect.fn("SkillMarketplaceAdapters.loadCustomCatalog"
   }
 
   let loaded: ReadonlyArray<CustomCatalogEntry>;
-  if (source.kind === "marketplace" && isJsonManifestUrl(registry)) {
+  if (source.kind === "marketplace" && SkillMarketplaceArchive.isJsonManifestUrl(registry)) {
     const raw = yield* SkillMarketplaceArchive.fetchBoundedJson(registry, {
       allowHttp: SkillMarketplaceArchive.isLocalLoopbackHttpUrl(registry),
       maxBytes: SkillMarketplaceArchive.MARKETPLACE_MAX_JSON_BYTES,
@@ -1392,6 +1394,22 @@ function parseRiskVerdict(raw: unknown): MarketplaceSecurityEvaluation["verdict"
   return undefined;
 }
 
+function readDimensionItemAverageScore(items: unknown): number | undefined {
+  const values = Array.isArray(items)
+    ? items
+    : isPlainRecord(items)
+      ? Object.values(items)
+      : undefined;
+  if (values === undefined) return undefined;
+  const scores: Array<number> = [];
+  for (const entry of values) {
+    const score = isPlainRecord(entry) ? readFiniteNumber(entry.score) : readFiniteNumber(entry);
+    if (score !== undefined) scores.push(score);
+  }
+  if (scores.length === 0) return undefined;
+  return Number((scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(2));
+}
+
 function parseSkillHubDimensions(raw: unknown): ReadonlyArray<MarketplaceEvaluationDimension> {
   const dimensions: Array<MarketplaceEvaluationDimension> = [];
   if (Array.isArray(raw)) {
@@ -1402,7 +1420,7 @@ function parseSkillHubDimensions(raw: unknown): ReadonlyArray<MarketplaceEvaluat
         readOptionalTrimmedString(item.dimension) ??
         readOptionalTrimmedString(item.key);
       if (name === undefined) continue;
-      const score = readFiniteNumber(item.score);
+      const score = readFiniteNumber(item.score) ?? readDimensionItemAverageScore(item.items);
       const reason =
         readOptionalTrimmedString(item.userReason) ??
         readOptionalTrimmedString(item.user_reason) ??
@@ -1424,7 +1442,7 @@ function parseSkillHubDimensions(raw: unknown): ReadonlyArray<MarketplaceEvaluat
         continue;
       }
       if (!isPlainRecord(value)) continue;
-      const score = readFiniteNumber(value.score);
+      const score = readFiniteNumber(value.score) ?? readDimensionItemAverageScore(value.items);
       const reason =
         readOptionalTrimmedString(value.userReason) ??
         readOptionalTrimmedString(value.user_reason) ??
@@ -1521,7 +1539,10 @@ export const fetchSkillHubEvaluation = Effect.fn(
     parseRiskVerdict(data.risk_level) ??
     parseRiskVerdict(data.verdict);
   const summary =
-    readOptionalTrimmedString(data.summary) ?? readOptionalTrimmedString(data.conclusion);
+    readOptionalTrimmedString(data.userSummary) ??
+    readOptionalTrimmedString(data.user_summary) ??
+    readOptionalTrimmedString(data.summary) ??
+    readOptionalTrimmedString(data.conclusion);
   const flags = Array.from(flagsSet).slice(0, 32);
 
   if (
@@ -1535,7 +1556,7 @@ export const fetchSkillHubEvaluation = Effect.fn(
     return undefined;
   }
 
-  const verdict: MarketplaceSecurityEvaluation["verdict"] =
+  const baseVerdict: MarketplaceSecurityEvaluation["verdict"] =
     reportSeverity === "warning" || explicitRiskVerdict === "warning"
       ? "warning"
       : reportSeverity === "caution" || explicitRiskVerdict === "caution"
@@ -1547,6 +1568,16 @@ export const fetchSkillHubEvaluation = Effect.fn(
               ? "caution"
               : "warning"
           : (explicitRiskVerdict ?? "unknown");
+
+  const trustScore = dimensions.find(
+    (dimension) => dimension.name.toLowerCase() === "trust",
+  )?.score;
+  const verdict: MarketplaceSecurityEvaluation["verdict"] =
+    trustScore !== undefined && trustScore < 3.0
+      ? "warning"
+      : trustScore !== undefined && trustScore < 4.0 && baseVerdict !== "warning"
+        ? "caution"
+        : baseVerdict;
 
   return {
     provider: "skillhub-trace",

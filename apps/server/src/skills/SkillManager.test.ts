@@ -5577,4 +5577,103 @@ if (selected === "*" || !selected) {
         ).toBe("metadata-only");
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "source.save rejects non-loopback HTTP marketplace.json manifests and git refs with surrounding whitespace",
+    () =>
+      Effect.gen(function* () {
+        const { manager } = yield* harness;
+
+        // 1. Plaintext non-loopback HTTP marketplace.json must be rejected (case-insensitive).
+        for (const badRegistry of [
+          "http://example.com/marketplace.json",
+          "HTTP://example.com/CATALOG.JSON",
+        ]) {
+          yield* manager.mutate({
+            type: "source.save",
+            source: {
+              id: "bad-http-manifest",
+              label: "Bad HTTP Manifest",
+              kind: "marketplace",
+              enabled: true,
+              executable: "",
+              registry: badRegistry,
+            },
+          });
+          yield* manager.drain;
+          const snap = yield* manager.snapshot;
+          expect(snap.jobs?.at(-1)).toMatchObject({
+            status: "failed",
+            reason: "invalid-package",
+          });
+          expect(snap.sources.some((s) => s.id === "bad-http-manifest")).toBe(false);
+        }
+
+        // 2. Trailing or leading whitespace in #ref must be rejected without silent trimming.
+        for (const badRefRegistry of [
+          "https://git.example.com/org/skills.git#main ",
+          "https://git.example.com/org/skills.git# main",
+        ]) {
+          yield* manager.mutate({
+            type: "source.save",
+            source: {
+              id: "bad-ref-git",
+              label: "Bad Ref Git",
+              kind: "git",
+              enabled: true,
+              executable: "",
+              registry: badRefRegistry,
+            },
+          });
+          yield* manager.drain;
+          const snap = yield* manager.snapshot;
+          expect(snap.jobs?.at(-1)).toMatchObject({
+            status: "failed",
+            reason: "invalid-package",
+          });
+          expect(snap.sources.some((s) => s.id === "bad-ref-git")).toBe(false);
+        }
+
+        // 3. Loopback HTTP marketplace.json, HTTPS marketplace.json, and clean Git #ref are accepted.
+        yield* manager.mutate({
+          type: "source.save",
+          source: {
+            id: "loopback-manifest",
+            label: "Loopback Manifest",
+            kind: "marketplace",
+            enabled: true,
+            executable: "",
+            registry: "http://127.0.0.1:8080/marketplace.json",
+          },
+        });
+        yield* manager.mutate({
+          type: "source.save",
+          source: {
+            id: "https-manifest",
+            label: "HTTPS Manifest",
+            kind: "marketplace",
+            enabled: true,
+            executable: "",
+            registry: "https://example.com/marketplace.json",
+          },
+        });
+        yield* manager.mutate({
+          type: "source.save",
+          source: {
+            id: "clean-ref-git",
+            label: "Clean Ref Git",
+            kind: "git",
+            enabled: true,
+            executable: "",
+            registry: "https://git.example.com/org/skills.git#main",
+          },
+        });
+        yield* manager.drain;
+
+        const finalSnapshot = yield* manager.snapshot;
+        expect(finalSnapshot.sources.some((s) => s.id === "loopback-manifest")).toBe(true);
+        expect(finalSnapshot.sources.some((s) => s.id === "https-manifest")).toBe(true);
+        expect(finalSnapshot.sources.some((s) => s.id === "clean-ref-git")).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

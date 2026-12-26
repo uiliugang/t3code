@@ -3239,21 +3239,29 @@ const make = Effect.gen(function* () {
           const ref = hashIndex === -1 ? undefined : input.source.registry.slice(hashIndex + 1);
           if (
             hashIndex !== -1 &&
-            (base.length === 0 ||
-              ref === undefined ||
-              !SkillMarketplaceArchive.isSafeGitRef(ref.trim()))
+            (base.length === 0 || ref === undefined || !SkillMarketplaceArchive.isSafeGitRef(ref))
           ) {
             return yield* new SkillManagerError({
               operation: "source",
               reason: "invalid-package",
             });
           }
-          yield* SkillMarketplaceArchive.validateGitCloneUrl(base).pipe(
-            Effect.mapError(
-              (cause) =>
-                new SkillManagerError({ operation: "source", reason: "invalid-package", cause }),
-            ),
-          );
+          if (
+            input.source.kind === "marketplace" &&
+            SkillMarketplaceArchive.isJsonManifestUrl(base)
+          ) {
+            yield* SkillMarketplaceArchive.validateMarketplaceHttpUrl(base, {
+              allowHttp: SkillMarketplaceArchive.isLocalLoopbackHttpUrl(base),
+              operation: "source",
+            });
+          } else {
+            yield* SkillMarketplaceArchive.validateGitCloneUrl(base).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new SkillManagerError({ operation: "source", reason: "invalid-package", cause }),
+              ),
+            );
+          }
         } else if (input.source.registry && !/^https?:\/\//.test(input.source.registry)) {
           return yield* new SkillManagerError({ operation: "source", reason: "invalid-package" });
         }

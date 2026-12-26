@@ -748,6 +748,10 @@ it("loads digest-locked preview with TRACE evaluation, script warnings, file tre
   await expect.element(page.getByText("Tencent TRACE")).toBeVisible();
   await expect.element(page.getByText("Security")).toBeVisible();
   await expect.element(page.getByText("Prompt Quality")).toBeVisible();
+  await expect.element(page.getByText("View dimension details")).toBeVisible();
+  await expect.element(page.getByText("Executes local shell checks")).not.toBeVisible();
+  await userEvent.click(page.getByText("View dimension details"));
+  await expect.element(page.getByText("Executes local shell checks")).toBeVisible();
   await expect
     .element(
       page.getByText("Contains 1 executable script. Review package files before installing."),
@@ -1682,8 +1686,93 @@ it("renders accurate Chinese labels for mtskills source and pinned update policy
     screen.container.querySelector<HTMLElement>('[data-marketplace-row="deploy-audit"]')!,
   );
   await expect.element(page.getByText("abcdef123456")).toBeVisible();
+  await expect.element(page.getByText("查看各维度详情")).toBeVisible();
 
   await userEvent.click(page.getByRole("combobox", { name: "更新策略" }));
   await expect.element(page.getByRole("option", { name: "固定版本" })).toBeVisible();
   await expect.element(page.getByRole("option", { name: "置顶" })).not.toBeInTheDocument();
+});
+
+it("deduplicates duplicate page-1 search items, preserves custom mtskills labels, and immediately clears preview while disabling removing source rows", async () => {
+  await using _viewport = await useDesktopViewport();
+  const removeGate =
+    createDeferred<ReturnType<typeof AsyncResult.success<Record<string, never>>>>();
+  const customMtskillsSource: MarketplaceSourceDescriptor = {
+    id: "custom-mt-mirror",
+    label: "Team MT Mirror",
+    kind: "mtskills",
+    builtIn: false,
+    enabled: true,
+    defaultPropagation: "local-only",
+    capabilities: {
+      search: true,
+      browse: true,
+      evaluation: false,
+      removable: false,
+    },
+  };
+
+  const { overrides } = buildDiscoverFixture({
+    catalogResult: {
+      sources: [customMtskillsSource, ...DEFAULT_SOURCES],
+    },
+    searchHandler: async () =>
+      AsyncResult.success<MarketplaceSearchResult>({
+        items: [
+          SKILLHUB_DEPLOY_SUMMARY,
+          SKILLHUB_DEPLOY_SUMMARY,
+          CUSTOM_PRIVATE_SUMMARY,
+          CUSTOM_PRIVATE_SUMMARY,
+        ],
+        hasMore: false,
+        warnings: [],
+      }),
+    mutateHandler: async (args) => {
+      if (args.input.type === "source.remove") {
+        return removeGate.promise;
+      }
+      return AsyncResult.success({});
+    },
+  });
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <SidebarProvider>
+        <ConfirmDialogHost />
+        <SkillsPage overrides={overrides} />
+      </SidebarProvider>
+    </AppAtomRegistryProvider>,
+    { router: "/skills" },
+  );
+
+  await userEvent.click(screen.getByRole("tab", { name: "Discover" }));
+
+  // Custom non-built-in mtskills source keeps its custom label instead of falling back to Meituan mtskills.
+  await expect.element(screen.getByRole("button", { name: "Team MT Mirror" })).toBeVisible();
+
+  // Duplicate page-1 items are deduplicated to 2 unique rows.
+  await expect.element(screen.getByText("2 skills")).toBeVisible();
+  expect(screen.container.querySelectorAll('[data-marketplace-row="deploy-audit"]').length).toBe(1);
+  expect(
+    screen.container.querySelectorAll('[data-marketplace-row="internal-runbook"]').length,
+  ).toBe(1);
+
+  // Open custom source preview, start removal, and verify preview clears immediately and row is disabled while in-flight.
+  const privateRow = screen.container.querySelector<HTMLButtonElement>(
+    '[data-marketplace-row="internal-runbook"]',
+  )!;
+  await userEvent.click(privateRow);
+  await expect.element(page.getByText("998877665544")).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Remove source Team Internal" }));
+  await userEvent.click(page.getByRole("button", { name: "Confirm" }));
+
+  // Before source.remove resolves: preview is already dismissed and the row is disabled.
+  expect(
+    screen.container.querySelector('[data-marketplace-preview-drawer="internal-runbook"]'),
+  ).toBeNull();
+  await expect.element(screen.getByRole("option", { name: /internal-runbook/ })).toBeDisabled();
+
+  removeGate.resolve(AsyncResult.success({}));
+  await expect.element(screen.getByRole("option", { name: /internal-runbook/ })).toBeEnabled();
 });

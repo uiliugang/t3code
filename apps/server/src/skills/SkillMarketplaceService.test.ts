@@ -1917,4 +1917,340 @@ describe("SkillMarketplaceService", () => {
         }
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "parses SkillHub TRACE nested dimension items scores, userSummary, and trust verdict guards",
+    () =>
+      Effect.gen(function* () {
+        const makeSkillZip = (name: string) =>
+          buildZip([
+            {
+              name: "SKILL.md",
+              content: `---\nname: ${name}\ndescription: TRACE eval test\n---\nBody\n`,
+            },
+          ]);
+
+        const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+          const url = String(input);
+          if (url === "https://api.skillhub.cn/api/v1/download?slug=trace-safe") {
+            return new Response(makeSkillZip("trace-safe"), { status: 200 });
+          }
+          if (url === "https://api.skillhub.cn/api/v1/skills/trace-safe/evaluation") {
+            return makeJsonResponse({
+              code: 0,
+              data: {
+                userSummary: "Verified safe skill for daily use.",
+                summary: "Internal raw summary",
+                dimensions: {
+                  adaptability: {
+                    items: {
+                      envCompatibility: { score: 4.8, reason: "Works across OS" },
+                      errorHandling: { score: 5.0, userReason: "Graceful recovery" },
+                    },
+                    userReason: "Adapts cleanly across workspaces",
+                    reason: "Raw adaptability reason",
+                  },
+                  trust: {
+                    items: {
+                      provenance: { score: 5.0 },
+                      safety: { score: 5.0 },
+                    },
+                    reason: "No risky shell actions",
+                  },
+                },
+              },
+            });
+          }
+          if (url === "https://api.skillhub.cn/api/v1/download?slug=trace-trust-caution") {
+            return new Response(makeSkillZip("trace-trust-caution"), { status: 200 });
+          }
+          if (url === "https://api.skillhub.cn/api/v1/skills/trace-trust-caution/evaluation") {
+            return makeJsonResponse({
+              code: 0,
+              data: {
+                dimensions: {
+                  adaptability: { items: { a: { score: 5.0 } } },
+                  trust: { items: { a: { score: 3.4 }, b: { score: 3.8 } } },
+                },
+              },
+            });
+          }
+          if (url === "https://api.skillhub.cn/api/v1/download?slug=trace-trust-warning") {
+            return new Response(makeSkillZip("trace-trust-warning"), { status: 200 });
+          }
+          if (url === "https://api.skillhub.cn/api/v1/skills/trace-trust-warning/evaluation") {
+            return makeJsonResponse({
+              code: 0,
+              data: {
+                dimensions: [
+                  { name: "adaptability", items: { a: { score: 5.0 } } },
+                  { name: "clarity", items: { a: { score: 5.0 } } },
+                  { name: "trust", items: { a: { score: 2.5 } }, userReason: "Suspicious curl" },
+                ],
+              },
+            });
+          }
+          return new Response("not found", { status: 404 });
+        };
+
+        const { marketplace } = yield* makeHarness({ fetch: mockFetch });
+
+        const safePreview = yield* marketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "trace-safe",
+            requestedSkill: "trace-safe",
+          },
+        });
+        expect(safePreview.evaluation).toEqual({
+          provider: "skillhub-trace",
+          verdict: "safe",
+          overallScore: 4.95,
+          summary: "Verified safe skill for daily use.",
+          dimensions: [
+            {
+              name: "adaptability",
+              score: 4.9,
+              reason: "Adapts cleanly across workspaces",
+            },
+            {
+              name: "trust",
+              score: 5,
+              reason: "No risky shell actions",
+            },
+          ],
+        });
+
+        const cautionPreview = yield* marketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "trace-trust-caution",
+            requestedSkill: "trace-trust-caution",
+          },
+        });
+        expect(cautionPreview.evaluation).toMatchObject({
+          provider: "skillhub-trace",
+          overallScore: 4.3,
+          verdict: "caution",
+        });
+
+        const warningPreview = yield* marketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "trace-trust-warning",
+            requestedSkill: "trace-trust-warning",
+          },
+        });
+        expect(warningPreview.evaluation).toMatchObject({
+          provider: "skillhub-trace",
+          overallScore: 4.17,
+          verdict: "warning",
+        });
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("deduplicates duplicate SkillHub top rankings while preserving first-seen order", () =>
+    Effect.gen(function* () {
+      const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+        const url = String(input);
+        if (url === "https://api.skillhub.cn/api/skills/top") {
+          return makeJsonResponse({
+            code: 0,
+            data: {
+              skills: [
+                {
+                  slug: "anti-fraud",
+                  name: "Anti Fraud Primary",
+                  description: "First entry",
+                  downloads: 9000,
+                  verified: true,
+                },
+                {
+                  slug: "parenting-expert",
+                  name: "Parenting Expert Primary",
+                  description: "First parenting entry",
+                  downloads: 8000,
+                  verified: true,
+                },
+                {
+                  slug: "anti-fraud",
+                  name: "Anti Fraud Duplicate",
+                  description: "Duplicate entry",
+                  downloads: 100,
+                  verified: true,
+                },
+                {
+                  slug: "code-review",
+                  name: "Code Review",
+                  description: "Third unique entry",
+                  downloads: 7000,
+                  verified: true,
+                },
+                {
+                  slug: "parenting-expert",
+                  name: "Parenting Expert Duplicate",
+                  description: "Duplicate parenting entry",
+                  downloads: 50,
+                  verified: true,
+                },
+              ],
+            },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const { marketplace } = yield* makeHarness({ fetch: mockFetch });
+      const result = yield* marketplace.search({
+        sourceId: "skillhub",
+        page: 1,
+        pageSize: 20,
+      });
+      expect(result.items.map((item) => item.slug)).toEqual([
+        "anti-fraud",
+        "parenting-expert",
+        "code-review",
+      ]);
+      expect(result.items[0]?.name).toBe("Anti Fraud Primary");
+      expect(result.items[1]?.name).toBe("Parenting Expert Primary");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "re-verifies source presence and enabled state before install without resurrecting deleted sources",
+    () =>
+      Effect.gen(function* () {
+        const customZip = buildZip([
+          {
+            name: "SKILL.md",
+            content: "---\nname: custom-guarded\ndescription: Custom guarded skill\n---\nBody\n",
+          },
+        ]);
+        const skillHubZip = buildZip([
+          {
+            name: "SKILL.md",
+            content: "---\nname: builtin-guarded\ndescription: Builtin guarded skill\n---\nBody\n",
+          },
+        ]);
+        const manifestUrl = "http://127.0.0.1:43210/marketplace.json";
+        const archiveUrl = "http://127.0.0.1:43210/custom-guarded.zip";
+
+        const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+          const url = String(input);
+          if (url === manifestUrl) {
+            return makeJsonResponse({
+              name: "Team Catalog",
+              plugins: [
+                {
+                  name: "custom-guarded",
+                  description: "Custom guarded skill",
+                  source: { source: "url", url: archiveUrl },
+                },
+              ],
+            });
+          }
+          if (url === archiveUrl) {
+            return new Response(customZip, { status: 200 });
+          }
+          if (url === "https://api.skillhub.cn/api/v1/download?slug=builtin-guarded") {
+            return new Response(skillHubZip, { status: 200 });
+          }
+          return new Response("not found", { status: 404 });
+        };
+
+        const { envId, manager, marketplace } = yield* makeHarness({ fetch: mockFetch });
+        yield* saveSource(manager, {
+          id: "team-catalog",
+          label: "Team Catalog",
+          kind: "marketplace",
+          enabled: true,
+          executable: "",
+          registry: manifestUrl,
+        });
+
+        const customPreview = yield* marketplace.preview({
+          ref: {
+            kind: "marketplace",
+            sourceId: "team-catalog",
+            locator: manifestUrl,
+            requestedSkill: "custom-guarded",
+            registry: manifestUrl,
+          },
+        });
+
+        // 1. Disabling custom source after preview blocks install with source-disabled.
+        yield* saveSource(manager, {
+          id: "team-catalog",
+          label: "Team Catalog",
+          kind: "marketplace",
+          enabled: false,
+          executable: "",
+          registry: manifestUrl,
+        });
+        const disabledResult = yield* marketplace
+          .install({
+            previewId: customPreview.previewId,
+            expectedDigest: customPreview.digest,
+            propagation: { mode: "local-only", originEnvironmentId: envId },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(disabledResult._tag).toBe("Failure");
+        if (disabledResult._tag === "Failure") {
+          expect(disabledResult.failure.reason).toBe("source-disabled");
+        }
+
+        // 2. Removing custom source after preview blocks install with not-found and never resurrects the source.
+        yield* manager.mutate({ type: "source.remove", sourceId: "team-catalog" });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).sources.some((s) => s.id === "team-catalog")).toBe(false);
+
+        const deletedResult = yield* marketplace
+          .install({
+            previewId: customPreview.previewId,
+            expectedDigest: customPreview.digest,
+            propagation: { mode: "local-only", originEnvironmentId: envId },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(deletedResult._tag).toBe("Failure");
+        if (deletedResult._tag === "Failure") {
+          expect(deletedResult.failure.reason).toBe("not-found");
+        }
+        expect((yield* manager.snapshot).sources.some((s) => s.id === "team-catalog")).toBe(false);
+
+        // 3. Disabling built-in SkillHub source after preview also blocks install with source-disabled.
+        const builtinPreview = yield* marketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "builtin-guarded",
+            requestedSkill: "builtin-guarded",
+          },
+        });
+        yield* saveSource(manager, {
+          id: "skillhub",
+          label: "Tencent SkillHub",
+          kind: "skillhub",
+          enabled: false,
+          executable: "",
+          registry: "https://api.skillhub.cn",
+        });
+        const builtinDisabled = yield* marketplace
+          .install({
+            previewId: builtinPreview.previewId,
+            expectedDigest: builtinPreview.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(builtinDisabled._tag).toBe("Failure");
+        if (builtinDisabled._tag === "Failure") {
+          expect(builtinDisabled.failure.reason).toBe("source-disabled");
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

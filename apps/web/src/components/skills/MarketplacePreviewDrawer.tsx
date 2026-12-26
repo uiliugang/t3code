@@ -78,10 +78,11 @@ export function formatMarketplaceSourceLabel(
   }
   if (source.kind === "mtskills") {
     if (
-      source.builtIn !== false ||
-      source.label === "Meituan Skills" ||
-      source.label === "Meituan mtskills" ||
-      source.label === "mtskills"
+      source.builtIn !== false &&
+      (source.label === "Meituan Skills" ||
+        source.label === "Meituan mtskills" ||
+        source.label === "mtskills" ||
+        source.label === "")
     ) {
       return resolve(msg({ context: "marketplace source name" })`Meituan mtskills`);
     }
@@ -138,6 +139,13 @@ function formatVersionLabel(version: string | undefined): string | null {
 function formatEvaluationScore(score: number): string {
   const formatted = Number.isInteger(score) ? String(score) : String(Number(score.toFixed(2)));
   return score <= 5 ? `${formatted} / 5` : formatted;
+}
+
+function formatDimensionBadgeScore(score: number): string {
+  if (Number.isInteger(score)) {
+    return score <= 5 ? score.toFixed(1) : String(score);
+  }
+  return String(Number(score.toFixed(2)));
 }
 
 function toggleIdInList<T extends string>(list: ReadonlyArray<T>, value: T): T[] {
@@ -466,15 +474,24 @@ export function MarketplacePreviewDrawer({
     },
   ];
 
+  const evaluationDimensions = preview?.evaluation?.dimensions ?? [];
+  const dimensionsWithReasons = evaluationDimensions.filter(
+    (dimension) => dimension.reason !== undefined && dimension.reason.length > 0,
+  );
+  const showFooter =
+    canInstall && !loading && previewError === null && preview !== null && riskSummary !== null;
+
   return (
     <div
       data-marketplace-preview-drawer={summary.slug}
-      className={cn(
-        "flex min-h-0 flex-1 flex-col gap-5",
-        hideTitle ? "px-4 pt-2 pb-4 sm:px-6 sm:pb-6" : "p-4 sm:p-6",
-      )}
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden"
     >
-      <header className="flex flex-col gap-2 border-b border-border pb-4">
+      <header
+        className={cn(
+          "flex shrink-0 flex-col gap-2 border-b border-border",
+          hideTitle ? "px-4 pt-2 pb-4 sm:px-6" : "px-4 pt-4 pb-4 sm:px-6 sm:pt-5",
+        )}
+      >
         {!hideTitle ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
@@ -571,218 +588,293 @@ export function MarketplacePreviewDrawer({
         ) : null}
       </header>
 
-      {!canInstall ? (
-        <Alert variant="warning" size="compact">
-          <AlertTriangleIcon aria-hidden="true" />
-          <AlertDescription>
-            {gt`Provider management permission is required on ${{ environment: environmentLabel }} to preview and install marketplace skills.`}
-          </AlertDescription>
-        </Alert>
-      ) : loading ? (
-        <div role="status" className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-          <RefreshCwIcon className="size-4 shrink-0" aria-hidden="true" />
-          <span>{gt`Loading digest-locked package preview...`}</span>
-        </div>
-      ) : previewError !== null ? (
-        <Alert variant="error">
-          <AlertTriangleIcon aria-hidden="true" />
-          <AlertDescription>{previewError}</AlertDescription>
-          <AlertAction>
-            <Button size="xs" variant="outline" onClick={handleReloadPreview}>
-              {gt`Retry`}
-            </Button>
-          </AlertAction>
-        </Alert>
-      ) : preview !== null && riskSummary !== null ? (
-        <>
-          <section className="flex flex-col gap-3 border-b border-border pb-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                {gt`Security & capabilities`}
-              </h3>
-              <div className="flex items-center gap-2">
-                {riskSummary.riskLevel === "high" ? (
-                  <Badge variant="error" size="sm">
-                    <ShieldAlertIcon aria-hidden="true" />
-                    {gt`Security warning`}
-                  </Badge>
-                ) : riskSummary.riskLevel === "caution" ? (
-                  <Badge variant="warning" size="sm">
-                    <AlertTriangleIcon aria-hidden="true" />
-                    {gt`Review scripts/hooks`}
-                  </Badge>
-                ) : (
-                  <Badge variant="success" size="sm">
-                    <ShieldCheckIcon aria-hidden="true" />
-                    {gt`Low risk`}
-                  </Badge>
-                )}
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
+        {!canInstall ? (
+          <Alert variant="warning" size="compact">
+            <AlertTriangleIcon aria-hidden="true" />
+            <AlertDescription>
+              {gt`Provider management permission is required on ${{ environment: environmentLabel }} to preview and install marketplace skills.`}
+            </AlertDescription>
+          </Alert>
+        ) : loading ? (
+          <div role="status" className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
+            <RefreshCwIcon className="size-4 shrink-0" aria-hidden="true" />
+            <span>{gt`Loading digest-locked package preview...`}</span>
+          </div>
+        ) : previewError !== null ? (
+          <Alert variant="error">
+            <AlertTriangleIcon aria-hidden="true" />
+            <AlertDescription>{previewError}</AlertDescription>
+            <AlertAction>
+              <Button size="xs" variant="outline" onClick={handleReloadPreview}>
+                {gt`Retry`}
+              </Button>
+            </AlertAction>
+          </Alert>
+        ) : preview !== null && riskSummary !== null ? (
+          <>
+            <section className="flex flex-col gap-3 border-b border-border pb-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  {gt`Security & capabilities`}
+                </h3>
+                <div className="flex items-center gap-2">
+                  {riskSummary.riskLevel === "high" ? (
+                    <Badge variant="error" size="sm">
+                      <ShieldAlertIcon aria-hidden="true" />
+                      {gt`Security warning`}
+                    </Badge>
+                  ) : riskSummary.riskLevel === "caution" ? (
+                    <Badge variant="warning" size="sm">
+                      <AlertTriangleIcon aria-hidden="true" />
+                      {gt`Review scripts/hooks`}
+                    </Badge>
+                  ) : (
+                    <Badge variant="success" size="sm">
+                      <ShieldCheckIcon aria-hidden="true" />
+                      {gt`Low risk`}
+                    </Badge>
+                  )}
+                </div>
               </div>
-            </div>
 
-            {preview.evaluation !== undefined ? (
-              <div className="flex flex-col gap-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-foreground">
-                      {preview.evaluation.provider === "skillhub-trace"
-                        ? gt`Tencent TRACE`
-                        : gt`ClawHub Moderation`}
-                    </span>
-                    <EvaluationVerdictBadge verdict={preview.evaluation.verdict} />
+              {preview.evaluation !== undefined ? (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-foreground">
+                        {preview.evaluation.provider === "skillhub-trace"
+                          ? gt`Tencent TRACE`
+                          : gt`ClawHub Moderation`}
+                      </span>
+                      <EvaluationVerdictBadge verdict={preview.evaluation.verdict} />
+                    </div>
+                    {preview.evaluation.overallScore !== undefined ? (
+                      <span className="font-mono text-xs font-medium tabular-nums text-foreground">
+                        {gt`Score ${{ score: formatEvaluationScore(preview.evaluation.overallScore) }}`}
+                      </span>
+                    ) : null}
                   </div>
-                  {preview.evaluation.overallScore !== undefined ? (
-                    <span className="font-mono text-xs font-medium tabular-nums text-foreground">
-                      {gt`Score ${{ score: formatEvaluationScore(preview.evaluation.overallScore) }}`}
-                    </span>
+
+                  {preview.evaluation.summary ? (
+                    <p className="text-xs text-muted-foreground">{preview.evaluation.summary}</p>
+                  ) : null}
+
+                  {evaluationDimensions.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {evaluationDimensions.map((dimension) => (
+                          <Badge key={dimension.name} variant="outline" size="sm">
+                            <span>{dimension.name}</span>
+                            {dimension.score !== undefined ? (
+                              <span className="font-mono tabular-nums text-muted-foreground">
+                                {formatDimensionBadgeScore(dimension.score)}
+                              </span>
+                            ) : null}
+                          </Badge>
+                        ))}
+                      </div>
+
+                      {dimensionsWithReasons.length > 0 ? (
+                        <details className="rounded-md border border-border px-3 py-2 text-xs">
+                          <summary className="cursor-pointer font-medium text-muted-foreground select-none hover:text-foreground">
+                            {gt`View dimension details`}
+                          </summary>
+                          <dl className="mt-2 divide-y divide-border border-t border-border">
+                            {dimensionsWithReasons.map((dimension) => (
+                              <div key={dimension.name} className="flex flex-col gap-0.5 py-1.5">
+                                <dt className="flex items-baseline justify-between gap-3">
+                                  <span className="font-medium text-foreground">
+                                    {dimension.score !== undefined
+                                      ? `${dimension.name} (${formatEvaluationScore(dimension.score)})`
+                                      : dimension.name}
+                                  </span>
+                                </dt>
+                                <dd className="text-muted-foreground">{dimension.reason}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        </details>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {preview.evaluation.flags && preview.evaluation.flags.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {preview.evaluation.flags.map((flag) => (
+                        <Badge
+                          key={flag}
+                          variant={preview.evaluation?.verdict === "warning" ? "error" : "warning"}
+                          size="sm"
+                        >
+                          {flag}
+                        </Badge>
+                      ))}
+                    </div>
                   ) : null}
                 </div>
+              ) : null}
 
-                {preview.evaluation.summary ? (
-                  <p className="text-xs text-muted-foreground">{preview.evaluation.summary}</p>
-                ) : null}
-
-                {preview.evaluation.dimensions && preview.evaluation.dimensions.length > 0 ? (
-                  <div className="divide-y divide-border border-t border-border">
-                    {preview.evaluation.dimensions.map((dimension) => (
-                      <div
-                        key={dimension.name}
-                        className="flex items-baseline justify-between gap-3 py-1.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-medium text-foreground">{dimension.name}</span>
-                          {dimension.reason ? (
-                            <p className="text-muted-foreground">{dimension.reason}</p>
-                          ) : null}
-                        </div>
-                        {dimension.score !== undefined ? (
-                          <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
-                            {formatEvaluationScore(dimension.score)}
-                          </span>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-
-                {preview.evaluation.flags && preview.evaluation.flags.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {preview.evaluation.flags.map((flag) => (
-                      <Badge
-                        key={flag}
-                        variant={preview.evaluation?.verdict === "warning" ? "error" : "warning"}
-                        size="sm"
-                      >
-                        {flag}
-                      </Badge>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
-            {riskSummary.hasExecutableScripts ? (
-              <Alert variant="warning" size="compact">
-                <AlertTriangleIcon aria-hidden="true" />
-                <AlertDescription>
-                  {riskSummary.scriptCount > 0
-                    ? gt`Contains ${plural({ count: riskSummary.scriptCount }, { one: part`${{ count: riskSummary.scriptCount }} executable script`, other: part`${{ count: riskSummary.scriptCount }} executable scripts` })}. Review package files before installing.`
-                    : gt`Contains executable scripts. Review package files before installing.`}
-                </AlertDescription>
-              </Alert>
-            ) : null}
-
-            <div className="flex flex-wrap items-center gap-2">
               {riskSummary.hasExecutableScripts ? (
-                <Badge variant="warning" size="sm">
-                  {gt`Executable scripts`}
-                </Badge>
+                <Alert variant="warning" size="compact">
+                  <AlertTriangleIcon aria-hidden="true" />
+                  <AlertDescription>
+                    {riskSummary.scriptCount > 0
+                      ? gt`Contains ${plural({ count: riskSummary.scriptCount }, { one: part`${{ count: riskSummary.scriptCount }} executable script`, other: part`${{ count: riskSummary.scriptCount }} executable scripts` })}. Review package files before installing.`
+                      : gt`Contains executable scripts. Review package files before installing.`}
+                  </AlertDescription>
+                </Alert>
               ) : null}
-              {riskSummary.hasHooks ? (
-                <Badge variant="warning" size="sm">
-                  {gt`Hooks`}
-                </Badge>
-              ) : null}
-              {riskSummary.hasAllowedTools ? (
-                <Badge variant="outline" size="sm">
-                  <span className="font-mono">allowed-tools</span>
-                </Badge>
-              ) : null}
-              {riskSummary.hasContextFork ? (
-                <Badge variant="outline" size="sm">
-                  {/* oxlint-disable-next-line t3code/no-untranslated-copy -- SKILL.md frontmatter capability key */}
-                  <span className="font-mono">context: fork</span>
-                </Badge>
-              ) : null}
-              {!riskSummary.hasExecutableScripts &&
-              !riskSummary.hasHooks &&
-              !riskSummary.hasAllowedTools &&
-              !riskSummary.hasContextFork ? (
-                <span className="text-xs text-muted-foreground">
-                  {gt`Standard prompt instructions (no executable scripts or hooks detected).`}
-                </span>
-              ) : null}
-            </div>
 
-            {preview.capabilities.allowedTools && preview.capabilities.allowedTools.length > 0 ? (
-              <p className="text-xs text-muted-foreground">
-                <T>
-                  Requested tools:{" "}
-                  <span className="font-mono text-foreground">
-                    <Var>{preview.capabilities.allowedTools.join(", ")}</Var>
+              <div className="flex flex-wrap items-center gap-2">
+                {riskSummary.hasExecutableScripts ? (
+                  <Badge variant="warning" size="sm">
+                    {gt`Executable scripts`}
+                  </Badge>
+                ) : null}
+                {riskSummary.hasHooks ? (
+                  <Badge variant="warning" size="sm">
+                    {gt`Hooks`}
+                  </Badge>
+                ) : null}
+                {riskSummary.hasAllowedTools ? (
+                  <Badge variant="outline" size="sm">
+                    <span className="font-mono">allowed-tools</span>
+                  </Badge>
+                ) : null}
+                {riskSummary.hasContextFork ? (
+                  <Badge variant="outline" size="sm">
+                    {/* oxlint-disable-next-line t3code/no-untranslated-copy -- SKILL.md frontmatter capability key */}
+                    <span className="font-mono">context: fork</span>
+                  </Badge>
+                ) : null}
+                {!riskSummary.hasExecutableScripts &&
+                !riskSummary.hasHooks &&
+                !riskSummary.hasAllowedTools &&
+                !riskSummary.hasContextFork ? (
+                  <span className="text-xs text-muted-foreground">
+                    {gt`Standard prompt instructions (no executable scripts or hooks detected).`}
                   </span>
-                </T>
-              </p>
-            ) : null}
-          </section>
-
-          <section className="flex flex-col gap-4 border-b border-border pb-5">
-            <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              {gt`Install configuration`}
-            </h3>
-
-            <div role="group" aria-label={gt`Propagation policy`} className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-foreground">{gt`Propagation policy`}</span>
-              <div className="flex flex-wrap gap-2">
-                {(
-                  [
-                    { value: "local-only", label: gt`Only this environment` },
-                    { value: "selected-environments", label: gt`Selected environments` },
-                    { value: "trusted-all", label: gt`All trusted environments` },
-                  ] as const
-                ).map((option) => {
-                  const active = propagationMode === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      aria-pressed={active}
-                      disabled={installing}
-                      onClick={() => setPropagationMode(option.value)}
-                      className={cn(
-                        "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                        active
-                          ? "border-foreground bg-foreground text-background"
-                          : "border-border bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
-                      )}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
+                ) : null}
               </div>
 
-              {propagationMode === "local-only" ? (
-                <p data-privacy="project" className="text-xs text-muted-foreground">
-                  {gt`Stays isolated on ${{ environment: environmentLabel }} and will not propagate to other environments.`}
+              {preview.capabilities.allowedTools && preview.capabilities.allowedTools.length > 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    Requested tools:{" "}
+                    <span className="font-mono text-foreground">
+                      <Var>{preview.capabilities.allowedTools.join(", ")}</Var>
+                    </span>
+                  </T>
                 </p>
               ) : null}
+            </section>
 
-              {propagationMode === "selected-environments" ? (
-                <div className="flex flex-col gap-2 pt-1">
+            <section className="flex flex-col gap-4 border-b border-border pb-5">
+              <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {gt`Install configuration`}
+              </h3>
+
+              <div role="group" aria-label={gt`Propagation policy`} className="flex flex-col gap-2">
+                <span className="text-xs font-medium text-foreground">{gt`Propagation policy`}</span>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { value: "local-only", label: gt`Only this environment` },
+                      { value: "selected-environments", label: gt`Selected environments` },
+                      { value: "trusted-all", label: gt`All trusted environments` },
+                    ] as const
+                  ).map((option) => {
+                    const active = propagationMode === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={installing}
+                        onClick={() => setPropagationMode(option.value)}
+                        className={cn(
+                          "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                          active
+                            ? "border-foreground bg-foreground text-background"
+                            : "border-border bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {propagationMode === "local-only" ? (
+                  <p data-privacy="project" className="text-xs text-muted-foreground">
+                    {gt`Stays isolated on ${{ environment: environmentLabel }} and will not propagate to other environments.`}
+                  </p>
+                ) : null}
+
+                {propagationMode === "selected-environments" ? (
+                  <div className="flex flex-col gap-2 pt-1">
+                    <div className="flex flex-wrap gap-2">
+                      {envOptions.map((env) => {
+                        const selected = propagationEnvIds.includes(env.environmentId);
+                        return (
+                          <button
+                            key={env.environmentId}
+                            type="button"
+                            aria-pressed={selected}
+                            disabled={installing}
+                            data-privacy="project"
+                            onClick={() =>
+                              setPropagationEnvIds((current) =>
+                                toggleIdInList(current, env.environmentId),
+                              )
+                            }
+                            className={cn(
+                              "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                              selected
+                                ? "border-primary bg-primary/12 font-medium text-foreground"
+                                : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
+                            )}
+                          >
+                            {env.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {hasEmptySelectedPropagation ? (
+                      <p role="alert" className="text-xs text-warning-foreground">
+                        {gt`Select at least one environment for propagation.`}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              {propagationMode !== "local-only" ? (
+                <div
+                  role="group"
+                  aria-label={gt`Environment scope`}
+                  className="flex flex-col gap-2"
+                >
+                  <span className="text-xs font-medium text-foreground">{gt`Environment scope`}</span>
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={envScopeMode === "all"}
+                      disabled={installing}
+                      onClick={() => setEnvScopeMode("all")}
+                      className={cn(
+                        "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                        envScopeMode === "all"
+                          ? "border-foreground bg-foreground text-background"
+                          : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
+                      )}
+                    >
+                      {gt`All environments`}
+                    </button>
                     {envOptions.map((env) => {
-                      const selected = propagationEnvIds.includes(env.environmentId);
+                      const selected =
+                        envScopeMode === "selected" && envScopeIds.includes(env.environmentId);
                       return (
                         <button
                           key={env.environmentId}
@@ -790,15 +882,18 @@ export function MarketplacePreviewDrawer({
                           aria-pressed={selected}
                           disabled={installing}
                           data-privacy="project"
-                          onClick={() =>
-                            setPropagationEnvIds((current) =>
-                              toggleIdInList(current, env.environmentId),
-                            )
-                          }
+                          onClick={() => {
+                            if (envScopeMode === "all") {
+                              setEnvScopeMode("selected");
+                              setEnvScopeIds([env.environmentId]);
+                              return;
+                            }
+                            setEnvScopeIds((current) => toggleIdInList(current, env.environmentId));
+                          }}
                           className={cn(
                             "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                             selected
-                              ? "border-primary bg-primary/12 font-medium text-foreground"
+                              ? "border-foreground bg-foreground text-background"
                               : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
                           )}
                         >
@@ -807,50 +902,47 @@ export function MarketplacePreviewDrawer({
                       );
                     })}
                   </div>
-                  {hasEmptySelectedPropagation ? (
-                    <p role="alert" className="text-xs text-warning-foreground">
-                      {gt`Select at least one environment for propagation.`}
+                  {envScopeMode === "selected" && envScopeIds.length === 0 ? (
+                    <p className="text-xs text-warning-foreground">
+                      {gt`No environments selected; this skill will stay inactive until at least one environment is chosen.`}
                     </p>
                   ) : null}
                 </div>
               ) : null}
-            </div>
 
-            {propagationMode !== "local-only" ? (
-              <div role="group" aria-label={gt`Environment scope`} className="flex flex-col gap-2">
-                <span className="text-xs font-medium text-foreground">{gt`Environment scope`}</span>
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium text-foreground">{gt`Tag group scope`}</span>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    aria-pressed={envScopeMode === "all"}
+                    aria-pressed={tagScopeMode === "all"}
                     disabled={installing}
-                    onClick={() => setEnvScopeMode("all")}
+                    onClick={() => setTagScopeMode("all")}
                     className={cn(
                       "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                      envScopeMode === "all"
+                      tagScopeMode === "all"
                         ? "border-foreground bg-foreground text-background"
                         : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
                     )}
                   >
-                    {gt`All environments`}
+                    {gt`All projects`}
                   </button>
-                  {envOptions.map((env) => {
+                  {tagOptions.map((tag) => {
                     const selected =
-                      envScopeMode === "selected" && envScopeIds.includes(env.environmentId);
+                      tagScopeMode === "selected" && normalizedTagScopeIds.includes(tag.id);
                     return (
                       <button
-                        key={env.environmentId}
+                        key={tag.id}
                         type="button"
                         aria-pressed={selected}
                         disabled={installing}
-                        data-privacy="project"
                         onClick={() => {
-                          if (envScopeMode === "all") {
-                            setEnvScopeMode("selected");
-                            setEnvScopeIds([env.environmentId]);
+                          if (tagScopeMode === "all") {
+                            setTagScopeMode("selected");
+                            setTagScopeIds([tag.id]);
                             return;
                           }
-                          setEnvScopeIds((current) => toggleIdInList(current, env.environmentId));
+                          setTagScopeIds(toggleIdInList(normalizedTagScopeIds, tag.id));
                         }}
                         className={cn(
                           "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
@@ -859,285 +951,240 @@ export function MarketplacePreviewDrawer({
                             : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
                         )}
                       >
-                        {env.label}
+                        {tag.label}
                       </button>
                     );
                   })}
                 </div>
-                {envScopeMode === "selected" && envScopeIds.length === 0 ? (
+                {tagScopeMode === "selected" && normalizedTagScopeIds.length === 0 ? (
                   <p className="text-xs text-warning-foreground">
-                    {gt`No environments selected; this skill will stay inactive until at least one environment is chosen.`}
+                    {gt`No tag groups selected; this skill will stay inactive until a tag group is chosen.`}
                   </p>
                 ) : null}
               </div>
-            ) : null}
 
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-foreground">{gt`Tag group scope`}</span>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  aria-pressed={tagScopeMode === "all"}
-                  disabled={installing}
-                  onClick={() => setTagScopeMode("all")}
-                  className={cn(
-                    "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                    tagScopeMode === "all"
-                      ? "border-foreground bg-foreground text-background"
-                      : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                  )}
-                >
-                  {gt`All projects`}
-                </button>
-                {tagOptions.map((tag) => {
-                  const selected =
-                    tagScopeMode === "selected" && normalizedTagScopeIds.includes(tag.id);
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium text-foreground">{gt`Update policy`}</span>
+                <div className="w-40">
+                  <Select
+                    value={updatePolicy}
+                    disabled={installing}
+                    onValueChange={(next) => {
+                      if (next === "notify" || next === "automatic" || next === "pinned") {
+                        setUpdatePolicy(next);
+                      }
+                    }}
+                  >
+                    <SelectTrigger aria-label={gt`Update policy`}>
+                      <SelectValue>{updatePolicyLabels[updatePolicy]}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup alignItemWithTrigger={false}>
+                      {(["notify", "automatic", "pinned"] as const).map((option) => (
+                        <SelectItem key={option} value={option}>
+                          {updatePolicyLabels[option]}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              </div>
+            </section>
+
+            <section className="flex flex-col gap-3">
+              <div
+                role="tablist"
+                aria-label={gt`Preview content`}
+                className="flex shrink-0 items-center gap-4 border-b border-border"
+              >
+                {contentTabs.map((tab, index) => {
+                  const selected = contentTab === tab.id;
                   return (
                     <button
-                      key={tag.id}
+                      key={tab.id}
                       type="button"
-                      aria-pressed={selected}
-                      disabled={installing}
-                      onClick={() => {
-                        if (tagScopeMode === "all") {
-                          setTagScopeMode("selected");
-                          setTagScopeIds([tag.id]);
-                          return;
-                        }
-                        setTagScopeIds(toggleIdInList(normalizedTagScopeIds, tag.id));
+                      role="tab"
+                      id={`${tabsId}-${tab.id}`}
+                      aria-selected={selected}
+                      aria-controls={`${tabsId}-${tab.id}-panel`}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => setContentTab(tab.id)}
+                      onKeyDown={(event) => {
+                        const offset =
+                          event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+                        if (!offset) return;
+                        event.preventDefault();
+                        const nextIndex =
+                          (index + offset + contentTabs.length) % contentTabs.length;
+                        setContentTab(contentTabs[nextIndex]!.id);
+                        (
+                          event.currentTarget.parentElement?.children[nextIndex] as
+                            | HTMLElement
+                            | undefined
+                        )?.focus();
                       }}
                       className={cn(
-                        "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                        "-mb-px shrink-0 cursor-pointer border-b-2 pb-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                         selected
-                          ? "border-foreground bg-foreground text-background"
-                          : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
+                          ? "border-foreground text-foreground"
+                          : "border-transparent text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      {tag.label}
+                      {tab.label}
                     </button>
                   );
                 })}
               </div>
-              {tagScopeMode === "selected" && normalizedTagScopeIds.length === 0 ? (
-                <p className="text-xs text-warning-foreground">
-                  {gt`No tag groups selected; this skill will stay inactive until a tag group is chosen.`}
-                </p>
-              ) : null}
-            </div>
 
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-foreground">{gt`Update policy`}</span>
-              <div className="w-40">
-                <Select
-                  value={updatePolicy}
-                  disabled={installing}
-                  onValueChange={(next) => {
-                    if (next === "notify" || next === "automatic" || next === "pinned") {
-                      setUpdatePolicy(next);
-                    }
-                  }}
+              {contentTab === "skill-md" ? (
+                <div
+                  role="tabpanel"
+                  id={`${tabsId}-skill-md-panel`}
+                  aria-labelledby={`${tabsId}-skill-md`}
+                  className="flex flex-col gap-2"
                 >
-                  <SelectTrigger aria-label={gt`Update policy`}>
-                    <SelectValue>{updatePolicyLabels[updatePolicy]}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup alignItemWithTrigger={false}>
-                    {(["notify", "automatic", "pinned"] as const).map((option) => (
-                      <SelectItem key={option} value={option}>
-                        {updatePolicyLabels[option]}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-            </div>
-          </section>
-
-          <section className="flex flex-col gap-3">
-            <div
-              role="tablist"
-              aria-label={gt`Preview content`}
-              className="flex shrink-0 items-center gap-4 border-b border-border"
-            >
-              {contentTabs.map((tab, index) => {
-                const selected = contentTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    id={`${tabsId}-${tab.id}`}
-                    aria-selected={selected}
-                    aria-controls={`${tabsId}-${tab.id}-panel`}
-                    tabIndex={selected ? 0 : -1}
-                    onClick={() => setContentTab(tab.id)}
-                    onKeyDown={(event) => {
-                      const offset =
-                        event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-                      if (!offset) return;
-                      event.preventDefault();
-                      const nextIndex = (index + offset + contentTabs.length) % contentTabs.length;
-                      setContentTab(contentTabs[nextIndex]!.id);
-                      (
-                        event.currentTarget.parentElement?.children[nextIndex] as
-                          | HTMLElement
-                          | undefined
-                      )?.focus();
-                    }}
-                    className={cn(
-                      "-mb-px shrink-0 cursor-pointer border-b-2 pb-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      selected
-                        ? "border-foreground text-foreground"
-                        : "border-transparent text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {contentTab === "skill-md" ? (
-              <div
-                role="tabpanel"
-                id={`${tabsId}-skill-md-panel`}
-                aria-labelledby={`${tabsId}-skill-md`}
-                className="flex flex-col gap-2"
-              >
-                <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
-                  {preview.skillMdText}
-                </pre>
-                {preview.skillMdTruncated ? (
-                  <p className="text-xs text-muted-foreground">
-                    {gt`SKILL.md preview truncated for length.`}
-                  </p>
-                ) : null}
-              </div>
-            ) : (
-              <div
-                role="tabpanel"
-                id={`${tabsId}-files-panel`}
-                aria-labelledby={`${tabsId}-files`}
-                className="flex flex-col gap-2"
-              >
-                <p className="text-xs text-muted-foreground">
-                  {gt`${plural({ count: preview.files.length }, { one: part`${{ count: preview.files.length }} file`, other: part`${{ count: preview.files.length }} files` })} · ${{ size: formatByteSize(preview.totalBytes) }}`}
-                </p>
-                <div className="divide-y divide-border border-t border-b border-border">
-                  {preview.files.map((file) => (
-                    <div
-                      key={file.path}
-                      className="flex items-center justify-between gap-3 py-2 text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        {file.isScript ? (
-                          <FileCode2Icon
-                            className="size-3.5 shrink-0 text-warning"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <FileTextIcon
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="truncate font-mono text-foreground">{file.path}</span>
-                        {file.isScript ? (
-                          <Badge variant="warning" size="sm">
-                            {gt`Script`}
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
-                        {formatByteSize(file.sizeBytes)}
-                      </span>
-                    </div>
-                  ))}
+                  <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
+                    {preview.skillMdText}
+                  </pre>
+                  {preview.skillMdTruncated ? (
+                    <p className="text-xs text-muted-foreground">
+                      {gt`SKILL.md preview truncated for length.`}
+                    </p>
+                  ) : null}
                 </div>
-              </div>
-            )}
-          </section>
+              ) : (
+                <div
+                  role="tabpanel"
+                  id={`${tabsId}-files-panel`}
+                  aria-labelledby={`${tabsId}-files`}
+                  className="flex flex-col gap-2"
+                >
+                  <p className="text-xs text-muted-foreground">
+                    {gt`${plural({ count: preview.files.length }, { one: part`${{ count: preview.files.length }} file`, other: part`${{ count: preview.files.length }} files` })} · ${{ size: formatByteSize(preview.totalBytes) }}`}
+                  </p>
+                  <div className="divide-y divide-border border-t border-b border-border">
+                    {preview.files.map((file) => (
+                      <div
+                        key={file.path}
+                        className="flex items-center justify-between gap-3 py-2 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {file.isScript ? (
+                            <FileCode2Icon
+                              className="size-3.5 shrink-0 text-warning"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <FileTextIcon
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="truncate font-mono text-foreground">{file.path}</span>
+                          {file.isScript ? (
+                            <Badge variant="warning" size="sm">
+                              {gt`Script`}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
+                          {formatByteSize(file.sizeBytes)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          </>
+        ) : null}
+      </div>
 
-          <footer className="flex flex-col gap-3 border-t border-border pt-4">
-            {candidateChanged ? (
-              <Alert variant="warning">
-                <AlertTriangleIcon aria-hidden="true" />
-                <AlertDescription>
-                  {gt`The upstream skill package changed after preview. Reload the preview and verify the new digest before installing.`}
-                </AlertDescription>
+      {showFooter ? (
+        <footer
+          className={cn(
+            "flex shrink-0 flex-col gap-3 border-t border-border px-4 py-3 sm:px-6 sm:py-4",
+            hideTitle ? "bg-popover" : "bg-background",
+          )}
+        >
+          {candidateChanged ? (
+            <Alert variant="warning">
+              <AlertTriangleIcon aria-hidden="true" />
+              <AlertDescription>
+                {gt`The upstream skill package changed after preview. Reload the preview and verify the new digest before installing.`}
+              </AlertDescription>
+              <AlertAction>
+                <Button size="xs" variant="default" onClick={handleReloadPreview}>
+                  {gt`Reload preview`}
+                </Button>
+              </AlertAction>
+            </Alert>
+          ) : null}
+
+          {installError !== null ? (
+            <Alert variant="error" size="compact">
+              <AlertTriangleIcon aria-hidden="true" />
+              <AlertDescription>{installError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {installedSkillKey !== null ? (
+            <Alert variant="success" size="compact">
+              <CheckCircle2Icon aria-hidden="true" />
+              <AlertDescription>
+                {gt`Installed ${{ name: preview.declaredName }} on ${{ environment: environmentLabel }}. Reload preview to install again with different settings.`}
+              </AlertDescription>
+              {onViewInstalledSkill ? (
                 <AlertAction>
-                  <Button size="xs" variant="default" onClick={handleReloadPreview}>
-                    {gt`Reload preview`}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onViewInstalledSkill(installedSkillKey)}
+                  >
+                    {gt`View in My Skills`}
                   </Button>
                 </AlertAction>
-              </Alert>
-            ) : null}
+              ) : null}
+            </Alert>
+          ) : null}
 
-            {installError !== null ? (
-              <Alert variant="error" size="compact">
-                <AlertTriangleIcon aria-hidden="true" />
-                <AlertDescription>{installError}</AlertDescription>
-              </Alert>
-            ) : null}
-
-            {installedSkillKey !== null ? (
-              <Alert variant="success" size="compact">
-                <CheckCircle2Icon aria-hidden="true" />
-                <AlertDescription>
-                  {gt`Installed ${{ name: preview.declaredName }} on ${{ environment: environmentLabel }}. Reload preview to install again with different settings.`}
-                </AlertDescription>
-                {onViewInstalledSkill ? (
-                  <AlertAction>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => onViewInstalledSkill(installedSkillKey)}
-                    >
-                      {gt`View in My Skills`}
-                    </Button>
-                  </AlertAction>
-                ) : null}
-              </Alert>
-            ) : null}
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span data-privacy="project" className="font-mono text-xs text-muted-foreground">
-                {gt`Target: ${{ environment: environmentLabel }} · ${{ digest: preview.digest.slice(0, 12) }}`}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant={previewConsumed ? "outline" : "ghost"}
-                  disabled={loading || installing}
-                  onClick={handleReloadPreview}
-                >
-                  <RefreshCwIcon />
-                  {previewConsumed ? gt`Reload preview` : gt`Refresh`}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="default"
-                  disabled={
-                    !canInstall ||
-                    loading ||
-                    installing ||
-                    candidateChanged ||
-                    previewConsumed ||
-                    hasEmptySelectedPropagation
-                  }
-                  onClick={() => void handleConfirmInstall()}
-                >
-                  {installing
-                    ? gt`Installing...`
-                    : previewConsumed
-                      ? gt`Installed`
-                      : installedMatch.installed
-                        ? gt`Reinstall / Update`
-                        : gt`Confirm install`}
-                </Button>
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span data-privacy="project" className="font-mono text-xs text-muted-foreground">
+              {gt`Target: ${{ environment: environmentLabel }} · ${{ digest: preview.digest.slice(0, 12) }}`}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant={previewConsumed ? "outline" : "ghost"}
+                disabled={loading || installing}
+                onClick={handleReloadPreview}
+              >
+                <RefreshCwIcon />
+                {previewConsumed ? gt`Reload preview` : gt`Refresh`}
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                disabled={
+                  !canInstall ||
+                  loading ||
+                  installing ||
+                  candidateChanged ||
+                  previewConsumed ||
+                  hasEmptySelectedPropagation
+                }
+                onClick={() => void handleConfirmInstall()}
+              >
+                {installing
+                  ? gt`Installing...`
+                  : previewConsumed
+                    ? gt`Installed`
+                    : installedMatch.installed
+                      ? gt`Reinstall / Update`
+                      : gt`Confirm install`}
+              </Button>
             </div>
-          </footer>
-        </>
+          </div>
+        </footer>
       ) : null}
     </div>
   );

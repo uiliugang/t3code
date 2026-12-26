@@ -176,6 +176,21 @@ export function isLocalLoopbackHttpUrl(rawUrl: string): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
 }
 
+export function isJsonManifestUrl(raw: string): boolean {
+  if (raw.length === 0 || raw.startsWith("-")) return false;
+  const lower = raw.toLowerCase();
+  if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false;
+  try {
+    const parsed = new URL(raw);
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      parsed.pathname.toLowerCase().endsWith(".json")
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isHttpsUrlSync(rawUrl: string): boolean {
   return parseHttpUrlSync(rawUrl.trim(), false).ok;
 }
