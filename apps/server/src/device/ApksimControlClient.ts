@@ -631,7 +631,7 @@ const resolveScreenshotTempDir = (platform: NodeJS.Platform): string | null => {
   // apksim tokenizes `shot <path>` on whitespace and macOS sandbox denies writes under $HOME.
   const osTmp = NodeOS.tmpdir();
   if (isUsable(osTmp)) return NodePath.resolve(osTmp);
-  if (platform !== "win32" && isUsable("/tmp")) return "/tmp";
+  if (isUsable("/tmp")) return "/tmp";
   return null;
 };
 

@@ -236,7 +236,7 @@ const resolveTokenTempDir = (
   };
   const osTmp = NodeOS.tmpdir();
   if (isUsable(osTmp)) return path.resolve(osTmp);
-  if (platform !== "win32" && isUsable("/tmp")) return "/tmp";
+  if (isUsable("/tmp")) return "/tmp";
   return null;
 };
 

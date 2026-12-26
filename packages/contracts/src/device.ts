@@ -709,7 +709,7 @@ export const DeviceToolOpenInput = Schema.Struct({
     DeviceHostId.annotate({ description: "Host from `device_list`. Default local." }),
   ),
   apkPath: Schema.optional(DeviceApkPath).annotate({
-    description: "APK path (or split archive/folder) to launch when opening an apksim device.",
+    description: "APK path to launch on apksim.",
   }),
 });
 export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
