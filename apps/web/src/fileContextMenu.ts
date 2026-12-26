@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 
 import { joinDiffFilePath, resolveDiffPathForWorkspace } from "./diffFileActions";
+import { projectPanelPath } from "./lib/projectEntryPath";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { isAbsolutePath } from "@t3tools/shared/path";
 import { useUiTranslation } from "./hooks/useUiTranslation";
@@ -197,7 +198,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
       });
       if (workspaceFilePath === null) return;
       const mention = serializeComposerFileLink(
-        isAbsolutePath(target.filePath) ? target.filePath : workspaceFilePath,
+        isAbsolutePath(target.filePath) ? target.filePath : projectPanelPath(workspaceFilePath),
       );
       if (action === "copy-mention") {
         try {

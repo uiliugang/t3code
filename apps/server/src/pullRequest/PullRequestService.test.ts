@@ -42,7 +42,7 @@ import {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import * as PullRequestService from "./PullRequestService.ts";
-import { resolveTarget } from "./pullRequestTarget.ts";
+import { projectForNamedPullRequest, resolveTarget } from "./pullRequestTarget.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 // This fork bundles only the GitHub, GitLab and Meituan source-control definitions, so the
@@ -698,6 +698,165 @@ it.effect("lists GitHub Enterprise PRs for a stored unknown repository after hos
       yield* service.addressedProject("p1" as ProjectId),
     );
     assert.strictEqual(target.url, "https://code.example.test/team/project/pull/42");
+
+    // A self-hosted fork keeps the dynamically refined provider when switching to origin for bare numbers.
+    const forkService = yield* makeService({
+      projects: [
+        {
+          id: "p-fork" as ProjectId,
+          title: "fork",
+          workspaceRoot: "/fork",
+          defaultModelSelection: null,
+          scripts: [],
+          repositoryIdentity: {
+            canonicalKey: "code.example.test/team/project",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "git@code.example.test:team/project.git",
+            },
+            provider: SourceControlProviderKind.make("unknown"),
+            displayName: "team/project",
+            origin: {
+              canonicalKey: "code.example.test/contributor/project",
+              remoteUrl: "git@code.example.test:contributor/project.git",
+              displayName: "contributor/project",
+            },
+          },
+          createdAt: "2026-07-01T00:00:00Z",
+          updatedAt: "2026-07-01T00:00:00Z",
+        },
+      ],
+      providers: [fakePullRequestProvider(SourceControlProviderKind.make("github"))],
+      sourceControlRegistrations: [
+        {
+          kind: SourceControlProviderKind.make("github"),
+          provider: fakeSourceControlProvider("github"),
+          discovery: {
+            type: "managed-cli",
+            kind: SourceControlProviderKind.make("github"),
+            label: "GitHub",
+            installHint: "Install gh.",
+            probe: () => Effect.die("unused"),
+            refineUnknownRemote: ({ context }) =>
+              Effect.succeed({
+                ...context.provider,
+                kind: SourceControlProviderKind.make("github"),
+                name: "GitHub Self-Hosted",
+              }),
+          },
+        },
+      ],
+    });
+    const addressedFork = yield* forkService.addressedProject("p-fork" as ProjectId);
+    const bareForkTarget = yield* resolveTarget(
+      { number: 42 },
+      projectForNamedPullRequest({ number: 42 }, addressedFork),
+    );
+    assert.strictEqual(bareForkTarget.url, "https://code.example.test/contributor/project/pull/42");
+
+    // A cross-host self-hosted fork keeps the dynamically refined origin provider without clobbering upstream.
+    const crossHostService = yield* makeService({
+      projects: [
+        {
+          id: "p-cross-fork" as ProjectId,
+          title: "cross-fork",
+          workspaceRoot: "/cross-fork",
+          defaultModelSelection: null,
+          scripts: [],
+          repositoryIdentity: {
+            canonicalKey: "gitlab.com/team/project",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "git@gitlab.com:team/project.git",
+            },
+            provider: SourceControlProviderKind.make("gitlab"),
+            displayName: "team/project",
+            origin: {
+              canonicalKey: "code.example.test/contributor/project",
+              remoteUrl: "git@code.example.test:contributor/project.git",
+              displayName: "contributor/project",
+            },
+          },
+          createdAt: "2026-07-01T00:00:00Z",
+          updatedAt: "2026-07-01T00:00:00Z",
+        },
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github")),
+        fakePullRequestProvider(SourceControlProviderKind.make("gitlab")),
+      ],
+      sourceControlRegistrations: [
+        {
+          kind: SourceControlProviderKind.make("github"),
+          provider: fakeSourceControlProvider("github"),
+          discovery: {
+            type: "managed-cli",
+            kind: SourceControlProviderKind.make("github"),
+            label: "GitHub",
+            installHint: "Install gh.",
+            probe: () => Effect.die("unused"),
+            refineUnknownRemote: ({ context }) =>
+              Effect.succeed({
+                ...context.provider,
+                kind: SourceControlProviderKind.make("github"),
+                name: "GitHub Self-Hosted",
+              }),
+          },
+        },
+      ],
+    });
+    const addressedCrossFork = yield* crossHostService.addressedProject(
+      "p-cross-fork" as ProjectId,
+    );
+    assert.strictEqual(addressedCrossFork?.repositoryIdentity?.provider, "gitlab");
+    const crossBareTarget = yield* resolveTarget(
+      { number: 42 },
+      projectForNamedPullRequest({ number: 42 }, addressedCrossFork),
+    );
+    assert.strictEqual(
+      crossBareTarget.url,
+      "https://code.example.test/contributor/project/pull/42",
+    );
+    const crossUpstreamTarget = yield* resolveTarget(
+      { repository: "team/project", number: 7 },
+      projectForNamedPullRequest({ repository: "team/project", number: 7 }, addressedCrossFork),
+    );
+    assert.strictEqual(
+      crossUpstreamTarget.url,
+      "https://gitlab.com/team/project/-/merge_requests/7",
+    );
+    const crossExplicitUpstreamHost = yield* resolveTarget(
+      { host: "gitlab.com", number: 7 },
+      projectForNamedPullRequest({ host: "gitlab.com", number: 7 }, addressedCrossFork),
+    );
+    assert.strictEqual(
+      crossExplicitUpstreamHost.url,
+      "https://gitlab.com/team/project/-/merge_requests/7",
+    );
+    const crossOriginRepoWithoutHost = yield* resolveTarget(
+      { repository: "contributor/project", number: 42 },
+      projectForNamedPullRequest(
+        { repository: "contributor/project", number: 42 },
+        addressedCrossFork,
+      ),
+    );
+    assert.strictEqual(
+      crossOriginRepoWithoutHost.url,
+      "https://code.example.test/contributor/project/pull/42",
+    );
+    const crossExplicitOriginHost = yield* resolveTarget(
+      { host: "code.example.test:8443", repository: "contributor/project", number: 42 },
+      projectForNamedPullRequest(
+        { host: "code.example.test:8443", repository: "contributor/project", number: 42 },
+        addressedCrossFork,
+      ),
+    );
+    assert.strictEqual(
+      crossExplicitOriginHost.url,
+      "https://code.example.test:8443/contributor/project/pull/42",
+    );
   }),
 );
 
@@ -2663,6 +2822,68 @@ it.effect.each(["github", "gitlab"] as const)(
       const defaultPort = yield* resolveTarget({ ...target, host: "forge.test:443" }, checkout);
       assert.deepStrictEqual(defaultPort, yield* resolveTarget({ url: defaultPort.url }, checkout));
     }),
+);
+
+it.effect("replies to and resolves a thread on one permission read made for that thread", () =>
+  Effect.gen(function* () {
+    const calls: Array<string> = [];
+    let resolve = true;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getViewerPermissions: ({ threadId }) =>
+            Effect.gen(function* () {
+              calls.push(`permissions ${threadId}`);
+              if (threadId !== "PRRT_1") {
+                return yield* new PullRequestProviderError({
+                  provider: SourceControlProviderKind.make("github"),
+                  operation: "getViewerPermissions",
+                  reason: "failed",
+                  detail: "On another pull request.",
+                });
+              }
+              return {
+                comment: true,
+                review: true,
+                resolve,
+                verdicts: [],
+                edit: true,
+                requestReviewers: false,
+                actions: [],
+                threadVerified: true,
+              };
+            }),
+          replyToThread: ({ threadVerified }) =>
+            Effect.sync(() => void calls.push(`reply ${threadVerified}`)),
+          setThreadResolution: ({ threadVerified }) =>
+            Effect.sync(() => void calls.push(`resolve ${threadVerified}`)),
+        }),
+      ],
+    });
+    const respond = (threadId: string) => {
+      calls.length = 0;
+      return service.respondToThread({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+        threadId,
+        body: "Fixed",
+        resolved: true,
+      });
+    };
+
+    assert.deepStrictEqual(yield* respond("PRRT_1"), {});
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "reply true", "resolve true"]);
+
+    yield* Effect.flip(respond("PRRT_other"));
+    assert.deepStrictEqual(calls, ["permissions PRRT_other"]);
+
+    resolve = false;
+    const { resolutionError } = yield* respond("PRRT_1");
+    assert.include(resolutionError?.message, "to resolve a review conversation");
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "reply true"]);
+  }),
 );
 
 it.effect("borrows the selected checkout's forge and web origin for a sibling repository", () =>

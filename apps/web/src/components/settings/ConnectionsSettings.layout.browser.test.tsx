@@ -187,6 +187,12 @@ function withDesktopBridge(bridge: DesktopBridge | undefined): Disposable {
 
 it("renders Local environment under This app above Environments on desktop without a linked-environments toggle", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "");
+  using _unstub = {
+    [Symbol.dispose]() {
+      vi.unstubAllEnvs();
+    },
+  };
   using _bridge = withDesktopBridge({
     getLocalEnvironmentEnabled: () => true,
     setLocalEnvironmentEnabled: async () => undefined,

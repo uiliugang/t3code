@@ -583,7 +583,7 @@ function ProjectDictionaryRow() {
 function CleanupModelRow() {
   const t = useUiTranslation();
   const setting = useSearchableSetting();
-  const { environment, connectedEnvironments } = useSettingsScope();
+  const { environment, connectedEnvironments, configPending } = useSettingsScope();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const providersByEnvironment = useEnvironmentProviders();
@@ -651,7 +651,7 @@ function CleanupModelRow() {
       control={
         connectedEnvironments.length === 0 ? (
           <span className="text-sm text-muted-foreground">
-            {t("Connect an environment first.")}
+            {configPending ? <T>Loading…</T> : t("Connect an environment first.")}
           </span>
         ) : settings.virtualModels ? (
           <VirtualModelPicker role="speechPostProcessingModelSelection" />

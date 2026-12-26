@@ -372,7 +372,10 @@ export const PullRequestWebOrigin = Context.Reference<string | null>(
 );
 
 export type ProviderViewerPermissions = PullRequestViewerPermissions & {
+  /** The head in this same read, from a host whose answer includes it. */
   readonly headSha?: string | null | undefined;
+  /** This read found `threadId` on this change request; it fails for a thread on another. */
+  readonly threadVerified?: boolean | undefined;
 };
 
 export interface PullRequestProviderApi {
@@ -408,6 +411,11 @@ export interface PullRequestProviderApi {
     readonly missing: string;
     readonly unauthenticated?: string;
   };
+  /**
+   * Anyone who can read a change request here may comment on it, so `comment` is sent without a
+   * permission read. It must still refuse a number that is not a change request.
+   */
+  readonly readersMayComment?: true;
   readonly mergeMessageRewrite?: (message: string) => string;
   /** Use matching checkout keys instead of `owner/name`. */
   readonly repositoryKey?: (input: { readonly canonicalKey: string }) => string;
@@ -452,6 +460,8 @@ export interface PullRequestProviderApi {
       readonly cursor?: ProviderListCursor | undefined;
       /** The caller applies any filters the host ignores. */
       readonly filters?: PullRequestListFilters | undefined;
+      /** The caller shows no mergeability, labels or review requests, so the host may omit them. */
+      readonly brief?: boolean | undefined;
     },
   ) => Effect.Effect<ProviderChangeRequestPage, PullRequestProviderError>;
 
@@ -470,6 +480,7 @@ export interface PullRequestProviderApi {
     readonly query?: string | undefined;
     readonly cursor?: ProviderAcrossListCursor | undefined;
     readonly filters?: PullRequestListFilters | undefined;
+    readonly brief?: boolean | undefined;
   }) => Effect.Effect<ProviderBatchedChangeRequestPage, PullRequestProviderError>;
 
   /**
@@ -583,6 +594,8 @@ export interface PullRequestProviderApi {
       readonly number: number;
       readonly includeUpdateBranch?: boolean;
       readonly includeHeadSha?: boolean;
+      /** The review thread about to be written to, for a host that can check it in this read. */
+      readonly threadId?: string;
     },
   ) => Effect.Effect<ProviderViewerPermissions, PullRequestProviderError>;
 
@@ -782,6 +795,8 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly threadId: string;
+      /** From `getViewerPermissions`. Without it, the host checks the thread before writing. */
+      readonly threadVerified?: boolean | undefined;
       readonly body: string;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
@@ -800,6 +815,8 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly threadId: string;
+      /** From `getViewerPermissions`. Without it, the host checks the thread before writing. */
+      readonly threadVerified?: boolean | undefined;
       readonly resolved: boolean;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;

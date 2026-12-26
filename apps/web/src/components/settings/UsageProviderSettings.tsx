@@ -1,3 +1,5 @@
+import { usageSourceKindLabel } from "@t3tools/client-runtime/usage-sources";
+import { useMessages } from "gt-react";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import {
   UsageLimitSourceId,
@@ -24,8 +26,6 @@ import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";
 import { useSearchableSetting } from "./settingsSearch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
-const CLI_PROXY_NAME = "CLI Proxy";
-
 export function UsageProviderSettings({
   environmentId,
   environmentLabel,
@@ -38,6 +38,7 @@ export function UsageProviderSettings({
   readonly readOnly: boolean;
 }) {
   const t = useUiTranslation();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const [adding, setAdding] = useState<"cliproxy" | "http" | null>(null);
@@ -72,13 +73,11 @@ export function UsageProviderSettings({
           entries.map(([id, source]) => {
             const isMeituanOidc = source.kind === "http" && source.format === "meituanOidc";
             const kindLabel =
-              source.kind === "http"
-                ? source.format === "openaiCosts"
-                  ? t("OpenAI Costs (Codex API)")
-                  : isMeituanOidc
-                    ? t("Meituan personal quota")
-                    : t("HTTP quota source")
-                : CLI_PROXY_NAME;
+              source.kind === "http" && source.format === "openaiCosts"
+                ? t("OpenAI Costs (Codex API)")
+                : isMeituanOidc
+                  ? t("Meituan personal quota")
+                  : usageSourceKindLabel(source.kind, m);
             const label =
               source.label?.trim() || (isMeituanOidc ? t("Meituan personal quota") : source.url);
             const extraDetail =

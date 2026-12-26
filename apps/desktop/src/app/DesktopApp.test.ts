@@ -1,3 +1,6 @@
+import * as NodeSqlite from "node:sqlite";
+
+import type * as Electron from "electron";
 import { assert, it } from "@effect/vitest";
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -15,6 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 import { msg } from "gt-i18n";
 
@@ -95,6 +99,7 @@ interface StubbedDesktop {
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
   readonly activationStarted?: Deferred.Deferred<void>;
+  readonly answerDialog?: (options: Electron.MessageBoxOptions) => number;
 }
 
 const runStubbedDesktop = (stub: StubbedDesktop) =>
@@ -110,9 +115,14 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         Effect.provideService(ElectronApp.ElectronApp, {
           setPath: () => Effect.void,
           whenReady: stub.record("ready"),
+          quit: stub.record("quit"),
         } as unknown as ElectronApp.ElectronApp["Service"]),
         Effect.provideService(ElectronDialog.ElectronDialog, {
           showErrorBox: () => Effect.die("unexpected fatal startup error"),
+          showMessageBox: (options: Electron.MessageBoxOptions) =>
+            stub.answerDialog
+              ? Effect.succeed({ response: stub.answerDialog(options), checkboxChecked: false })
+              : Effect.die("unexpected message box"),
         } as unknown as ElectronDialog.ElectronDialog["Service"]),
         Effect.provideService(DesktopEnvironment.DesktopEnvironment, {
           platform: "linux",
@@ -134,13 +144,12 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           discoveryFinished: Effect.succeed(true),
           updates: Stream.empty,
         }),
-        Effect.provideService(DesktopAppSettings.DesktopAppSettings, {
-          load: Effect.void,
-          get: Effect.succeed({
+        Effect.provide(
+          DesktopAppSettings.layerTest({
+            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
             localEnvironmentEnabled: stub.localEnvironmentEnabled,
-            serverExposureMode: "local-only",
           }),
-        } as unknown as DesktopAppSettings.DesktopAppSettings["Service"]),
+        ),
         Effect.provideService(DesktopLifecycle.DesktopLifecycle, {
           register: Effect.void,
           relaunch: () => Effect.void,
@@ -417,5 +426,53 @@ it.effect(
         yield* Deferred.isDone(activationStarted),
         "startup left the t3 <dir> control socket closed",
       );
+    }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
+);
+
+it.effect.each(["Turn off and open", "Quit"])(
+  "never starts a second server while the background service owns the home: %s",
+  (choice) =>
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(applyLanguage("en"), () => applyLanguage("en"));
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-desktop-service-" });
+      const stateDir = path.join(baseDir, "userdata");
+      yield* fs.makeDirectory(stateDir);
+      yield* fs.writeFileString(
+        path.join(stateDir, "server-runtime.json"),
+        JSON.stringify({ pid: process.pid, port: 3773, serviceManaged: true }),
+      );
+      const lock = new NodeSqlite.DatabaseSync(path.join(stateDir, "server-owner.sqlite"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => lock.close()));
+      lock.exec("BEGIN EXCLUSIVE;");
+
+      const events: string[] = [];
+      const ready = yield* Deferred.make<void>();
+      const app = yield* runStubbedDesktop({
+        localEnvironmentEnabled: true,
+        clientSettings: { ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" },
+        answerDialog: ({ buttons = [] }) => {
+          assert.include(buttons, choice);
+          return buttons.indexOf(choice);
+        },
+        environment: { platform: "win32", isPackaged: false, path, baseDir, stateDir },
+        fileSystem: Layer.succeed(FileSystem.FileSystem, fs),
+        record: (event) =>
+          Effect.suspend(() => {
+            events.push(event);
+            return event === "ready" ? Deferred.succeed(ready, undefined) : Effect.void;
+          }),
+        windowStarted: yield* Deferred.make<void>(),
+        registerLinuxUrlHandler: Effect.void,
+      });
+      yield* Deferred.await(ready);
+      yield* TestClock.adjust("1 minute");
+      yield* (yield* DesktopShutdown.DesktopShutdown).request;
+      yield* Fiber.join(app);
+
+      assert.notInclude(events, "backend");
+      assert.equal(events.includes("window"), choice === "Turn off and open");
+      assert.equal(events.includes("quit"), choice === "Quit");
     }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
 );

@@ -70,7 +70,12 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
       ref={containerRef}
       className="chat-markdown-table-container group/markdown-table relative overflow-hidden rounded-lg border border-border/55"
     >
-      <ScrollArea radius="none" chainVerticalScroll scrollFade className="w-full max-w-full">
+      <ScrollArea
+        radius="none"
+        chainVerticalScroll
+        scrollFade="horizontal"
+        className="w-full max-w-full"
+      >
         <table
           {...props}
           className={cn(

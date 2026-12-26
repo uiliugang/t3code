@@ -46,6 +46,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -1184,6 +1185,14 @@ const make = Effect.gen(function* () {
         const shouldFetch = remote !== null;
         yield* setupTracker.stageStatus(threadId, "fetch", shouldFetch ? "running" : "skipped");
         let fetchedBase = false;
+        // Closed once the worktree exists: the setup script this waits for can run for minutes.
+        const checkoutScope = yield* Scope.fork(yield* Effect.scope);
+        const preparedCheckout =
+          remote !== null && taskPlan === null
+            ? yield* git
+                .prepareWorktreeCheckout(project.workspaceRoot, requestedBaseRef)
+                .pipe(Scope.provide(checkoutScope))
+            : undefined;
         if (remote !== null) {
           const remoteBase = yield* git
             .fetchWorktreeBaseCommit({
@@ -1327,6 +1336,7 @@ const make = Effect.gen(function* () {
                     ...(carrySourceCwd === null ? {} : { carryChangesFromCwd: carrySourceCwd }),
                     ...(childWorktree ? { childWorktree: true } : {}),
                     progress,
+                    preparedCheckout,
                   },
                 )
                 .pipe(
@@ -1380,6 +1390,7 @@ const make = Effect.gen(function* () {
                   }),
                   Effect.mapError(mapError(input, "provision-worktree", threadId)),
                 );
+        yield* Scope.close(checkoutScope, Exit.void);
         worktreePath = worktree.path;
         branch = worktree.refName;
         createdWorktreePath = worktreePath;
@@ -1597,6 +1608,7 @@ const make = Effect.gen(function* () {
       yield* awaitAsyncSetup;
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
+      Effect.scoped,
       Effect.onError((cause) =>
         Effect.gen(function* () {
           const cancelled = Cause.hasInterruptsOnly(cause);
@@ -1814,26 +1826,21 @@ const make = Effect.gen(function* () {
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
       const projection = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
       if (projection.runs.find((run) => run.id === runId)?.status !== "preparing") return;
+      // Only the first status after "preparing" counts: a Stop after the run is released ends
+      // the turn, not the background setup script its worktree still needs.
       const interruption = threads
         .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
         .pipe(
-          Stream.filter(
-            (stored) =>
-              stored.event.type === "run.updated" &&
-              stored.event.payload.id === runId &&
-              (stored.event.payload.status === "starting" ||
-                stored.event.payload.status === "running" ||
-                stored.event.payload.status === "completed" ||
-                stored.event.payload.status === "failed" ||
-                stored.event.payload.status === "interrupted" ||
-                stored.event.payload.status === "cancelled"),
+          Stream.filterMap((stored) =>
+            stored.event.type === "run.updated" &&
+            stored.event.payload.id === runId &&
+            stored.event.payload.status !== "preparing"
+              ? Result.succeed(stored.event.payload.status)
+              : Result.failVoid,
           ),
           Stream.runHead,
-          Effect.flatMap((event) =>
-            Option.isSome(event) &&
-            event.value.event.type === "run.updated" &&
-            (event.value.event.payload.status === "interrupted" ||
-              event.value.event.payload.status === "cancelled")
+          Effect.flatMap((status) =>
+            Option.contains(status, "interrupted") || Option.contains(status, "cancelled")
               ? Effect.interrupt
               : Effect.never,
           ),

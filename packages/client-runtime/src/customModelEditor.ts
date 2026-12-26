@@ -1,13 +1,15 @@
+import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts";
+import type { ProviderInstanceConfig } from "@t3tools/contracts";
+import type { ServerProviderModel } from "@t3tools/contracts";
 import {
-  type ModelCapabilities,
-  ProviderDriverKind,
-  type ProviderOptionDescriptor,
-} from "@t3tools/contracts";
-import { type CustomModelDefinition, createModelCapabilities } from "@t3tools/shared/model";
-import { MAX_CUSTOM_MODEL_LENGTH } from "../../modelSelection";
-import { mSource, msg, type M, type Msg } from "gt-react";
-
-import type { MessageResolver } from "../../i18n/messages";
+  type CustomModelDefinition,
+  createModelCapabilities,
+  normalizeCustomModelSlug,
+  readCustomModelEntries,
+  toCustomModelSetting,
+} from "@t3tools/shared/model";
+import { mSource, msg, type M, type Msg } from "gt-i18n";
 
 export interface EditorChoice {
   readonly key: string;
@@ -48,7 +50,7 @@ const EFFORT_CHOICES = [
   { id: "xhigh", label: msg({ context: "reasoning level" })`Extra High` },
 ] as const;
 
-export const DESCRIPTOR_PRESETS_BY_KIND: Partial<
+const DESCRIPTOR_PRESETS_BY_KIND: Partial<
   Record<ProviderDriverKind, ReadonlyArray<DescriptorPreset<string | Msg>>>
 > = {
   [ProviderDriverKind.make("codex")]: [
@@ -82,11 +84,7 @@ export const DESCRIPTOR_PRESETS_BY_KIND: Partial<
       ],
     },
     { id: "fastMode", label: msg({ context: "model option name" })`Fast Mode`, type: "boolean" },
-    {
-      id: "thinking",
-      label: msg({ context: "model option name" })`Thinking intensity`,
-      type: "boolean",
-    },
+    { id: "thinking", label: msg({ context: "model option name" })`Thinking`, type: "boolean" },
   ],
   [ProviderDriverKind.make("cursor")]: [
     {
@@ -96,16 +94,12 @@ export const DESCRIPTOR_PRESETS_BY_KIND: Partial<
       choices: EFFORT_CHOICES,
     },
     { id: "fastMode", label: msg({ context: "model option name" })`Fast Mode`, type: "boolean" },
-    {
-      id: "thinking",
-      label: msg({ context: "model option name" })`Thinking intensity`,
-      type: "boolean",
-    },
+    { id: "thinking", label: msg({ context: "model option name" })`Thinking`, type: "boolean" },
   ],
   [ProviderDriverKind.make("pi")]: [
     {
       id: "thinking",
-      label: msg({ context: "model option name" })`Thinking intensity`,
+      label: msg({ context: "model option name" })`Thinking`,
       type: "select",
       choices: [
         { id: "off", label: msg({ context: "reasoning level" })`Off` },
@@ -144,7 +138,7 @@ function newEditorKey(): string {
 }
 
 /** A preset with its labels in the UI language, which is what the editor copies into a model. */
-export function resolveDescriptorPreset(
+function resolveDescriptorPreset(
   preset: DescriptorPreset<string | Msg>,
   resolve: M = mSource,
 ): DescriptorPreset {
@@ -158,7 +152,7 @@ export function resolveDescriptorPreset(
   };
 }
 
-export function choiceFromPreset(choice: {
+function choiceFromPreset(choice: {
   id: string;
   label: string;
   isDefault?: boolean;
@@ -166,7 +160,7 @@ export function choiceFromPreset(choice: {
   return { key: newEditorKey(), id: choice.id, label: choice.label, isDefault: !!choice.isDefault };
 }
 
-export function descriptorFromPreset(preset: DescriptorPreset): EditorDescriptor {
+function descriptorFromPreset(preset: DescriptorPreset): EditorDescriptor {
   return {
     key: newEditorKey(),
     type: preset.type,
@@ -176,7 +170,7 @@ export function descriptorFromPreset(preset: DescriptorPreset): EditorDescriptor
   };
 }
 
-export function emptyEditorDescriptor(): EditorDescriptor {
+function emptyEditorDescriptor(): EditorDescriptor {
   return { key: newEditorKey(), type: "select", id: "", label: "", choices: [] };
 }
 
@@ -219,13 +213,13 @@ function descriptorToEditor(descriptor: ProviderOptionDescriptor): EditorDescrip
 export function draftFromDefinition(entry: CustomModelDefinition): CustomModelDraft {
   return {
     slug: entry.slug,
-    name: entry.name,
+    name: entry.name === entry.slug ? "" : entry.name,
     descriptors: (entry.capabilities?.optionDescriptors ?? []).map(descriptorToEditor),
   };
 }
 
 /** Claude context choices require runtime suffix mappings that custom entries do not carry. */
-export function descriptorsFromCapabilities(
+function descriptorsFromCapabilities(
   capabilities: ModelCapabilities | null | undefined,
   driverKind: ProviderDriverKind | null,
 ): EditorDescriptor[] {
@@ -236,17 +230,20 @@ export function descriptorsFromCapabilities(
 
 export function validateDraft(
   draft: CustomModelDraft,
-  reservedSlugs: ReadonlyArray<string> = [],
-  resolve: MessageResolver = mSource,
+  resolve: M = mSource,
+  reservedSlugs?: ReadonlyArray<string>,
 ): string | null {
-  const slug = draft.slug.trim();
-  if (!slug) return resolve(msg("Enter a request model ID."));
-  if (slug.length > MAX_CUSTOM_MODEL_LENGTH) {
-    return resolve(
-      msg`Request model IDs must be ${{ max: MAX_CUSTOM_MODEL_LENGTH }} characters or less.`,
-    );
+  if (reservedSlugs !== undefined) {
+    const slug = draft.slug.trim();
+    if (!slug) return resolve(msg("Enter a request model ID."));
+    if (slug.length > MAX_CUSTOM_MODEL_LENGTH) {
+      return resolve(
+        msg`Request model IDs must be ${{ max: MAX_CUSTOM_MODEL_LENGTH }} characters or less.`,
+      );
+    }
+    if (reservedSlugs.includes(slug))
+      return resolve(msg("That request model ID is already in use."));
   }
-  if (reservedSlugs.includes(slug)) return resolve(msg("That request model ID is already in use."));
   const seenIds = new Set<string>();
   for (const [index, descriptor] of draft.descriptors.entries()) {
     const position = index + 1;
@@ -309,5 +306,216 @@ export function definitionFromDraft(draft: CustomModelDraft): CustomModelDefinit
     name: name || slug,
     capabilities:
       descriptors.length > 0 ? createModelCapabilities({ optionDescriptors: descriptors }) : null,
+  };
+}
+
+export const MAX_CUSTOM_MODEL_LENGTH = 256;
+
+const CUSTOM_MODEL_PLACEHOLDER_BY_KIND: Partial<Record<ProviderDriverKind, string>> = {
+  [ProviderDriverKind.make("codex")]: "gpt-6.7-codex-ultra-preview",
+  [ProviderDriverKind.make("claudeAgent")]: "claude-sonnet-5",
+  [ProviderDriverKind.make("cursor")]: "claude-sonnet-4-6",
+  [ProviderDriverKind.make("opencode")]: "openai/gpt-5",
+  [ProviderDriverKind.make("pi")]: "anthropic/claude-sonnet-5",
+};
+
+export const customModelPlaceholder = (driver: ProviderDriverKind | null): string =>
+  (driver && CUSTOM_MODEL_PLACEHOLDER_BY_KIND[driver]) ?? "model-slug";
+
+/** Antigravity's models come from its own account only. */
+export const supportsCustomModels = (driver: string | null): boolean => driver !== "antigravity";
+
+/** The options T3 Code knows how to pass to a driver, labelled in the UI language. */
+export const optionPresets = (
+  driver: ProviderDriverKind | null,
+  resolve: M,
+): ReadonlyArray<DescriptorPreset> =>
+  (driver ? (DESCRIPTOR_PRESETS_BY_KIND[driver] ?? []) : []).map((preset) =>
+    resolveDescriptorPreset(preset, resolve),
+  );
+
+export const unusedOptionPresets = (
+  draft: CustomModelDraft,
+  presets: ReadonlyArray<DescriptorPreset>,
+) => presets.filter((preset) => !draft.descriptors.some(({ id }) => id === preset.id));
+
+/** The built-in models whose options a custom one can start from. */
+export const optionSources = (models: ReadonlyArray<ServerProviderModel>) =>
+  models.filter(
+    (model) => !model.isCustom && (model.capabilities?.optionDescriptors?.length ?? 0) > 0,
+  );
+
+export const withOption = (
+  draft: CustomModelDraft,
+  key: string,
+  patch: Partial<EditorDescriptor>,
+): CustomModelDraft => ({
+  ...draft,
+  descriptors: draft.descriptors.map((descriptor) =>
+    descriptor.key === key ? { ...descriptor, ...patch } : descriptor,
+  ),
+});
+
+export const withoutOption = (draft: CustomModelDraft, key: string): CustomModelDraft => ({
+  ...draft,
+  descriptors: draft.descriptors.filter((descriptor) => descriptor.key !== key),
+});
+
+/** Adds an option from a preset, or an empty one. Its key opens it. */
+export function withNewOption(
+  draft: CustomModelDraft,
+  preset: DescriptorPreset | null,
+): { readonly draft: CustomModelDraft; readonly key: string } {
+  const added = preset === null ? emptyEditorDescriptor() : descriptorFromPreset(preset);
+  return { draft: { ...draft, descriptors: [...draft.descriptors, added] }, key: added.key };
+}
+
+/** Makes an option one of the presets, or with null leaves its id for the user to type. */
+export const withOptionPreset = (
+  draft: CustomModelDraft,
+  key: string,
+  preset: DescriptorPreset | null,
+): CustomModelDraft =>
+  withOption(
+    draft,
+    key,
+    preset === null
+      ? { id: "" }
+      : {
+          id: preset.id,
+          label: preset.label,
+          type: preset.type,
+          choices: (preset.choices ?? []).map(choiceFromPreset),
+          currentBooleanValue: undefined,
+          description: undefined,
+        },
+  );
+
+/** Only one choice is the default. */
+export const withChoice = (
+  draft: CustomModelDraft,
+  key: string,
+  choiceKey: string,
+  patch: Partial<EditorChoice>,
+): CustomModelDraft => ({
+  ...draft,
+  descriptors: draft.descriptors.map((descriptor) =>
+    descriptor.key !== key
+      ? descriptor
+      : {
+          ...descriptor,
+          choices: descriptor.choices.map((choice) =>
+            choice.key === choiceKey
+              ? { ...choice, ...patch }
+              : patch.isDefault
+                ? { ...choice, isDefault: false }
+                : choice,
+          ),
+        },
+  ),
+});
+
+export const withCopiedOptions = (
+  draft: CustomModelDraft,
+  model: ServerProviderModel,
+  driver: ProviderDriverKind | null,
+): CustomModelDraft => ({
+  ...draft,
+  descriptors: descriptorsFromCapabilities(model.capabilities, driver),
+});
+
+/** An empty list is kept: clearing it differs from never having had one. */
+export function withCustomModels(
+  instance: ProviderInstanceConfig,
+  models: ReadonlyArray<CustomModelDefinition>,
+): ProviderInstanceConfig {
+  const { config } = instance;
+  return {
+    ...instance,
+    config: {
+      ...(config !== null && typeof config === "object" ? config : {}),
+      customModels: models.map(toCustomModelSetting),
+    },
+  };
+}
+
+/** Why a model can't be added under this ID, or null when it can. */
+export function customModelSlugProblem(
+  input: string,
+  models: ReadonlyArray<Pick<ServerProviderModel, "slug" | "isCustom">>,
+  customModels: ReadonlyArray<CustomModelDefinition>,
+  resolve: M,
+): string | null {
+  const slug = normalizeCustomModelSlug(input);
+  if (!slug) return resolve(msg("Enter a model slug."));
+  if (models.some((model) => !model.isCustom && model.slug === slug)) {
+    return resolve(msg("That model is already built in."));
+  }
+  if (slug.length > MAX_CUSTOM_MODEL_LENGTH) {
+    return resolve(
+      msg`Model slugs must be ${{ max: MAX_CUSTOM_MODEL_LENGTH }} characters or less.`,
+    );
+  }
+  return customModels.some((entry) => entry.slug === slug)
+    ? resolve(msg("That custom model is already saved."))
+    : null;
+}
+
+/** As the environment reads it back, so a saved one compares equal to what was sent. */
+const savedForm = (model: CustomModelDefinition) =>
+  JSON.stringify(readCustomModelEntries([toCustomModelSetting(model)]));
+
+export type CustomModelMode =
+  | { readonly kind: "add" }
+  | { readonly kind: "edit"; readonly entry: CustomModelDefinition };
+
+export type SettledCustomModel =
+  | { readonly kind: "problem"; readonly field: "slug" | "options" | "form"; readonly text: string }
+  /** A write whose reply was lost had arrived, so there is nothing left to save. */
+  | { readonly kind: "saved" }
+  | {
+      readonly kind: "write";
+      readonly sent: CustomModelDefinition;
+      readonly customModels: ReadonlyArray<CustomModelDefinition>;
+    };
+
+/** What saving the form does to the models the environment has now. `sent` is the last try. */
+export function settleCustomModel(
+  mode: CustomModelMode,
+  draft: CustomModelDraft,
+  models: ReadonlyArray<ServerProviderModel>,
+  customModels: ReadonlyArray<CustomModelDefinition>,
+  sent: CustomModelDefinition | null,
+  resolve: M,
+): SettledCustomModel {
+  const slug = draft.slug.trim();
+  const definition = definitionFromDraft({ ...draft, slug });
+  const stored = customModels.find((entry) => entry.slug === slug);
+  // An add whose reply was lost has made the entry, so more edits change that one.
+  const landed = sent !== null && stored !== undefined && savedForm(stored) === savedForm(sent);
+  const optionsProblem = validateDraft(draft, resolve);
+  if (landed && optionsProblem === null && savedForm(sent) === savedForm(definition)) {
+    return { kind: "saved" };
+  }
+  if (mode.kind === "add" && !landed) {
+    const text = customModelSlugProblem(slug, models, customModels, resolve);
+    if (text !== null) return { kind: "problem", field: "slug", text };
+  } else if (stored === undefined) {
+    return {
+      kind: "problem",
+      field: "form",
+      text: resolve(msg("This custom model no longer exists.")),
+    };
+  }
+  if (optionsProblem !== null) {
+    return { kind: "problem", field: "options", text: optionsProblem };
+  }
+  return {
+    kind: "write",
+    sent: definition,
+    customModels:
+      stored === undefined
+        ? [...customModels, definition]
+        : customModels.map((entry) => (entry.slug === slug ? definition : entry)),
   };
 }

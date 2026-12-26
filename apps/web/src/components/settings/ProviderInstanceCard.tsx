@@ -20,8 +20,6 @@ import {
   LockIcon,
   LockOpenIcon,
 } from "lucide-react";
-import * as Arr from "effect/Array";
-import * as Result from "effect/Result";
 import type { useSortable } from "@dnd-kit/sortable";
 import { Fragment, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -37,14 +35,12 @@ import {
   type ProjectId,
   type SecretReference,
   type ServerProvider,
-  type ServerProviderModel,
 } from "@t3tools/contracts";
 
-import {
-  type CustomModelDefinition,
-  readCustomModelEntries,
-  toCustomModelSetting,
-} from "@t3tools/shared/model";
+import { withCustomModels } from "@t3tools/client-runtime/custom-model-editor";
+import { providerModelsForDisplay } from "@t3tools/client-runtime/provider-models";
+import { getProviderRestartNotice } from "@t3tools/client-runtime/provider-update";
+import { type CustomModelDefinition, readCustomModelEntries } from "@t3tools/shared/model";
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -87,16 +83,17 @@ import {
   pendingCustomModelSaves,
   settleCustomModelSave,
 } from "./customModelSaves.logic";
-import { getProviderRestartNotice } from "../ProviderUpdateLaunchNotification.logic";
 import {
-  getProviderReinstallCommand,
-  getProviderVersionAdvisoryPresentation,
-  PROVIDER_STATUS_STYLES,
   getProviderStatusKey,
   getProviderSummary,
   getProviderVersionLabel,
   providerAuthLabel,
-} from "./providerStatus";
+} from "@t3tools/client-runtime/provider-status";
+import {
+  getProviderReinstallCommand,
+  getProviderVersionAdvisoryPresentation,
+} from "@t3tools/client-runtime/provider-update";
+import { PROVIDER_STATUS_STYLES } from "./providerStatus";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -199,57 +196,6 @@ function readConfigString(config: unknown, key: string): string | null {
   if (config === null || typeof config !== "object") return null;
   const value = (config as Record<string, unknown>)[key];
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-/** Preserve explicit empty arrays/objects; clearing a custom list differs from selecting driver defaults. */
-function nextConfigBlobWithValue(
-  config: unknown,
-  key: string,
-  value: unknown,
-): Record<string, unknown> {
-  const base: Record<string, unknown> =
-    config !== null && typeof config === "object" ? { ...(config as Record<string, unknown>) } : {};
-  base[key] = value;
-  return base;
-}
-
-function deriveProviderModelsForDisplay(input: {
-  readonly liveModels: ReadonlyArray<ServerProviderModel> | undefined;
-  readonly customModels: ReadonlyArray<CustomModelDefinition>;
-  readonly includeCustomModels?: boolean;
-}): ReadonlyArray<ServerProviderModel> {
-  const liveCustomModelsBySlug = new Map(
-    Arr.filterMap(input.liveModels ?? [], (model) =>
-      model.isCustom ? Result.succeed([model.slug, model] as const) : Result.failVoid,
-    ),
-  );
-  const overrides = new Map(input.customModels.map((entry) => [entry.slug, entry]));
-  const serverModels = (input.liveModels?.filter((model) => !model.isCustom) ?? []).map((model) => {
-    const override = overrides.get(model.slug);
-    return override
-      ? {
-          ...model,
-          name: override.name === override.slug ? model.name : override.name,
-          capabilities: override.capabilities ?? model.capabilities,
-        }
-      : model;
-  });
-  const serverSlugs = new Set(serverModels.map((model) => model.slug));
-  if (input.includeCustomModels === false) return serverModels;
-  const customModels = input.customModels.flatMap((entry) =>
-    serverSlugs.has(entry.slug)
-      ? []
-      : [
-          {
-            slug: entry.slug,
-            name: entry.name,
-            isCustom: true,
-            capabilities:
-              entry.capabilities ?? liveCustomModelsBySlug.get(entry.slug)?.capabilities ?? null,
-          },
-        ],
-  );
-  return [...serverModels, ...customModels];
 }
 
 function ProviderAuthEmail(props: { readonly email: string | undefined }) {
@@ -834,24 +780,13 @@ function ProviderInstanceModels({
       : undefined;
   const [customModels, updateCustomModels] = useCustomModelSaves(
     readCustomModelEntries(storedCustomModels),
-    (next) => {
-      const nextConfig = nextConfigBlobWithValue(
-        instance.config,
-        "customModels",
-        next.map(toCustomModelSetting),
-      );
-      return onUpdate({ ...instance, config: nextConfig });
-    },
+    (next) => onUpdate(withCustomModels(instance, next)),
   );
   return (
     <ProviderModelsSection
       {...props}
       driverKind={isProviderDriverKind(instance.driver) ? instance.driver : null}
-      models={deriveProviderModelsForDisplay({
-        liveModels,
-        customModels,
-        includeCustomModels: instance.driver !== "antigravity",
-      })}
+      models={providerModelsForDisplay(liveModels, customModels, instance.driver !== "antigravity")}
       customModels={customModels}
       onChange={updateCustomModels}
     />

@@ -353,15 +353,6 @@ export function msUntilRelativeTimeChange(
   return Math.min(nextChangeMs - nowMs, DAY_MS);
 }
 
-const secondsLabel = (count: number, resolve: MessageResolver) =>
-  resolve(msg({ context: "seconds, abbreviated" })`${{ count }}s`);
-const minutesLabel = (count: number, resolve: MessageResolver) =>
-  resolve(msg({ context: "minutes, abbreviated" })`${{ count }}m`);
-const hoursLabel = (count: number, resolve: MessageResolver) =>
-  resolve(msg({ context: "hours, abbreviated" })`${{ count }}h`);
-const daysLabel = (count: number, resolve: MessageResolver) =>
-  resolve(msg({ context: "days, abbreviated" })`${{ count }}d`);
-
 function relativeElapsedLabel(elapsedMs: number, resolve: MessageResolver): string {
   const seconds = Math.floor(elapsedMs / 1000);
   if (seconds < 60) return resolve(msg("just now"));
@@ -413,93 +404,4 @@ export function formatRelativeTimeLabel(
   return typeof language === "string"
     ? formatRelativeElapsed(elapsed, translateUi.bind(null, language)).label
     : relativeElapsedLabel(elapsed, language);
-}
-
-export function formatElapsedDurationLabel(
-  isoDate: string,
-  nowMs: number = Date.now(),
-  resolve: MessageResolver = mSource,
-): string {
-  const date = parseTimestampDate(isoDate);
-  if (!date) return "";
-  const diffMs = nowMs - date.getTime();
-  if (diffMs <= 0) return resolve(msg("just now"));
-
-  const seconds = Math.floor(diffMs / 1000);
-  if (seconds < 5) return resolve(msg("just now"));
-  if (seconds < 60) return secondsLabel(seconds, resolve);
-
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return minutesLabel(minutes, resolve);
-
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return hoursLabel(hours, resolve);
-
-  const days = Math.floor(hours / 24);
-  return daysLabel(days, resolve);
-}
-
-/** Pass nowMs to match a parent-driven render tick. */
-export function formatExpiresInLabel(
-  isoDate: string,
-  nowMs: number = Date.now(),
-  language: UiLocale | MessageResolver = mSource,
-): string {
-  const date = parseTimestampDate(isoDate);
-  if (!date) return "";
-  const diffMs = date.getTime() - nowMs;
-  if ((typeof language === "string" ? language : getLocale()).startsWith("zh")) {
-    if (diffMs <= 0) return "已过期";
-    if (diffMs < 5000) return "即将过期";
-    const seconds = Math.floor(diffMs / 1000);
-    const units = [
-      [Math.floor(seconds / 86400), "天"],
-      [Math.floor(seconds / 3600) % 24, "小时"],
-      [Math.floor(seconds / 60) % 60, "分钟"],
-      [seconds % 60, "秒"],
-    ] as const;
-    return `${units
-      .filter(([count]) => count > 0)
-      .map(([count, unit]) => `${count}${unit}`)
-      .join(" ")}后过期`;
-  }
-  const resolve = typeof language === "function" ? language : mSource;
-  if (diffMs <= 0) return resolve(msg("Expired"));
-
-  const totalSeconds = Math.floor(diffMs / 1000);
-  if (totalSeconds < 5) return resolve(msg("Expires in a moment"));
-  const expiresIn = (parts: string[]) => resolve(msg`Expires in ${{ duration: parts.join(" ") }}`);
-  if (totalSeconds < 60) return expiresIn([secondsLabel(totalSeconds, resolve)]);
-
-  if (totalSeconds < 3600) {
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return seconds === 0
-      ? expiresIn([minutesLabel(minutes, resolve)])
-      : expiresIn([minutesLabel(minutes, resolve), secondsLabel(seconds, resolve)]);
-  }
-
-  if (totalSeconds < 86_400) {
-    const hours = Math.floor(totalSeconds / 3600);
-    const rem = totalSeconds % 3600;
-    const minutes = Math.floor(rem / 60);
-    const seconds = rem % 60;
-    const parts = [hoursLabel(hours, resolve)];
-    if (minutes > 0) parts.push(minutesLabel(minutes, resolve));
-    if (seconds > 0) parts.push(secondsLabel(seconds, resolve));
-    return expiresIn(parts);
-  }
-
-  const days = Math.floor(totalSeconds / 86_400);
-  const remAfterDays = totalSeconds % 86_400;
-  if (remAfterDays === 0) return expiresIn([daysLabel(days, resolve)]);
-  const hours = Math.floor(remAfterDays / 3600);
-  const rem = remAfterDays % 3600;
-  const minutes = Math.floor(rem / 60);
-  const seconds = rem % 60;
-  const parts = [daysLabel(days, resolve)];
-  if (hours > 0) parts.push(hoursLabel(hours, resolve));
-  if (minutes > 0) parts.push(minutesLabel(minutes, resolve));
-  if (seconds > 0) parts.push(secondsLabel(seconds, resolve));
-  return expiresIn(parts);
 }

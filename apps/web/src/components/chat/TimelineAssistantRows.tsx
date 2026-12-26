@@ -1,3 +1,4 @@
+import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -5,6 +6,7 @@ import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   agentDelegateWorktrees,
+  agentGitDirectories,
   agentWorkingDirectories,
 } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { useGT, useMessages } from "gt-react";
@@ -66,22 +68,26 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               agentDirectories={() => {
                 const { threadRef, markdownCwd } = ctx;
                 const reply = row.projectedItem;
-                if (!threadRef || !reply || !markdownCwd) return [];
+                if (!threadRef || !reply || !markdownCwd) return { worked: [] };
                 const items = readThreadTurnItems(threadRef);
                 const visited = agentWorkingDirectories(items, reply, markdownCwd);
-                return [
-                  () => visited,
-                  async () =>
-                    agentDelegateWorktrees(
-                      items,
-                      reply,
-                      [markdownCwd, ...visited],
-                      await readEnvironmentThreadsWithFamily(
-                        threadRef.environmentId,
-                        reply.sourceThreadId,
+                return {
+                  git: () =>
+                    agentGitDirectories(items, reply, markdownCwd, [markdownCwd, ...visited]),
+                  worked: [
+                    () => visited,
+                    async () =>
+                      agentDelegateWorktrees(
+                        items,
+                        reply,
+                        [markdownCwd, ...visited],
+                        await readEnvironmentThreadsWithFamily(
+                          threadRef.environmentId,
+                          reply.sourceThreadId,
+                        ),
                       ),
-                    ),
-                ];
+                  ],
+                };
               }}
               threadRef={ctx.threadRef ?? undefined}
               isStreaming={Boolean(row.message.streaming)}
@@ -457,19 +463,35 @@ export function HtmlRenderTimelineRow({
   const ctx = use(TimelineRowCtx);
   const { onAppFullscreenChange } = ctx;
   const onFullscreenChange = (fullscreen: boolean) => onAppFullscreenChange(row.id, fullscreen);
+  const { threadRef } = ctx;
+  const selectionAction = (action: typeof ctx.onCiteAssistantText) =>
+    threadRef && action
+      ? (text: string) => action(htmlRenderCitation(threadRef, row.id, text))
+      : undefined;
 
   if (ctx.renderHtmlRender) {
     return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
   }
   return (
-    <div className="html-preview-lane min-w-0 px-1">
-      <HtmlRenderFrame
-        key={row.htmlRender.attachmentId}
-        environmentId={ctx.activeThreadEnvironmentId}
-        htmlRender={row.htmlRender}
-        threadRef={ctx.threadRef ?? undefined}
-        onFullscreenChange={onFullscreenChange}
-      />
+    <div className="html-preview-lane relative min-w-0 px-1">
+      <AssistantCitationSource
+        messageId={MessageId.make(row.id)}
+        itemKey={row.id}
+        {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+        request={ctx.citationRequest}
+        listRef={ctx.listRef}
+        textInFrame
+      >
+        <HtmlRenderFrame
+          onCite={selectionAction(ctx.onCiteAssistantText)}
+          onAskInSideChat={selectionAction(ctx.onAskAssistantTextInSideChat)}
+          key={row.htmlRender.attachmentId}
+          environmentId={ctx.activeThreadEnvironmentId}
+          htmlRender={row.htmlRender}
+          threadRef={ctx.threadRef ?? undefined}
+          onFullscreenChange={onFullscreenChange}
+        />
+      </AssistantCitationSource>
     </div>
   );
 }

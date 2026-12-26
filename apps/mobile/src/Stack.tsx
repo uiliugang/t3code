@@ -119,6 +119,7 @@ import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppea
 import { SettingsClientStorageRouteScreen } from "./features/settings/SettingsClientStorageRouteScreen";
 import { SettingsDiagnosticsRouteScreen } from "./features/diagnostics/SettingsDiagnosticsRouteScreen";
 import { SettingsProviderAccountsRouteScreen } from "./features/settings/SettingsProviderAccountsRouteScreen";
+import { SettingsProviderSessionsRouteScreen } from "./features/settings/SettingsProviderSessionsRouteScreen";
 import { SettingsVirtualModelRouteScreen } from "./features/settings/SettingsVirtualModelRouteScreen";
 import { SettingsSkillsRouteScreen } from "./features/settings/SettingsSkillsRouteScreen";
 import { AccountRouteScreen, AccountSheetHost } from "./features/layout/account-presentation";
@@ -234,6 +235,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsEnvironmentAgentBehavior: msg("Threads"),
   SettingsWorktrees: msg("Worktrees"),
   SettingsProviderAccounts: msg("Providers"),
+  SettingsProviderSessions: msg("Native sessions"),
   SettingsBot: msg("Bot"),
   Bot: msg("Bot"),
   BotSupervision: msg({ context: "bot supervision dashboard" })`Supervision`,
@@ -416,6 +418,10 @@ const SETTINGS_SCREENS = {
   SettingsProviderAccounts: createNativeStackScreen({
     screen: SettingsProviderAccountsRouteScreen,
     linking: "settings/provider-accounts",
+    options: settingsPage(),
+  }),
+  SettingsProviderSessions: createNativeStackScreen({
+    screen: SettingsProviderSessionsRouteScreen,
     options: settingsPage(),
   }),
   SettingsVirtualModel: createNativeStackScreen({

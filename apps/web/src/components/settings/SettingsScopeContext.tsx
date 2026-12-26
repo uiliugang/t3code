@@ -126,10 +126,13 @@ export function SettingsScopeProvider({
   children,
   singleEnvironment = false,
   deviceOnly = false,
+  defaultToLocalEnvironment = true,
 }: {
   singleEnvironment?: boolean;
   /** The page hides the scope picker, so its client settings save for this device. */
   deviceOnly?: boolean;
+  /** Keeps empty scope on "all environments" when false (used by multi-environment /settings/access). */
+  defaultToLocalEnvironment?: boolean;
   search: SettingsScopeSearch;
   onChange: (next: SettingsScopeSearch) => void;
   children: ReactNode;
@@ -137,7 +140,10 @@ export function SettingsScopeProvider({
   const [hasSelectedAllEnvironments, setHasSelectedAllEnvironments] = useState(false);
   const effectiveSearch = deviceOnly ? (search.machine ? { machine: search.machine } : {}) : search;
   const defaultEnvironment =
-    !hasSelectedAllEnvironments && !effectiveSearch.project && !effectiveSearch.checkout;
+    defaultToLocalEnvironment &&
+    !hasSelectedAllEnvironments &&
+    !effectiveSearch.project &&
+    !effectiveSearch.checkout;
   const resolved = useResolvedSettingsScope(
     effectiveSearch,
     singleEnvironment || defaultEnvironment,

@@ -1,8 +1,11 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { getProviderSummary, getProviderVersionAdvisoryPresentation } from "./providerStatus";
-import { getProviderReinstallCommand } from "./providerStatus";
+import { getProviderSummary } from "@t3tools/client-runtime/provider-status";
+import {
+  getProviderReinstallCommand,
+  getProviderVersionAdvisoryPresentation,
+} from "@t3tools/client-runtime/provider-update";
 
 const provider: ServerProvider = {
   instanceId: ProviderInstanceId.make("codex"),

@@ -15,7 +15,6 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   PullRequestOperationError,
   type PullRequestDetail,
-  type PullRequestRef,
   type PullRequestReviewGuide,
   type PullRequestReviewGuideResult,
   type PullRequestReviewGuideRun,
@@ -65,11 +64,11 @@ export class PullRequestReviewGuideService extends Context.Service<
   PullRequestReviewGuideService,
   {
     readonly get: (
-      input: PullRequestRef,
+      input: PullRequestService.CheckoutRef,
       options?: { readonly includeHeadShaWithoutGuide?: boolean },
     ) => Effect.Effect<PullRequestReviewGuideResult, PullRequestService.PullRequestError>;
     readonly generate: (
-      input: PullRequestRef,
+      input: PullRequestService.CheckoutRef,
     ) => Effect.Effect<
       PullRequestReviewGuideResult & { readonly started: boolean },
       PullRequestService.PullRequestError
@@ -98,11 +97,25 @@ const make = Effect.gen(function* () {
   // Serialize claims and guide writes so a newer claim cannot steal ownership between checking and storing.
   const ownership = yield* Semaphore.make(1);
 
+  const withTarget = (
+    input: PullRequestService.CheckoutRef,
+    target: ThreadPullRequestKey["target"],
+  ): PullRequestService.CheckoutRef => {
+    const checkoutRoot = input[PullRequestService.checkoutRoot];
+    return {
+      ...input,
+      target,
+      ...(checkoutRoot === undefined ? {} : { [PullRequestService.checkoutRoot]: checkoutRoot }),
+    };
+  };
+
   const keyFor = Effect.fn("PullRequestReviewGuideService.keyFor")(function* (
-    input: PullRequestRef,
+    input: PullRequestService.CheckoutRef,
   ) {
     const project = Option.getOrUndefined(
-      yield* projects.getShell(input.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
+      yield* projects
+        .getShell(input.projectId, input[PullRequestService.checkoutRoot])
+        .pipe(Effect.orElseSucceed(() => Option.none())),
     );
     const identity = project?.repositoryIdentity;
     const key = pullRequestSyncKey(input, identity);
@@ -173,9 +186,10 @@ const make = Effect.gen(function* () {
     "PullRequestReviewGuideService.get",
   )(function* (input, options) {
     const { key } = yield* keyFor(input);
+    const reference = withTarget(input, key.target);
     if (options?.includeHeadShaWithoutGuide === true) {
       const [guide, detail, current] = yield* Effect.all(
-        [readStored(key), pullRequests.detail({ ...input, target: key.target }), Ref.get(runs)],
+        [readStored(key), pullRequests.detail(reference), Ref.get(runs)],
         { concurrency: "unbounded" },
       );
       return {
@@ -195,7 +209,7 @@ const make = Effect.gen(function* () {
         currentHeadSha: null,
       };
     }
-    const detail = yield* pullRequests.detail({ ...input, target: key.target });
+    const detail = yield* pullRequests.detail(reference);
     return {
       guide,
       run,
@@ -493,7 +507,7 @@ const make = Effect.gen(function* () {
   });
 
   const write = Effect.fn("PullRequestReviewGuideService.write")(function* (
-    input: PullRequestRef,
+    input: PullRequestService.CheckoutRef,
     key: ThreadPullRequestKey,
     workspaceRoot: string,
     locator: RepositoryIdentity["locator"],
@@ -588,7 +602,7 @@ const make = Effect.gen(function* () {
     const { key, workspaceRoot, identity } = yield* keyFor(input);
     const locator = yield* requireOwnRepository(key, identity);
     const runKey = threadPullRequestKeyOf(key);
-    const reference = { ...input, target: key.target };
+    const reference = withTarget(input, key.target);
     yield* pullRequests.invalidate({ reference });
     const [detail, stored] = yield* Effect.all([pullRequests.detail(reference), readStored(key)], {
       concurrency: "unbounded",

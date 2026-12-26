@@ -1,3 +1,4 @@
+import { projectPanelPath } from "~/lib/projectEntryPath";
 import { Spinner } from "~/components/ui/spinner";
 import { AuthFilesystemReadScope, type ProjectContentMatch } from "@t3tools/contracts";
 
@@ -170,7 +171,9 @@ function OpenContentSearchDialog(props: {
       return;
     }
     props.onOpenChange(false);
-    useRightPanelStore.getState().openFile(target.threadRef, match.path, match.lineNumber);
+    useRightPanelStore
+      .getState()
+      .openFile(target.threadRef, projectPanelPath(match.path), match.lineNumber);
   };
   const fileCount = matchCounts.size;
   const showSearchStatus =

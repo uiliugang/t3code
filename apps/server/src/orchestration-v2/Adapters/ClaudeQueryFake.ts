@@ -214,7 +214,7 @@ export const ClaudeSdkFrames = {
       readonly subtype?: string;
       readonly isError?: boolean;
       readonly numTurns?: number;
-      readonly origin?: { readonly kind: "task-notification" };
+      readonly origin?: { readonly kind: "task-notification"; readonly runId?: string };
       readonly errors?: ReadonlyArray<string>;
       readonly apiErrorStatus?: number;
       readonly terminalReason?: SDKResultMessage["terminal_reason"] | null;

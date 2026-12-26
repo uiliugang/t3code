@@ -5,7 +5,10 @@ import {
   formatProviderSkillDisplayName,
   type InlineSkill,
 } from "./inlineSkills.ts";
-import { renderCodexInlineDirectivesAsMarkdown } from "./codexMarkdownDirectives.ts";
+import {
+  hasCodexDirectiveMarker,
+  renderCodexInlineDirectivesAsMarkdown,
+} from "./codexMarkdownDirectives.ts";
 import { blankCodexQuestionFences } from "./codexQuestionBlocks.ts";
 import {
   artifactTemplateFromHastProperties,
@@ -115,13 +118,14 @@ interface TextTree {
 }
 
 // Any character or line-boundary pattern that could trigger CommonMark, GFM autolinks/tables,
-// file-path autolinking, HTML/entities, Codex directives, insights, skill mentions (`\p{Sc}`),
+// file-path autolinking, HTML/entities, insights, skill mentions (`\p{Sc}`),
 // or line-whitespace trimming.
 const PLAIN_TEXT_DISQUALIFIER =
-  /[\u0000-\u0009\u000B-\u001F\u007F\uFEFF*_`~[\]{}<>&\\/|!@★\p{Sc}]|(?:^|\n)(?: |[#>=+:-]|\d{1,9}[.)](?:[ \n]|$))| (?=\n|$)|:[A-Za-z:]|\bwww\.|\b(?:mailto|xmpp):/iu;
+  /[\u0000-\u0009\u000B-\u001F\u007F\uFEFF*_`~[\]{}<>&\\/|!@★\p{Sc}]|(?:^|\n)(?: |[#>=+:-]|\d{1,9}[.)](?:[ \n]|$))| (?=\n|$)|\bwww\.|\b(?:mailto|xmpp):/iu;
 
 function plainTextThreadFindSegments(markdown: string, preserveBreaks: boolean): string[] | null {
   if (PLAIN_TEXT_DISQUALIFIER.test(markdown)) return null;
+  if (hasCodexDirectiveMarker(markdown)) return null;
   let start = 0;
   let end = markdown.length;
   while (start < end && markdown[start] === "\n") start++;

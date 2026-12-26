@@ -1,3 +1,4 @@
+import { projectEntryPath, projectPanelPath } from "~/lib/projectEntryPath";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import type {
@@ -173,7 +174,7 @@ export default function FileBrowserPanel({
   environmentId,
   cwd,
   projectName,
-  selectedPath,
+  selectedPath: requestedPath,
   selectedPathRevealId,
   onOpenFile,
   onOpenFilePreview,
@@ -185,8 +186,10 @@ export default function FileBrowserPanel({
   onToggleLayout,
 }: FileBrowserPanelProps) {
   const t = useUiTranslation();
-  const panelPath = (relativePath: string) =>
-    hostFolder ? joinHostPath(cwd, relativePath) : relativePath;
+  const selectedPath =
+    requestedPath && !hostFolder ? projectEntryPath(requestedPath) : requestedPath;
+  const hostEntryPath = (path: string) => joinHostPath(cwd, path);
+  const panelPath = hostFolder ? hostEntryPath : projectPanelPath;
   const gt = useGT();
   const messages = useMessages();
   const { resolvedTheme } = useTheme();
@@ -274,8 +277,8 @@ export default function FileBrowserPanel({
           if (clicked === "open-in-new-tab") onOpenFile(panelPath(relativePath), "kept");
           else if (clicked === "open-preview" && canOpenPreview)
             onOpenFilePreview(panelPath(relativePath));
-          else if (clicked === "download") downloadFile?.(cwd, relativePath);
-          else if (clicked === "copy-file") copyFile?.(cwd, relativePath);
+          else if (clicked === "download") downloadFile?.(cwd, projectPanelPath(relativePath));
+          else if (clicked === "copy-file") copyFile?.(cwd, projectPanelPath(relativePath));
           else if (clicked !== null)
             return fileContextMenu.activate(clicked as FileContextMenuAction, fileTarget);
         });
@@ -284,9 +287,7 @@ export default function FileBrowserPanel({
 
   const loadingDirectoriesRef = useRef(loadingDirectories);
   const revalidateDirectory = useStableCallback(revalidate);
-  const dragMention = createFileTreeDragMentionController(
-    hostFolder ? { mentionPath: (path: string) => joinHostPath(cwd, path) } : {},
-  );
+  const dragMention = createFileTreeDragMentionController({ mentionPath: panelPath });
   const { model } = useFileTree({
     composition: {
       contextMenu: {

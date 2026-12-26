@@ -60,7 +60,7 @@ export const PullRequestRowFields = Schema.Struct({
   /** Identifies if the pull request is a draft. */
   isDraft: Schema.Boolean,
   /** Whether or not the pull request can be merged based on the existence of merge conflicts. */
-  mergeable: GraphQL.enumLiterals(Shared.MergeableState.literals),
+  mergeable: Schema.optionalKey(GraphQL.enumLiterals(Shared.MergeableState.literals)),
   /** The current status of this pull request with respect to code review. */
   reviewDecision: Schema.NullOr(GraphQL.enumLiterals(Shared.PullRequestReviewDecision.literals)),
   /** Identifies the date and time when the object was created. */
@@ -167,9 +167,9 @@ export const PullRequestRowPages = Schema.Struct({
   /** A list of latest reviews per user associated with the pull request that are not also pending review. */
   latestReviews: Schema.NullOr(PullRequestReviewConnection),
   /** A list of review requests associated with the pull request. */
-  reviewRequests: Schema.NullOr(ReviewRequestConnection),
+  reviewRequests: Schema.optionalKey(Schema.NullOr(ReviewRequestConnection)),
   /** A list of labels associated with the object. */
-  labels: Schema.NullOr(LabelConnection)
+  labels: Schema.optionalKey(Schema.NullOr(LabelConnection))
 })
 export interface PullRequestRowPages extends Schema.Struct.Type<typeof PullRequestRowPages.fields> {}
 
@@ -306,23 +306,25 @@ export const PullRequestSearch = GraphQL.query("PullRequestSearch", {
       { name: "q", body: "String!" },
       { name: "first", body: "Int!" },
       { name: "after", body: "String" },
-      { name: "stats", body: "Boolean!" }
+      { name: "stats", body: "Boolean!" },
+      { name: "brief", body: "Boolean!" }
     ],
     selections: [
       { name: "search", body: ["(query:$", "q", " type:ISSUE first:$", "first", " after:$", "after", "){pageInfo{hasNextPage endCursor}nodes{__typename...", "PullRequestRow", "...PullRequestRowChecks}}"] }
     ],
     fragments: [
-      { name: "PullRequestRow", body: ["on PullRequest{...PullRequestRowFields...PullRequestRowPages additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")}"] },
+      { name: "PullRequestRow", body: ["on PullRequest{...", "PullRequestRowFields", "...", "PullRequestRowPages", " additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")}"] },
       { name: "PullRequestRowChecks", body: ["on PullRequest{commits(last:1){nodes{commit{statusCheckRollup{state}}}}}"] },
-      { name: "PullRequestRowFields", body: ["on PullRequest{id number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision createdAt updatedAt mergedAt repository{nameWithOwner}}"] },
-      { name: "PullRequestRowPages", body: ["on PullRequest{latestReviews(first:20){nodes{state isMinimized author{__typename login}}}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}}"] }
+      { name: "PullRequestRowFields", body: ["on PullRequest{id number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable@skip(if:$", "brief", ")reviewDecision createdAt updatedAt mergedAt repository{nameWithOwner}}"] },
+      { name: "PullRequestRowPages", body: ["on PullRequest{latestReviews(first:20){nodes{state isMinimized author{__typename login}}}reviewRequests(first:20)@skip(if:$", "brief", "){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20)@skip(if:$", "brief", "){nodes{name color description}}}"] }
     ]
   },
   variables: {
     q: Schema.String,
     first: Shared.Int,
     after: Schema.optional(Schema.NullOr(Schema.String)),
-    stats: Schema.Boolean
+    stats: Schema.Boolean,
+    brief: Schema.Boolean
   },
   result: Schema.Struct({
     /** Perform a search across resources, returning a maximum of 1,000 results. */
@@ -366,16 +368,17 @@ export const PullRequestList = GraphQL.query("PullRequestList", {
       { name: "states", body: "[PullRequestState!]" },
       { name: "first", body: "Int!" },
       { name: "after", body: "String" },
-      { name: "stats", body: "Boolean!" }
+      { name: "stats", body: "Boolean!" },
+      { name: "brief", body: "Boolean!" }
     ],
     selections: [
       { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequests(first:$", "first", " after:$", "after", " states:$", "states", " orderBy:{field:CREATED_AT direction:DESC}){pageInfo{hasNextPage endCursor}nodes{...", "PullRequestRow", "...PullRequestRowChecks}}}"] }
     ],
     fragments: [
-      { name: "PullRequestRow", body: ["on PullRequest{...PullRequestRowFields...PullRequestRowPages additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")}"] },
+      { name: "PullRequestRow", body: ["on PullRequest{...", "PullRequestRowFields", "...", "PullRequestRowPages", " additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")}"] },
       { name: "PullRequestRowChecks", body: ["on PullRequest{commits(last:1){nodes{commit{statusCheckRollup{state}}}}}"] },
-      { name: "PullRequestRowFields", body: ["on PullRequest{id number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision createdAt updatedAt mergedAt repository{nameWithOwner}}"] },
-      { name: "PullRequestRowPages", body: ["on PullRequest{latestReviews(first:20){nodes{state isMinimized author{__typename login}}}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}}"] }
+      { name: "PullRequestRowFields", body: ["on PullRequest{id number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable@skip(if:$", "brief", ")reviewDecision createdAt updatedAt mergedAt repository{nameWithOwner}}"] },
+      { name: "PullRequestRowPages", body: ["on PullRequest{latestReviews(first:20){nodes{state isMinimized author{__typename login}}}reviewRequests(first:20)@skip(if:$", "brief", "){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20)@skip(if:$", "brief", "){nodes{name color description}}}"] }
     ]
   },
   variables: {
@@ -384,7 +387,8 @@ export const PullRequestList = GraphQL.query("PullRequestList", {
     states: Schema.optional(Schema.NullOr(Schema.Array(Shared.PullRequestState))),
     first: Shared.Int,
     after: Schema.optional(Schema.NullOr(Schema.String)),
-    stats: Schema.Boolean
+    stats: Schema.Boolean,
+    brief: Schema.Boolean
   },
   result: Schema.Struct({
     /** Lookup a given repository by the owner and repository name. */
@@ -427,23 +431,25 @@ export const PullRequestSearchWithStacks = GraphQL.query("PullRequestSearchWithS
       { name: "q", body: "String!" },
       { name: "first", body: "Int!" },
       { name: "after", body: "String" },
-      { name: "stats", body: "Boolean!" }
+      { name: "stats", body: "Boolean!" },
+      { name: "brief", body: "Boolean!" }
     ],
     selections: [
       { name: "search", body: ["(query:$", "q", " type:ISSUE first:$", "first", " after:$", "after", "){pageInfo{hasNextPage endCursor}nodes{__typename...", "PullRequestRow", "...PullRequestRowDotCom}}"] }
     ],
     fragments: [
-      { name: "PullRequestRow", body: ["on PullRequest{...PullRequestRowFields...PullRequestRowPages additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")}"] },
+      { name: "PullRequestRow", body: ["on PullRequest{...", "PullRequestRowFields", "...", "PullRequestRowPages", " additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")}"] },
       { name: "PullRequestRowDotCom", body: ["on PullRequest{statusCheckRollup{state}stack{number size baseRefName}stackEntry{position}}"] },
-      { name: "PullRequestRowFields", body: ["on PullRequest{id number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision createdAt updatedAt mergedAt repository{nameWithOwner}}"] },
-      { name: "PullRequestRowPages", body: ["on PullRequest{latestReviews(first:20){nodes{state isMinimized author{__typename login}}}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}}"] }
+      { name: "PullRequestRowFields", body: ["on PullRequest{id number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable@skip(if:$", "brief", ")reviewDecision createdAt updatedAt mergedAt repository{nameWithOwner}}"] },
+      { name: "PullRequestRowPages", body: ["on PullRequest{latestReviews(first:20){nodes{state isMinimized author{__typename login}}}reviewRequests(first:20)@skip(if:$", "brief", "){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20)@skip(if:$", "brief", "){nodes{name color description}}}"] }
     ]
   },
   variables: {
     q: Schema.String,
     first: Shared.Int,
     after: Schema.optional(Schema.NullOr(Schema.String)),
-    stats: Schema.Boolean
+    stats: Schema.Boolean,
+    brief: Schema.Boolean
   },
   result: Schema.Struct({
     /** Perform a search across resources, returning a maximum of 1,000 results. */
@@ -510,22 +516,24 @@ export const PullRequestSearchMoved = GraphQL.query("PullRequestSearchMoved", {
     variables: [
       { name: "q", body: "String!" },
       { name: "first", body: "Int!" },
-      { name: "after", body: "String" }
+      { name: "after", body: "String" },
+      { name: "brief", body: "Boolean!" }
     ],
     selections: [
-      { name: "search", body: ["(query:$", "q", " type:ISSUE first:$", "first", " after:$", "after", "){pageInfo{hasNextPage endCursor}nodes{__typename...PullRequestRowFields...PullRequestRowDotCom}}"] },
-      { alias: "moved", name: "search", body: ["(query:$", "q", " type:ISSUE first:49 after:$", "after", "){nodes{__typename...on PullRequest{id updatedAt...PullRequestRowPages}}}"] }
+      { name: "search", body: ["(query:$", "q", " type:ISSUE first:$", "first", " after:$", "after", "){pageInfo{hasNextPage endCursor}nodes{__typename...", "PullRequestRowFields", "...PullRequestRowDotCom}}"] },
+      { alias: "moved", name: "search", body: ["(query:$", "q", " type:ISSUE first:49 after:$", "after", "){nodes{__typename...on PullRequest{id updatedAt...", "PullRequestRowPages", "}}}"] }
     ],
     fragments: [
-      { name: "PullRequestRowFields", body: ["on PullRequest{id number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision createdAt updatedAt mergedAt repository{nameWithOwner}}"] },
+      { name: "PullRequestRowFields", body: ["on PullRequest{id number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable@skip(if:$", "brief", ")reviewDecision createdAt updatedAt mergedAt repository{nameWithOwner}}"] },
       { name: "PullRequestRowDotCom", body: ["on PullRequest{statusCheckRollup{state}stack{number size baseRefName}stackEntry{position}}"] },
-      { name: "PullRequestRowPages", body: ["on PullRequest{latestReviews(first:20){nodes{state isMinimized author{__typename login}}}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}}"] }
+      { name: "PullRequestRowPages", body: ["on PullRequest{latestReviews(first:20){nodes{state isMinimized author{__typename login}}}reviewRequests(first:20)@skip(if:$", "brief", "){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20)@skip(if:$", "brief", "){nodes{name color description}}}"] }
     ]
   },
   variables: {
     q: Schema.String,
     first: Shared.Int,
-    after: Schema.optional(Schema.NullOr(Schema.String))
+    after: Schema.optional(Schema.NullOr(Schema.String)),
+    brief: Schema.Boolean
   },
   result: Schema.Struct({
     /** Perform a search across resources, returning a maximum of 1,000 results. */

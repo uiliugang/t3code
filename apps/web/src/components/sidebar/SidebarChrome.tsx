@@ -587,8 +587,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
           ref={trailingRef}
           className="ms-auto flex min-w-0 flex-1 items-center justify-end gap-1 empty:hidden"
         >
-          <SidebarUpdatePill placement="footer" />
           <SidebarHostPressureWarning />
+          <SidebarUpdatePill placement="footer" />
           {privacyModeEnabled ? (
             <SharedTooltipTrigger
               label={t("Turn off privacy mode")}

@@ -1,3 +1,6 @@
+import { canSignOutOfAcpAgent } from "@t3tools/client-runtime/acp-sessions";
+import type { ProvidersEnvironment } from "@t3tools/client-runtime/providers-matrix";
+import { usageAccessReadsSentence } from "@t3tools/client-runtime/state/usage-access";
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import { ProviderDraftGuard, useProviderDraftGuard } from "./ProviderDraftGuard";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
@@ -19,12 +22,15 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthProvidersManageScope,
+  AuthSettingsWriteScope,
   defaultInstanceIdForDriver,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   ProviderInstanceId,
   isManagedDriverAllowed,
   isManagedSettingPath,
+  resolveEnvironmentMachineKind,
+  type AcpRegistryUrlAuthAction,
   type ProviderAuthResponse,
   type ProviderInstanceConfig,
   type ServerProvider,
@@ -56,12 +62,17 @@ import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
+import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { AddProviderConnection } from "./AddProviderConnection";
 import { ClaudeAccount } from "./ClaudeAccounts";
 import { CLAUDE_DRIVER } from "./claude-accounts";
+import { ProvidersAdvancedSection } from "./ProvidersAdvancedSection";
+import { ProviderUsageAccessRow } from "./ProviderUsageAccess";
+import { UpdateAllProviders } from "./UpdateAllProviders";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
+import { pushSettingsPage } from "./settings-navigation";
 import { ClaudeByokEditor } from "./ClaudeByokProviderSettings";
 import { ClaudeInstallationControls } from "./ClaudeInstallationControls";
 import { ProviderSwipeRow, type ProviderRowRenderer } from "./ProviderSwipeRow";
@@ -106,9 +117,25 @@ function ProviderAccountsScreen() {
           },
     );
   const environmentMenu = { ...menu, items: wrapItems(menu.items) };
-  const { selectedTargets, configPending } = useSettingsEnvironmentFilter();
+  const { selectedTargets, configPending, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const projectSelected = selectedProjectKey !== null;
   const permittedEnvironments = useEnvironmentsWithScope(selectedTargets, AuthProvidersManageScope);
+  const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
   const providersByEnvironment = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
+  const providerEnvironments: ReadonlyArray<ProvidersEnvironment> = selectedTargets.map(
+    (environment) => ({
+      environmentId: environment.environmentId,
+      label: environment.label,
+      machine: environment.serverConfig.environment?.platform
+        ? resolveEnvironmentMachineKind(environment.serverConfig)
+        : (environment.serverConfig.settings?.environmentIcon ?? "server"),
+      online: true,
+      config: environment.serverConfig,
+      providers: providersByEnvironment.get(environment.environmentId) ?? [],
+      canManage: permittedEnvironments.has(environment.environmentId),
+      canWriteSettings: writableEnvironments.has(environment.environmentId),
+    }),
+  );
   const insets = useSafeAreaInsets();
   const [draggingEnvironments, setDraggingEnvironments] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -137,37 +164,60 @@ function ProviderAccountsScreen() {
             {configPending ? <T>Loading…</T> : t("Select a connected environment.")}
           </Text>
         ) : (
-          selectedTargets.map((environment) => (
-            <Fragment key={environment.environmentId}>
-              {!permittedEnvironments.has(environment.environmentId) ? (
-                <SettingsSection title={environment.label}>
-                  <View className="gap-1 p-4">
-                    <Text className="text-base text-foreground">
-                      <T>Limited permissions</T>
-                    </Text>
-                    <Text className="text-sm text-foreground-muted">
-                      {gt`This session can view ${{ environment: environment.label }}'s providers but can't change their settings.`}
-                    </Text>
-                  </View>
-                </SettingsSection>
-              ) : (
-                <EnvironmentProviders
-                  key={environment.environmentId}
+          <>
+            {projectSelected ? null : (
+              <UpdateAllProviders
+                key={providerEnvironments.map(({ environmentId }) => environmentId).join()}
+                environments={providerEnvironments}
+              />
+            )}
+            {selectedTargets.map((environment) => (
+              <Fragment key={environment.environmentId}>
+                {!permittedEnvironments.has(environment.environmentId) ? (
+                  <SettingsSection title={environment.label}>
+                    <View className="gap-1 p-4">
+                      <Text className="text-base text-foreground">
+                        <T>Limited permissions</T>
+                      </Text>
+                      <Text className="text-sm text-foreground-muted">
+                        {gt`This session can view ${{ environment: environment.label }}'s providers but can't change their settings.`}
+                      </Text>
+                    </View>
+                  </SettingsSection>
+                ) : (
+                  <EnvironmentProviders
+                    key={environment.environmentId}
+                    environment={environment}
+                    providers={managedProviders(environment, providersByEnvironment)}
+                    loading={!providersByEnvironment.has(environment.environmentId)}
+                    onDragActiveChange={(active) =>
+                      setEnvironmentDragging(environment.environmentId, active)
+                    }
+                  />
+                )}
+                <VirtualModelSections
                   environment={environment}
                   providers={managedProviders(environment, providersByEnvironment)}
-                  loading={!providersByEnvironment.has(environment.environmentId)}
-                  onDragActiveChange={(active) =>
-                    setEnvironmentDragging(environment.environmentId, active)
-                  }
+                  canManage={permittedEnvironments.has(environment.environmentId)}
                 />
-              )}
-              <VirtualModelSections
-                environment={environment}
-                providers={managedProviders(environment, providersByEnvironment)}
-                canManage={permittedEnvironments.has(environment.environmentId)}
-              />
-            </Fragment>
-          ))
+              </Fragment>
+            ))}
+            {projectSelected ? null : (
+              <>
+                <SettingsSection title={gt`Usage providers`}>
+                  <SettingsRow
+                    icon="chart.bar.xaxis"
+                    label={gt`Usage sources`}
+                    onPress={() => pushSettingsPage(navigation, "SettingsUsageSources")}
+                  />
+                </SettingsSection>
+                <ProvidersAdvancedSection
+                  key={providerEnvironments.map(({ environmentId }) => environmentId).join()}
+                  online={providerEnvironments}
+                />
+              </>
+            )}
+          </>
         )}
       </ScreenScrollView>
     </SettingsScreen>
@@ -680,9 +730,14 @@ function ProviderSummary({
   readonly onExpandedChange: (expanded: boolean) => void;
   readonly reorderAccessibility?: SortableReorderAccessibilityProps | undefined;
 }) {
+  const navigation = useNavigation();
+  const gt = useGT();
   const t = useUiTranslation();
-  const hasSettings =
+  const hasCodexSettings =
     provider.driver === "codex" && environment.serverConfig.environment.capabilities?.codexByok;
+  const hasNativeSessions = provider.nativeSessions?.canList === true;
+  const hasUsageAccess = usageAccessReadsSentence(provider.driver) !== null;
+  const hasSettings = hasCodexSettings || hasNativeSessions || hasUsageAccess;
   const email = provider.auth.status === "authenticated" ? provider.auth.email?.trim() : undefined;
   const providerName = PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver;
   const name = provider.displayName ?? providerName;
@@ -728,7 +783,24 @@ function ProviderSummary({
       )}
       {hasSettings ? (
         <View className={expanded ? undefined : "hidden"}>
-          <ClaudeInstallationControls environment={environment} provider={provider} />
+          {hasCodexSettings ? (
+            <ClaudeInstallationControls environment={environment} provider={provider} />
+          ) : null}
+          {hasNativeSessions ? (
+            <View className="border-t border-border-subtle">
+              <SettingsRow
+                icon="bubble.left.and.bubble.right"
+                label={gt`Native sessions`}
+                onPress={() =>
+                  pushSettingsPage(navigation, "SettingsProviderSessions", {
+                    environmentId: environment.environmentId,
+                    instanceId: provider.instanceId,
+                  })
+                }
+              />
+            </View>
+          ) : null}
+          <ProviderUsageAccessRow environment={environment} provider={provider} />
         </View>
       ) : null}
     </View>
@@ -761,6 +833,7 @@ function ProviderAccount({
   readonly onExpandedChange: (expanded: boolean) => void;
   readonly reorderAccessibility?: SortableReorderAccessibilityProps | undefined;
 }) {
+  const navigation = useNavigation();
   const m = useMessages();
   const t = useUiTranslation();
   const gt = useGT();
@@ -774,6 +847,8 @@ function ProviderAccount({
   const complete = useAtomCommand(serverEnvironment.completeProviderAuth, options);
   const cancel = useAtomCommand(serverEnvironment.cancelProviderAuth, options);
   const logout = useAtomCommand(serverEnvironment.logoutProviderAuth, options);
+  const logoutAgent = useAtomCommand(serverEnvironment.logoutAcpRegistry, options);
+  const acceptAgentUrl = useAtomCommand(serverEnvironment.acceptAcpRegistryUrlAuth, options);
   const removeMethod = useAtomCommand(serverEnvironment.removeProviderAuthMethod, options);
   const canRemoveMethod = useAtomValue(
     serverEnvironment.removeProviderAuthMethod.permissionAtom(environmentId),
@@ -783,6 +858,8 @@ function ProviderAccount({
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  // The environment can't tell whether such an agent is signed in, so only this says it worked.
+  const [signedOutOfAgent, setSignedOutOfAgent] = useState(false);
   const [draft, setDraft] = useState({ id: "", values: {} as Record<string, string> });
   const state = auth.data;
   const interaction = state?.interaction;
@@ -871,8 +948,12 @@ function ProviderAccount({
     provider.enabled &&
     provider.installed;
   const signInDisabled = disabled || state === null;
+  const signOutOfAgent = canSignOutOfAcpAgent(provider);
   const canSignOut =
-    !active && signedIn && (provider.auth.canLogout ?? provider.setup?.canAuthenticate);
+    !active &&
+    (signOutOfAgent || (signedIn && (provider.auth.canLogout ?? provider.setup?.canAuthenticate)));
+  const agentAction = active ? undefined : provider.auth.action;
+  const documentationUrl = needsExternalSetup ? provider.setup?.documentationUrl : undefined;
   const showCallback =
     Boolean(url) && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction);
   const usesCredentials =
@@ -887,13 +968,15 @@ function ProviderAccount({
           ? gt`Signed in`
           : isDiscovering
             ? gt`Discovering sign-in methods…`
-            : needsExternalSetup
-              ? gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`
-              : !provider.installed
-                ? gt`Not installed`
-                : usesCredentials
-                  ? gt`Connect to load models`
-                  : gt`Not signed in`;
+            : signedOutOfAgent
+              ? gt`Signed out`
+              : needsExternalSetup
+                ? gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`
+                : !provider.installed
+                  ? gt`Not installed`
+                  : usesCredentials
+                    ? gt`Connect to load models`
+                    : gt`Not signed in`;
   const statusText = status ? t(status) : undefined;
   const subtitle =
     name === providerName || provider.driver === "acpRegistry"
@@ -934,14 +1017,45 @@ function ProviderAccount({
           text: t("Sign out"),
           style: "destructive",
           onPress: () => {
-            void run(() => logout(target));
+            void run(() => (signOutOfAgent ? logoutAgent(target) : logout(target))).then((done) => {
+              if (done && signOutOfAgent) setSignedOutOfAgent(true);
+            });
           },
         },
       ],
     );
   }
+  function openDocs(docsUrl: string) {
+    void tryOpenExternalUrl(docsUrl).then((opened) => {
+      if (!opened) setError(gt`Could not open the provider docs.`);
+    });
+  }
+  async function openAgentPage({ elicitationId, url: page }: AcpRegistryUrlAuthAction) {
+    let accepted = false;
+    const sent = await run(async () => {
+      const result = await acceptAgentUrl({ environmentId, input: { instanceId, elicitationId } });
+      accepted = result._tag === "Success" && result.value.accepted;
+      return result;
+    });
+    if (!sent) return;
+    if (!accepted) setError(gt`The authentication request expired.`);
+    else if (!(await tryOpenExternalUrl(page, "provider-auth"))) {
+      setError(gt`Could not open the sign-in page.`);
+    }
+  }
+  /** The agent chose the page, so its address is shown before it opens. */
+  function continueAuthentication(action: AcpRegistryUrlAuthAction) {
+    Dialog.alert(gt`Continue authentication`, `${action.message}\n\n${action.url}`, [
+      { text: gt`Cancel`, style: "cancel" },
+      {
+        text: gt({ context: "verb, opens a link" })`Open`,
+        onPress: () => void openAgentPage(action),
+      },
+    ]);
+  }
   function onMenuAction(id: string) {
     if (id === "signOut") signOut();
+    else if (id === "docs" && documentationUrl) openDocs(documentationUrl);
     // iOS keeps a disabled submenu's children selectable, so sign-in guards here too.
     else if (signInDisabled) return;
     else if (id.startsWith("remove:")) {
@@ -954,6 +1068,7 @@ function ProviderAccount({
   }
   const accountActions: MenuAction[] = [
     ...removeActions,
+    ...(documentationUrl ? [{ id: "docs", title: gt`Docs`, image: "arrow.up.right" }] : []),
     ...(canSignIn
       ? [
           {
@@ -978,7 +1093,10 @@ function ProviderAccount({
             id: "signOut",
             title: t("Sign out"),
             image: "rectangle.portrait.and.arrow.right",
-            attributes: { destructive: true, disabled: disabled || state === null },
+            attributes: {
+              destructive: true,
+              disabled: signOutOfAgent ? pending : disabled || state === null,
+            },
           },
         ]
       : []),
@@ -987,16 +1105,8 @@ function ProviderAccount({
     <View className="h-11 w-11 items-center justify-center">
       <AppActivityIndicator colorClassName="accent-icon" />
     </View>
-  ) : needsExternalSetup && provider.setup?.documentationUrl ? (
-    <ControlPill
-      variant="pill"
-      label={t("Docs")}
-      onPress={() => {
-        void tryOpenExternalUrl(provider.setup!.documentationUrl!).then((opened) => {
-          if (!opened) setError(gt`Could not open the provider docs.`);
-        });
-      }}
-    />
+  ) : documentationUrl && !signOutOfAgent ? (
+    <ControlPill variant="pill" label={t("Docs")} onPress={() => openDocs(documentationUrl)} />
   ) : active && state?.flowId ? (
     <ControlPill
       variant="pill"
@@ -1007,7 +1117,7 @@ function ProviderAccount({
         void run(() => cancel({ environmentId, input: { instanceId, flowId: state.flowId! } }));
       }}
     />
-  ) : signedIn && !active && accountActions.length > 0 ? (
+  ) : (signedIn || signOutOfAgent) && !active && accountActions.length > 0 ? (
     <Menu
       accessible
       accessibilityRole="button"
@@ -1175,6 +1285,14 @@ function ProviderAccount({
             ) : null}
           </View>
         ) : null}
+        {agentAction ? (
+          <SettingsActionRow
+            icon="globe"
+            label={gt`Continue authentication`}
+            disabled={pending}
+            onPress={() => continueAuthentication(agentAction)}
+          />
+        ) : null}
         {url ? (
           <SettingsActionRow
             icon="globe"
@@ -1199,6 +1317,21 @@ function ProviderAccount({
           environment.serverConfig.environment.capabilities?.codexByok) ? (
           <ClaudeInstallationControls environment={environment} provider={provider} />
         ) : null}
+        {provider.nativeSessions?.canList === true ? (
+          <View className="border-t border-border-subtle">
+            <SettingsRow
+              icon="bubble.left.and.bubble.right"
+              label={gt`Native sessions`}
+              onPress={() =>
+                pushSettingsPage(navigation, "SettingsProviderSessions", {
+                  environmentId,
+                  instanceId,
+                })
+              }
+            />
+          </View>
+        ) : null}
+        <ProviderUsageAccessRow environment={environment} provider={provider} />
       </View>
     </View>
   );

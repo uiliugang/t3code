@@ -1,3 +1,4 @@
+import { projectPanelPath } from "~/lib/projectEntryPath";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { MISSING_FILE_ACCESS_MESSAGE } from "@t3tools/client-runtime/state/assets";
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
@@ -445,7 +446,10 @@ export function assetMediaActionsSource(input: {
           onOpenFile: () =>
             useRightPanelStore
               .getState()
-              .openFile({ environmentId, threadId: resource.threadId }, relativePath),
+              .openFile(
+                { environmentId, threadId: resource.threadId },
+                projectPanelPath(relativePath),
+              ),
         }
       : {}),
   };

@@ -56,9 +56,10 @@ describe("settings scope axes", () => {
       expect(selected).toEqual(expected);
     }
 
-    for (const path of ["/settings/meituan", "/settings/connections", "/settings/access"]) {
+    for (const path of ["/settings/meituan", "/settings/connections"]) {
       expect(SINGLE_ENVIRONMENT_SETTINGS_PATHS.has(path)).toBe(true);
     }
+    expect(SINGLE_ENVIRONMENT_SETTINGS_PATHS.has("/settings/access")).toBe(false);
   });
 
   it("offers checkouts only where an environment cannot tell them apart", () => {

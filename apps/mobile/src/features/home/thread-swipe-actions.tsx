@@ -1,5 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import type {
+  AccessibilityActionEvent,
+  AccessibilityActionInfo,
   ColorValue,
   LayoutChangeEvent,
   NativeScrollEvent,
@@ -69,6 +71,12 @@ interface ThreadSwipeAction extends Pick<
 
 interface ThreadSwipeSecondaryAction extends ThreadSwipeAction {
   readonly tone: "primary" | "secondary" | "danger";
+}
+
+/** Screen readers use the swipe gesture to move focus, so the row offers its swipe actions by name. */
+export interface ThreadSwipeAccessibility {
+  readonly accessibilityActions: ReadonlyArray<AccessibilityActionInfo>;
+  readonly onAccessibilityAction: (event: AccessibilityActionEvent) => void;
 }
 
 function swipeActionsWidth(hasSecondaryAction: boolean, hasMiddleAction = false) {
@@ -243,7 +251,7 @@ export function useSwipeableScrollGate(options?: {
 
 interface ThreadSwipeableProps {
   readonly backgroundColor: ColorValue;
-  readonly children: (close: () => void) => ReactNode;
+  readonly children: (close: () => void, accessibility: ThreadSwipeAccessibility) => ReactNode;
   readonly compactActions?: boolean;
   readonly containerStyle?: StyleProp<ViewStyle>;
   readonly enabled?: boolean;
@@ -504,6 +512,40 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
     props.compactActions === true ||
     (measuredRowHeight > 0 && measuredRowHeight < fullActionsHeight);
   const { secondaryAction, middleAction, threadTitle } = props;
+  /* oxlint-disable react/refs -- The refs are read only when a screen reader runs an action. */
+  const swipeAccessibility = useMemo<ThreadSwipeAccessibility>(() => {
+    const secondary = resolveSecondaryAction({
+      close,
+      onDelete,
+      secondaryAction,
+      threadTitle,
+      resolve: m,
+    });
+    return {
+      accessibilityActions: [
+        { name: "swipePrimary", label: primaryAction.accessibilityLabel },
+        ...(middleAction ? [{ name: "swipeMiddle", label: middleAction.accessibilityLabel }] : []),
+        ...(secondary ? [{ name: "swipeSecondary", label: secondary.accessibilityLabel }] : []),
+      ],
+      onAccessibilityAction: ({ nativeEvent }) => {
+        // A row on its way out ignores touches, but not screen readers.
+        if (dismissalRef.current) return;
+        if (nativeEvent.actionName === "swipePrimary") commitPrimaryAction();
+        if (nativeEvent.actionName === "swipeMiddle") middleAction?.onPress();
+        if (nativeEvent.actionName === "swipeSecondary") secondary?.onPress();
+      },
+    };
+  }, [
+    close,
+    commitPrimaryAction,
+    m,
+    middleAction,
+    onDelete,
+    primaryAction.accessibilityLabel,
+    secondaryAction,
+    threadTitle,
+  ]);
+  /* oxlint-enable react/refs */
   const actionSlotStyle = useMemo(
     () => ({ width: actionsWidth, height: "100%" as const }),
     [actionsWidth],
@@ -591,7 +633,7 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
           >
             {
               /* oxlint-disable react/refs -- The render callback receives a close/open handler; only invoking that handler accesses the ref. */
-              props.children(close)
+              props.children(close, swipeAccessibility)
               /* oxlint-enable react/refs */
             }
           </ReanimatedSwipeable>

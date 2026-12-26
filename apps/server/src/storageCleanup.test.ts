@@ -53,6 +53,8 @@ import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.t
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
@@ -444,6 +446,7 @@ const cleanupFixture = (
       remove: () => Effect.succeed({ removed: [], kept: [] }),
     };
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
+    const notices: Array<{ threadId: ThreadId; message: string }> = [];
     let merges: Stream.Stream<PullRequestService.PullRequestMergeEvent> = Stream.empty;
     // Undefined keeps a mock without `list`: branch cleanup falls back to per-branch lookups.
     let pullRequestListResult: PullRequestListResult | undefined;
@@ -659,6 +662,16 @@ const cleanupFixture = (
             return sessionLive;
           }).pipe(Effect.tap(() => Effect.suspend(() => onLiveCheck))),
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
+      Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))),
+      Effect.provideService(EventSink.EventSinkV2, {
+        write: (input: { events: ReadonlyArray<OrchestrationV2DomainEvent> }) =>
+          Effect.sync(() => {
+            for (const event of input.events)
+              if (event.type === "turn-item.updated" && event.payload.type === "system_notice")
+                notices.push({ threadId: event.threadId, message: event.payload.message });
+            return [];
+          }),
+      } as unknown as EventSink.EventSinkV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         streamDomainEvents: Stream.suspend(() => events),
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
@@ -979,6 +992,7 @@ const cleanupFixture = (
             terminal,
           ];
         }),
+      notices: () => [...notices],
       gitInspections: () => gitInspections,
       remoteListCalls: () => remoteListCalls,
       primaryRemoteCalls: () => primaryRemoteCalls,
@@ -1541,6 +1555,23 @@ const pausedMeasurementFixture = (storageCleanup?: StorageCleanupSettings) =>
     );
     measuredPath = yield* fs.realPath(fixture.worktree);
     return { ...fixture, measuring, resume };
+  });
+/** Files named big.bin count as 64 MB, so a folder holding one is worth deleting. */
+const withBigFiles = (onWalk: () => Effect.Effect<unknown> = () => Effect.void) =>
+  Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
+    const fs = yield* FileSystem.FileSystem;
+    return yield* effect.pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        lstat: (target) =>
+          target.endsWith("big.bin")
+            ? onWalk().pipe(
+                Effect.andThen(fs.lstat(target)),
+                Effect.map((info) => ({ ...info, blocks: Option.some(131_072n) })),
+              )
+            : fs.lstat(target),
+      }),
+    );
   });
 const cleanupTestLayer = GitVcsDriver.layer.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "storage-cleanup-" })),
@@ -12706,3 +12737,199 @@ it.effect(
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
+
+describe("worktrees kept for local changes", () => {
+  const CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55\n";
+  /** A due worktree with local edits, an install in two folders and a tagged build folder. */
+  const installedFixture = Effect.fnUntraced(function* (onWalk?: () => Effect.Effect<unknown>) {
+    const fixture = yield* cleanupFixture().pipe(withBigFiles(onWalk));
+    const { fs, worktree } = fixture;
+    fixture.setThreads([
+      shell({
+        branch: "feature",
+        worktreePath: worktree,
+        latestRunId: RunId.make("run-1"),
+      }),
+    ]);
+    yield* fs.writeFileString(
+      `${worktree}/.gitignore`,
+      "dist/\nnode_modules/\nfixtures/**/\n!fixtures/node_modules/\n.env\ntarget/\ncache/\nlinked\n",
+    );
+    for (const folder of ["node_modules", "packages/a/node_modules", "target"])
+      yield* fs.makeDirectory(`${worktree}/${folder}`, { recursive: true });
+    yield* fs.writeFileString(`${worktree}/node_modules/big.bin`, "package\n");
+    yield* fs.writeFileString(`${worktree}/packages/a/node_modules/tool.js`, "tool\n");
+    yield* fs.writeFileString(`${worktree}/target/CACHEDIR.TAG`, CACHE_TAG);
+    yield* fs.writeFileString(`${worktree}/target/big.bin`, "build\n");
+    return fixture;
+  });
+  const present = (fs: FileSystem.FileSystem, root: string, files: ReadonlyArray<string>) =>
+    Effect.filter(files, (file) => fs.exists(`${root}/${file}`));
+
+  it.live("frees only ignored installs and tagged caches, once", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        let walks = 0;
+        const { service, fs, repo, worktree, command, notices, activate } = yield* installedFixture(
+          () => Effect.sync(() => walks++),
+        );
+        const outside = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-outside-" });
+        yield* fs.writeFileString(`${outside}/mine.txt`, "mine\n");
+        yield* fs.symlink(outside, `${worktree}/node_modules/linked-package`);
+        yield* fs.symlink(outside, `${worktree}/linked`);
+        yield* fs.makeDirectory(`${worktree}/dist`);
+        yield* fs.makeDirectory(`${worktree}/fixtures/node_modules`, { recursive: true });
+        yield* fs.makeDirectory(`${worktree}/cache`);
+        yield* command(repo, ["clone", "--no-hardlinks", repo, `${worktree}/cache/clone`]);
+        const kept = [
+          "tracked.txt",
+          "notes.txt",
+          ".env",
+          "dist/big.bin",
+          "fixtures/node_modules/.env",
+          "vendor/node_modules/patched.js",
+          "cache/CACHEDIR.TAG",
+          "cache/big.bin",
+          "cache/clone/.git/HEAD",
+          "linked/mine.txt",
+        ];
+        yield* fs.makeDirectory(`${worktree}/vendor/node_modules`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/vendor/node_modules/patched.js`, "theirs\n");
+        yield* command(worktree, ["add", "-f", "vendor"]);
+        yield* command(worktree, ["commit", "-m", "vendor"]);
+        yield* command(worktree, ["rm", "-r", "--cached", "vendor"]);
+        for (const file of [...kept.slice(1, 6), "cache/big.bin"])
+          yield* fs.writeFileString(`${worktree}/${file}`, "mine\n");
+        yield* fs.writeFileString(`${worktree}/cache/CACHEDIR.TAG`, CACHE_TAG);
+
+        const report = yield* service.runNow;
+
+        const freed = ["node_modules", "packages/a/node_modules", "target"];
+        expect(yield* present(fs, worktree, freed)).toEqual([]);
+        expect(yield* present(fs, worktree, kept)).toEqual(kept);
+        const entry = report.entries.find(({ path }) => path === worktree);
+        expect(entry).toMatchObject({
+          outcome: "kept",
+          reason:
+            "Has uncommitted changes (3 files). Deleted node_modules and target to free disk space",
+          bytes: null,
+        });
+        expect(entry?.bytesFreed).toBeGreaterThanOrEqual(2 * 64 * 1024 * 1024);
+        expect(report.bytesFreed).toBe(entry?.bytesFreed);
+        expect(notices()).toEqual([
+          { threadId: "thread-1", message: expect.stringContaining("node_modules and target") },
+        ]);
+
+        // What stays is remembered: the hourly sweep does not walk it again.
+        walks = 0;
+        yield* activate(Stream.empty);
+        const [repeat] = yield* service.reports.pipe(
+          Stream.filter((next) => next?.trigger === "automatic"),
+          Stream.take(1),
+          Stream.runCollect,
+        );
+        expect(repeat?.entries.find(({ path }) => path === worktree)).toEqual({
+          ...entry,
+          reason: "Has uncommitted changes (3 files)",
+          bytesFreed: undefined,
+        });
+        expect(walks).toBe(0);
+        expect(notices()).toHaveLength(1);
+
+        // A delete that was cut short is finished, however little is left.
+        yield* fs.makeDirectory(`${worktree}/node_modules/.removing-abc123`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/node_modules/.removing-abc123/tool.js`, "tool\n");
+        yield* service.runNow;
+        expect(yield* present(fs, worktree, ["node_modules", ...kept])).toEqual(kept);
+      }),
+    ),
+  );
+
+  it.live("keeps symlinked node_modules intact (worktreeDependencyMode symlink safety)", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture().pipe(withBigFiles());
+        const { service, fs, worktree } = fixture;
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: worktree,
+            latestRunId: RunId.make("run-1"),
+          }),
+        ]);
+        const sharedDeps = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-shared-deps-" });
+        yield* fs.writeFileString(`${sharedDeps}/big.bin`, "shared-dep\n");
+        yield* fs.writeFileString(`${worktree}/.gitignore`, "node_modules/\n");
+        yield* fs.symlink(sharedDeps, `${worktree}/node_modules`);
+        yield* fs.writeFileString(`${worktree}/notes.txt`, "local\n");
+
+        const report = yield* service.runNow;
+
+        expect(yield* fs.exists(`${sharedDeps}/big.bin`)).toBe(true);
+        expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(true);
+        expect(report.entries.find(({ path }) => path === worktree)?.bytesFreed).toBeUndefined();
+      }),
+    ),
+  );
+
+  it.live.each([
+    ["a terminal opens during the walk", "has uncommitted changes", ["node_modules", "target"]],
+    ["every ignored file counts as local", "has uncommitted changes", ["target"]],
+    ["the user locks it during the walk", "has uncommitted changes", ["node_modules", "target"]],
+    ["a repository appears in it during the walk", "could not delete", ["node_modules", "target"]],
+    ["one install folder cannot be emptied", "could not delete", ["node_modules", "target"]],
+  ] as const)("when %s, keeps what that protects", ([protection, reason, protectedFolders]) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        let onWalk: Effect.Effect<unknown> = Effect.void;
+        const fixture = yield* installedFixture(() => onWalk);
+        const { service, fs, repo, worktree, command } = fixture;
+        const readOnly = `${worktree}/packages/a/node_modules`;
+        if (protection === "a terminal opens during the walk")
+          onWalk = fixture.openTerminal({ cwd: worktree, worktreePath: null });
+        else if (protection === "every ignored file counts as local")
+          fixture.setPolicy("any-local-files");
+        else if (protection === "the user locks it during the walk")
+          onWalk = command(repo, ["worktree", "lock", worktree]).pipe(Effect.ignore);
+        else if (protection === "a repository appears in it during the walk")
+          onWalk = fs
+            .writeFileString(`${worktree}/node_modules/.git`, "gitdir: elsewhere\n")
+            .pipe(Effect.ignore);
+        else yield* fs.chmod(readOnly, 0o555);
+
+        const report = yield* service.runNow.pipe(
+          Effect.ensuring(fs.chmod(readOnly, 0o755).pipe(Effect.ignore)),
+        );
+
+        expect(report.entries[0]?.reason.toLowerCase()).toContain(reason);
+        const files = ["node_modules/big.bin", "target/big.bin"];
+        expect(yield* present(fs, worktree, files)).toEqual(
+          protectedFolders.map((folder) => `${folder}/big.bin`),
+        );
+        expect(fixture.notices()).toHaveLength(protectedFolders.length === 1 ? 1 : 0);
+      }),
+    ),
+  );
+
+  it.live(
+    "deletes rebuildable folders containing nested read-only subdirectories without leaving .removing-* behind",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, worktree } = yield* installedFixture();
+          const readOnlySubdir = `${worktree}/target/cache/readonly-subdir`;
+          yield* fs.makeDirectory(readOnlySubdir, { recursive: true });
+          yield* fs.writeFileString(`${readOnlySubdir}/artifact.bin`, "cached\n");
+          yield* fs.chmod(readOnlySubdir, 0o555);
+
+          const report = yield* service.runNow.pipe(
+            Effect.ensuring(fs.chmod(readOnlySubdir, 0o755).pipe(Effect.ignore)),
+          );
+
+          expect(report.entries[0]?.bytesFreed ?? 0).toBeGreaterThan(0);
+          expect(yield* fs.exists(`${worktree}/target`)).toBe(false);
+          expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(false);
+        }),
+      ),
+  );
+});

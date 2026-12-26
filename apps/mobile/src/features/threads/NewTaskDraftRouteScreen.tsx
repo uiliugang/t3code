@@ -8,7 +8,7 @@ import {
   usePreventRemoveContext,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { msg, getMessages } from "gt-react-native";
+import { getMessages, msg, useGT } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { useAtomValue } from "@effect/atom-react";
@@ -18,6 +18,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts";
 import { AppText as Text } from "../../components/ui/AppText";
 
 import { useProjects } from "../../state/entities";
@@ -34,6 +35,7 @@ import {
   makeNewTaskBranchCheckouts,
 } from "./new-task-branch-checkout";
 import { liveNewTaskFlowKeys, newTaskFlowKey } from "./new-task-flow-state";
+import { useEnvironmentProjectsLoading } from "./use-environment-projects-loading";
 import { AppBar } from "../../components/ui/AppBar";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 
@@ -94,6 +96,7 @@ const idleBranchCheckoutAtom = Atom.make(AsyncResult.initial<BranchCheckoutResul
 );
 
 export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraftRouteParams>) {
+  const gt = useGT();
   const t = useUiTranslation();
 
   const currentRoute = useRoute();
@@ -143,6 +146,23 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
       (!catalogState.hasLoadedShellSnapshot &&
         catalogState.hasConnectingEnvironment &&
         catalogState.connectionError === null));
+
+  const incomingShareId = Array.isArray(params.incomingShareId)
+    ? params.incomingShareId[0]
+    : params.incomingShareId;
+  const routeEnvironmentLoading = useEnvironmentProjectsLoading(
+    incomingShareId && initialProjectRef.environmentId
+      ? EnvironmentId.make(initialProjectRef.environmentId)
+      : null,
+  );
+  // Other environments can load first; the draft would fall back to one of their projects.
+  const waitingForShareProject = Boolean(
+    incomingShareId &&
+    initialProjectRef.environmentId &&
+    initialProjectRef.projectId &&
+    !checkoutProject &&
+    routeEnvironmentLoading,
+  );
 
   // The checkout is keyed by its request, so a reconnect that drops and
   // restores the project reads the same checkout instead of running another.
@@ -205,20 +225,18 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
 
   return (
     <>
-      {preparingBranch ? (
+      {waitingForShareProject || preparingBranch ? (
         <ThreadScreenFallback header={<AppBar title={t("New thread")} onBack={goBack} />}>
           <View className="flex-1 items-center justify-center bg-screen">
-            <Text className="text-foreground">{t("Switching branch...")}</Text>
+            <Text className="text-foreground">
+              {waitingForShareProject ? gt`Connecting to environment` : t("Switching branch...")}
+            </Text>
           </View>
         </ThreadScreenFallback>
       ) : (
         <NewTaskDraftScreen
           initialProjectRef={preparedProjectRef}
-          incomingShareId={
-            Array.isArray(params.incomingShareId)
-              ? params.incomingShareId[0]
-              : params.incomingShareId
-          }
+          incomingShareId={incomingShareId}
           draftId={draftId}
         />
       )}

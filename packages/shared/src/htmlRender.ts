@@ -625,3 +625,30 @@ export function filePreviewRestoreScrollMessage(scroll: FilePreviewScroll) {
     params: { x: scroll.x, y: scroll.y },
   } as const;
 }
+
+const SELECTION_METHOD = "t3/notifications/selection";
+const SELECTION_SCRIPT = `"use strict";(()=>{var r=${JSON.stringify(SELECTION_METHOD)};if(window.parent!==window||window.ReactNativeWebView){let E=function(){o=!1;let t=document.getSelection(),e=t?.rangeCount&&!t.isCollapsed?t.getRangeAt(0):null,n=e&&!document.activeElement?.matches("input,textarea")&&!document.activeElement?.isContentEditable?t.toString().trim().slice(0,8001):"",a=n?e.getBoundingClientRect():null;i(n,a)},i=function(t,e){c=!!t;let n={jsonrpc:"2.0",method:r,params:{text:t,left:e?.left??0,top:e?.top??0,bottom:e?.bottom??0}};window.parent!==window?window.parent.postMessage(n,"*"):window.ReactNativeWebView.postMessage(JSON.stringify(n))},s=function(){c&&i("",null)};let o=!1,c=!1;window.addEventListener("blur",s),document.addEventListener("scroll",s,!0),document.addEventListener("selectionchange",()=>{o||requestAnimationFrame(E),o=!0})}})();`;
+
+export const HTML_RENDER_SELECTION_PARAM = "t3-selection";
+export const HTML_RENDER_SELECTION_SCRIPT = `<script>${SELECTION_SCRIPT}</script>`;
+export const HTML_RENDER_NATIVE_SELECTION_SCRIPT = `${SELECTION_SCRIPT}true;`;
+
+export function readHtmlRenderSelection(data: unknown) {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== SELECTION_METHOD) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { text, left, top, bottom } = params as Record<string, unknown>;
+  if (
+    typeof text !== "string" ||
+    text.length > 8001 ||
+    typeof left !== "number" ||
+    !Number.isFinite(left) ||
+    typeof top !== "number" ||
+    !Number.isFinite(top) ||
+    typeof bottom !== "number" ||
+    !Number.isFinite(bottom)
+  )
+    return undefined;
+  return text.trim() ? { text, left, top, bottom } : null;
+}

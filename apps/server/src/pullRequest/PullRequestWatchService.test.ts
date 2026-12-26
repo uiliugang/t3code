@@ -135,6 +135,9 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly project?: OrchestrationProjectShell;
+  readonly checkoutProject?: OrchestrationProjectShell;
+  readonly extraProjects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly thread?: OrchestrationV2AppThread;
   readonly readFailure?: PullRequestProviderError;
   readonly readState?: PullRequestSummary["state"];
@@ -146,6 +149,8 @@ interface HarnessOptions {
   readonly detailRelease?: Deferred.Deferred<void>;
   readonly mergeActionSummary?: ProviderChangeRequestSummary;
   readonly snoozedUntil?: string;
+  readonly onSummaryCwd?: (cwd: string) => void;
+  readonly onDetailCwd?: (cwd: string) => void;
   readonly summaryGate?:
     | {
         readonly started: Deferred.Deferred<void>;
@@ -197,7 +202,8 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
 
   const mergeActions = yield* Ref.make<ReadonlyArray<unknown>>([]);
   const prHarness = yield* makePullRequestServiceHarness({
-    projects: [makeProject()],
+    projects: [options.project ?? makeProject(), ...(options.extraProjects ?? [])],
+    ...(options.checkoutProject === undefined ? {} : { checkoutProject: options.checkoutProject }),
     providers: [
       fakePullRequestProvider("github", {
         capabilities: {
@@ -209,8 +215,9 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
           review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
           reviewers: { request: false, listCandidates: false },
         },
-        getChangeRequestSummary: ({ number, repository }) =>
+        getChangeRequestSummary: ({ cwd, number, repository }) =>
           Effect.gen(function* () {
+            options.onSummaryCwd?.(cwd);
             if (options.summaryGate !== undefined) {
               yield* Deferred.succeed(options.summaryGate.started, undefined);
               yield* Deferred.await(options.summaryGate.release);
@@ -233,8 +240,9 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
                 : { checksState: options.readChecksState }),
             };
           }),
-        getChangeRequest: ({ number, repository }) =>
+        getChangeRequest: ({ cwd, number, repository }) =>
           Effect.gen(function* () {
+            options.onDetailCwd?.(cwd);
             if (options.detailEntered !== undefined) {
               yield* Deferred.succeed(options.detailEntered, undefined);
             }
@@ -395,6 +403,56 @@ describe("PullRequestWatchService", () => {
     ),
   );
 
+  it.effect("watches and unwatches a PR named by number alone in the project's repository", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        expect(yield* harness.setWatching(true, { number: 9 })).toMatchObject({
+          host: "github.com",
+          repository: "t3tools/t3code",
+          number: 9,
+          watching: true,
+        });
+        expect(yield* harness.setWatching(false, { number: 9 })).toMatchObject({
+          repository: "t3tools/t3code",
+          number: 9,
+          wasWatching: true,
+        });
+      }),
+    ),
+  );
+
+  it.effect("watches and unwatches the branch's PR when the call names none", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          thread: makeThread([makeLink(7)], {
+            branch: "feature",
+            branchPullRequest: {
+              projectId: PROJECT_ID,
+              repository: "t3tools/t3code",
+              number: 9,
+              url: "https://github.com/t3tools/t3code/pull/9",
+            },
+          }),
+        });
+        expect(yield* harness.setWatching(true, {})).toMatchObject({ number: 9, watching: true });
+        expect(yield* harness.setWatching(false, {})).toMatchObject({
+          number: 9,
+          wasWatching: true,
+        });
+        // A repository alone names no pull request, and may not be the branch's.
+        expect(
+          yield* harness.setWatching(false, { repository: "acme/web" }).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PullRequestTargetIncompleteError" });
+
+        const none = yield* makeHarness({ thread: makeThread([makeLink(7)]) });
+        expect(yield* none.setWatching(false, {}).pipe(Effect.flip)).toMatchObject({
+          _tag: "PullRequestBranchHasNoneError",
+        });
+      }),
+    ),
+  );
   it.effect("reports merged PRs without watching and keeps an active watch usable offline", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -933,5 +991,194 @@ describe("PullRequestWatchService", () => {
         expect(after?.pullRequests?.[0]?.watch?.autoMerge?.settleOnMerge).toBe(true);
       }),
     ),
+  );
+
+  it.effect(
+    "ignores created PRs from other repositories on the same branch when watching without a target",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const ownLink = makeLink(7, { source: "created", headBranch: "feature" });
+          const otherRepoLink: ThreadPullRequestLink = {
+            ...makeLink(8, { source: "created", headBranch: "feature" }),
+            repository: "other/repo",
+            url: "https://github.com/other/repo/pull/8",
+          };
+          const harness = yield* makeHarness({
+            thread: makeThread([ownLink, otherRepoLink], {
+              branch: "feature",
+              branchPullRequest: null,
+            }),
+          });
+          const result = yield* harness.setWatching(true, {});
+          expect(result.repository).toBe("t3tools/t3code");
+          expect(result.number).toBe(7);
+        }),
+      ),
+  );
+
+  it.effect(
+    "matches a newly created upstream PR on a fork and handles projects without repositoryIdentity",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const baseProject = makeProject();
+          const forkProject: OrchestrationProjectShell = {
+            ...baseProject,
+            repositoryIdentity: {
+              ...baseProject.repositoryIdentity!,
+              origin: {
+                canonicalKey: "github.com/contributor/t3code",
+                remoteUrl: "git@github.com:contributor/t3code.git",
+                displayName: "contributor/t3code",
+              },
+            },
+          };
+          const upstreamLink = makeLink(7, { source: "created", headBranch: "feature" });
+          const forkHarness = yield* makeHarness({
+            project: forkProject,
+            thread: makeThread([upstreamLink], { branch: "feature", branchPullRequest: null }),
+          });
+          const forkResult = yield* forkHarness.setWatching(true, {});
+          expect(forkResult.repository).toBe("t3tools/t3code");
+          expect(forkResult.number).toBe(7);
+
+          const crossHostForkProject: OrchestrationProjectShell = {
+            ...baseProject,
+            repositoryIdentity: {
+              canonicalKey: "gitlab.com/t3tools/t3code",
+              locator: {
+                source: "git-remote",
+                remoteName: "upstream",
+                remoteUrl: "git@gitlab.com:t3tools/t3code.git",
+              },
+              provider: SourceControlProviderKind.make("gitlab"),
+              displayName: "t3tools/t3code",
+              origin: {
+                canonicalKey: "github.com/contributor/t3code",
+                remoteUrl: "git@github.com:contributor/t3code.git",
+                displayName: "contributor/t3code",
+              },
+            },
+          };
+          const crossUpstreamLink: ThreadPullRequestLink = {
+            ...makeLink(9, { source: "created", headBranch: "feature" }),
+            host: "gitlab.com",
+            repository: "t3tools/t3code",
+            url: "https://gitlab.com/t3tools/t3code/-/merge_requests/9",
+          };
+          const crossOriginLink: ThreadPullRequestLink = {
+            ...makeLink(42, { source: "created", headBranch: "feature" }),
+            host: "github.com",
+            repository: "contributor/t3code",
+            url: "https://github.com/contributor/t3code/pull/42",
+          };
+          const crossOnlyHarness = yield* makeHarness({
+            project: crossHostForkProject,
+            thread: makeThread([crossOriginLink], { branch: "feature", branchPullRequest: null }),
+          });
+          const crossOnlyResult = yield* crossOnlyHarness.setWatching(true, {});
+          expect(crossOnlyResult.host).toBe("github.com");
+          expect(crossOnlyResult.repository).toBe("contributor/t3code");
+          expect(crossOnlyResult.number).toBe(42);
+
+          const crossLatestHarness = yield* makeHarness({
+            project: crossHostForkProject,
+            thread: makeThread([crossUpstreamLink, crossOriginLink], {
+              branch: "feature",
+              branchPullRequest: null,
+            }),
+          });
+          const crossLatestResult = yield* crossLatestHarness.setWatching(true, {});
+          expect(crossLatestResult.host).toBe("github.com");
+          expect(crossLatestResult.repository).toBe("contributor/t3code");
+          expect(crossLatestResult.number).toBe(42);
+
+          const noIdentityProject: OrchestrationProjectShell = {
+            ...baseProject,
+            repositoryIdentity: null,
+          };
+          const siblingGithubProject: OrchestrationProjectShell = {
+            ...baseProject,
+            id: ProjectId.make("project-github-host"),
+            workspaceRoot: "/workspace/sibling",
+          };
+          const singleHarness = yield* makeHarness({
+            project: noIdentityProject,
+            extraProjects: [siblingGithubProject],
+            thread: makeThread([upstreamLink], { branch: "feature", branchPullRequest: null }),
+          });
+          const singleResult = yield* singleHarness.setWatching(true, {});
+          expect(singleResult.repository).toBe("t3tools/t3code");
+          expect(singleResult.number).toBe(7);
+
+          const otherRepoLink: ThreadPullRequestLink = {
+            ...makeLink(8, { source: "created", headBranch: "feature" }),
+            repository: "other/repo",
+            url: "https://github.com/other/repo/pull/8",
+          };
+          const ambiguousHarness = yield* makeHarness({
+            project: noIdentityProject,
+            extraProjects: [siblingGithubProject],
+            thread: makeThread([upstreamLink, otherRepoLink], {
+              branch: "feature",
+              branchPullRequest: null,
+            }),
+          });
+          const ambiguousError = yield* Effect.flip(ambiguousHarness.setWatching(true, {}));
+          expect(ambiguousError._tag).toBe("PullRequestBranchHasNoneError");
+        }),
+      ),
+  );
+
+  it.effect(
+    "propagates pinned projectWorkspaceRoot to watch refresh and auto-merge reads after project move",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const movedProject: OrchestrationProjectShell = {
+            ...makeProject(),
+            workspaceRoot: "/workspace/moved-project",
+            repositoryIdentity: {
+              canonicalKey: "github.com/other/moved-repo",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "git@github.com:other/moved-repo.git",
+              },
+              displayName: "other/moved-repo",
+              provider: SourceControlProviderKind.make("github"),
+            },
+          };
+          const pinnedCheckoutProject: OrchestrationProjectShell = {
+            ...makeProject(),
+            workspaceRoot: "/workspace/pinned-thread-root",
+          };
+          const summaryCwds: Array<string> = [];
+          const detailCwds: Array<string> = [];
+          const harness = yield* makeHarness({
+            project: movedProject,
+            checkoutProject: pinnedCheckoutProject,
+            thread: makeThread([makeLink(12, { source: "created", headBranch: "feature" })], {
+              projectWorkspaceRoot: "/workspace/pinned-thread-root",
+              branch: "feature",
+              branchPullRequest: null,
+            }),
+            onSummaryCwd: (cwd) => summaryCwds.push(cwd),
+            onDetailCwd: (cwd) => detailCwds.push(cwd),
+          });
+
+          const watched = yield* harness.setWatching(true, {});
+          expect(watched.repository).toBe("t3tools/t3code");
+          expect(watched.number).toBe(12);
+          expect(summaryCwds.length).toBeGreaterThan(0);
+          expect(summaryCwds.every((cwd) => cwd === "/workspace/pinned-thread-root")).toBe(true);
+
+          const armed = yield* harness.setAutoMergeSettle({ enabled: true });
+          expect(armed).toMatchObject({ status: "armed", number: 12 });
+          expect(detailCwds.length).toBeGreaterThan(0);
+          expect(detailCwds.every((cwd) => cwd === "/workspace/pinned-thread-root")).toBe(true);
+        }),
+      ),
   );
 });

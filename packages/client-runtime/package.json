@@ -3,6 +3,114 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./icon-search": {
+      "types": "./src/iconSearch.ts",
+      "default": "./src/iconSearch.ts"
+    },
+    "./scheduled-task-model": {
+      "types": "./src/scheduledTaskModel.ts",
+      "default": "./src/scheduledTaskModel.ts"
+    },
+    "./thread-message-jump": {
+      "types": "./src/threadMessageJump.ts",
+      "default": "./src/threadMessageJump.ts"
+    },
+    "./html-render-citation": {
+      "types": "./src/htmlRenderCitation.ts",
+      "default": "./src/htmlRenderCitation.ts"
+    },
+    "./machine-symbols": {
+      "types": "./src/machineSymbols.ts",
+      "default": "./src/machineSymbols.ts"
+    },
+    "./list-format": {
+      "types": "./src/listFormat.ts",
+      "default": "./src/listFormat.ts"
+    },
+    "./relative-time": {
+      "types": "./src/relativeTime.ts",
+      "default": "./src/relativeTime.ts"
+    },
+    "./scoped-switch": {
+      "types": "./src/scopedSwitch.ts",
+      "default": "./src/scopedSwitch.ts"
+    },
+    "./scoped-choice": {
+      "types": "./src/scopedChoice.ts",
+      "default": "./src/scopedChoice.ts"
+    },
+    "./provider-status": {
+      "types": "./src/providerStatus.ts",
+      "default": "./src/providerStatus.ts"
+    },
+    "./provider-update": {
+      "types": "./src/providerUpdate.ts",
+      "default": "./src/providerUpdate.ts"
+    },
+    "./provider-update-all": {
+      "types": "./src/providerUpdateAll.ts",
+      "default": "./src/providerUpdateAll.ts"
+    },
+    "./provider-advanced": {
+      "types": "./src/providerAdvanced.ts",
+      "default": "./src/providerAdvanced.ts"
+    },
+    "./providers-matrix": {
+      "types": "./src/providersMatrix.ts",
+      "default": "./src/providersMatrix.ts"
+    },
+    "./acp-sessions": {
+      "types": "./src/acpSessions.ts",
+      "default": "./src/acpSessions.ts"
+    },
+    "./usage-sources": {
+      "types": "./src/usageSources.ts",
+      "default": "./src/usageSources.ts"
+    },
+    "./provider-install": {
+      "types": "./src/providerInstall.ts",
+      "default": "./src/providerInstall.ts"
+    },
+    "./access-matrix": {
+      "types": "./src/accessMatrix.ts",
+      "default": "./src/accessMatrix.ts"
+    },
+    "./access-settings": {
+      "types": "./src/accessSettings.ts",
+      "default": "./src/accessSettings.ts"
+    },
+    "./cloud-link": {
+      "types": "./src/cloudLink.ts",
+      "default": "./src/cloudLink.ts"
+    },
+    "./created-pairing-links": {
+      "types": "./src/createdPairingLinks.ts",
+      "default": "./src/createdPairingLinks.ts"
+    },
+    "./t3-connect-state": {
+      "types": "./src/t3ConnectState.ts",
+      "default": "./src/t3ConnectState.ts"
+    },
+    "./chatgpt-accounts": {
+      "types": "./src/chatGptAccounts.ts",
+      "default": "./src/chatGptAccounts.ts"
+    },
+    "./text-generators": {
+      "types": "./src/textGenerators.ts",
+      "default": "./src/textGenerators.ts"
+    },
+    "./model-ordering": {
+      "types": "./src/modelOrdering.ts",
+      "default": "./src/modelOrdering.ts"
+    },
+    "./custom-model-editor": {
+      "types": "./src/customModelEditor.ts",
+      "default": "./src/customModelEditor.ts"
+    },
+    "./provider-models": {
+      "types": "./src/providerModels.ts",
+      "default": "./src/providerModels.ts"
+    },
     "./mobile-terminal-input": {
       "types": "./src/mobileTerminalInput.ts",
       "default": "./src/mobileTerminalInput.ts"
@@ -147,6 +255,10 @@
     "./device/hub-access": {
       "types": "./src/device/hubAccess.ts",
       "default": "./src/device/hubAccess.ts"
+    },
+    "./preview/epub-location": {
+      "types": "./src/preview/epubLocation.ts",
+      "default": "./src/preview/epubLocation.ts"
     },
     "./preview/server-browser-stream": {
       "types": "./src/preview/serverBrowserStream.ts",

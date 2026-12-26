@@ -41,7 +41,7 @@ import {
 } from "../../state/use-composer-drafts";
 import { IssuePicker } from "../requirements/IssuePicker";
 import { RequirementDeliveryPanel } from "../requirements/RequirementDeliveryPanel";
-import { requestThreadMessageJump } from "../threads/threadMessageJump";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 
 export type WorkItemsRouteParams = {

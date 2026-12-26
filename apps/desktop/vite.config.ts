@@ -5,6 +5,7 @@ import { Rolldown } from "vite-plus/pack";
 
 import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-external-packages.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
+import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit.ts";
 
 const repoEnv = loadRepoEnv();
 const domTests = ["src/preview/PickPreload.test.ts"];
@@ -109,12 +110,15 @@ export default defineConfig({
     },
     {
       format: "cjs",
-      outDir: "dist-electron/backend",
+      outDir: "dist-electron",
       dts: false,
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       define: publicConfigDefine,
-      entry: ["src/backend/DesktopBackendRecoveryWorker.ts"],
+      entry: [
+        "src/app/DesktopWaylandOutputWorker.ts",
+        "src/backend/DesktopBackendRecoveryWorker.ts",
+      ],
       clean: false,
       deps: {
         alwaysBundle: (id) => !id.startsWith("node:") && !isMainProcessExternal(id),
@@ -179,6 +183,7 @@ export default defineConfig({
     },
   ],
   test: {
+    ...testWorkerLimit(),
     testTimeout: 15_000,
     // `require("electron")` downloads a missing binary, so concurrent workers race to
     // extract it into the same dist/. Install it once before any worker starts.

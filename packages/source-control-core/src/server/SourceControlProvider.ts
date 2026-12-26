@@ -52,6 +52,17 @@ export type ChangeRequestForCheckout = ChangeRequest & {
   readonly privateHeadRepository?: string | null;
 };
 
+export type CreatedChangeRequest = Pick<
+  ChangeRequest,
+  "number" | "title" | "url" | "baseRefName" | "headRefName"
+> &
+  Partial<Omit<ChangeRequest, "number" | "title" | "url" | "baseRefName" | "headRefName">> & {
+    /** Default branch reported by the forge when creating the pull request, when available. */
+    readonly baseDefaultBranch?: string;
+    /** Whether the created PR's base is the repository's default branch; absent when unknown. */
+    readonly intoDefaultBranch?: boolean;
+  };
+
 type IssueContext = { readonly cwd: string; readonly source: IssueSource };
 
 export interface SourceControlRefSelector {
@@ -273,6 +284,11 @@ export class SourceControlProvider extends Context.Service<
     /** True when `createChangeRequest` opens the change request as a draft when asked. */
     readonly createsDraftChangeRequests?: boolean;
     /**
+     * True when `createChangeRequest` fails and opens nothing while a change request from the same
+     * head into the same base is open, so a caller need not look for one first.
+     */
+    readonly refusesDuplicateChangeRequests?: boolean;
+    /**
      * The private companion of the checkout's repository, made when it has none. The branch of
      * a private change request is pushed to `url` and never to the repository itself, which
      * everyone can read. Absent on a host without private change requests.
@@ -315,13 +331,7 @@ export class SourceControlProvider extends Context.Service<
       readonly draft?: boolean;
       /** Asked only of a provider with `privateChangeRequestRemote`, which holds the head. */
       readonly private?: boolean;
-    }) => Effect.Effect<
-      | (Pick<ChangeRequest, "number" | "title" | "url" | "baseRefName" | "headRefName"> & {
-          readonly baseDefaultBranch?: string;
-        })
-      | void,
-      SourceControlProviderError
-    >;
+    }) => Effect.Effect<CreatedChangeRequest | void, SourceControlProviderError>;
     readonly getRepositoryCloneUrls: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;

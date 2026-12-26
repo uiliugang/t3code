@@ -129,7 +129,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
 }));
 
 import { DelegationProfilesSettings } from "./DelegationProfilesSettings";
-import { SettingsScopeProvider } from "./SettingsScopeContext";
+import { SettingsScopeProvider, useSettingsScope } from "./SettingsScopeContext";
 import { SETTINGS_DEVICE_ONLY_PATHS } from "./SettingsScopeSentence";
 import { SINGLE_ENVIRONMENT_SETTINGS_PATHS } from "./settingsScopeAxis";
 
@@ -346,4 +346,46 @@ it("gates Meituan navigation by the active connected settings scope and pending 
     </AppAtomRegistryProvider>,
   );
   await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("hidden");
+});
+
+it("keeps /settings/access on all environments without snapping back to the primary environment", async () => {
+  const remoteId = EnvironmentId.make("env-remote");
+  const remoteEnvironment = {
+    ...connectedEnvironment,
+    environmentId: remoteId,
+    label: "Remote",
+  } as unknown as EnvironmentPresentation;
+  state.environments = [connectedEnvironment, remoteEnvironment];
+  await resetClientSettings();
+
+  const AccessScopeProbe = () => {
+    const { scope, search } = useSettingsScope();
+    return <output data-testid="access-scope">{`${scope.kind}:${search.machine ?? "all"}`}</output>;
+  };
+
+  const renderAccess = (search: { machine?: string; project?: string }) => (
+    <AppAtomRegistryProvider>
+      <SettingsScopeProvider
+        singleEnvironment={SINGLE_ENVIRONMENT_SETTINGS_PATHS.has("/settings/access")}
+        deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has("/settings/access")}
+        defaultToLocalEnvironment={false}
+        search={search}
+        onChange={() => {}}
+      >
+        <AccessScopeProbe />
+      </SettingsScopeProvider>
+    </AppAtomRegistryProvider>
+  );
+
+  await using screen = await render(renderAccess({}), { router: "/settings/access" });
+  await expect.element(screen.getByTestId("access-scope")).toHaveTextContent("all:all");
+
+  await screen.rerender(renderAccess({ machine: remoteId }));
+  await expect
+    .element(screen.getByTestId("access-scope"))
+    .toHaveTextContent(`environment:${remoteId}`);
+
+  // Simulates #all-clients replace navigation clearing ?machine= without calling selectScope.
+  await screen.rerender(renderAccess({}));
+  await expect.element(screen.getByTestId("access-scope")).toHaveTextContent("all:all");
 });

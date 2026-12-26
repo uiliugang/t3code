@@ -58,6 +58,42 @@ export function nextScheduledRunAt(
   return null;
 }
 
+// The widest gap between two zones, from UTC-12 to UTC+14.
+const MAX_ZONE_SHIFT_MS = 26 * 60 * MINUTE_MS;
+
+/**
+ * Where a fixed-time slot saved in another time zone belongs in the zone of `now`: the
+ * scheduled time nearest to it within the maximum zone shift in either direction, so daily runs
+ * stay spaced and weekly runs move to the matching weekday even across >12h eastward shifts.
+ * Null when the slot already fits this zone or when the nearest time has already passed.
+ */
+export function rezonedFixedTimeSlot(
+  schedule: ScheduledTaskSchedule,
+  slot: DateTime.DateTime,
+  now: DateTime.Zoned,
+): DateTime.DateTime | null {
+  if (schedule.type !== "fixed_time") return null;
+  const slotMs = DateTime.toEpochMillis(slot);
+  let cursor = DateTime.setZone(DateTime.makeUnsafe(slotMs - MAX_ZONE_SHIFT_MS - 1), now.zone);
+  let nearest: DateTime.DateTime | null = null;
+  let nearestDistance = Infinity;
+  for (let steps = 0; steps < 8; steps += 1) {
+    const candidate = nextScheduledRunAt(schedule, cursor);
+    if (candidate === null) break;
+    const candidateMs = DateTime.toEpochMillis(candidate);
+    if (candidateMs - slotMs > MAX_ZONE_SHIFT_MS) break;
+    const distance = Math.abs(candidateMs - slotMs);
+    if (distance <= MAX_ZONE_SHIFT_MS && distance <= nearestDistance) {
+      nearest = candidate;
+      nearestDistance = distance;
+    }
+    cursor = DateTime.setZone(candidate, now.zone);
+  }
+  if (nearest === null) return null;
+  const nearestMs = DateTime.toEpochMillis(nearest);
+  return nearestMs !== slotMs && nearestMs > DateTime.toEpochMillis(now) ? nearest : null;
+}
+
 function weekdayKey(weekdays: ReadonlyArray<number> | undefined): string {
   const unique = [...new Set(weekdays ?? [])].toSorted((x, y) => x - y);
   if (unique.length === 0 || unique.length === 7) return "daily";

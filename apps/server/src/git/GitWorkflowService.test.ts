@@ -22,6 +22,7 @@ const layerUnusedGitManager = Layer.succeed(
   GitManager.GitManager,
   GitManager.GitManager.of({
     listRefs: unexpectedGitManager("listRefs"),
+    prepareWorktreeCheckout: unexpectedGitManager("prepareWorktreeCheckout"),
     createWorktree: unexpectedGitManager("createWorktree"),
     updateWorktreeSubmodules: unexpectedGitManager("updateWorktreeSubmodules"),
     status: unexpectedGitManager("status"),

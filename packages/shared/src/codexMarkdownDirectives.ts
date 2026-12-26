@@ -259,6 +259,11 @@ function transformCodexDirectives(node: MarkdownAstNode, source: string, insideL
   }
 }
 
+export const hasCodexDirectiveMarker = (markdown: string) =>
+  markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) ||
+  markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`) ||
+  markdown.includes(`::${CODEX_ARTIFACT_TEMPLATE_NAME}`);
+
 // Remark consumes one leading BOM and excludes it from AST offsets, so the
 // transform slices a once-stripped source and matches shift back past the BOM.
 const bomLength = (markdown: string) => (markdown.startsWith("\uFEFF") ? 1 : 0);

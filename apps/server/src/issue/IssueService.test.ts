@@ -2,7 +2,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -909,6 +912,104 @@ describe("IssueService", () => {
       credential = "writer";
       expect((yield* service.detail(ref)).title).toBe("writer");
       expect(reads).toBe(3);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("serves a brief read from a recent whole one until a write", () =>
+    Effect.gen(function* () {
+      const reads: string[] = [];
+      const service = yield* makeService({
+        projects: [project({ id: "web", repository: "acme/web" })],
+        trackers: [
+          fakeTracker({
+            snapshotIssueRead: (input) =>
+              Effect.succeed({
+                credentialFingerprint: "unchanged-credential",
+                read: Effect.sync(
+                  () => (reads.push(input.brief === true ? "brief" : "whole"), issue(input.key)),
+                ),
+              }),
+          }),
+        ],
+      });
+      const ref = { projectId: "web" as ProjectId, tracker: GITHUB, scope: "acme/web", key: "42" };
+      const brief = { ...ref, brief: true };
+      yield* service.detail(brief);
+      yield* service.detail(brief);
+      yield* service.detail(ref);
+      expect(reads).toEqual(["brief", "whole"]);
+
+      // After a write both kinds of read must see it; the page's then serves the agent's.
+      yield* service.setState({ ...ref, state: "closed" });
+      yield* service.detail(ref);
+      yield* service.detail(brief);
+      yield* service.setState({ ...ref, state: "open" });
+      yield* service.detail(brief);
+      expect(reads).toEqual(["brief", "whole", "whole", "brief"]);
+
+      // Once the whole entry expires, a brief read must not populate the whole cache key.
+      yield* service.detail(ref);
+      yield* TestClock.adjust("31 seconds");
+      yield* service.detail(brief);
+      yield* service.detail(ref);
+      expect(reads).toEqual(["brief", "whole", "whole", "brief", "whole", "brief", "whole"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("falls back to a brief read when whole timeline was truncated or fails in flight", () =>
+    Effect.gen(function* () {
+      const reads: string[] = [];
+      const wholeEntered = yield* Deferred.make<void>();
+      const wholeRelease = yield* Deferred.make<void>();
+      let failWhole = false;
+      const service = yield* makeService({
+        projects: [project({ id: "web", repository: "acme/web" })],
+        trackers: [
+          fakeTracker({
+            snapshotIssueRead: (input) =>
+              Effect.succeed({
+                credentialFingerprint: "unchanged-credential",
+                read:
+                  input.brief === true
+                    ? Effect.sync(() => (reads.push("brief"), issue(input.key)))
+                    : Effect.gen(function* () {
+                        reads.push("whole");
+                        if (failWhole) {
+                          yield* Deferred.succeed(wholeEntered, undefined);
+                          yield* Deferred.await(wholeRelease);
+                          return yield* new IssueTrackerError({
+                            tracker: GITHUB,
+                            operation: "getIssue",
+                            reason: "failed",
+                            detail: "whole read failed",
+                          });
+                        }
+                        return { ...issue(input.key), timelineTruncated: true };
+                      }),
+              }),
+          }),
+        ],
+      });
+      const truncatedRef = {
+        projectId: "web" as ProjectId,
+        tracker: GITHUB,
+        scope: "acme/web",
+        key: "42",
+      };
+      yield* service.detail(truncatedRef);
+      yield* service.detail({ ...truncatedRef, brief: true });
+      expect(reads).toEqual(["whole", "brief"]);
+
+      failWhole = true;
+      const failingRef = { ...truncatedRef, key: "43" };
+      const wholeFiber = yield* Effect.forkChild(Effect.exit(service.detail(failingRef)));
+      yield* Deferred.await(wholeEntered);
+      const briefDetail = yield* service.detail({ ...failingRef, brief: true });
+      expect(briefDetail.key).toBe("43");
+      yield* Deferred.succeed(wholeRelease, undefined);
+      const wholeExit = yield* Fiber.join(wholeFiber);
+      expect(Exit.isFailure(wholeExit)).toBe(true);
+      expect(reads).toEqual(["whole", "brief", "whole", "brief"]);
     }).pipe(Effect.scoped),
   );
 
