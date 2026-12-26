@@ -47,6 +47,7 @@ export interface SidebarTagGroupHeaderProps {
   readonly label: string;
   readonly pinned: boolean;
   readonly collapsed: boolean;
+  readonly first?: boolean;
   readonly totalCount: number;
   readonly dot: SidebarGroupDot | null;
   readonly isDropActive?: boolean;
@@ -72,6 +73,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
   label,
   pinned,
   collapsed,
+  first = false,
   totalCount,
   dot,
   isDropActive,
@@ -105,7 +107,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
       data-tag-group-key={groupKey}
       data-tag-id={tagId ?? undefined}
       data-group-kind={kind}
-      className="group/tag-group relative mt-4 list-none first:mt-0"
+      className={cn("group/tag-group relative list-none", first ? "mt-0" : "mt-2 first:mt-0")}
     >
       <div
         className={cn(
@@ -161,38 +163,37 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
           >
             {label}
           </span>
-          <span className="inline-flex shrink-0 items-center gap-1.5">
-            <span
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 transition-opacity",
-                canCreate &&
-                  onNewThread &&
-                  "pointer-fine:group-hover/tag-group:opacity-0 pointer-fine:group-focus-within/tag-group:opacity-0",
-              )}
-            >
-              {pinned ? (
-                <PinIcon
-                  aria-label={gt`Pinned tag`}
-                  className="size-3 shrink-0 text-sidebar-muted-foreground/70"
-                />
-              ) : null}
-              {dotClass ? (
-                <span
-                  data-testid="sidebar-tag-group-dot"
-                  data-dot-kind={dot}
-                  className={cn("size-2 shrink-0 rounded-full", dotClass)}
-                  aria-label={dotLabel ?? undefined}
-                />
-              ) : null}
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1.5 transition-opacity",
+              canCreate &&
+                onNewThread &&
+                "pointer-fine:group-hover/tag-group:opacity-0 pointer-fine:group-has-[[data-sidebar-action-for]:focus-visible]/tag-group:opacity-0",
+            )}
+          >
+            {pinned ? (
+              <PinIcon
+                aria-label={gt`Pinned tag`}
+                className="size-3 shrink-0 text-sidebar-muted-foreground/70"
+              />
+            ) : null}
+            {dotClass ? (
               <span
-                data-testid="sidebar-tag-group-count"
-                className="shrink-0 text-2xs font-medium tabular-nums text-sidebar-muted-foreground/80"
-              >
-                {totalCount}
-              </span>
+                data-testid="sidebar-tag-group-dot"
+                data-dot-kind={dot}
+                className={cn("size-2 shrink-0 rounded-full", dotClass)}
+                aria-label={dotLabel ?? undefined}
+              />
+            ) : null}
+            <span
+              data-testid="sidebar-tag-group-count"
+              className="shrink-0 text-2xs font-medium tabular-nums text-sidebar-muted-foreground/80"
+            >
+              {totalCount}
             </span>
             <ChevronDownIcon
               aria-hidden
+              data-testid="sidebar-tag-group-chevron"
               className={cn(
                 "size-3.5 shrink-0 text-sidebar-muted-foreground/70 transition-transform duration-150 motion-reduce:transition-none",
                 collapsed && "-rotate-90",
@@ -203,10 +204,10 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
         {canCreate && onNewThread ? (
           <span
             className={cn(
-              "shrink-0 transition-opacity",
-              "pointer-fine:pointer-events-none pointer-fine:absolute pointer-fine:end-7 pointer-fine:top-1/2 pointer-fine:z-20 pointer-fine:-translate-y-1/2 pointer-fine:opacity-0",
+              "inline-flex shrink-0 items-center transition-opacity",
+              "pointer-fine:pointer-events-none pointer-fine:absolute pointer-fine:end-[calc(var(--sidebar-row-content-inset)-0.1875rem)] pointer-fine:top-1/2 pointer-fine:z-20 pointer-fine:-translate-y-1/2 pointer-fine:opacity-0",
               "pointer-fine:group-hover/tag-group:pointer-events-auto pointer-fine:group-hover/tag-group:opacity-100",
-              "pointer-fine:group-focus-within/tag-group:pointer-events-auto pointer-fine:group-focus-within/tag-group:opacity-100",
+              "pointer-fine:has-[:focus-visible]:pointer-events-auto pointer-fine:has-[:focus-visible]:opacity-100",
               "not-pointer-fine:me-1",
             )}
           >
@@ -214,6 +215,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
               type="button"
               size="icon-micro"
               variant="ghost-muted"
+              data-sidebar-action-for={rowId}
               aria-label={gt`New thread in ${{ name: label }}`}
               onClick={(event) => {
                 event.stopPropagation();

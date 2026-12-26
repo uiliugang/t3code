@@ -171,11 +171,14 @@ describe("Sidebar tag grouping integration", () => {
     expect(computeScratchTagDropUpdate([], null, TAG_C)).toEqual([TAG_C]);
   });
 
-  it("renders tag header with pin, count, status dot, and keeps toggle separate from + on mouse and touch", async () => {
+  it("renders tag header with pin, count, status dot, aligns hover + on the far right, and separates + on touch", async () => {
     const onToggle = vi.fn();
     const onNewThread = vi.fn();
     await using screen = await render(
       <div className="w-64">
+        <button type="button" data-testid="outside-hover-sink">
+          Outside
+        </button>
         <ul>
           <SidebarTagGroupHeader
             groupKey={`tag:${TAG_C}`}
@@ -203,17 +206,55 @@ describe("Sidebar tag grouping integration", () => {
       .toHaveAttribute("data-dot-kind", "attention");
 
     const toggleButton = screen.getByRole("button", { expanded: true }).element();
-    const toggleRect = toggleButton.getBoundingClientRect();
-    // Clicking the trailing chevron area must collapse/expand the group, never fire onNewThread.
-    const chevronHit = document
-      .elementFromPoint(toggleRect.right - 14, toggleRect.top + toggleRect.height / 2)
-      ?.closest("button");
-    expect(chevronHit).toBe(toggleButton);
+    const chevron = page.getByTestId("sidebar-tag-group-chevron").element();
+    const trailingGroup = chevron.parentElement!;
+    const newThreadButton = page.getByRole("button", { name: "New thread in PinnedEmpty" });
+    const newThreadWrapper = newThreadButton.element().parentElement!;
 
+    // Clicking the header label toggles collapse/expand and moving away keeps trailing indicators visible.
+    await userEvent.click(page.getByText("PinnedEmpty", { exact: true }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(onNewThread).not.toHaveBeenCalled();
+    await userEvent.hover(page.getByTestId("outside-hover-sink"));
+    await vi.waitFor(() => {
+      expect(getComputedStyle(trailingGroup).opacity).toBe("1");
+      expect(getComputedStyle(newThreadWrapper).opacity).toBe("0");
+    });
+
+    // Hovering on desktop fades trailing indicators and places + centered over the far-right chevron slot.
     await userEvent.hover(toggleButton);
-    await userEvent.click(page.getByRole("button", { name: "New thread in PinnedEmpty" }));
+    await vi.waitFor(() => {
+      expect(getComputedStyle(trailingGroup).opacity).toBe("0");
+      expect(getComputedStyle(newThreadWrapper).opacity).toBe("1");
+    });
+    const chevronRect = chevron.getBoundingClientRect();
+    const newThreadRect = newThreadButton.element().getBoundingClientRect();
+    const chevronCenterX = chevronRect.left + chevronRect.width / 2;
+    const chevronCenterY = chevronRect.top + chevronRect.height / 2;
+    const newThreadCenterX = newThreadRect.left + newThreadRect.width / 2;
+    const newThreadCenterY = newThreadRect.top + newThreadRect.height / 2;
+    expect(Math.abs(newThreadCenterX - chevronCenterX)).toBeLessThanOrEqual(1);
+    expect(Math.abs(newThreadCenterY - chevronCenterY)).toBeLessThanOrEqual(1);
+
+    await userEvent.click(newThreadButton);
     expect(onNewThread).toHaveBeenCalledWith(TAG_C, null);
-    expect(onToggle).not.toHaveBeenCalled();
+    expect(onToggle).toHaveBeenCalledTimes(1);
+
+    // Keyboard focus on toggleButton keeps trailing indicators visible; Tab to + reveals + instead.
+    await userEvent.hover(page.getByTestId("outside-hover-sink"));
+    await userEvent.click(page.getByTestId("outside-hover-sink"));
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(toggleButton);
+    await vi.waitFor(() => {
+      expect(getComputedStyle(trailingGroup).opacity).toBe("1");
+      expect(getComputedStyle(newThreadWrapper).opacity).toBe("0");
+    });
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(newThreadButton.element());
+    await vi.waitFor(() => {
+      expect(getComputedStyle(trailingGroup).opacity).toBe("0");
+      expect(getComputedStyle(newThreadWrapper).opacity).toBe("1");
+    });
 
     const touch = async (enabled: boolean) => {
       await cdp().send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });

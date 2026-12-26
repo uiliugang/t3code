@@ -70,10 +70,8 @@ it("reflects live environment online state with accessible descriptions on trigg
   );
   const trigger = screen.getByRole("combobox", { name: "All projects", exact: true });
   await expect.element(trigger).toBeVisible();
-  await expect.element(trigger).toHaveAccessibleDescription("2/2 online");
-  expect(trigger.element().querySelector('[data-environment-status="online"]')?.textContent).toBe(
-    "",
-  );
+  expect(trigger.element().querySelector("[data-environment-status]")).toBeNull();
+  expect(trigger.element()).not.toHaveAttribute("aria-describedby");
 
   await screen.rerender(
     renderScopeMenu(createConnectedRegistry(stack, [laptop]), new Set(), onChange),
@@ -124,6 +122,9 @@ it("masks single-environment summary in privacy mode and tracks sidebar width wh
   expect(trigger.element().querySelector('[data-environment-status="online"]')?.textContent).toBe(
     "1/2",
   );
+  expect(
+    trigger.element().querySelector('[data-environment-status="online"] .bg-success'),
+  ).toBeNull();
 
   await trigger.click();
   const envToggle = page.getByRole("button", { name: "Laptop" });

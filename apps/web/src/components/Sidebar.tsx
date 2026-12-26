@@ -4589,7 +4589,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           continue;
                         }
                         if (groupedProjection !== null && item.marker === "active-placeholder") {
-                          for (const section of groupedProjection.sections) {
+                          for (const [
+                            sectionIndex,
+                            section,
+                          ] of groupedProjection.sections.entries()) {
                             const groupRow = tagGroupRowId(section.key);
                             const showMore = !section.collapsed && section.hiddenCount > 0;
                             items.push(
@@ -4603,6 +4606,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 label={section.label}
                                 pinned={section.pinned}
                                 collapsed={section.collapsed}
+                                first={pinnedThreads.length === 0 && sectionIndex === 0}
                                 totalCount={section.totalCount}
                                 dot={section.dot}
                                 onToggle={toggleTagGroup}
