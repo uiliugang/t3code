@@ -1,0 +1,1383 @@
+import * as NodeZlib from "node:zlib";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import {
+  AuthProvidersManageScope,
+  EnvironmentId,
+  MarketplacePreviewId,
+  PeerLinkError,
+  SkillId,
+  WS_METHODS,
+  type SkillSource,
+  type SkillTarget,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as RpcTest from "effect/rpc/RpcTest";
+import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as RpcInstrumentation from "../observability/RpcInstrumentation.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Settings from "../serverSettings.ts";
+import * as Ws from "../ws.ts";
+import * as SkillBlobTransfer from "./SkillBlobTransfer.ts";
+import * as SkillHost from "./SkillHost.ts";
+import * as SkillManager from "./SkillManager.ts";
+import * as SkillMarketplaceArchive from "./SkillMarketplaceArchive.ts";
+import * as SkillMarketplaceService from "./SkillMarketplaceService.ts";
+import * as SkillPackages from "./SkillPackages.ts";
+import * as SkillProjectionRegistry from "./SkillProjectionRegistry.ts";
+import * as SkillSyncService from "./SkillSyncService.ts";
+import * as SkillSyncStore from "./SkillSyncStore.ts";
+
+const textEncoder = new TextEncoder();
+
+function buildZip(
+  entries: ReadonlyArray<{
+    readonly name: string;
+    readonly content: string;
+    readonly mode?: number;
+  }>,
+): Uint8Array {
+  const localParts: Array<Uint8Array> = [];
+  const centralParts: Array<Uint8Array> = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = textEncoder.encode(entry.name);
+    const dataBytes = textEncoder.encode(entry.content);
+    const crc = NodeZlib.crc32(dataBytes) >>> 0;
+    const mode = entry.mode ?? (entry.name.endsWith("/") ? 0o040755 : 0o100644);
+    const externalAttributes = mode << 16;
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(dataBytes.byteLength, 18);
+    localHeader.writeUInt32LE(dataBytes.byteLength, 22);
+    localHeader.writeUInt16LE(nameBytes.byteLength, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, nameBytes, dataBytes);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE((3 << 8) | 20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(0, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(dataBytes.byteLength, 20);
+    centralHeader.writeUInt32LE(dataBytes.byteLength, 24);
+    centralHeader.writeUInt16LE(nameBytes.byteLength, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(externalAttributes >>> 0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+    centralParts.push(centralHeader, nameBytes);
+
+    offset += localHeader.byteLength + nameBytes.byteLength + dataBytes.byteLength;
+  }
+
+  const centralSize = centralParts.reduce((sum, part) => sum + part.byteLength, 0);
+  const eocdr = Buffer.alloc(22);
+  eocdr.writeUInt32LE(0x06054b50, 0);
+  eocdr.writeUInt16LE(0, 4);
+  eocdr.writeUInt16LE(0, 6);
+  eocdr.writeUInt16LE(entries.length, 8);
+  eocdr.writeUInt16LE(entries.length, 10);
+  eocdr.writeUInt32LE(centralSize, 12);
+  eocdr.writeUInt32LE(offset, 16);
+  eocdr.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, ...centralParts, eocdr]);
+}
+
+function makeExitedHandle(code: number, stdout = "", stderr = "") {
+  return ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(code)),
+    exitStatus: Effect.succeed({
+      _tag: "Exited",
+      code: ChildProcessSpawner.ExitCode(code),
+    }),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    unref: Effect.succeed(Effect.void),
+    stdin: Sink.drain,
+    stdout: stdout.length > 0 ? Stream.make(textEncoder.encode(stdout)) : Stream.empty,
+    stderr: stderr.length > 0 ? Stream.make(textEncoder.encode(stderr)) : Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+  });
+}
+
+function makeJsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+interface MarketplaceHarnessOptions {
+  readonly environmentId?: EnvironmentId;
+  readonly meituanIntegrationEnabled?: boolean;
+  readonly fetch?: SkillMarketplaceArchive.MarketplaceFetchFn;
+  readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+const makeHarness = (options: MarketplaceHarnessOptions = {}) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-marketplace-test-" });
+    const targetDir = `${directory}/agent/skills`;
+    yield* fs.makeDirectory(targetDir, { recursive: true });
+
+    const envId = options.environmentId ?? EnvironmentId.make("env-market-local");
+    const fetchFn: SkillMarketplaceArchive.MarketplaceFetchFn =
+      options.fetch ?? (async () => new Response("unexpected fetch", { status: 500 }));
+    const spawner =
+      options.spawner ??
+      ChildProcessSpawner.make(() => Effect.die("unexpected process spawn in test"));
+    const targetsRef = yield* Ref.make<ReadonlyArray<SkillTarget>>([
+      { id: "fixture", label: "Fixture CLI", directory: targetDir },
+    ]);
+
+    const settingsLayer = Settings.ServerSettingsService.layerTest({
+      meituanIntegrationEnabled: options.meituanIntegrationEnabled ?? false,
+    });
+    const baseLayer = Layer.mergeAll(
+      settingsLayer,
+      SkillProjectionRegistry.layer,
+      SkillSyncStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
+      Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(envId),
+        getDescriptor: Effect.succeed({
+          environmentId: envId,
+          label: envId,
+          platform: { os: "linux" as const, arch: "x64" as const },
+          serverVersion: "0.0.0-test",
+          capabilities: {
+            repositoryIdentity: true,
+            skillSync: true,
+            skillMarketplace: true,
+          },
+        }),
+      }),
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(envId),
+      }),
+      Layer.succeed(SkillHost.SkillHost, {
+        targets: Ref.get(targetsRef),
+        discovered: Effect.succeed([]),
+        busy: Effect.succeed(false),
+        refresh: () => Effect.void,
+      }),
+      Layer.succeed(HostProcess.Environment, options.env ?? { PATH: "" }),
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Layer.succeed(SkillMarketplaceArchive.MarketplaceHttpClient, { fetch: fetchFn }),
+    ).pipe(Layer.provideMerge(ServerConfig.layerTest(directory, directory)));
+    const packagesLayer = SkillPackages.layer.pipe(Layer.provideMerge(baseLayer));
+    const managerLayer = SkillManager.layer.pipe(Layer.provideMerge(packagesLayer));
+    const marketplaceLayer = SkillMarketplaceService.layer.pipe(Layer.provideMerge(managerLayer));
+    const context = yield* Layer.build(marketplaceLayer);
+
+    return {
+      fs,
+      directory,
+      stateDir: Context.get(context, ServerConfig.ServerConfig).stateDir,
+      targetDir,
+      envId,
+      context,
+      settings: Context.get(context, Settings.ServerSettingsService),
+      manager: Context.get(context, SkillManager.SkillManager),
+      packages: Context.get(context, SkillPackages.SkillPackages),
+      syncStore: Context.get(context, SkillSyncStore.SkillSyncStore),
+      marketplace: Context.get(context, SkillMarketplaceService.SkillMarketplaceService),
+    };
+  });
+
+const saveSource = (manager: SkillManager.SkillManager["Service"], source: SkillSource) =>
+  manager.mutate({ type: "source.save", source }).pipe(Effect.andThen(manager.drain));
+
+describe("SkillMarketplaceService", () => {
+  it.effect(
+    "builds catalog with built-in markets, conditional mtskills gating, and custom git/marketplace sources with zero-leak propagation defaults",
+    () =>
+      Effect.gen(function* () {
+        const { manager, marketplace, settings } = yield* makeHarness({
+          meituanIntegrationEnabled: false,
+        });
+
+        // Add custom git and marketplace sources, and enable meituan in catalog while setting is false.
+        yield* saveSource(manager, {
+          id: "meituan",
+          label: "Meituan Skills",
+          kind: "mtskills",
+          enabled: true,
+          executable: "mtskills",
+          registry: "http://r.npm.sankuai.com",
+        });
+        yield* saveSource(manager, {
+          id: "team-git",
+          label: "Team Git",
+          kind: "git",
+          enabled: true,
+          executable: "",
+          registry: "https://git.example.test/team/skills.git",
+        });
+        yield* saveSource(manager, {
+          id: "team-json",
+          label: "Team Marketplace",
+          kind: "marketplace",
+          enabled: true,
+          executable: "",
+          registry: "https://market.example.test/.claude-plugin/marketplace.json",
+        });
+
+        // 1. With meituanIntegrationEnabled=false, mtskills is completely hidden.
+        const hiddenCatalog = yield* marketplace.catalog;
+        expect(hiddenCatalog.sources.map((s) => s.id)).toEqual([
+          "skillhub",
+          "skills-sh",
+          "clawhub",
+          "team-git",
+          "team-json",
+        ]);
+        expect(hiddenCatalog.sources.find((s) => s.kind === "mtskills")).toBeUndefined();
+        expect(hiddenCatalog.sources.find((s) => s.id === "skillhub")).toMatchObject({
+          builtIn: true,
+          enabled: true,
+          defaultPropagation: "trusted-all",
+          locator: "https://api.skillhub.cn",
+          capabilities: { search: true, browse: true, evaluation: true, removable: false },
+        });
+        expect(hiddenCatalog.sources.find((s) => s.id === "skills-sh")).toMatchObject({
+          builtIn: true,
+          enabled: true,
+          defaultPropagation: "trusted-all",
+          locator: "https://skills.sh",
+          capabilities: { search: true, browse: true, evaluation: false, removable: false },
+        });
+        expect(hiddenCatalog.sources.find((s) => s.id === "clawhub")).toMatchObject({
+          builtIn: true,
+          enabled: true,
+          defaultPropagation: "trusted-all",
+          locator: "https://clawhub.ai",
+          capabilities: { search: true, browse: true, evaluation: true, removable: false },
+        });
+        expect(hiddenCatalog.sources.find((s) => s.id === "team-git")).toMatchObject({
+          builtIn: false,
+          defaultPropagation: "local-only",
+          capabilities: { search: true, browse: true, evaluation: false, removable: true },
+        });
+        expect(hiddenCatalog.sources.find((s) => s.id === "team-json")).toMatchObject({
+          builtIn: false,
+          defaultPropagation: "local-only",
+          capabilities: { search: true, browse: true, evaluation: false, removable: true },
+        });
+
+        // Direct search against hidden meituan fails with source-disabled.
+        const disabledSearch = yield* marketplace
+          .search({ sourceId: "meituan", query: "deploy" })
+          .pipe(Effect.result);
+        expect(disabledSearch._tag).toBe("Failure");
+        if (disabledSearch._tag === "Failure") {
+          expect(disabledSearch.failure.reason).toBe("source-disabled");
+        }
+
+        // 2. Flip meituanIntegrationEnabled=true -> meituan appears as local-only, search-only.
+        yield* settings.updateSettings({ meituanIntegrationEnabled: true });
+        const enabledCatalog = yield* marketplace.catalog;
+        expect(enabledCatalog.sources.find((s) => s.id === "meituan")).toMatchObject({
+          id: "meituan",
+          kind: "mtskills",
+          builtIn: true,
+          enabled: true,
+          defaultPropagation: "local-only",
+          capabilities: { search: true, browse: false, evaluation: false, removable: false },
+        });
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "searches all 5 marketplace adapters (SkillHub, skills.sh <2 fallback, ClawHub, mtskills, custom Git & marketplace.json 5m cache)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> =
+          [];
+        const manifestFetches = { count: 0 };
+        const gitClones = { count: 0 };
+        const spawned: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }> =
+          [];
+
+        const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input, init) => {
+          const url = String(input);
+          const headers = Object.fromEntries(new Headers(init?.headers).entries());
+          requests.push({ url, headers });
+
+          if (url === "https://api.skillhub.cn/api/skills/top") {
+            return makeJsonResponse({
+              code: 0,
+              data: {
+                skills: [
+                  {
+                    slug: "top-reviewer",
+                    name: "Top Reviewer",
+                    description: "Top code reviewer",
+                    description_zh: "顶级代码审查",
+                    ownerName: "tencent-team",
+                    version: "1.2.0",
+                    verified: true,
+                    category: "review",
+                    tags: ["review", "quality"],
+                    downloads: 9000,
+                    stars: 420,
+                    homepage: "https://skillhub.cn/skills/top-reviewer",
+                    updated_at: "2026-12-20T08:00:00.000Z",
+                  },
+                  {
+                    slug: "unverified-helper",
+                    name: "Unverified Helper",
+                    description: "Helper",
+                    downloads: 100,
+                    verified: false,
+                  },
+                ],
+              },
+            });
+          }
+          if (url.startsWith("https://api.skillhub.cn/api/skills?")) {
+            return makeJsonResponse({
+              code: 0,
+              data: {
+                total: 3,
+                skills: [
+                  {
+                    slug: "agent-plan",
+                    name: "Agent Plan",
+                    description: "Plan work",
+                    publisher: "skillhub-org",
+                    version: "2.0.0",
+                    verified: true,
+                    downloads: 4500,
+                    updated_at: "2026-12-24T12:00:00.000Z",
+                  },
+                ],
+              },
+            });
+          }
+          if (url.startsWith("https://skills.sh/api/search?")) {
+            return makeJsonResponse({
+              skills: [
+                {
+                  id: "vercel-labs/skills/react-expert",
+                  source: "vercel-labs/skills",
+                  skillId: "react-expert",
+                  name: "React Expert",
+                  installs: 7200,
+                },
+              ],
+            });
+          }
+          if (url.startsWith("https://clawhub.ai/api/v1/skills?")) {
+            return makeJsonResponse({
+              items: [
+                {
+                  slug: "claw-browse",
+                  displayName: "Claw Browse",
+                  summary: "Browse ClawHub",
+                  native: { owner: { handle: "claw-dev" } },
+                  stats: { downloads: 3200, stars: 88 },
+                  categories: ["automation"],
+                  topics: ["cli"],
+                  updatedAt: "2026-12-22T00:00:00.000Z",
+                },
+              ],
+            });
+          }
+          if (url.startsWith("https://clawhub.ai/api/v1/search?")) {
+            return makeJsonResponse({
+              results: [
+                {
+                  install: { reference: "openclaw/claw-search" },
+                  displayName: "Claw Search",
+                  summary: "Search result from ClawHub",
+                  ownerHandle: "openclaw",
+                  downloads: 1800,
+                  updatedAt: "2026-12-25T00:00:00.000Z",
+                },
+              ],
+            });
+          }
+          if (url === "https://market.example.test/.claude-plugin/marketplace.json") {
+            manifestFetches.count += 1;
+            return makeJsonResponse({
+              name: "internal-market",
+              plugins: [
+                {
+                  name: "release-bot",
+                  description: "Automate internal releases",
+                  version: "0.9.0",
+                  author: { name: "Platform" },
+                  category: "ops",
+                  tags: ["deploy", "ci"],
+                  source: { source: "url", url: "https://cdn.example.test/release-bot.zip" },
+                },
+                {
+                  name: "doc-lint",
+                  description: "Lint markdown documentation",
+                  tags: ["docs"],
+                  source: { source: "url", url: "https://cdn.example.test/doc-lint.zip" },
+                },
+              ],
+            });
+          }
+          return new Response("not found", { status: 404 });
+        };
+
+        const mockSpawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return Effect.die("unexpected pipeline");
+          const args = command.args.map(String);
+          spawned.push({ command: command.command, args });
+
+          if (command.command === "mtskills" || command.command.endsWith("/mtskills")) {
+            if (args[1] === "broken-cli") {
+              return Effect.succeed(makeExitedHandle(1, "", "401 Unauthorized: please login"));
+            }
+            return Effect.succeed(
+              makeExitedHandle(
+                0,
+                JSON.stringify({
+                  items: [
+                    {
+                      id: 4201,
+                      slug: "mt-deploy",
+                      name: "MT Deploy",
+                      description: "Meituan deploy skill",
+                      author: "mt-infra",
+                      downloads: 640,
+                    },
+                  ],
+                }),
+              ),
+            );
+          }
+
+          if (command.command === "git" || command.command.endsWith("/git")) {
+            gitClones.count += 1;
+            const urlArg = args.at(-2)!;
+            const dest = args.at(-1)!;
+            return Effect.gen(function* () {
+              if (urlArg === "https://git.example.test/internal/manifest-repo.git") {
+                yield* fs.makeDirectory(path.join(dest, ".claude-plugin"), { recursive: true });
+                yield* fs.makeDirectory(path.join(dest, "plugins", "manifest-skill"), {
+                  recursive: true,
+                });
+                yield* fs.writeFileString(
+                  path.join(dest, ".claude-plugin", "marketplace.json"),
+                  JSON.stringify({
+                    name: "git-manifest-market",
+                    plugins: [
+                      {
+                        name: "manifest-skill",
+                        description: "Listed via repo marketplace.json",
+                        category: "security",
+                        tags: ["audit"],
+                        source: "./plugins/manifest-skill",
+                      },
+                    ],
+                  }),
+                );
+                yield* fs.writeFileString(
+                  path.join(dest, "plugins", "manifest-skill", "SKILL.md"),
+                  "---\nname: manifest-skill\ndescription: Raw SKILL.md description\n---\nBody\n",
+                );
+                return makeExitedHandle(0);
+              }
+              yield* fs.makeDirectory(path.join(dest, "skills", "git-auditor"), {
+                recursive: true,
+              });
+              yield* fs.writeFileString(
+                path.join(dest, "skills", "git-auditor", "SKILL.md"),
+                "---\nname: git-auditor\ndescription: Audit internal repos\n---\nCheck diffs.\n",
+              );
+              return makeExitedHandle(0);
+            });
+          }
+
+          return Effect.die(`unexpected command: ${command.command}`);
+        });
+
+        const { manager, marketplace, stateDir } = yield* makeHarness({
+          meituanIntegrationEnabled: true,
+          fetch: mockFetch,
+          spawner: mockSpawner,
+          env: {
+            PATH: "",
+            SKILLHUB_API_KEY: "sh-secret-key",
+            CLAWHUB_TOKEN: "claw-secret-token",
+          },
+        });
+
+        yield* saveSource(manager, {
+          id: "meituan",
+          label: "Meituan Skills",
+          kind: "mtskills",
+          enabled: true,
+          executable: "mtskills",
+          registry: "http://r.npm.sankuai.com",
+        });
+        yield* saveSource(manager, {
+          id: "custom-json",
+          label: "Internal JSON",
+          kind: "marketplace",
+          enabled: true,
+          executable: "",
+          registry: "https://market.example.test/.claude-plugin/marketplace.json",
+        });
+        yield* saveSource(manager, {
+          id: "custom-git",
+          label: "Internal Git",
+          kind: "git",
+          enabled: true,
+          executable: "",
+          registry: "https://git.example.test/internal/skills.git#main",
+        });
+        yield* saveSource(manager, {
+          id: "custom-git-manifest",
+          label: "Internal Git Manifest",
+          kind: "git",
+          enabled: true,
+          executable: "",
+          registry: "https://git.example.test/internal/manifest-repo.git",
+        });
+
+        // 1. SkillHub browse (/top) + X-API-Key + verifiedOnly filtering.
+        const shTop = yield* marketplace.search({
+          sourceId: "skillhub",
+          verifiedOnly: true,
+          page: 1,
+          pageSize: 10,
+        });
+        expect(shTop.warnings).toEqual([]);
+        expect(shTop.items).toHaveLength(1);
+        expect(shTop.items[0]).toMatchObject({
+          slug: "top-reviewer",
+          descriptionZh: "顶级代码审查",
+          author: "tencent-team",
+          verified: true,
+          defaultPropagation: "trusted-all",
+          popularity: { downloads: 9000, stars: 420 },
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "top-reviewer",
+            requestedSkill: "top-reviewer",
+            registry: "https://api.skillhub.cn",
+          },
+        });
+        expect(
+          requests.find((r) => r.url === "https://api.skillhub.cn/api/skills/top")?.headers[
+            "x-api-key"
+          ],
+        ).toBe("sh-secret-key");
+
+        // SkillHub keyword + recent sort.
+        const shRecent = yield* marketplace.search({
+          sourceId: "skillhub",
+          query: "agent",
+          sort: "recent",
+          page: 1,
+          pageSize: 1,
+        });
+        expect(shRecent.hasMore).toBe(true);
+        expect(shRecent.items[0]?.slug).toBe("agent-plan");
+        expect(
+          requests.some((r) =>
+            r.url.includes(
+              "/api/skills?keyword=agent&sortBy=updated_at&order=desc&page=1&pageSize=1",
+            ),
+          ),
+        ).toBe(true);
+
+        // 2. skills.sh < 2 char fallback ("a" -> "agent") and verifiedOnly empty result.
+        const shShort = yield* marketplace.search({ sourceId: "skills-sh", query: "a" });
+        expect(shShort.items).toHaveLength(1);
+        expect(shShort.items[0]).toMatchObject({
+          slug: "react-expert",
+          homepageUrl: "https://skills.sh/vercel-labs/skills/react-expert",
+          defaultPropagation: "trusted-all",
+          ref: {
+            kind: "skills",
+            sourceId: "community",
+            locator: "vercel-labs/skills",
+            requestedSkill: "react-expert",
+          },
+        });
+        expect(requests.some((r) => r.url.includes("https://skills.sh/api/search?q=agent&"))).toBe(
+          true,
+        );
+        const shVerified = yield* marketplace.search({
+          sourceId: "skills-sh",
+          query: "react",
+          verifiedOnly: true,
+        });
+        expect(shVerified.items).toEqual([]);
+
+        // 3. ClawHub browse (/api/v1/skills) + search (/api/v1/search with install.reference).
+        const chBrowse = yield* marketplace.search({ sourceId: "clawhub", pageSize: 10 });
+        expect(chBrowse.items[0]).toMatchObject({
+          slug: "claw-browse",
+          author: "claw-dev",
+          popularity: { downloads: 3200, stars: 88 },
+          defaultPropagation: "trusted-all",
+        });
+        expect(
+          requests.find((r) => r.url.startsWith("https://clawhub.ai/api/v1/skills?"))?.headers
+            .authorization,
+        ).toBe("Bearer claw-secret-token");
+
+        const chSearch = yield* marketplace.search({
+          sourceId: "clawhub",
+          query: "claw",
+          pageSize: 10,
+        });
+        expect(chSearch.items[0]).toMatchObject({
+          slug: "claw-search",
+          author: "openclaw",
+          ref: {
+            kind: "clawhub",
+            sourceId: "clawhub",
+            locator: "claw-search",
+            requestedSkill: "claw-search",
+            registry: "https://clawhub.ai",
+          },
+        });
+
+        // 4. mtskills search + leading '-' injection guard + CLI failure warning.
+        const mtOk = yield* marketplace.search({ sourceId: "meituan", query: "deploy" });
+        expect(mtOk.warnings).toEqual([]);
+        expect(mtOk.items[0]).toMatchObject({
+          slug: "mt-deploy",
+          defaultPropagation: "local-only",
+          ref: {
+            kind: "mtskills",
+            sourceId: "meituan",
+            locator: "mt",
+            requestedSkill: "4201",
+          },
+        });
+
+        const spawnCountBeforeDash = spawned.length;
+        const mtDash = yield* marketplace.search({ sourceId: "meituan", query: "--help" });
+        expect(mtDash.items).toEqual([]);
+        expect(mtDash.warnings[0]?.reason).toBe("invalid-package");
+        expect(spawned.length).toBe(spawnCountBeforeDash);
+
+        const mtAuthFail = yield* marketplace.search({ sourceId: "meituan", query: "broken-cli" });
+        expect(mtAuthFail.items).toEqual([]);
+        expect(mtAuthFail.warnings[0]?.reason).toBe("authentication");
+
+        // 5. Custom marketplace.json & Git 5-minute cache + immediate temp-clone cleanup.
+        const jsonHit1 = yield* marketplace.search({ sourceId: "custom-json", query: "DEPLOY" });
+        expect(jsonHit1.items).toHaveLength(1);
+        expect(jsonHit1.items[0]).toMatchObject({
+          slug: "release-bot",
+          defaultPropagation: "local-only",
+          ref: {
+            kind: "marketplace",
+            sourceId: "custom-json",
+            locator: "https://market.example.test/.claude-plugin/marketplace.json",
+            requestedSkill: "release-bot",
+          },
+        });
+        const jsonHit2 = yield* marketplace.search({ sourceId: "custom-json", query: "docs" });
+        expect(jsonHit2.items.map((item) => item.slug)).toEqual(["doc-lint"]);
+        expect(manifestFetches.count).toBe(1);
+
+        const gitHit1 = yield* marketplace.search({ sourceId: "custom-git", query: "audit" });
+        expect(gitHit1.items.map((item) => item.slug)).toEqual(["git-auditor"]);
+        expect(gitHit1.items[0]?.defaultPropagation).toBe("local-only");
+        const gitHit2 = yield* marketplace.search({ sourceId: "custom-git", query: "" });
+        expect(gitHit2.items.map((item) => item.slug)).toEqual(["git-auditor"]);
+        expect(gitClones.count).toBe(1);
+
+        // Git repo containing .claude-plugin/marketplace.json prefers manifest metadata over SKILL.md scan.
+        const gitManifestHit = yield* marketplace.search({
+          sourceId: "custom-git-manifest",
+          query: "security",
+        });
+        expect(gitManifestHit.items).toHaveLength(1);
+        expect(gitManifestHit.items[0]).toMatchObject({
+          slug: "manifest-skill",
+          description: "Listed via repo marketplace.json",
+          category: "security",
+          defaultPropagation: "local-only",
+        });
+        expect(gitClones.count).toBe(2);
+
+        // Temporary catalog clone directory must be removed immediately after scan.
+        const stagingEntries = yield* fs
+          .readDirectory(`${stateDir}/skills/staging`)
+          .pipe(Effect.orElseSucceed(() => []));
+        expect(stagingEntries.filter((entry) => entry.startsWith("marketplace-catalog-"))).toEqual(
+          [],
+        );
+
+        // Advance clock past 5-minute TTL -> cache expires and refetches.
+        yield* TestClock.adjust(Duration.minutes(5));
+        yield* marketplace.search({ sourceId: "custom-json", query: "" });
+        yield* marketplace.search({ sourceId: "custom-git", query: "" });
+        expect(manifestFetches.count).toBe(2);
+        expect(gitClones.count).toBe(3);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "isolates partial source outages and timeouts while returning sorted results from healthy sources",
+    () =>
+      Effect.gen(function* () {
+        const clawStarted = yield* Deferred.make<void>();
+        const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = (input, init) => {
+          const url = String(input);
+          if (url === "https://api.skillhub.cn/api/skills/top") {
+            return Promise.resolve(
+              makeJsonResponse({
+                code: 0,
+                data: {
+                  skills: [
+                    {
+                      slug: "sh-fast",
+                      name: "SkillHub Fast",
+                      description: "Healthy skillhub item",
+                      downloads: 1200,
+                      updated_at: "2026-12-20T00:00:00.000Z",
+                    },
+                  ],
+                },
+              }),
+            );
+          }
+          if (url.startsWith("https://skills.sh/api/search?")) {
+            return Promise.resolve(
+              makeJsonResponse({
+                skills: [
+                  {
+                    id: "org/repo/popular-skill",
+                    source: "org/repo",
+                    skillId: "popular-skill",
+                    name: "Popular Skill",
+                    installs: 5500,
+                    updatedAt: "2026-12-25T00:00:00.000Z",
+                  },
+                ],
+              }),
+            );
+          }
+          if (url.startsWith("https://clawhub.ai/")) {
+            // Simulate a blocked/hung registry that times out after 15s.
+            return new Promise<Response>((_resolve, reject) => {
+              Deferred.doneUnsafe(clawStarted, Exit.void);
+              init?.signal?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            });
+          }
+          return Promise.resolve(new Response("unexpected", { status: 500 }));
+        };
+
+        const { marketplace } = yield* makeHarness({ fetch: mockFetch });
+        const fiber = yield* Effect.forkChild(
+          marketplace.search({ sort: "popular", page: 1, pageSize: 10 }),
+        );
+        yield* Deferred.await(clawStarted);
+        yield* TestClock.adjust(
+          Duration.millis(SkillMarketplaceArchive.MARKETPLACE_HTTP_TIMEOUT_MS),
+        );
+        const result = yield* Fiber.join(fiber);
+
+        expect(result.items.map((item) => item.slug)).toEqual(["popular-skill", "sh-fast"]);
+        expect(result.warnings).toHaveLength(1);
+        expect(result.warnings[0]).toMatchObject({
+          sourceId: "clawhub",
+          sourceLabel: "ClawHub",
+          reason: "network",
+        });
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "enforces preview security guards, extracts capabilities + TRACE/moderation evaluations, and locks digest through install",
+    () =>
+      Effect.gen(function* () {
+        const skillHubZip = buildZip([
+          {
+            name: "audit-skill/SKILL.md",
+            content:
+              "---\nname: audit-skill\ndescription: Security audit helper\nversion: 1.4.0\nallowed-tools: Read, Bash\ncontext: fork\nhooks:\n  preToolUse: check.sh\n---\n# Audit Skill\nRun security checks.\n",
+          },
+          {
+            name: "audit-skill/scripts/run.sh",
+            content: "#!/bin/sh\necho ok\n",
+            mode: 0o100755,
+          },
+          {
+            name: "audit-skill/references/guide.md",
+            content: "Reference docs\n",
+          },
+        ]);
+        const clawHubZip = buildZip([
+          {
+            name: "SKILL.md",
+            content: "---\nname: claw-flagged\ndescription: ClawHub flagged skill\n---\nHello.\n",
+          },
+        ]);
+
+        const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+          const url = String(input);
+          if (url === "https://api.skillhub.cn/api/v1/download?slug=audit-skill&version=1.4.0") {
+            return new Response(skillHubZip, { status: 200 });
+          }
+          if (url === "https://api.skillhub.cn/api/v1/skills/audit-skill/evaluation") {
+            return makeJsonResponse({
+              code: 0,
+              data: {
+                dimensions: [
+                  { name: "safety", score: 4.5, userReason: "No dangerous commands" },
+                  { name: "clarity", score: 4.1, reason: "Clear instructions" },
+                ],
+                summary: "Passed TRACE evaluation",
+              },
+            });
+          }
+          if (url === "https://clawhub.ai/api/v1/download?slug=claw-flagged") {
+            return new Response(clawHubZip, { status: 200 });
+          }
+          if (url === "https://clawhub.ai/api/v1/skills/claw-flagged") {
+            return makeJsonResponse({
+              moderation: {
+                isSuspicious: true,
+                isMalwareBlocked: false,
+                flags: ["obfuscated-script"],
+                summary: "Review scripts carefully",
+              },
+            });
+          }
+          return new Response("not found", { status: 404 });
+        };
+
+        const { fs, stateDir, targetDir, envId, manager, marketplace } = yield* makeHarness({
+          meituanIntegrationEnabled: false,
+          fetch: mockFetch,
+        });
+
+        // 1. Preview rejects ref.kind === "local".
+        const localRejected = yield* marketplace
+          .preview({
+            ref: { kind: "local", sourceId: "local", locator: "/tmp/evil", requestedSkill: "" },
+          })
+          .pipe(Effect.result);
+        expect(localRejected._tag).toBe("Failure");
+        if (localRejected._tag === "Failure") {
+          expect(localRejected.failure.reason).toBe("invalid-package");
+        }
+
+        // 2. Preview rejects mtskills when meituanIntegrationEnabled !== true.
+        const mtRejected = yield* marketplace
+          .preview({
+            ref: { kind: "mtskills", sourceId: "meituan", locator: "mt", requestedSkill: "100" },
+          })
+          .pipe(Effect.result);
+        expect(mtRejected._tag).toBe("Failure");
+        if (mtRejected._tag === "Failure") {
+          expect(mtRejected.failure.reason).toBe("source-disabled");
+        }
+
+        // 3. Preview rejects leading '-' locator injection.
+        const dashRejected = yield* marketplace
+          .preview({
+            ref: {
+              kind: "skillhub",
+              sourceId: "skillhub",
+              locator: "--evil",
+              requestedSkill: "evil",
+            },
+          })
+          .pipe(Effect.result);
+        expect(dashRejected._tag).toBe("Failure");
+        if (dashRejected._tag === "Failure") {
+          expect(dashRejected.failure.reason).toBe("invalid-package");
+        }
+
+        // 4. SkillHub preview returns digest, capabilities, files, SKILL.md, and TRACE evaluation.
+        const shPreview = yield* marketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "audit-skill",
+            requestedSkill: "audit-skill",
+            registry: "https://api.skillhub.cn",
+          },
+          version: "1.4.0",
+        });
+        expect(shPreview).toMatchObject({
+          declaredName: "audit-skill",
+          description: "Security audit helper",
+          versionLabel: "1.4.0",
+          defaultPropagation: "trusted-all",
+          capabilities: {
+            hasScripts: true,
+            hasReferences: true,
+            hasHooks: true,
+            allowedTools: ["Read", "Bash"],
+            contextMode: "fork",
+            nativeFeaturesRequired: ["hooks", "allowed-tools", "context-fork"],
+          },
+          evaluation: {
+            provider: "skillhub-trace",
+            verdict: "safe",
+            overallScore: 4.3,
+            summary: "Passed TRACE evaluation",
+          },
+        });
+        expect(shPreview.skillMdText).toContain("# Audit Skill");
+        expect(shPreview.files.find((f) => f.path === "SKILL.md")?.isSkillMd).toBe(true);
+        expect(shPreview.files.find((f) => f.path === "scripts/run.sh")?.isScript).toBe(true);
+        expect(shPreview.files.find((f) => f.path === "references/guide.md")?.isReference).toBe(
+          true,
+        );
+
+        // 5. ClawHub preview extracts moderation evaluation.
+        const chPreview = yield* marketplace.preview({
+          ref: {
+            kind: "clawhub",
+            sourceId: "clawhub",
+            locator: "claw-flagged",
+            requestedSkill: "claw-flagged",
+          },
+        });
+        expect(chPreview.evaluation).toMatchObject({
+          provider: "clawhub-moderation",
+          verdict: "caution",
+          summary: "Review scripts carefully",
+        });
+        expect(chPreview.evaluation?.flags).toContain("obfuscated-script");
+        expect(chPreview.evaluation?.flags).toContain("suspicious");
+
+        // 6. Wrong expectedDigest fails with candidate-changed.
+        const wrongDigest = yield* marketplace
+          .install({
+            previewId: shPreview.previewId,
+            expectedDigest: "0000000000000000000000000000000000000000000000000000000000000000",
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(wrongDigest._tag).toBe("Failure");
+        if (wrongDigest._tag === "Failure") {
+          expect(wrongDigest.failure.reason).toBe("candidate-changed");
+        }
+
+        // 7. Foreign-origin local-only fails with conflict.
+        const foreignLocalOnly = yield* marketplace
+          .install({
+            previewId: shPreview.previewId,
+            expectedDigest: shPreview.digest,
+            propagation: {
+              mode: "local-only",
+              originEnvironmentId: EnvironmentId.make("env-other-host"),
+            },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(foreignLocalOnly._tag).toBe("Failure");
+        if (foreignLocalOnly._tag === "Failure") {
+          expect(foreignLocalOnly.failure.reason).toBe("conflict");
+        }
+
+        // 8. Valid digest-locked install writes versions/, skill_definitions, skill_installations (zero CLI exports), skill_catalog, and cleans staging.
+        const installed = yield* marketplace.install({
+          previewId: shPreview.previewId,
+          expectedDigest: shPreview.digest,
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          policy: "notify",
+        });
+        expect(installed.skillId).toBe(SkillId.make("audit-skill"));
+        expect(installed.definition.desiredRelease.value.digest).toBe(shPreview.digest);
+        expect(installed.definition.meta.value.policy).toBe("notify");
+        expect(installed.installation).toMatchObject({
+          environmentId: envId,
+          installedDigest: shPreview.digest,
+          actualDigest: shPreview.digest,
+          status: "installed",
+          cliExports: [],
+        });
+
+        // Immutable version + release cache exist on disk; preview staging dir was cleaned; zero external CLI symlinks written.
+        expect(
+          yield* fs.exists(`${stateDir}/skills/versions/audit-skill/${shPreview.digest}/SKILL.md`),
+        ).toBe(true);
+        expect(
+          yield* fs.exists(
+            `${stateDir}/skills/versions/audit-skill/${shPreview.digest}/.t3-release.json`,
+          ),
+        ).toBe(true);
+        expect(yield* fs.exists(`${stateDir}/skills/staging/previews/${shPreview.previewId}`)).toBe(
+          false,
+        );
+        expect(yield* fs.readDirectory(targetDir)).toEqual([]);
+
+        // Legacy skill_catalog mirrors the installed skill & registered source with zero bindings.
+        const snapshot = yield* manager.snapshot;
+        expect(snapshot.sources.some((s) => s.id === "skillhub" && s.kind === "skillhub")).toBe(
+          true,
+        );
+        expect(snapshot.skills.find((s) => s.id === "audit-skill")).toMatchObject({
+          activeDigest: shPreview.digest,
+          bindings: [],
+          policy: "notify",
+          status: "ready",
+        });
+
+        // 9. Tampering staged file on disk between preview and install aborts with candidate-changed.
+        const stagedScript = `${stateDir}/skills/staging/previews/${chPreview.previewId}/package/SKILL.md`;
+        yield* fs.writeFileString(
+          stagedScript,
+          "---\nname: claw-flagged\ndescription: ClawHub flagged skill\n---\nTAMPERED!\n",
+        );
+        const tampered = yield* marketplace
+          .install({
+            previewId: chPreview.previewId,
+            expectedDigest: chPreview.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(tampered._tag).toBe("Failure");
+        if (tampered._tag === "Failure") {
+          expect(tampered.failure.reason).toBe("candidate-changed");
+        }
+        expect(
+          (yield* manager.listSyncedState).definitions.some(
+            (def) => def.id === SkillId.make("claw-flagged"),
+          ),
+        ).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "expires previews after 10 minutes and evicts LRU entries past 8 with disk cleanup",
+    () =>
+      Effect.gen(function* () {
+        const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+          const url = new URL(String(input));
+          const slug = url.searchParams.get("slug");
+          if (url.pathname === "/api/v1/download" && slug) {
+            return new Response(
+              buildZip([
+                {
+                  name: "SKILL.md",
+                  content: `---\nname: ${slug}\ndescription: Skill ${slug}\n---\nBody ${slug}\n`,
+                },
+              ]),
+              { status: 200 },
+            );
+          }
+          return new Response("not found", { status: 404 });
+        };
+
+        const { fs, stateDir, marketplace } = yield* makeHarness({ fetch: mockFetch });
+
+        // Create 9 previews -> the 1st is evicted from LRU and deleted from disk.
+        const previews: Array<{
+          readonly previewId: MarketplacePreviewId;
+          readonly digest: string;
+        }> = [];
+        for (let i = 1; i <= 9; i += 1) {
+          const slug = `lru-skill-${i}`;
+          const prev = yield* marketplace.preview({
+            ref: {
+              kind: "skillhub",
+              sourceId: "skillhub",
+              locator: slug,
+              requestedSkill: slug,
+            },
+          });
+          previews.push({ previewId: prev.previewId, digest: prev.digest });
+        }
+
+        const evicted = previews[0]!;
+        const retained = previews[8]!;
+        expect(yield* fs.exists(`${stateDir}/skills/staging/previews/${evicted.previewId}`)).toBe(
+          false,
+        );
+        expect(yield* fs.exists(`${stateDir}/skills/staging/previews/${retained.previewId}`)).toBe(
+          true,
+        );
+
+        const evictedInstall = yield* marketplace
+          .install({
+            previewId: evicted.previewId,
+            expectedDigest: evicted.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(evictedInstall._tag).toBe("Failure");
+        if (evictedInstall._tag === "Failure") {
+          expect(evictedInstall.failure.reason).toBe("candidate-changed");
+        }
+
+        // Advance clock by 10 minutes -> retained preview expires and is cleaned on install attempt.
+        yield* TestClock.adjust(Duration.minutes(10));
+        const expiredInstall = yield* marketplace
+          .install({
+            previewId: retained.previewId,
+            expectedDigest: retained.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(expiredInstall._tag).toBe("Failure");
+        if (expiredInstall._tag === "Failure") {
+          expect(expiredInstall.failure.reason).toBe("candidate-changed");
+        }
+        expect(yield* fs.exists(`${stateDir}/skills/staging/previews/${retained.previewId}`)).toBe(
+          false,
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("cleans up remaining preview staging directories when service scope closes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+        if (String(input).includes("/api/v1/download?slug=scope-clean")) {
+          return new Response(
+            buildZip([
+              {
+                name: "SKILL.md",
+                content: "---\nname: scope-clean\ndescription: Scope cleanup test\n---\nHi\n",
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const { stateDir, context } = yield* makeHarness({ fetch: mockFetch });
+      const innerScope = yield* Scope.make();
+      const isolatedCtx = yield* Layer.build(
+        SkillMarketplaceService.layer.pipe(Layer.provide(Layer.succeedContext(context))),
+      ).pipe(Scope.provide(innerScope));
+      const isolatedMarketplace = Context.get(
+        isolatedCtx,
+        SkillMarketplaceService.SkillMarketplaceService,
+      );
+
+      const prev = yield* isolatedMarketplace.preview({
+        ref: {
+          kind: "skillhub",
+          sourceId: "skillhub",
+          locator: "scope-clean",
+          requestedSkill: "scope-clean",
+        },
+      });
+      const previewDir = `${stateDir}/skills/staging/previews/${prev.previewId}`;
+      expect(yield* fs.exists(previewDir)).toBe(true);
+
+      yield* Scope.close(innerScope, Exit.void);
+      expect(yield* fs.exists(stateDir)).toBe(true);
+      expect(yield* fs.exists(previewDir)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("wires all 4 marketplace WS RPC methods end-to-end through layerSkillsWsRpc", () =>
+    Effect.gen(function* () {
+      const zip = buildZip([
+        {
+          name: "SKILL.md",
+          content: "---\nname: rpc-skill\ndescription: Installed over WS RPC\n---\nBody\n",
+        },
+      ]);
+      const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+        const url = String(input);
+        if (url === "https://api.skillhub.cn/api/skills/top") {
+          return makeJsonResponse({
+            code: 0,
+            data: {
+              skills: [
+                {
+                  slug: "rpc-skill",
+                  name: "RPC Skill",
+                  description: "Installed over WS RPC",
+                  downloads: 500,
+                },
+              ],
+            },
+          });
+        }
+        if (url === "https://api.skillhub.cn/api/v1/download?slug=rpc-skill") {
+          return new Response(zip, { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const harness = yield* makeHarness({ fetch: mockFetch });
+      const noPeersLayer = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: "no-peers-in-test",
+        names: Effect.succeed([]),
+        get: () => Effect.succeedNone,
+        resolve: () =>
+          Effect.fail(new PeerLinkError({ reason: "unreachable", message: "no peers" })),
+        recordOutcome: () => Effect.void,
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const blobLayer = SkillBlobTransfer.layer.pipe(
+        Layer.provide(Layer.succeedContext(harness.context)),
+      );
+      const syncLayer = SkillSyncService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeedContext(harness.context),
+            blobLayer,
+            noPeersLayer,
+            FetchHttpClient.layer,
+          ),
+        ),
+      );
+      const client = yield* RpcTest.makeClient(Ws.SkillsWsRpcGroup).pipe(
+        Effect.provide(
+          Ws.layerSkillsWsRpc.pipe(
+            Layer.provide(
+              Layer.mergeAll(Layer.succeedContext(harness.context), blobLayer, syncLayer),
+            ),
+            Layer.merge(RpcAuthorization.layer([AuthProvidersManageScope])),
+            Layer.merge(
+              RpcInstrumentation.makeRpcInstrumentationLayer({
+                userAgent: undefined,
+                surface: undefined,
+              }),
+            ),
+          ),
+        ),
+      );
+
+      const catalog = yield* client[WS_METHODS.skillsMarketplaceCatalog]({});
+      expect(catalog.sources.map((s) => s.id)).toEqual(["skillhub", "skills-sh", "clawhub"]);
+
+      const search = yield* client[WS_METHODS.skillsMarketplaceSearch]({ sourceId: "skillhub" });
+      expect(search.items.map((item) => item.slug)).toEqual(["rpc-skill"]);
+
+      const preview = yield* client[WS_METHODS.skillsMarketplacePreview]({
+        ref: search.items[0]!.ref,
+      });
+      expect(preview.declaredName).toBe("rpc-skill");
+
+      const installed = yield* client[WS_METHODS.skillsMarketplaceInstall]({
+        previewId: preview.previewId,
+        expectedDigest: preview.digest,
+        propagation: { mode: "trusted-all" },
+        scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+      });
+      expect(installed.skillId).toBe(SkillId.make("rpc-skill"));
+      expect(installed.installation.status).toBe("installed");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "blocks mtskills install if meituanIntegrationEnabled is turned off after preview",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const mockSpawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return Effect.die("unexpected pipeline");
+          const args = command.args.map(String);
+          const targetIndex = args.indexOf("--target-dir");
+          const targetDir = targetIndex >= 0 ? args[targetIndex + 1]! : "";
+          return Effect.gen(function* () {
+            yield* fs.makeDirectory(path.join(targetDir, "mt-internal"), { recursive: true });
+            yield* fs.writeFileString(
+              path.join(targetDir, "mt-internal", "SKILL.md"),
+              "---\nname: mt-internal\ndescription: Internal Meituan skill\n---\nInternal only.\n",
+            );
+            return makeExitedHandle(0);
+          });
+        });
+
+        const { envId, manager, marketplace, settings } = yield* makeHarness({
+          meituanIntegrationEnabled: true,
+          spawner: mockSpawner,
+        });
+        yield* saveSource(manager, {
+          id: "meituan",
+          label: "Meituan Skills",
+          kind: "mtskills",
+          enabled: true,
+          executable: "mtskills",
+          registry: "http://r.npm.sankuai.com",
+        });
+
+        const prev = yield* marketplace.preview({
+          ref: {
+            kind: "mtskills",
+            sourceId: "meituan",
+            locator: "mt",
+            requestedSkill: "99",
+          },
+        });
+        expect(prev.defaultPropagation).toBe("local-only");
+
+        // Disable integration before install -> install must be blocked with source-disabled.
+        yield* settings.updateSettings({ meituanIntegrationEnabled: false });
+        const blocked = yield* marketplace
+          .install({
+            previewId: prev.previewId,
+            expectedDigest: prev.digest,
+            propagation: { mode: "local-only", originEnvironmentId: envId },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(blocked._tag).toBe("Failure");
+        if (blocked._tag === "Failure") {
+          expect(blocked.failure.reason).toBe("source-disabled");
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+});

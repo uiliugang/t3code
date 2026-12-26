@@ -4859,4 +4859,183 @@ if (selected === "*" || !selected) {
         expect(synced.definitions[0]?.propagation.value).toEqual({ mode: "trusted-all" });
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "installFromVerifiedDirectory commits verified digest directly, preserves version history on overwrite, and rejects foreign local-only or digest mismatch",
+    () =>
+      Effect.gen(function* () {
+        const { fs, directory, target, stateDir, manager, packages } = yield* harness;
+        const pkgDir = `${directory}/verified-pkg`;
+        yield* fs.makeDirectory(`${pkgDir}/scripts`, { recursive: true });
+        yield* fs.writeFileString(
+          `${pkgDir}/SKILL.md`,
+          "---\nname: market-helper\ndescription: First release\nversion: 1.0.0\n---\nVersion 1.\n",
+        );
+        yield* fs.writeFileString(`${pkgDir}/scripts/check.sh`, "#!/bin/sh\necho v1\n");
+        const inspectedV1 = yield* packages.inspect(pkgDir);
+
+        // 1. Foreign-origin local-only is rejected with conflict.
+        const foreignRejected = yield* manager
+          .installFromVerifiedDirectory({
+            directory: pkgDir,
+            expectedDigest: inspectedV1.digest,
+            source: {
+              kind: "skillhub",
+              sourceId: "skillhub",
+              locator: "market-helper",
+              requestedSkill: "market-helper",
+              registry: "https://api.skillhub.cn",
+            },
+            propagation: {
+              mode: "local-only",
+              originEnvironmentId: EnvironmentId.make("env-foreign"),
+            },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(foreignRejected._tag).toBe("Failure");
+        if (foreignRejected._tag === "Failure") {
+          expect(foreignRejected.failure.reason).toBe("conflict");
+        }
+
+        // 2. Digest mismatch is rejected with candidate-changed.
+        const mismatchRejected = yield* manager
+          .installFromVerifiedDirectory({
+            directory: pkgDir,
+            expectedDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            source: {
+              kind: "skillhub",
+              sourceId: "skillhub",
+              locator: "market-helper",
+              requestedSkill: "market-helper",
+              registry: "https://api.skillhub.cn",
+            },
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(mismatchRejected._tag).toBe("Failure");
+        if (mismatchRejected._tag === "Failure") {
+          expect(mismatchRejected.failure.reason).toBe("candidate-changed");
+        }
+
+        // 3. First valid install writes versions/, .t3-release.json, synced tables, and legacy catalog with zero CLI exports.
+        const deltaFiber = yield* Effect.forkChild(
+          manager.syncChanges.pipe(Stream.take(1), Stream.runCollect),
+        );
+        yield* Effect.yieldNow;
+        const first = yield* manager.installFromVerifiedDirectory({
+          directory: pkgDir,
+          expectedDigest: inspectedV1.digest,
+          source: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "market-helper",
+            requestedSkill: "market-helper",
+            registry: "https://api.skillhub.cn",
+          },
+          versionLabel: "1.0.0",
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+        const deltas = Array.from(yield* Fiber.join(deltaFiber));
+        expect(deltas).toHaveLength(1);
+        expect(deltas[0]?.changed.definitions[0]?.id).toBe(SkillId.make("market-helper"));
+        expect(first.installation).toMatchObject({
+          installedDigest: inspectedV1.digest,
+          actualDigest: inspectedV1.digest,
+          status: "installed",
+          cliExports: [],
+        });
+        expect(yield* fs.exists(`${target}/market-helper`)).toBe(false);
+        expect(
+          yield* fs.exists(
+            `${stateDir}/skills/versions/market-helper/${inspectedV1.digest}/.t3-release.json`,
+          ),
+        ).toBe(true);
+
+        // 4. Overwriting same skill with v2 preserves v1 in both legacy versions and installation.localVersions.
+        yield* fs.writeFileString(
+          `${pkgDir}/SKILL.md`,
+          "---\nname: market-helper\ndescription: Second release\nversion: 2.0.0\n---\nVersion 2.\n",
+        );
+        const inspectedV2 = yield* packages.inspect(pkgDir);
+        const second = yield* manager.installFromVerifiedDirectory({
+          directory: pkgDir,
+          expectedDigest: inspectedV2.digest,
+          source: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "market-helper",
+            requestedSkill: "market-helper",
+            registry: "https://api.skillhub.cn",
+          },
+          versionLabel: "2.0.0",
+          propagation: { mode: "trusted-all" },
+          scope: {
+            environments: { mode: "selected", ids: [EnvironmentId.make("env-remote-only")] },
+            tags: { mode: "all" },
+          },
+        });
+        expect(second.definition.desiredRelease.value).toMatchObject({
+          digest: inspectedV2.digest,
+          baseDigest: inspectedV1.digest,
+          versionLabel: "2.0.0",
+          changeKind: "manual",
+        });
+        expect(second.installation).toMatchObject({
+          installedDigest: null,
+          actualDigest: null,
+          status: "not-in-scope",
+          cliExports: [],
+        });
+        expect(second.installation.localVersions).toEqual([inspectedV1.digest, inspectedV2.digest]);
+
+        const snapshot = yield* manager.snapshot;
+        const legacy = snapshot.skills.find((entry) => entry.id === "market-helper");
+        expect(legacy?.activeDigest).toBe(inspectedV2.digest);
+        expect(legacy?.bindings).toEqual([]);
+        expect(legacy?.versions.map((entry) => entry.digest)).toEqual([
+          inspectedV1.digest,
+          inspectedV2.digest,
+        ]);
+        expect(snapshot.sources.some((entry) => entry.id === "skillhub")).toBe(true);
+
+        // 5. Brand-new local-only install does not publish to syncChanges.
+        const localOnlyDir = `${directory}/verified-local-only`;
+        yield* fs.makeDirectory(localOnlyDir, { recursive: true });
+        yield* fs.writeFileString(
+          `${localOnlyDir}/SKILL.md`,
+          "---\nname: private-skill\ndescription: Local only skill\n---\nPrivate.\n",
+        );
+        const inspectedPrivate = yield* packages.inspect(localOnlyDir);
+        const privateDeltas: Array<SkillId> = [];
+        const privateDeltaFiber = yield* Effect.forkChild(
+          manager.syncChanges.pipe(
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                for (const def of event.changed.definitions) privateDeltas.push(def.id);
+              }),
+            ),
+          ),
+        );
+        yield* Effect.yieldNow;
+        yield* manager.installFromVerifiedDirectory({
+          directory: localOnlyDir,
+          expectedDigest: inspectedPrivate.digest,
+          source: {
+            kind: "git",
+            sourceId: "private-git",
+            locator: "https://git.example.test/private/repo.git",
+            requestedSkill: "private-skill",
+            registry: "https://git.example.test/private/repo.git",
+          },
+          propagation: { mode: "local-only", originEnvironmentId: EnvironmentId.make("local") },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(privateDeltaFiber);
+        expect(privateDeltas).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

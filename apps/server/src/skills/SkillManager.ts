@@ -35,6 +35,7 @@ import {
   type DiscoveredSkill,
   SkillManagerError,
   type ManagedSkill,
+  type MarketplaceInstallResult,
   type SkillMutation,
   type SkillPropagationPolicy,
   type SkillReadPackageFileInput,
@@ -42,9 +43,11 @@ import {
   type SkillReleaseConflict,
   type SkillResolveConflictInput,
   type SkillResolveConflictResult,
+  type SkillScope,
   type SkillSnapshot,
   type SkillSource,
   type SkillSourceKind,
+  type SkillSourceRef,
   type SkillSyncedState,
   type SkillSyncPayload,
   type SkillSyncRevocation,
@@ -56,6 +59,7 @@ import {
   type SkillCopyInput,
   type SkillCopyPreviewInput,
   type SkillCopyPreview,
+  type SkillUpdatePolicy,
   type SkillUpdatePolicyOrScopeInput,
   type SkillUpdatePolicyOrScopeResult,
 } from "@t3tools/contracts";
@@ -82,6 +86,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SkillMarketplaceArchive from "./SkillMarketplaceArchive.ts";
 import * as SkillPackages from "./SkillPackages.ts";
 import * as SkillHost from "./SkillHost.ts";
 import * as SkillProjectionRegistry from "./SkillProjectionRegistry.ts";
@@ -257,6 +262,15 @@ export class SkillManager extends Context.Service<
     readonly readPackageFile: (
       input: SkillReadPackageFileInput,
     ) => Effect.Effect<SkillReadPackageFileResult, SkillManagerError>;
+    readonly installFromVerifiedDirectory: (input: {
+      readonly directory: string;
+      readonly expectedDigest: SkillDigest;
+      readonly source: SkillSourceRef;
+      readonly versionLabel?: string | undefined;
+      readonly propagation: SkillPropagationPolicy;
+      readonly scope: SkillScope;
+      readonly policy?: SkillUpdatePolicy | undefined;
+    }) => Effect.Effect<MarketplaceInstallResult, SkillManagerError>;
     readonly syncChanges: Stream.Stream<SkillSyncDeltaEvent>;
     readonly tick: Effect.Effect<void>;
     readonly snapshot: Effect.Effect<SkillSnapshot, SkillManagerError>;
@@ -3157,8 +3171,33 @@ const make = Effect.gen(function* () {
         return;
       }
       case "source.save": {
-        if (input.source.registry && !/^https?:\/\//.test(input.source.registry))
-          return yield* new SkillManagerError({ operation: "source", reason: "invalid-package" });
+        if (input.source.registry) {
+          if (input.source.kind === "git" || input.source.kind === "marketplace") {
+            const hashIndex = input.source.registry.indexOf("#");
+            const base =
+              hashIndex === -1 ? input.source.registry : input.source.registry.slice(0, hashIndex);
+            const ref = hashIndex === -1 ? undefined : input.source.registry.slice(hashIndex + 1);
+            if (
+              hashIndex !== -1 &&
+              (base.length === 0 ||
+                ref === undefined ||
+                !SkillMarketplaceArchive.isSafeGitRef(ref.trim()))
+            ) {
+              return yield* new SkillManagerError({
+                operation: "source",
+                reason: "invalid-package",
+              });
+            }
+            yield* SkillMarketplaceArchive.validateGitCloneUrl(base).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new SkillManagerError({ operation: "source", reason: "invalid-package", cause }),
+              ),
+            );
+          } else if (!/^https?:\/\//.test(input.source.registry)) {
+            return yield* new SkillManagerError({ operation: "source", reason: "invalid-package" });
+          }
+        }
         const existing = current.sources.find((source) => source.id === input.source.id);
         if (
           existing &&
@@ -6442,6 +6481,262 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const defaultSourceLabelForKind = (kind: SkillSourceKind, sourceId: string): string => {
+    switch (kind) {
+      case "skillhub":
+        return "Tencent SkillHub";
+      case "clawhub":
+        return "ClawHub";
+      case "mtskills":
+        return "Meituan Skills";
+      case "skills":
+        return "skills.sh";
+      default:
+        return sourceId;
+    }
+  };
+
+  const defaultSourceRegistryForKind = (kind: SkillSourceKind): string => {
+    switch (kind) {
+      case "skillhub":
+        return "https://api.skillhub.cn";
+      case "clawhub":
+        return "https://clawhub.ai";
+      case "skills":
+        return "https://registry.npmjs.org";
+      default:
+        return "";
+    }
+  };
+
+  const installFromVerifiedDirectory = Effect.fn("SkillManager.installFromVerifiedDirectory")(
+    function* (input: {
+      readonly directory: string;
+      readonly expectedDigest: SkillDigest;
+      readonly source: SkillSourceRef;
+      readonly versionLabel?: string | undefined;
+      readonly propagation: SkillPropagationPolicy;
+      readonly scope: SkillScope;
+      readonly policy?: SkillUpdatePolicy | undefined;
+    }) {
+      if (
+        input.propagation.mode === "local-only" &&
+        input.propagation.originEnvironmentId !== environmentId
+      ) {
+        return yield* new SkillManagerError({
+          operation: "install",
+          reason: "conflict",
+          diagnostics: "Local-only propagation must be written on the skill's origin environment.",
+        });
+      }
+
+      return yield* syncLock.withPermits(1)(
+        Effect.gen(function* () {
+          if (!(yield* fs.exists(path.join(input.directory, "SKILL.md")))) {
+            return yield* new SkillManagerError({
+              operation: "install",
+              reason: "candidate-changed",
+              diagnostics: "Skill package digest changed after preview.",
+            });
+          }
+
+          const inspected = yield* packages.inspect(input.directory);
+          if (inspected.digest !== input.expectedDigest) {
+            return yield* new SkillManagerError({
+              operation: "install",
+              reason: "candidate-changed",
+              diagnostics: "Skill package digest changed after preview.",
+            });
+          }
+
+          const skillId = SkillSyncStore.legacySkillIdToSkillId(inspected.name);
+          const digest = inspected.digest;
+          const versionLabel = input.versionLabel ?? inspected.version;
+          const release = yield* storeImmutableVersion(skillId, input.directory, {
+            expectedDigest: digest,
+            ...(versionLabel !== undefined ? { label: versionLabel } : {}),
+          });
+
+          const existingDef = yield* syncStore.getDefinition(skillId);
+          const existingInst = yield* syncStore.getInstallation(skillId);
+          const clock = yield* syncStore.advanceClock(environmentId);
+          const nowIso = IsoDateTime.make(yield* now);
+          const policy: SkillUpdatePolicy = input.policy ?? "automatic";
+
+          const metaValue = {
+            name: inspected.name,
+            description: inspected.description,
+            source: input.source,
+            policy,
+          };
+          const prevDigest = existingDef?.desiredRelease.value.digest;
+          const desiredReleaseValue = {
+            digest,
+            ...(prevDigest !== undefined && prevDigest !== digest
+              ? { baseDigest: prevDigest }
+              : {}),
+            ...(versionLabel !== undefined ? { versionLabel } : {}),
+            changeKind: "manual" as const,
+            updatedByEnvironmentId: environmentId,
+          };
+          const definition: SkillDefinition =
+            existingDef === null
+              ? {
+                  id: skillId,
+                  createdAt: nowIso,
+                  createdByEnvironmentId: environmentId,
+                  meta: { value: metaValue, clock },
+                  desiredRelease: { value: desiredReleaseValue, clock },
+                  propagation: { value: input.propagation, clock },
+                  scope: { value: input.scope, clock },
+                  deleted: { value: null, clock },
+                }
+              : {
+                  ...existingDef,
+                  meta: { value: metaValue, clock },
+                  desiredRelease: { value: desiredReleaseValue, clock },
+                  propagation: { value: input.propagation, clock },
+                  scope: { value: input.scope, clock },
+                  deleted: { value: null, clock },
+                };
+
+          yield* syncStore.upsertDefinitions([definition]);
+
+          const allowedHere = isAllowedOnThisEnvironment(definition);
+          const localVersions = Array.from(
+            new Set([...(existingInst?.localVersions ?? []), digest]),
+          );
+          const installation: SkillInstallation = {
+            skillId,
+            environmentId,
+            installedDigest: allowedHere ? digest : null,
+            actualDigest: allowedHere ? digest : null,
+            availableUpstreamDigest: null,
+            status: allowedHere ? "installed" : "not-in-scope",
+            failureReason: null,
+            failureDetail: null,
+            localVersions,
+            cliExports: [],
+            lastSyncedAt: nowIso,
+          };
+          yield* syncStore.saveInstallation(installation);
+
+          yield* writeLock.withPermits(1)(
+            Effect.gen(function* () {
+              const current = yield* Ref.get(state);
+              const existingSource = current.sources.find(
+                (entry) => entry.id === input.source.sourceId,
+              );
+              const resolvedSource: SkillSource = existingSource ?? {
+                id: input.source.sourceId,
+                label: defaultSourceLabelForKind(input.source.kind, input.source.sourceId),
+                kind: input.source.kind,
+                enabled: true,
+                executable: input.source.kind === "mtskills" ? "mtskills" : "",
+                registry: input.source.registry ?? defaultSourceRegistryForKind(input.source.kind),
+              };
+              const nextSources = existingSource
+                ? current.sources
+                : [...current.sources, resolvedSource];
+
+              const existingLegacy = current.skills.find(
+                (entry) =>
+                  entry.id === skillId ||
+                  SkillSyncStore.legacySkillIdToSkillId(entry.id) === skillId,
+              );
+              const existingVersions = existingLegacy?.versions ?? [];
+              const nextVersions = existingVersions.some((entry) => entry.digest === digest)
+                ? existingVersions.map((entry) =>
+                    entry.digest === digest
+                      ? {
+                          digest,
+                          createdAt: entry.createdAt,
+                          ...(versionLabel !== undefined
+                            ? { label: versionLabel }
+                            : entry.label !== undefined
+                              ? { label: entry.label }
+                              : {}),
+                        }
+                      : entry,
+                  )
+                : [
+                    ...existingVersions,
+                    {
+                      digest,
+                      createdAt: nowIso,
+                      ...(versionLabel !== undefined ? { label: versionLabel } : {}),
+                    },
+                  ];
+
+              const nextLegacySkill: ManagedSkill = {
+                id: existingLegacy?.id ?? skillId,
+                name: inspected.name,
+                description: inspected.description,
+                sourceId: resolvedSource.id,
+                sourceLabel: resolvedSource.label,
+                locator: input.source.locator,
+                requestedSkill: input.source.requestedSkill,
+                versions: nextVersions,
+                activeDigest: digest,
+                availableDigest: null,
+                bindings: [],
+                policy,
+                policyOrigin: input.policy !== undefined ? "explicit" : "default",
+                status: "ready",
+                failure: null,
+                failureReason: null,
+                checkedAt: nowIso,
+              };
+
+              const nextCatalog: SkillCatalog = {
+                ...current,
+                sources: nextSources,
+                skills: existingLegacy
+                  ? current.skills.map((entry) =>
+                      entry.id === existingLegacy.id ? nextLegacySkill : entry,
+                    )
+                  : [...current.skills, nextLegacySkill],
+              };
+              yield* store.saveCatalog(nextCatalog);
+              yield* Ref.set(state, { ...nextCatalog, jobs: current.jobs ?? [] });
+              yield* Ref.set(gcDirty, true);
+              yield* SubscriptionRef.update(revision, (n) => n + 1);
+            }),
+          );
+
+          yield* bumpSyncedRevision;
+          const wasShared =
+            existingDef !== null && existingDef.propagation.value.mode !== "local-only";
+          if (definition.propagation.value.mode !== "local-only" || wasShared) {
+            const previousPropagations =
+              existingDef !== null &&
+              existingDef.propagation.value.mode !== definition.propagation.value.mode
+                ? new Map<SkillId, SkillPropagationPolicy>([
+                    [definition.id, existingDef.propagation.value],
+                  ])
+                : undefined;
+            yield* publishSyncDelta({
+              changed: { definitions: [definition] },
+              ...(previousPropagations !== undefined ? { previousPropagations } : {}),
+            });
+          }
+
+          return {
+            skillId,
+            definition,
+            installation,
+            release,
+          } satisfies MarketplaceInstallResult;
+        }),
+      );
+    },
+    Effect.mapError((cause) =>
+      isSkillManagerError(cause)
+        ? cause
+        : new SkillManagerError({ operation: "install", reason: "io", cause }),
+    ),
+  );
+
   return SkillManager.of({
     syncSummary,
     getSyncedDefinition,
@@ -6458,6 +6753,7 @@ const make = Effect.gen(function* () {
     tryActivateLocalVersion,
     tryMaterializeFromSource,
     readPackageFile,
+    installFromVerifiedDirectory,
     syncChanges: Stream.fromPubSub(syncDeltaPubSub),
     exportSkill: Effect.fn("SkillManager.exportSkill")(
       function* (input: SkillCopySource) {
