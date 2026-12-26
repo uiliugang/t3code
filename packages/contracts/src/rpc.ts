@@ -80,6 +80,16 @@ import {
   SkillUpdatePolicyOrScopeResult,
 } from "./skillsSync.ts";
 import {
+  MarketplaceCatalogInput,
+  MarketplaceCatalogResult,
+  MarketplaceInstallInput,
+  MarketplaceInstallResult,
+  MarketplacePreview,
+  MarketplacePreviewInput,
+  MarketplaceSearchInput,
+  MarketplaceSearchResult,
+} from "./skillsMarketplace.ts";
+import {
   McpAppCallToolInput,
   McpAppCallToolResult,
   McpAppReadResourceInput,
@@ -915,6 +925,10 @@ export const WS_METHODS = {
   skillsBlobWriteChunk: "skills.blobWriteChunk",
   skillsBlobAbortTransfer: "skills.blobAbortTransfer",
   skillsReadPackageFile: "skills.readPackageFile",
+  skillsMarketplaceCatalog: "skills.marketplaceCatalog",
+  skillsMarketplaceSearch: "skills.marketplaceSearch",
+  skillsMarketplacePreview: "skills.marketplacePreview",
+  skillsMarketplaceInstall: "skills.marketplaceInstall",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
@@ -1490,6 +1504,26 @@ const WsSkillsBlobAbortTransferRpc = Rpc.make(WS_METHODS.skillsBlobAbortTransfer
 const WsSkillsReadPackageFileRpc = Rpc.make(WS_METHODS.skillsReadPackageFile, {
   payload: SkillReadPackageFileInput,
   success: SkillReadPackageFileResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsMarketplaceCatalogRpc = Rpc.make(WS_METHODS.skillsMarketplaceCatalog, {
+  payload: MarketplaceCatalogInput,
+  success: MarketplaceCatalogResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsMarketplaceSearchRpc = Rpc.make(WS_METHODS.skillsMarketplaceSearch, {
+  payload: MarketplaceSearchInput,
+  success: MarketplaceSearchResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsMarketplacePreviewRpc = Rpc.make(WS_METHODS.skillsMarketplacePreview, {
+  payload: MarketplacePreviewInput,
+  success: MarketplacePreview,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsMarketplaceInstallRpc = Rpc.make(WS_METHODS.skillsMarketplaceInstall, {
+  payload: MarketplaceInstallInput,
+  success: MarketplaceInstallResult,
   error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
 });
 const WsServerGetStorageCleanupReportRpc = Rpc.make(WS_METHODS.serverGetStorageCleanupReport, {
@@ -3820,6 +3854,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSkillsBlobWriteChunkRpc,
   WsSkillsBlobAbortTransferRpc,
   WsSkillsReadPackageFileRpc,
+  WsSkillsMarketplaceCatalogRpc,
+  WsSkillsMarketplaceSearchRpc,
+  WsSkillsMarketplacePreviewRpc,
+  WsSkillsMarketplaceInstallRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,

@@ -20,6 +20,7 @@ import {
   type AssetCreateUrlInput,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  SkillManagerError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -1411,6 +1412,10 @@ const SKILLS_WS_RPC_TAGS = [
   WS_METHODS.skillsBlobWriteChunk,
   WS_METHODS.skillsBlobAbortTransfer,
   WS_METHODS.skillsReadPackageFile,
+  WS_METHODS.skillsMarketplaceCatalog,
+  WS_METHODS.skillsMarketplaceSearch,
+  WS_METHODS.skillsMarketplacePreview,
+  WS_METHODS.skillsMarketplaceInstall,
 ] as const;
 export const SkillsWsRpcGroup = pickServerWsRpcGroup(SKILLS_WS_RPC_TAGS);
 
@@ -3654,6 +3659,14 @@ export const layerSkillsWsRpc = SkillsWsRpcGroup.toLayer(
     const skillManager = yield* SkillManager.SkillManager;
     const skillSyncService = yield* SkillSyncService.SkillSyncService;
     const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
+    const skillMarketplaceUnavailable = () =>
+      Effect.fail(
+        new SkillManagerError({
+          operation: "marketplace",
+          reason: "not-found",
+          diagnostics: "Skill marketplace service is not yet initialized.",
+        }),
+      );
     return {
       [WS_METHODS.skillsSubscribe]: () => skillManager.changes,
       [WS_METHODS.skillsSyncSubscribe]: () => skillManager.syncedChanges,
@@ -3683,6 +3696,10 @@ export const layerSkillsWsRpc = SkillsWsRpcGroup.toLayer(
       [WS_METHODS.skillsBlobAbortTransfer]: (input) =>
         skillBlobTransfer.abortBlobTransfer(input.transferId),
       [WS_METHODS.skillsReadPackageFile]: (input) => skillManager.readPackageFile(input),
+      [WS_METHODS.skillsMarketplaceCatalog]: skillMarketplaceUnavailable,
+      [WS_METHODS.skillsMarketplaceSearch]: skillMarketplaceUnavailable,
+      [WS_METHODS.skillsMarketplacePreview]: skillMarketplaceUnavailable,
+      [WS_METHODS.skillsMarketplaceInstall]: skillMarketplaceUnavailable,
     };
   }),
 );

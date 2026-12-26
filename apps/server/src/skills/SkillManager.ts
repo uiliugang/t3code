@@ -6,6 +6,7 @@ import * as Base64 from "effect/encoding/Base64";
 import * as Hex from "effect/encoding/Hex";
 import {
   compareSkillClocks,
+  defaultMarketplacePropagationForKind,
   EnvironmentId,
   isEnvironmentAllowedByPropagation,
   IsoDateTime,
@@ -1089,8 +1090,7 @@ const make = Effect.gen(function* () {
         const isLocalOnly =
           skill.sourceId === "meituan" ||
           skill.sourceId === "local" ||
-          sourceKind === "mtskills" ||
-          sourceKind === "local" ||
+          defaultMarketplacePropagationForKind(sourceKind) === "local-only" ||
           skill.snapshotOnly === true;
         const clock = yield* syncStore.advanceClock(environmentId);
         const nowIso = IsoDateTime.make(yield* now);

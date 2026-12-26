@@ -207,6 +207,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server supports Repo Tags (`tags.*` RPCs, `thread.setScratchTags`, peerless multi-root workspaces). */
   repositoryTags: Schema.optionalKey(Schema.Boolean),
   skillSync: Schema.optionalKey(Schema.Boolean),
+  skillMarketplace: Schema.optionalKey(Schema.Boolean),
   projectConfigurationImport: Schema.optionalKey(Schema.Boolean),
   threadPullRequestWatch: Schema.optionalKey(Schema.Boolean),
   /** Server supports arming a pull request watch that merges when checks pass and settles the thread. */

@@ -1398,6 +1398,10 @@ it.effect(
         WS_METHODS.skillsBlobWriteChunk,
         WS_METHODS.skillsBlobAbortTransfer,
         WS_METHODS.skillsReadPackageFile,
+        WS_METHODS.skillsMarketplaceCatalog,
+        WS_METHODS.skillsMarketplaceSearch,
+        WS_METHODS.skillsMarketplacePreview,
+        WS_METHODS.skillsMarketplaceInstall,
         WS_METHODS.tagsSyncApply,
       ] as const;
       const group = WsRpcGroup.omit(
@@ -1537,6 +1541,75 @@ it.effect(
               files: ["SKILL.md"],
             };
           }),
+        [WS_METHODS.skillsMarketplaceCatalog]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsMarketplaceCatalog);
+            return { sources: [] };
+          }),
+        [WS_METHODS.skillsMarketplaceSearch]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsMarketplaceSearch);
+            return { items: [], hasMore: false, warnings: [] };
+          }),
+        [WS_METHODS.skillsMarketplacePreview]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsMarketplacePreview);
+            return {
+              previewId: "preview-auth-1",
+              sourceId: "skillhub",
+              sourceKind: "skillhub" as const,
+              sourceLabel: "Tencent SkillHub",
+              ref: {
+                kind: "skillhub" as const,
+                sourceId: "skillhub",
+                locator: "skillhub/demo",
+                requestedSkill: "demo",
+              },
+              declaredName: "demo",
+              description: "Demo",
+              digest: "digest-1",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation: false,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              skillMdText: "# Demo",
+              skillMdTruncated: false,
+              files: [],
+              totalBytes: 6,
+              defaultPropagation: "trusted-all" as const,
+              expiresAt: "2026-12-26T12:15:00.000Z",
+            };
+          }),
+        [WS_METHODS.skillsMarketplaceInstall]: () =>
+          Effect.sync(() => {
+            handled.push(WS_METHODS.skillsMarketplaceInstall);
+            return {
+              skillId,
+              definition: dummyDefinition,
+              installation: dummyInstallation,
+              release: {
+                skillId,
+                digest: "digest-1",
+                createdAt: "2026-12-26T12:00:00.000Z",
+                declaredName: "demo",
+                description: "Demo",
+                capabilities: {
+                  hasScripts: false,
+                  hasReferences: false,
+                  hasHooks: false,
+                  disableModelInvocation: false,
+                  userInvocable: true,
+                  nativeFeaturesRequired: [],
+                },
+                fileCount: 1,
+                totalBytes: 6,
+              },
+            };
+          }),
         [WS_METHODS.tagsSyncApply]: () =>
           Effect.sync(() => {
             handled.push(WS_METHODS.tagsSyncApply);
@@ -1564,6 +1637,20 @@ it.effect(
         },
       };
       const tagSyncInput = { payload: { tags: [], repositoryTags: [] } };
+      const marketplacePreviewInput = {
+        ref: {
+          kind: "skillhub" as const,
+          sourceId: "skillhub",
+          locator: "skillhub/demo",
+          requestedSkill: "demo",
+        },
+      };
+      const marketplaceInstallInput = {
+        previewId: "preview-auth-1",
+        expectedDigest: "digest-1",
+        propagation: { mode: "trusted-all" as const },
+        scope: { environments: { mode: "all" as const }, tags: { mode: "all" as const } },
+      };
 
       const readOnly = yield* clientWith([AuthOrchestrationReadScope]);
       expect(
@@ -1585,6 +1672,10 @@ it.effect(
         readOnly[WS_METHODS.skillsBlobWriteChunk](chunkInput),
         readOnly[WS_METHODS.skillsBlobAbortTransfer]({ transferId: "tx-auth-1" }),
         readOnly[WS_METHODS.skillsReadPackageFile]({ skillId }),
+        readOnly[WS_METHODS.skillsMarketplaceCatalog]({}),
+        readOnly[WS_METHODS.skillsMarketplaceSearch]({ query: "demo" }),
+        readOnly[WS_METHODS.skillsMarketplacePreview](marketplacePreviewInput),
+        readOnly[WS_METHODS.skillsMarketplaceInstall](marketplaceInstallInput),
       ]) {
         expect(yield* call.pipe(Effect.flip)).toMatchObject({
           _tag: "EnvironmentAuthorizationError",
@@ -1602,12 +1693,22 @@ it.effect(
       // Operating threads allows tags.syncApply, but still cannot touch skills.* without providers:manage.
       const operator = yield* clientWith([AuthOrchestrationOperateScope]);
       yield* operator[WS_METHODS.tagsSyncApply](tagSyncInput);
-      expect(
+      for (const failure of [
         yield* operator[WS_METHODS.skillsReadPackageFile]({ skillId }).pipe(Effect.flip),
-      ).toMatchObject({
-        _tag: "EnvironmentAuthorizationError",
-        requiredPermission: AuthProvidersManageScope,
-      });
+        yield* operator[WS_METHODS.skillsMarketplaceCatalog]({}).pipe(Effect.flip),
+        yield* operator[WS_METHODS.skillsMarketplaceSearch]({}).pipe(Effect.flip),
+        yield* operator[WS_METHODS.skillsMarketplacePreview](marketplacePreviewInput).pipe(
+          Effect.flip,
+        ),
+        yield* operator[WS_METHODS.skillsMarketplaceInstall](marketplaceInstallInput).pipe(
+          Effect.flip,
+        ),
+      ]) {
+        expect(failure).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          requiredPermission: AuthProvidersManageScope,
+        });
+      }
       expect(handled).toEqual([WS_METHODS.tagsSyncApply]);
 
       // Provider manager allows every skills.* RPC, but not tags.syncApply without orchestration:operate.
@@ -1643,6 +1744,10 @@ it.effect(
       yield* providerManager[WS_METHODS.skillsBlobWriteChunk](chunkInput);
       yield* providerManager[WS_METHODS.skillsBlobAbortTransfer]({ transferId: "tx-auth-1" });
       yield* providerManager[WS_METHODS.skillsReadPackageFile]({ skillId });
+      yield* providerManager[WS_METHODS.skillsMarketplaceCatalog]({});
+      yield* providerManager[WS_METHODS.skillsMarketplaceSearch]({ query: "demo" });
+      yield* providerManager[WS_METHODS.skillsMarketplacePreview](marketplacePreviewInput);
+      yield* providerManager[WS_METHODS.skillsMarketplaceInstall](marketplaceInstallInput);
       expect(handled).toEqual([
         WS_METHODS.tagsSyncApply,
         WS_METHODS.skillsSyncSubscribe,
@@ -1655,6 +1760,10 @@ it.effect(
         WS_METHODS.skillsBlobWriteChunk,
         WS_METHODS.skillsBlobAbortTransfer,
         WS_METHODS.skillsReadPackageFile,
+        WS_METHODS.skillsMarketplaceCatalog,
+        WS_METHODS.skillsMarketplaceSearch,
+        WS_METHODS.skillsMarketplacePreview,
+        WS_METHODS.skillsMarketplaceInstall,
       ]);
     }).pipe(Effect.scoped),
 );

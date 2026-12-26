@@ -237,7 +237,7 @@ const make = Effect.gen(function* () {
 
   const prepare = Effect.fn("SkillPackages.prepare")(
     function* (source: SkillSource) {
-      if (source.kind === "local") return "";
+      if (source.kind !== "skills" && source.kind !== "mtskills") return "";
       const directory = path.join(config.stateDir, "skills", "tools", source.kind);
       yield* fs.makeDirectory(directory, { recursive: true });
       const spec = source.kind === "skills" ? "skills@1.7.4" : "@mtfe/mtskills@9.6.0";
@@ -442,6 +442,13 @@ const make = Effect.gen(function* () {
     if (!source.enabled)
       return yield* new SkillManagerError({ operation: "diagnose", reason: "source-disabled" });
     if (source.kind === "local") return;
+    if (source.kind !== "skills" && source.kind !== "mtskills") {
+      return yield* new SkillManagerError({
+        operation: "diagnose",
+        reason: "not-found",
+        diagnostics: `Skill source kind "${source.kind}" is not yet supported for diagnostics.`,
+      });
+    }
     const binary = source.executable || (source.kind === "mtskills" ? "mtskills" : "npx");
     yield* run(
       binary,
@@ -471,7 +478,7 @@ const make = Effect.gen(function* () {
         args.push("--id", input.skill);
       }
       yield* run(input.source.executable || "mtskills", args, input.staging, input.source.registry);
-    } else {
+    } else if (input.source.kind === "skills") {
       root = path.join(input.staging, ".agents", "skills");
       const args = [
         "add",
@@ -490,6 +497,12 @@ const make = Effect.gen(function* () {
         input.staging,
         input.source.registry,
       );
+    } else {
+      return yield* new SkillManagerError({
+        operation: "fetch",
+        reason: "not-found",
+        diagnostics: `Skill source kind "${input.source.kind}" is not yet supported for download.`,
+      });
     }
     root = yield* fs.realPath(root);
     const candidates: Array<{ name: string; description: string; directory: string }> = [];
