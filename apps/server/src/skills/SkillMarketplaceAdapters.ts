@@ -291,6 +291,9 @@ export function buildMarketplaceCatalog(
   const savedSkillHub = context.sources.find(
     (source) => source.id === "skillhub" && source.kind === "skillhub",
   );
+  const savedCommunity = context.sources.find(
+    (source) => source.id === "community" && source.kind === "skills",
+  );
   const savedClawHub = context.sources.find(
     (source) => source.id === "clawhub" && source.kind === "clawhub",
   );
@@ -316,7 +319,7 @@ export function buildMarketplaceCatalog(
       label: "skills.sh",
       kind: "skills",
       builtIn: true,
-      enabled: true,
+      enabled: savedCommunity?.enabled ?? true,
       defaultPropagation: "trusted-all",
       locator: DEFAULT_SKILLS_SH_BASE_URL,
       capabilities: {

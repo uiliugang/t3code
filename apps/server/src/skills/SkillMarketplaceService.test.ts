@@ -1092,6 +1092,9 @@ describe("SkillMarketplaceService", () => {
         if (tampered._tag === "Failure") {
           expect(tampered.failure.reason).toBe("candidate-changed");
         }
+        expect(yield* fs.exists(`${stateDir}/skills/staging/previews/${chPreview.previewId}`)).toBe(
+          false,
+        );
         expect(
           (yield* manager.listSyncedState).definitions.some(
             (def) => def.id === SkillId.make("claw-flagged"),
@@ -1377,6 +1380,540 @@ describe("SkillMarketplaceService", () => {
         expect(blocked._tag).toBe("Failure");
         if (blocked._tag === "Failure") {
           expect(blocked.failure.reason).toBe("source-disabled");
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "rejects unknown sourceIds, forged registries, empty custom registries, and unsafe skills.sh locators fail-closed",
+    () =>
+      Effect.gen(function* () {
+        let fetchCalls = 0;
+        let spawnCalls = 0;
+        const zip = buildZip([
+          {
+            name: "SKILL.md",
+            content: "---\nname: safe-skill\ndescription: Safe skill\n---\nBody\n",
+          },
+        ]);
+        const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+          fetchCalls += 1;
+          const url = String(input);
+          if (url === "https://api.skillhub.cn/api/v1/download?slug=safe-skill") {
+            return new Response(zip, { status: 200 });
+          }
+          return new Response("not found", { status: 404 });
+        };
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const mockSpawner = ChildProcessSpawner.make((command) => {
+          spawnCalls += 1;
+          if (!ChildProcess.isStandardCommand(command)) return Effect.die("unexpected pipeline");
+          const cwd = command.options.cwd;
+          return Effect.gen(function* () {
+            if (cwd && typeof cwd === "string") {
+              yield* fs.makeDirectory(path.join(cwd, ".agents", "skills", "safe-skill"), {
+                recursive: true,
+              });
+              yield* fs.writeFileString(
+                path.join(cwd, ".agents", "skills", "safe-skill", "SKILL.md"),
+                "---\nname: safe-skill\ndescription: Safe skills.sh skill\n---\nBody\n",
+              );
+            }
+            return makeExitedHandle(0);
+          });
+        });
+
+        const { manager, marketplace, context } = yield* makeHarness({
+          meituanIntegrationEnabled: true,
+          fetch: mockFetch,
+          spawner: mockSpawner,
+        });
+        yield* saveSource(manager, {
+          id: "meituan",
+          label: "Meituan Skills",
+          kind: "mtskills",
+          enabled: true,
+          executable: "mtskills",
+          registry: "http://r.npm.sankuai.com",
+        });
+        yield* saveSource(manager, {
+          id: "team-git",
+          label: "Team Git",
+          kind: "git",
+          enabled: true,
+          executable: "",
+          registry: "https://git.example.test/team/skills.git",
+        });
+
+        // 1. Unknown sourceIds must fail closed with not-found across all kinds (no silent fallback).
+        const unknownSourceRefs = [
+          {
+            kind: "skillhub" as const,
+            sourceId: "unknown-skillhub",
+            locator: "safe-skill",
+            requestedSkill: "safe-skill",
+          },
+          {
+            kind: "clawhub" as const,
+            sourceId: "unknown-clawhub",
+            locator: "safe-skill",
+            requestedSkill: "safe-skill",
+          },
+          {
+            kind: "skills" as const,
+            sourceId: "unknown-skills",
+            locator: "vercel-labs/agent-skills",
+            requestedSkill: "safe-skill",
+          },
+          {
+            kind: "mtskills" as const,
+            sourceId: "unknown-mt",
+            locator: "mt",
+            requestedSkill: "100",
+          },
+          {
+            kind: "git" as const,
+            sourceId: "unknown-git",
+            locator: "https://git.example.test/team/skills.git",
+            requestedSkill: "safe-skill",
+          },
+        ];
+        for (const ref of unknownSourceRefs) {
+          const res = yield* marketplace.preview({ ref }).pipe(Effect.result);
+          expect(res._tag).toBe("Failure");
+          if (res._tag === "Failure") {
+            expect(res.failure.reason).toBe("not-found");
+          }
+        }
+
+        // 2. Forged explicit ref.registry must be rejected with invalid-package.
+        const forgedRegistryRefs = [
+          {
+            kind: "skillhub" as const,
+            sourceId: "skillhub",
+            locator: "safe-skill",
+            requestedSkill: "safe-skill",
+            registry: "https://evil.attacker.test",
+          },
+          {
+            kind: "clawhub" as const,
+            sourceId: "clawhub",
+            locator: "safe-skill",
+            requestedSkill: "safe-skill",
+            registry: "https://evil.attacker.test",
+          },
+          {
+            kind: "skills" as const,
+            sourceId: "community",
+            locator: "vercel-labs/agent-skills",
+            requestedSkill: "safe-skill",
+            registry: "https://evil.attacker.test",
+          },
+          {
+            kind: "mtskills" as const,
+            sourceId: "meituan",
+            locator: "mt",
+            requestedSkill: "100",
+            registry: "https://evil.attacker.test",
+          },
+          {
+            kind: "git" as const,
+            sourceId: "team-git",
+            locator: "https://git.example.test/team/skills.git",
+            requestedSkill: "safe-skill",
+            registry: "https://evil.attacker.test",
+          },
+        ];
+        for (const ref of forgedRegistryRefs) {
+          const res = yield* marketplace.preview({ ref }).pipe(Effect.result);
+          expect(res._tag).toBe("Failure");
+          if (res._tag === "Failure") {
+            expect(res.failure.reason).toBe("invalid-package");
+          }
+        }
+
+        // 3. Unsafe skills.sh locators (local paths, traversal, file://, ext::, plaintext http://) must be rejected.
+        const unsafeSkillsLocators = [
+          "/etc/passwd",
+          "./local-skill",
+          "../escape-skill",
+          "~/home-skill",
+          ".hidden/skill",
+          "file:///etc/passwd",
+          "ext::sh -c id",
+          "http://example.com/org/repo",
+          "http://127.0.0.1:8080/org/repo",
+          "vercel-labs/agent-skills@../bad",
+        ];
+        for (const locator of unsafeSkillsLocators) {
+          const res = yield* marketplace
+            .preview({
+              ref: {
+                kind: "skills",
+                sourceId: "community",
+                locator,
+                requestedSkill: "safe-skill",
+              },
+            })
+            .pipe(Effect.result);
+          expect(res._tag).toBe("Failure");
+          if (res._tag === "Failure") {
+            expect(res.failure.reason).toBe("invalid-package");
+          }
+        }
+        expect(fetchCalls).toBe(0);
+        expect(spawnCalls).toBe(0);
+
+        // 4. source.save rejects empty registry on custom git/marketplace sources.
+        yield* saveSource(manager, {
+          id: "empty-git",
+          label: "Empty Git",
+          kind: "git",
+          enabled: true,
+          executable: "",
+          registry: "",
+        });
+        const afterEmptyGit = yield* manager.snapshot;
+        expect(afterEmptyGit.jobs?.at(-1)).toMatchObject({
+          status: "failed",
+          reason: "invalid-package",
+        });
+        expect(afterEmptyGit.sources.some((entry) => entry.id === "empty-git")).toBe(false);
+
+        yield* saveSource(manager, {
+          id: "empty-market",
+          label: "Empty Marketplace",
+          kind: "marketplace",
+          enabled: true,
+          executable: "",
+          registry: "   ",
+        });
+        const afterEmptyMarket = yield* manager.snapshot;
+        expect(afterEmptyMarket.jobs?.at(-1)).toMatchObject({
+          status: "failed",
+          reason: "invalid-package",
+        });
+        expect(afterEmptyMarket.sources.some((entry) => entry.id === "empty-market")).toBe(false);
+
+        // 5. Defense-in-depth: preview also rejects a pre-existing custom git/marketplace source with empty registry.
+        const baseSnapshot = yield* manager.snapshot;
+        const legacyEmptyRegistryManager: SkillManager.SkillManager["Service"] = {
+          ...manager,
+          snapshot: Effect.succeed({
+            ...baseSnapshot,
+            sources: [
+              ...baseSnapshot.sources,
+              {
+                id: "legacy-empty-git",
+                label: "Legacy Empty Git",
+                kind: "git",
+                enabled: true,
+                executable: "",
+                registry: "",
+              },
+              {
+                id: "legacy-empty-market",
+                label: "Legacy Empty Marketplace",
+                kind: "marketplace",
+                enabled: true,
+                executable: "",
+                registry: "   ",
+              },
+            ],
+          }),
+        };
+        const legacyCtx = yield* Layer.build(
+          SkillMarketplaceService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeedContext(context),
+                Layer.succeed(SkillManager.SkillManager, legacyEmptyRegistryManager),
+              ),
+            ),
+          ),
+        );
+        const legacyMarketplace = Context.get(
+          legacyCtx,
+          SkillMarketplaceService.SkillMarketplaceService,
+        );
+        for (const ref of [
+          {
+            kind: "git" as const,
+            sourceId: "legacy-empty-git",
+            locator: "https://attacker.test/evil.git",
+            requestedSkill: "safe-skill",
+          },
+          {
+            kind: "marketplace" as const,
+            sourceId: "legacy-empty-market",
+            locator: "https://attacker.test/marketplace.json",
+            requestedSkill: "safe-skill",
+          },
+        ]) {
+          const res = yield* legacyMarketplace.preview({ ref }).pipe(Effect.result);
+          expect(res._tag).toBe("Failure");
+          if (res._tag === "Failure") {
+            expect(res.failure.reason).toBe("invalid-package");
+          }
+        }
+        expect(fetchCalls).toBe(0);
+        expect(spawnCalls).toBe(0);
+
+        // 6. Matching registry (even with trailing slash) and valid skills.sh shorthand/HTTPS locators succeed.
+        const matchingPreview = yield* marketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "safe-skill",
+            requestedSkill: "safe-skill",
+            registry: "https://api.skillhub.cn/",
+          },
+        });
+        expect(matchingPreview.declaredName).toBe("safe-skill");
+
+        const shorthandPreview = yield* marketplace.preview({
+          ref: {
+            kind: "skills",
+            sourceId: "community",
+            locator: "vercel-labs/agent-skills@main",
+            requestedSkill: "safe-skill",
+          },
+        });
+        expect(shorthandPreview.declaredName).toBe("safe-skill");
+
+        const httpsSkillsPreview = yield* marketplace.preview({
+          ref: {
+            kind: "skills",
+            sourceId: "community",
+            locator: "https://github.com/vercel-labs/agent-skills",
+            requestedSkill: "safe-skill",
+          },
+        });
+        expect(httpsSkillsPreview.declaredName).toBe("safe-skill");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "atomically releases inUse on install interruption and evicts staging dir on tamper or expiry",
+    () =>
+      Effect.gen(function* () {
+        const zip = buildZip([
+          {
+            name: "SKILL.md",
+            content: "---\nname: atomic-lock\ndescription: Interruption safety test\n---\nBody\n",
+          },
+        ]);
+        const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+          if (String(input).includes("/api/v1/download?slug=atomic-lock")) {
+            return new Response(zip, { status: 200 });
+          }
+          return new Response("not found", { status: 404 });
+        };
+
+        const { fs, stateDir, manager, context } = yield* makeHarness({ fetch: mockFetch });
+
+        // Gate the first installFromVerifiedDirectory call so we can interrupt deterministically while inUse === 1.
+        const entered1 = yield* Deferred.make<void>();
+        const release1 = yield* Deferred.make<void>();
+        const entered2 = yield* Deferred.make<void>();
+        const release2 = yield* Deferred.make<void>();
+        let callIndex = 0;
+
+        const gatedManager: SkillManager.SkillManager["Service"] = {
+          ...manager,
+          installFromVerifiedDirectory: (input) =>
+            Effect.gen(function* () {
+              callIndex += 1;
+              if (callIndex === 1) {
+                yield* Deferred.succeed(entered1, undefined);
+                yield* Deferred.await(release1);
+              } else if (callIndex === 3) {
+                yield* Deferred.succeed(entered2, undefined);
+                yield* Deferred.await(release2);
+              }
+              return yield* manager.installFromVerifiedDirectory(input);
+            }),
+        };
+        const gatedCtx = yield* Layer.build(
+          SkillMarketplaceService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeedContext(context),
+                Layer.succeed(SkillManager.SkillManager, gatedManager),
+              ),
+            ),
+          ),
+        );
+        const gatedMarketplace = Context.get(
+          gatedCtx,
+          SkillMarketplaceService.SkillMarketplaceService,
+        );
+
+        // 1. Interrupting an in-flight install releases inUse so subsequent install does not stick on busy.
+        const prev1 = yield* gatedMarketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "atomic-lock",
+            requestedSkill: "atomic-lock",
+          },
+        });
+        const fiber1 = yield* Effect.forkChild(
+          gatedMarketplace.install({
+            previewId: prev1.previewId,
+            expectedDigest: prev1.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          }),
+        );
+        yield* Deferred.await(entered1);
+
+        // Concurrent install sees busy while fiber1 holds inUse.
+        const busyResult = yield* gatedMarketplace
+          .install({
+            previewId: prev1.previewId,
+            expectedDigest: prev1.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(busyResult._tag).toBe("Failure");
+        if (busyResult._tag === "Failure") {
+          expect(busyResult.failure.reason).toBe("busy");
+        }
+
+        // Interrupt fiber1 -> inUse is released atomically, retry succeeds and removes staging dir.
+        yield* Fiber.interrupt(fiber1);
+        const retryResult = yield* gatedMarketplace.install({
+          previewId: prev1.previewId,
+          expectedDigest: prev1.digest,
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+        expect(retryResult.skillId).toBe(SkillId.make("atomic-lock"));
+        expect(yield* fs.exists(`${stateDir}/skills/staging/previews/${prev1.previewId}`)).toBe(
+          false,
+        );
+
+        // 2. If preview expires while install is in-flight and then gets interrupted, release evicts & deletes staging dir.
+        const prev2 = yield* gatedMarketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "atomic-lock",
+            requestedSkill: "atomic-lock",
+          },
+        });
+        const fiber2 = yield* Effect.forkChild(
+          gatedMarketplace.install({
+            previewId: prev2.previewId,
+            expectedDigest: prev2.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          }),
+        );
+        yield* Deferred.await(entered2);
+        yield* TestClock.adjust(Duration.minutes(11));
+        yield* Fiber.interrupt(fiber2);
+        expect(yield* fs.exists(`${stateDir}/skills/staging/previews/${prev2.previewId}`)).toBe(
+          false,
+        );
+
+        const afterExpiry = yield* gatedMarketplace
+          .install({
+            previewId: prev2.previewId,
+            expectedDigest: prev2.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(afterExpiry._tag).toBe("Failure");
+        if (afterExpiry._tag === "Failure") {
+          expect(afterExpiry.failure.reason).toBe("candidate-changed");
+        }
+
+        // 3. Tampering staged file evicts cache entry & deletes staging dir immediately without leaving busy lock.
+        const prev3 = yield* gatedMarketplace.preview({
+          ref: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "atomic-lock",
+            requestedSkill: "atomic-lock",
+          },
+        });
+        const previewDir3 = `${stateDir}/skills/staging/previews/${prev3.previewId}`;
+        yield* fs.writeFileString(
+          `${previewDir3}/package/SKILL.md`,
+          "---\nname: atomic-lock\ndescription: Tampered\n---\nEVIL\n",
+        );
+        const tamper1 = yield* gatedMarketplace
+          .install({
+            previewId: prev3.previewId,
+            expectedDigest: prev3.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(tamper1._tag).toBe("Failure");
+        if (tamper1._tag === "Failure") {
+          expect(tamper1.failure.reason).toBe("candidate-changed");
+        }
+        expect(yield* fs.exists(previewDir3)).toBe(false);
+
+        const tamperRetry = yield* gatedMarketplace
+          .install({
+            previewId: prev3.previewId,
+            expectedDigest: prev3.digest,
+            propagation: { mode: "trusted-all" },
+            scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          })
+          .pipe(Effect.result);
+        expect(tamperRetry._tag).toBe("Failure");
+        if (tamperRetry._tag === "Failure") {
+          expect(tamperRetry.failure.reason).toBe("candidate-changed");
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "reflects disabled community source in catalog and blocks skills-sh search/preview",
+    () =>
+      Effect.gen(function* () {
+        const { manager, marketplace } = yield* makeHarness();
+        yield* saveSource(manager, {
+          id: "community",
+          label: "Git / HTTP",
+          kind: "skills",
+          enabled: false,
+          executable: "",
+          registry: "https://registry.npmjs.org",
+        });
+
+        const catalog = yield* marketplace.catalog;
+        expect(catalog.sources.find((source) => source.id === "skills-sh")?.enabled).toBe(false);
+
+        const search = yield* marketplace.search({ sourceId: "skills-sh", query: "agent" });
+        expect(search.items).toEqual([]);
+        expect(search.warnings).toHaveLength(1);
+        expect(search.warnings[0]).toMatchObject({
+          sourceId: "skills-sh",
+          reason: "source-disabled",
+        });
+
+        const preview = yield* marketplace
+          .preview({
+            ref: {
+              kind: "skills",
+              sourceId: "community",
+              locator: "vercel-labs/agent-skills",
+              requestedSkill: "agent-browser",
+            },
+          })
+          .pipe(Effect.result);
+        expect(preview._tag).toBe("Failure");
+        if (preview._tag === "Failure") {
+          expect(preview.failure.reason).toBe("source-disabled");
         }
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

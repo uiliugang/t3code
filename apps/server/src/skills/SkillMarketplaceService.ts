@@ -50,8 +50,63 @@ const MAX_REQUESTED_SKILL_LENGTH = 256;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const SAFE_VERSION_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/;
 const SCRIPT_EXTENSION_PATTERN = /\.(sh|bash|zsh|py|js|mjs|cjs|ts|rb|ps1|bat|cmd)$/i;
+const SKILLS_REPO_SHORTHAND_PATTERN = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+(?:@[a-zA-Z0-9._/-]+)?$/;
 
 const isSkillManagerError = Schema.is(SkillManagerError);
+
+function normalizeRegistry(raw: string | undefined): string {
+  return (raw ?? "").trim().replace(/\/+$/, "");
+}
+
+function isSafeSkillsRepoShorthand(locator: string): boolean {
+  if (!SKILLS_REPO_SHORTHAND_PATTERN.test(locator) || locator.includes("..")) {
+    return false;
+  }
+  const atIndex = locator.indexOf("@");
+  const repoPart = atIndex === -1 ? locator : locator.slice(0, atIndex);
+  const refPart = atIndex === -1 ? undefined : locator.slice(atIndex + 1);
+  const [owner, repo] = repoPart.split("/");
+  if (
+    owner === undefined ||
+    repo === undefined ||
+    owner === "." ||
+    repo === "." ||
+    owner.startsWith(".") ||
+    owner.startsWith("-") ||
+    repo.startsWith("-")
+  ) {
+    return false;
+  }
+  if (refPart !== undefined) {
+    if (
+      refPart.length === 0 ||
+      refPart.startsWith("-") ||
+      refPart.startsWith("/") ||
+      refPart.endsWith("/") ||
+      refPart.includes("//") ||
+      !SkillMarketplaceArchive.isSafeGitRef(refPart)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function assertRegistryMatches(
+  explicitRegistry: string,
+  expectedRegistry: string,
+): Effect.Effect<void, SkillManagerError> {
+  if (explicitRegistry.length > 0 && explicitRegistry !== normalizeRegistry(expectedRegistry)) {
+    return Effect.fail(
+      new SkillManagerError({
+        operation: "preview",
+        reason: "invalid-package",
+        diagnostics: "Requested skill registry does not match the configured marketplace source.",
+      }),
+    );
+  }
+  return Effect.void;
+}
 
 interface CachedPreview {
   readonly previewId: MarketplacePreviewId;
@@ -239,6 +294,15 @@ const make = Effect.gen(function* () {
       });
     }
 
+    if (ref.registry !== undefined && CONTROL_CHAR_PATTERN.test(ref.registry)) {
+      return yield* new SkillManagerError({
+        operation: "preview",
+        reason: "invalid-package",
+        diagnostics: "Requested skill registry contains disallowed characters.",
+      });
+    }
+    const explicitRegistry = normalizeRegistry(ref.registry);
+
     if (ref.kind === "mtskills") {
       if (meituanIntegrationEnabled !== true) {
         return yield* new SkillManagerError({
@@ -247,17 +311,25 @@ const make = Effect.gen(function* () {
           diagnostics: "Meituan skills integration is disabled.",
         });
       }
-      const matched =
-        sources.find((entry) => entry.id === ref.sourceId && entry.kind === "mtskills") ??
-        sources.find((entry) => entry.kind === "mtskills");
-      if (matched === undefined || !matched.enabled) {
+      const matched = sources.find(
+        (entry) => entry.id === ref.sourceId && entry.kind === "mtskills",
+      );
+      if (matched === undefined) {
+        return yield* new SkillManagerError({
+          operation: "preview",
+          reason: "not-found",
+          diagnostics: `Marketplace source "${ref.sourceId}" is not configured.`,
+        });
+      }
+      if (!matched.enabled) {
         return yield* new SkillManagerError({
           operation: "preview",
           reason: "source-disabled",
           diagnostics: "Meituan skills source is disabled or not configured.",
         });
       }
-      const registry = matched.registry.trim();
+      const registry = normalizeRegistry(matched.registry);
+      yield* assertRegistryMatches(explicitRegistry, registry);
       return {
         source: matched,
         sourceId: matched.id,
@@ -281,9 +353,14 @@ const make = Effect.gen(function* () {
         ref.kind === "skillhub"
           ? SkillMarketplaceAdapters.DEFAULT_SKILLHUB_BASE_URL
           : SkillMarketplaceAdapters.DEFAULT_CLAWHUB_BASE_URL;
-      const matched =
-        sources.find((entry) => entry.id === ref.sourceId && entry.kind === ref.kind) ??
-        sources.find((entry) => entry.id === defaultId && entry.kind === ref.kind);
+      const matched = sources.find((entry) => entry.id === ref.sourceId && entry.kind === ref.kind);
+      if (matched === undefined && ref.sourceId !== defaultId) {
+        return yield* new SkillManagerError({
+          operation: "preview",
+          reason: "not-found",
+          diagnostics: `Marketplace source "${ref.sourceId}" is not configured.`,
+        });
+      }
       if (matched !== undefined && !matched.enabled) {
         return yield* new SkillManagerError({
           operation: "preview",
@@ -299,6 +376,7 @@ const make = Effect.gen(function* () {
         },
       );
       const baseUrl = `${validatedUrl.origin}${validatedUrl.pathname.replace(/\/+$/, "")}`;
+      yield* assertRegistryMatches(explicitRegistry, baseUrl);
       const effectiveSource: SkillSource = matched
         ? { ...matched, registry: baseUrl }
         : {
@@ -336,8 +414,16 @@ const make = Effect.gen(function* () {
     if (ref.kind === "skills") {
       const matched =
         sources.find((entry) => entry.id === ref.sourceId && entry.kind === "skills") ??
-        sources.find((entry) => entry.id === "community" && entry.kind === "skills") ??
-        sources.find((entry) => entry.kind === "skills");
+        (ref.sourceId === "skills-sh"
+          ? sources.find((entry) => entry.id === "community" && entry.kind === "skills")
+          : undefined);
+      if (matched === undefined && ref.sourceId !== "community" && ref.sourceId !== "skills-sh") {
+        return yield* new SkillManagerError({
+          operation: "preview",
+          reason: "not-found",
+          diagnostics: `Marketplace source "${ref.sourceId}" is not configured.`,
+        });
+      }
       if (matched !== undefined && !matched.enabled) {
         return yield* new SkillManagerError({
           operation: "preview",
@@ -352,6 +438,13 @@ const make = Effect.gen(function* () {
         executable: "",
         registry: "https://registry.npmjs.org",
       };
+      yield* assertRegistryMatches(explicitRegistry, effectiveSource.registry);
+      if (!isSafeSkillsRepoShorthand(locator)) {
+        yield* SkillMarketplaceArchive.validateMarketplaceHttpUrl(locator, {
+          allowHttp: false,
+          operation: "preview",
+        });
+      }
       return {
         source: effectiveSource,
         sourceId: "skills-sh",
@@ -389,7 +482,15 @@ const make = Effect.gen(function* () {
     const effectiveSource: SkillSource =
       matched.kind === ref.kind ? matched : { ...matched, kind: ref.kind };
     const registry = matched.registry.trim();
-    if (registry.length > 0 && locator !== registry) {
+    if (registry.length === 0) {
+      return yield* new SkillManagerError({
+        operation: "preview",
+        reason: "invalid-package",
+        diagnostics: `Custom ${matched.kind} source "${matched.label}" has no registry URL configured.`,
+      });
+    }
+    yield* assertRegistryMatches(explicitRegistry, registry);
+    if (locator !== registry) {
       return yield* new SkillManagerError({
         operation: "preview",
         reason: "invalid-package",
@@ -404,11 +505,11 @@ const make = Effect.gen(function* () {
       normalizedRef: {
         kind: ref.kind,
         sourceId: matched.id,
-        locator: registry.length > 0 ? registry : locator,
+        locator: registry,
         requestedSkill,
-        ...(registry.length > 0 ? { registry } : {}),
+        registry,
       },
-      fetchLocator: registry.length > 0 ? registry : locator,
+      fetchLocator: registry,
     };
   });
 
@@ -623,45 +724,47 @@ const make = Effect.gen(function* () {
         const expiresAtMs = nowMs + PREVIEW_TTL_MS;
         const expiresAt = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(expiresAtMs)));
 
-        const evictedDirs = yield* previewCacheLock.withPermits(1)(
-          Ref.modify(previewCacheRef, (current) => {
-            const next = new Map<MarketplacePreviewId, CachedPreview>();
-            const toDelete: Array<string> = [];
-            for (const [id, entry] of current) {
-              if (nowMs >= entry.expiresAtMs && entry.inUse === 0) {
-                toDelete.push(entry.stagingDir);
-              } else {
-                next.set(id, entry);
-              }
-            }
-            while (next.size >= MAX_PREVIEWS) {
-              let victimId: MarketplacePreviewId | undefined;
-              for (const [id, entry] of next) {
-                if (entry.inUse === 0) {
-                  victimId = id;
-                  break;
+        const evictedDirs = yield* Effect.uninterruptible(
+          previewCacheLock.withPermits(1)(
+            Ref.modify(previewCacheRef, (current) => {
+              const next = new Map<MarketplacePreviewId, CachedPreview>();
+              const toDelete: Array<string> = [];
+              for (const [id, entry] of current) {
+                if (nowMs >= entry.expiresAtMs && entry.inUse === 0) {
+                  toDelete.push(entry.stagingDir);
+                } else {
+                  next.set(id, entry);
                 }
               }
-              if (victimId === undefined) break;
-              const victim = next.get(victimId)!;
-              next.delete(victimId);
-              toDelete.push(victim.stagingDir);
-            }
-            next.set(previewId, {
-              previewId,
-              stagingDir,
-              packageDir: pkg.directory,
-              digest: pkg.digest,
-              sourceKind: target.sourceKind,
-              sourceRef: target.normalizedRef,
-              ...(versionLabel !== undefined ? { versionLabel } : {}),
-              expiresAtMs,
-              inUse: 0,
-            });
-            return [toDelete, next] as const;
-          }),
+              while (next.size >= MAX_PREVIEWS) {
+                let victimId: MarketplacePreviewId | undefined;
+                for (const [id, entry] of next) {
+                  if (entry.inUse === 0) {
+                    victimId = id;
+                    break;
+                  }
+                }
+                if (victimId === undefined) break;
+                const victim = next.get(victimId)!;
+                next.delete(victimId);
+                toDelete.push(victim.stagingDir);
+              }
+              next.set(previewId, {
+                previewId,
+                stagingDir,
+                packageDir: pkg.directory,
+                digest: pkg.digest,
+                sourceKind: target.sourceKind,
+                sourceRef: target.normalizedRef,
+                ...(versionLabel !== undefined ? { versionLabel } : {}),
+                expiresAtMs,
+                inUse: 0,
+              });
+              cached = true;
+              return [toDelete, next] as const;
+            }),
+          ),
         );
-        cached = true;
 
         yield* Effect.forEach(evictedDirs, removeDirQuietly, { discard: true });
 
@@ -711,113 +814,137 @@ const make = Effect.gen(function* () {
 
   const install = Effect.fn("SkillMarketplaceService.install")(
     function* (input: MarketplaceInstallInput) {
-      const claim = yield* previewCacheLock.withPermits(1)(
-        Effect.gen(function* () {
-          const nowMs = yield* Clock.currentTimeMillis;
-          const current = yield* Ref.get(previewCacheRef);
-          const entry = current.get(input.previewId);
-          if (entry === undefined) {
-            return { _tag: "expired" as const, dirToDelete: undefined };
-          }
-          if (nowMs >= entry.expiresAtMs) {
-            if (entry.inUse === 0) {
-              const next = new Map(current);
-              next.delete(input.previewId);
-              yield* Ref.set(previewCacheRef, next);
-              return { _tag: "expired" as const, dirToDelete: entry.stagingDir };
-            }
-            return { _tag: "expired" as const, dirToDelete: undefined };
-          }
-          if (entry.digest !== input.expectedDigest) {
-            return { _tag: "mismatch" as const };
-          }
-          if (entry.inUse > 0) {
-            return { _tag: "busy" as const };
-          }
-          const next = new Map(current);
-          next.set(input.previewId, { ...entry, inUse: entry.inUse + 1 });
-          yield* Ref.set(previewCacheRef, next);
-          return { _tag: "claimed" as const, entry };
-        }),
-      );
-
-      if (claim._tag === "expired") {
-        if (claim.dirToDelete !== undefined) {
-          yield* removeDirQuietly(claim.dirToDelete);
-        }
-        return yield* new SkillManagerError({
-          operation: "install",
-          reason: "candidate-changed",
-          diagnostics: "Preview expired. Please preview the skill again before installing.",
-        });
-      }
-
-      if (claim._tag === "mismatch") {
-        return yield* new SkillManagerError({
-          operation: "install",
-          reason: "candidate-changed",
-          diagnostics: "Expected skill digest does not match the previewed package.",
-        });
-      }
-
-      if (claim._tag === "busy") {
-        return yield* new SkillManagerError({
-          operation: "install",
-          reason: "busy",
-          diagnostics: "This skill preview is already being installed.",
-        });
-      }
-
-      const { entry } = claim;
       let installed = false;
+      let tampered = false;
 
-      return yield* Effect.gen(function* () {
-        if (entry.sourceKind === "mtskills") {
-          const settings = yield* serverSettings.getSettings;
-          if (settings.meituanIntegrationEnabled !== true) {
-            return yield* new SkillManagerError({
-              operation: "install",
-              reason: "source-disabled",
-              diagnostics: "Meituan skills integration is disabled.",
-            });
-          }
-        }
-
-        const result = yield* skillManager.installFromVerifiedDirectory({
-          directory: entry.packageDir,
-          expectedDigest: input.expectedDigest,
-          source: entry.sourceRef,
-          ...(entry.versionLabel !== undefined ? { versionLabel: entry.versionLabel } : {}),
-          propagation: input.propagation,
-          scope: input.scope,
-          ...(input.policy !== undefined ? { policy: input.policy } : {}),
-        });
-        installed = true;
-        return result;
-      }).pipe(
-        Effect.ensuring(
-          previewCacheLock.withPermits(1)(
-            Effect.gen(function* () {
-              const shouldDelete = yield* Ref.modify(previewCacheRef, (current) => {
-                const latest = current.get(input.previewId);
-                if (latest === undefined) return [installed, current] as const;
+      return yield* Effect.acquireUseRelease(
+        previewCacheLock.withPermits(1)(
+          Effect.gen(function* () {
+            const nowMs = yield* Clock.currentTimeMillis;
+            const current = yield* Ref.get(previewCacheRef);
+            const entry = current.get(input.previewId);
+            if (entry === undefined) {
+              return { _tag: "expired" as const, dirToDelete: undefined };
+            }
+            if (nowMs >= entry.expiresAtMs) {
+              if (entry.inUse === 0) {
                 const next = new Map(current);
-                if (installed) {
-                  next.delete(input.previewId);
-                  return [true, next] as const;
-                }
-                next.set(input.previewId, {
-                  ...latest,
-                  inUse: Math.max(0, latest.inUse - 1),
-                });
-                return [false, next] as const;
-              });
-              if (shouldDelete) {
-                yield* removeDirQuietly(entry.stagingDir);
+                next.delete(input.previewId);
+                yield* Ref.set(previewCacheRef, next);
+                return { _tag: "expired" as const, dirToDelete: entry.stagingDir };
               }
-            }),
-          ),
+              return { _tag: "expired" as const, dirToDelete: undefined };
+            }
+            if (entry.digest !== input.expectedDigest) {
+              return { _tag: "mismatch" as const };
+            }
+            if (entry.inUse > 0) {
+              return { _tag: "busy" as const };
+            }
+            const next = new Map(current);
+            next.set(input.previewId, { ...entry, inUse: entry.inUse + 1 });
+            yield* Ref.set(previewCacheRef, next);
+            return { _tag: "claimed" as const, entry };
+          }),
         ),
+        (claim) =>
+          Effect.gen(function* () {
+            if (claim._tag === "expired") {
+              if (claim.dirToDelete !== undefined) {
+                yield* removeDirQuietly(claim.dirToDelete);
+              }
+              return yield* new SkillManagerError({
+                operation: "install",
+                reason: "candidate-changed",
+                diagnostics: "Preview expired. Please preview the skill again before installing.",
+              });
+            }
+
+            if (claim._tag === "mismatch") {
+              return yield* new SkillManagerError({
+                operation: "install",
+                reason: "candidate-changed",
+                diagnostics: "Expected skill digest does not match the previewed package.",
+              });
+            }
+
+            if (claim._tag === "busy") {
+              return yield* new SkillManagerError({
+                operation: "install",
+                reason: "busy",
+                diagnostics: "This skill preview is already being installed.",
+              });
+            }
+
+            const { entry } = claim;
+            if (entry.sourceKind === "mtskills") {
+              const settings = yield* serverSettings.getSettings;
+              if (settings.meituanIntegrationEnabled !== true) {
+                return yield* new SkillManagerError({
+                  operation: "install",
+                  reason: "source-disabled",
+                  diagnostics: "Meituan skills integration is disabled.",
+                });
+              }
+            }
+
+            const result = yield* skillManager
+              .installFromVerifiedDirectory({
+                directory: entry.packageDir,
+                expectedDigest: input.expectedDigest,
+                source: entry.sourceRef,
+                ...(entry.versionLabel !== undefined ? { versionLabel: entry.versionLabel } : {}),
+                propagation: input.propagation,
+                scope: input.scope,
+                ...(input.policy !== undefined ? { policy: input.policy } : {}),
+              })
+              .pipe(
+                Effect.tapError((error) =>
+                  Effect.sync(() => {
+                    if (error.reason === "candidate-changed") {
+                      tampered = true;
+                    }
+                  }),
+                ),
+              );
+            installed = true;
+            return result;
+          }),
+        (claim) =>
+          claim._tag !== "claimed"
+            ? claim._tag === "expired" && claim.dirToDelete !== undefined
+              ? removeDirQuietly(claim.dirToDelete)
+              : Effect.void
+            : Effect.gen(function* () {
+                const shouldDelete = yield* previewCacheLock.withPermits(1)(
+                  Effect.gen(function* () {
+                    const nowMs = yield* Clock.currentTimeMillis;
+                    return yield* Ref.modify(previewCacheRef, (current) => {
+                      const latest = current.get(input.previewId);
+                      if (latest === undefined) {
+                        return [installed || tampered, current] as const;
+                      }
+                      const next = new Map(current);
+                      const remainingInUse = Math.max(0, latest.inUse - 1);
+                      if (
+                        (installed || tampered || nowMs >= latest.expiresAtMs) &&
+                        remainingInUse === 0
+                      ) {
+                        next.delete(input.previewId);
+                        return [true, next] as const;
+                      }
+                      next.set(input.previewId, {
+                        ...latest,
+                        inUse: remainingInUse,
+                      });
+                      return [false, next] as const;
+                    });
+                  }),
+                );
+                if (shouldDelete) {
+                  yield* removeDirQuietly(claim.entry.stagingDir);
+                }
+              }),
       );
     },
     Effect.mapError((cause) =>

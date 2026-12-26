@@ -23,6 +23,7 @@ import {
   SkillCatalog,
   SkillId,
   SkillJob,
+  SkillManagerError,
   SkillSnapshot,
   TagId,
   type ServerSettings,
@@ -4993,7 +4994,7 @@ if (selected === "*" || !selected) {
 
         const snapshot = yield* manager.snapshot;
         const legacy = snapshot.skills.find((entry) => entry.id === "market-helper");
-        expect(legacy?.activeDigest).toBe(inspectedV2.digest);
+        expect(legacy?.activeDigest).toBeNull();
         expect(legacy?.bindings).toEqual([]);
         expect(legacy?.versions.map((entry) => entry.digest)).toEqual([
           inspectedV1.digest,
@@ -5036,6 +5037,491 @@ if (selected === "*" || !selected) {
         yield* Effect.yieldNow;
         yield* Fiber.interrupt(privateDeltaFiber);
         expect(privateDeltas).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "supports full check, update, rollback, inspect(diff), exportSkill, and remove lifecycle after installFromVerifiedDirectory without ENOENT",
+    () =>
+      Effect.gen(function* () {
+        const { fs, source, stateDir, manager, packages } = yield* harness;
+        const inspectedV1 = yield* packages.inspect(source);
+
+        yield* manager.installFromVerifiedDirectory({
+          directory: source,
+          expectedDigest: inspectedV1.digest,
+          source: {
+            kind: "local",
+            sourceId: "local",
+            locator: source,
+            requestedSkill: "",
+          },
+          versionLabel: "1.0.0",
+          propagation: { mode: "local-only", originEnvironmentId: EnvironmentId.make("local") },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          policy: "notify",
+        });
+
+        // Marketplace install maintains immutable versions/<id>/<digest> without legacy active/<id>.
+        expect(yield* fs.exists(`${stateDir}/skills/active/review`)).toBe(false);
+
+        // Upstream publishes v2.
+        yield* fs.writeFileString(`${source}/script.sh`, "second");
+        const inspectedV2 = yield* packages.inspect(source);
+
+        // 1. check detects v2 without ENOENT even though active/<id> does not exist.
+        yield* manager.mutate({ type: "check", id: "review" });
+        yield* manager.drain;
+        const afterCheck = yield* manager.snapshot;
+        expect(afterCheck.jobs?.at(-1)?.status).toBe("completed");
+        expect(afterCheck.skills.find((entry) => entry.id === "review")).toMatchObject({
+          activeDigest: inspectedV1.digest,
+          availableDigest: inspectedV2.digest,
+          status: "ready",
+        });
+        expect(yield* fs.exists(`${stateDir}/skills/active/review`)).toBe(false);
+
+        // 2. inspect(diff) and exportSkill both resolve versions/<id>/<digest> when active/<id> is absent.
+        const preUpdateDiff = yield* manager.inspect({ type: "diff", id: "review" });
+        expect(preUpdateDiff.digest).toBe(inspectedV1.digest);
+        expect(preUpdateDiff.candidateDigest).toBe(inspectedV2.digest);
+        expect(preUpdateDiff.files.find((file) => file.path === "script.sh")).toMatchObject({
+          status: "changed",
+          before: "first",
+          after: "second",
+        });
+        const preUpdateExport = yield* manager.exportSkill({ id: "review" });
+        expect(preUpdateExport.name).toBe("review");
+        expect(preUpdateExport.files.find((file) => file.path === "script.sh")?.contents).toBe(
+          Buffer.from("first").toString("base64"),
+        );
+
+        // 3. update activates v2 cleanly.
+        yield* manager.mutate({ type: "update", id: "review" });
+        yield* manager.drain;
+        const afterUpdate = yield* manager.snapshot;
+        expect(afterUpdate.jobs?.at(-1)?.status).toBe("completed");
+        expect(afterUpdate.skills.find((entry) => entry.id === "review")).toMatchObject({
+          activeDigest: inspectedV2.digest,
+          availableDigest: null,
+          status: "ready",
+        });
+
+        // 4. rollback reverts to v1 cleanly.
+        yield* manager.mutate({ type: "rollback", id: "review", digest: inspectedV1.digest });
+        yield* manager.drain;
+        const afterRollback = yield* manager.snapshot;
+        expect(afterRollback.jobs?.at(-1)?.status).toBe("completed");
+        expect(afterRollback.skills.find((entry) => entry.id === "review")).toMatchObject({
+          activeDigest: inspectedV1.digest,
+          policy: "pinned",
+          status: "ready",
+        });
+
+        // 5. inspect(diff) and exportSkill continue working after rollback.
+        const postRollbackDiff = yield* manager.inspect({ type: "diff", id: "review" });
+        expect(postRollbackDiff.digest).toBe(inspectedV1.digest);
+        const postRollbackExport = yield* manager.exportSkill({ id: "review" });
+        expect(postRollbackExport.name).toBe("review");
+
+        // 6. remove succeeds cleanly.
+        yield* manager.mutate({ type: "remove", id: "review" });
+        yield* manager.drain;
+        const afterRemove = yield* manager.snapshot;
+        expect(afterRemove.jobs?.at(-1)?.status).toBe("completed");
+        expect(afterRemove.skills).toEqual([]);
+
+        // 7. Direct remove immediately after installFromVerifiedDirectory (no active/<id>) also succeeds.
+        yield* manager.installFromVerifiedDirectory({
+          directory: source,
+          expectedDigest: inspectedV2.digest,
+          source: {
+            kind: "local",
+            sourceId: "local",
+            locator: source,
+            requestedSkill: "",
+          },
+          propagation: { mode: "local-only", originEnvironmentId: EnvironmentId.make("local") },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+        expect(yield* fs.exists(`${stateDir}/skills/active/review`)).toBe(false);
+        yield* manager.mutate({ type: "remove", id: "review" });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).jobs?.at(-1)?.status).toBe("completed");
+        expect((yield* manager.snapshot).skills).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "revokes and backs up modified cliExports and legacy bindings when installFromVerifiedDirectory overwrites an existing skill",
+    () =>
+      Effect.gen(function* () {
+        const { fs, directory, source, target, targets, refreshed, stateDir, manager, packages } =
+          yield* harness;
+        const exportDir = `${directory}/export-cli/skills`;
+        yield* fs.makeDirectory(exportDir, { recursive: true });
+        yield* Ref.set(targets, [
+          { id: "fixture", label: "Fixture", directory: target },
+          { id: "export-cli", label: "Export CLI", directory: exportDir },
+        ]);
+
+        // Install v1 via installFromVerifiedDirectory, then attach legacy binding (backing up pre-existing dir).
+        const inspectedV1 = yield* packages.inspect(source);
+        yield* manager.installFromVerifiedDirectory({
+          directory: source,
+          expectedDigest: inspectedV1.digest,
+          source: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "review",
+            requestedSkill: "review",
+            registry: "https://api.skillhub.cn",
+          },
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+        yield* fs.makeDirectory(`${target}/review`, { recursive: true });
+        yield* fs.writeFileString(
+          `${target}/review/SKILL.md`,
+          "---\nname: review\ndescription: Pre-existing unmanaged\n---\nOld copy.\n",
+        );
+        yield* manager.mutate({
+          type: "configure",
+          id: "review",
+          policy: "automatic",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+        expect(yield* fs.exists(`${stateDir}/skills/active/review`)).toBe(true);
+        const beforeOverwrite = (yield* manager.snapshot).skills.find(
+          (entry) => entry.id === "review",
+        )!;
+        expect(beforeOverwrite.bindings.length).toBeGreaterThan(0);
+        expect(beforeOverwrite.backups?.length ?? 0).toBeGreaterThan(0);
+
+        // Create a real-copy CLI export and introduce an unsaved local edit.
+        yield* manager.setCliExport({
+          skillId: SkillId.make("review"),
+          targetId: "export-cli",
+          enabled: true,
+        });
+        yield* fs.writeFileString(`${exportDir}/review/script.sh`, "unsaved-export-edit-1");
+
+        // Prepare v2 package and overwrite via installFromVerifiedDirectory with tag-scoped mode.
+        const pkgDir = `${directory}/overwrite-pkg`;
+        yield* fs.makeDirectory(pkgDir, { recursive: true });
+        yield* fs.writeFileString(
+          `${pkgDir}/SKILL.md`,
+          "---\nname: review\ndescription: Marketplace v2\n---\nVersion 2.\n",
+        );
+        yield* fs.writeFileString(`${pkgDir}/script.sh`, "v2");
+        const inspectedV2 = yield* packages.inspect(pkgDir);
+
+        yield* Ref.set(refreshed, []);
+        const tagScopedResult = yield* manager.installFromVerifiedDirectory({
+          directory: pkgDir,
+          expectedDigest: inspectedV2.digest,
+          source: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "review",
+            requestedSkill: "review",
+            registry: "https://api.skillhub.cn",
+          },
+          propagation: { mode: "trusted-all" },
+          scope: {
+            environments: { mode: "all" },
+            tags: { mode: "selected", ids: [TagId.make("backend")] },
+          },
+        });
+
+        expect(tagScopedResult.installation).toMatchObject({
+          installedDigest: inspectedV2.digest,
+          actualDigest: inspectedV2.digest,
+          status: "installed",
+          cliExports: [],
+        });
+        expect(yield* fs.exists(`${exportDir}/review`)).toBe(false);
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+        expect(yield* fs.exists(`${stateDir}/skills/active/review`)).toBe(false);
+        expect((yield* Ref.get(refreshed)).length).toBeGreaterThan(0);
+
+        // Modified CLI export was backed up under backups/cli-exports/review/.
+        const backupEntries1 = yield* fs.readDirectory(
+          `${stateDir}/skills/backups/cli-exports/review`,
+        );
+        expect(backupEntries1.length).toBeGreaterThanOrEqual(1);
+        const backedUpContents1 = yield* Effect.forEach(backupEntries1, (entry) =>
+          fs
+            .readFileString(`${stateDir}/skills/backups/cli-exports/review/${entry}/script.sh`)
+            .pipe(Effect.orElseSucceed(() => "")),
+        );
+        expect(backedUpContents1).toContain("unsaved-export-edit-1");
+
+        // Legacy catalog preserves backups while resetting bindings.
+        const afterTagScoped = (yield* manager.snapshot).skills.find(
+          (entry) => entry.id === "review",
+        )!;
+        expect(afterTagScoped.bindings).toEqual([]);
+        expect(afterTagScoped.activeDigest).toBe(inspectedV2.digest);
+        expect(afterTagScoped.backups).toEqual(beforeOverwrite.backups);
+
+        // Now switch back to global tag scope, create another modified CLI export, and reinstall as not-in-scope.
+        yield* manager.updateSkillPolicyOrScope({
+          skillId: SkillId.make("review"),
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+        yield* manager.setCliExport({
+          skillId: SkillId.make("review"),
+          targetId: "export-cli",
+          enabled: true,
+        });
+        yield* fs.writeFileString(`${exportDir}/review/script.sh`, "unsaved-export-edit-2");
+
+        yield* fs.writeFileString(`${pkgDir}/script.sh`, "v3");
+        const inspectedV3 = yield* packages.inspect(pkgDir);
+        const notInScopeResult = yield* manager.installFromVerifiedDirectory({
+          directory: pkgDir,
+          expectedDigest: inspectedV3.digest,
+          source: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "review",
+            requestedSkill: "review",
+            registry: "https://api.skillhub.cn",
+          },
+          propagation: { mode: "trusted-all" },
+          scope: {
+            environments: { mode: "selected", ids: [EnvironmentId.make("env-remote-only")] },
+            tags: { mode: "all" },
+          },
+        });
+
+        expect(notInScopeResult.installation).toMatchObject({
+          installedDigest: null,
+          actualDigest: null,
+          status: "not-in-scope",
+          cliExports: [],
+        });
+        expect(yield* fs.exists(`${exportDir}/review`)).toBe(false);
+        expect(yield* fs.exists(`${stateDir}/skills/active/review`)).toBe(false);
+        const backupEntries2 = yield* fs.readDirectory(
+          `${stateDir}/skills/backups/cli-exports/review`,
+        );
+        const backedUpContents2 = yield* Effect.forEach(backupEntries2, (entry) =>
+          fs
+            .readFileString(`${stateDir}/skills/backups/cli-exports/review/${entry}/script.sh`)
+            .pipe(Effect.orElseSucceed(() => "")),
+        );
+        expect(backedUpContents2).toContain("unsaved-export-edit-2");
+
+        const afterNotInScope = (yield* manager.snapshot).skills.find(
+          (entry) => entry.id === "review",
+        )!;
+        expect(afterNotInScope.activeDigest).toBeNull();
+        expect(afterNotInScope.bindings).toEqual([]);
+        expect(afterNotInScope.backups).toEqual(beforeOverwrite.backups);
+        expect(afterNotInScope.versions.some((entry) => entry.digest === inspectedV3.digest)).toBe(
+          true,
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "installFromVerifiedDirectory always includes previousPropagations when narrowing selected-environments",
+    () =>
+      Effect.gen(function* () {
+        const { fs, directory, manager, packages } = yield* harness;
+        const pkgDir = `${directory}/narrow-prop-pkg`;
+        yield* fs.makeDirectory(pkgDir, { recursive: true });
+        yield* fs.writeFileString(
+          `${pkgDir}/SKILL.md`,
+          "---\nname: narrow-prop\ndescription: Propagation narrowing test\n---\nBody.\n",
+        );
+        const inspected = yield* packages.inspect(pkgDir);
+
+        const initialPropagation = {
+          mode: "selected-environments" as const,
+          environmentIds: [
+            EnvironmentId.make("local"),
+            EnvironmentId.make("env-a"),
+            EnvironmentId.make("env-b"),
+          ],
+        };
+        yield* manager.installFromVerifiedDirectory({
+          directory: pkgDir,
+          expectedDigest: inspected.digest,
+          source: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "narrow-prop",
+            requestedSkill: "narrow-prop",
+            registry: "https://api.skillhub.cn",
+          },
+          propagation: initialPropagation,
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+
+        const deltaFiber = yield* Effect.forkChild(
+          manager.syncChanges.pipe(Stream.take(1), Stream.runCollect),
+        );
+        yield* Effect.yieldNow;
+
+        yield* manager.installFromVerifiedDirectory({
+          directory: pkgDir,
+          expectedDigest: inspected.digest,
+          source: {
+            kind: "skillhub",
+            sourceId: "skillhub",
+            locator: "narrow-prop",
+            requestedSkill: "narrow-prop",
+            registry: "https://api.skillhub.cn",
+          },
+          propagation: {
+            mode: "selected-environments",
+            environmentIds: [EnvironmentId.make("local"), EnvironmentId.make("env-a")],
+          },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+
+        const deltas = Array.from(yield* Fiber.join(deltaFiber));
+        expect(deltas).toHaveLength(1);
+        expect(deltas[0]?.previousPropagations?.get(SkillId.make("narrow-prop"))).toEqual(
+          initialPropagation,
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "fetches marketplace entries hosted inside a custom git source during check, update, and tryMaterializeFromSource",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-skills-git-marketplace-",
+        });
+        const upstreamDir = `${directory}/upstream-plugin`;
+        const targetDir = `${directory}/agent/skills`;
+        yield* fs.makeDirectory(upstreamDir, { recursive: true });
+        yield* fs.makeDirectory(targetDir, { recursive: true });
+        yield* fs.writeFileString(
+          `${upstreamDir}/SKILL.md`,
+          "---\nname: ext-plugin\ndescription: External marketplace entry in git source\n---\nv1\n",
+        );
+
+        const baseLayer = Layer.mergeAll(
+          Settings.ServerSettingsService.layerTest({ meituanIntegrationEnabled: false }),
+          SkillProjectionRegistry.layer,
+          SkillSyncStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
+          Layer.succeed(SkillHost.SkillHost, {
+            targets: Effect.succeed([{ id: "fixture", label: "Fixture", directory: targetDir }]),
+            discovered: Effect.succeed([]),
+            busy: Effect.succeed(false),
+            refresh: () => Effect.void,
+          }),
+        ).pipe(Layer.provideMerge(ServerConfig.layerTest(directory, directory)));
+        const realPackagesCtx = yield* Layer.build(
+          SkillPackages.layer.pipe(Layer.provideMerge(baseLayer)),
+        );
+        const realPackages = Context.get(realPackagesCtx, SkillPackages.SkillPackages);
+        const fetchedKinds: Array<string> = [];
+        const customPackages: SkillPackages.SkillPackages["Service"] = {
+          ...realPackages,
+          fetch: (input) =>
+            Effect.gen(function* () {
+              fetchedKinds.push(input.source.kind);
+              if (input.source.kind !== "marketplace") {
+                return yield* new SkillManagerError({
+                  operation: "fetch",
+                  reason: "not-found",
+                  diagnostics: `Expected marketplace source kind, received ${input.source.kind}`,
+                });
+              }
+              return yield* realPackages.inspect(upstreamDir, `${input.staging}/package`);
+            }),
+        };
+        const managerCtx = yield* Layer.build(
+          SkillManager.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeedContext(realPackagesCtx),
+                Layer.succeed(SkillPackages.SkillPackages, customPackages),
+              ),
+            ),
+          ),
+        );
+        const manager = Context.get(managerCtx, SkillManager.SkillManager);
+        const syncStore = Context.get(realPackagesCtx, SkillSyncStore.SkillSyncStore);
+        const stateDir = Context.get(realPackagesCtx, ServerConfig.ServerConfig).stateDir;
+
+        const repoUrl = "https://git.example.test/team/marketplace-repo.git";
+        yield* manager.mutate({
+          type: "source.save",
+          source: {
+            id: "team-git",
+            label: "Team Git",
+            kind: "git",
+            enabled: true,
+            executable: "",
+            registry: repoUrl,
+          },
+        });
+        yield* manager.drain;
+
+        const v1 = yield* realPackages.inspect(upstreamDir);
+        yield* manager.installFromVerifiedDirectory({
+          directory: upstreamDir,
+          expectedDigest: v1.digest,
+          source: {
+            kind: "marketplace",
+            sourceId: "team-git",
+            locator: repoUrl,
+            requestedSkill: "ext-plugin",
+            registry: repoUrl,
+          },
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          policy: "notify",
+        });
+
+        // Upstream updates to v2 -> check & update must fetch using effective kind "marketplace".
+        yield* fs.writeFileString(
+          `${upstreamDir}/SKILL.md`,
+          "---\nname: ext-plugin\ndescription: External marketplace entry in git source\n---\nv2\n",
+        );
+        const v2 = yield* realPackages.inspect(upstreamDir);
+        yield* manager.mutate({ type: "check", id: "ext-plugin" });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).skills.find((s) => s.id === "ext-plugin")).toMatchObject({
+          activeDigest: v1.digest,
+          availableDigest: v2.digest,
+        });
+
+        yield* manager.mutate({ type: "update", id: "ext-plugin" });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).skills.find((s) => s.id === "ext-plugin")).toMatchObject({
+          activeDigest: v2.digest,
+          availableDigest: null,
+        });
+        expect(
+          (yield* syncStore.getDefinition(SkillId.make("ext-plugin")))?.meta.value.source.kind,
+        ).toBe("marketplace");
+
+        // Upstream updates to v3 -> tryMaterializeFromSource also uses effective kind "marketplace".
+        yield* fs.writeFileString(
+          `${upstreamDir}/SKILL.md`,
+          "---\nname: ext-plugin\ndescription: External marketplace entry in git source\n---\nv3\n",
+        );
+        const v3 = yield* realPackages.inspect(upstreamDir);
+        const materialized = yield* manager.tryMaterializeFromSource({
+          skillId: SkillId.make("ext-plugin"),
+          digest: v3.digest,
+        });
+        expect(materialized).toEqual({
+          materialized: true,
+          directory: `${stateDir}/skills/versions/ext-plugin/${v3.digest}`,
+        });
+        expect(fetchedKinds).toEqual(["marketplace", "marketplace"]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });
