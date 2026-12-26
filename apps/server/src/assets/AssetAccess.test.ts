@@ -2559,4 +2559,86 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "returns null without failing spans and negatively caches missing macOS app-path icons",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-native-app-icon-" });
+        const missingAppPath = path.join(root, "Missing.app");
+        const deniedAppPath = path.join(root, "Denied.app");
+        const realPathCalls: Array<string> = [];
+        const recordingFileSystem = FileSystem.FileSystem.of({
+          ...fs,
+          realPath: (requestedPath) => {
+            realPathCalls.push(requestedPath);
+            if (requestedPath === deniedAppPath) {
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "realPath",
+                  pathOrDescriptor: requestedPath,
+                }),
+              );
+            }
+            return fs.realPath(requestedPath);
+          },
+        });
+        const spans: Array<Tracer.NativeSpan> = [];
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        const resolver = yield* NativeAppIconResolver.make.pipe(
+          Effect.provide(layerConfig),
+          Effect.provideService(FileSystem.FileSystem, recordingFileSystem),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+
+        yield* Effect.gen(function* () {
+          expect(yield* resolver.resolve({ _tag: "app-path", path: missingAppPath })).toBeNull();
+          expect(yield* resolver.resolve({ _tag: "app-path", path: missingAppPath })).toBeNull();
+
+          expect(realPathCalls.filter((call) => call === missingAppPath)).toHaveLength(1);
+          const missingUncachedSpans = spans.filter(
+            (span) => span.name === "NativeAppIconResolver.resolveUncached",
+          );
+          expect(missingUncachedSpans).toHaveLength(1);
+          expect(
+            spans
+              .filter(
+                (span) =>
+                  span.name === "NativeAppIconResolver.resolve" ||
+                  span.name === "NativeAppIconResolver.resolveUncached",
+              )
+              .every((span) => span.status._tag === "Ended" && Exit.isSuccess(span.status.exit)),
+          ).toBe(true);
+
+          spans.length = 0;
+          expect(yield* resolver.resolve({ _tag: "app-path", path: deniedAppPath })).toBeNull();
+          expect(yield* resolver.resolve({ _tag: "app-path", path: deniedAppPath })).toBeNull();
+
+          expect(realPathCalls.filter((call) => call === deniedAppPath)).toHaveLength(2);
+          const deniedUncachedSpans = spans.filter(
+            (span) => span.name === "NativeAppIconResolver.resolveUncached",
+          );
+          expect(deniedUncachedSpans).toHaveLength(2);
+          expect(
+            deniedUncachedSpans.every(
+              (span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit),
+            ),
+          ).toBe(true);
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, recordingFileSystem),
+          Effect.withTracer(tracer),
+          Effect.withTracerEnabled(true),
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });
