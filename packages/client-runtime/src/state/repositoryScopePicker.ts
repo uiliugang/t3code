@@ -1,6 +1,5 @@
 import {
   type EnvironmentId,
-  repositoryGroupingDisplayNameOf,
   resolveCanonicalTagId,
   resolveRepositoryKey as resolveContractRepositoryKey,
   type TagId,
@@ -8,7 +7,7 @@ import {
 import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentProject } from "./models.ts";
-import { SCRATCH_PROJECT_TITLE } from "./projectGrouping.ts";
+import { resolveRepositoryDisplayName, SCRATCH_PROJECT_TITLE } from "./projectGrouping.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
 import { type MergedTagRegistry, resolveActiveCanonicalTagIds } from "./tags.ts";
 
@@ -16,7 +15,9 @@ export type PickerProject = Pick<
   EnvironmentProject,
   "environmentId" | "id" | "title" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
 > &
-  Partial<Pick<EnvironmentProject, "workspaceConfig" | "archivedAt" | "trackedFolders">>;
+  Partial<
+    Pick<EnvironmentProject, "hasCustomTitle" | "workspaceConfig" | "archivedAt" | "trackedFolders">
+  >;
 
 export interface PickerRepositoryEntry<TProject extends PickerProject = PickerProject> {
   readonly key: string;
@@ -191,17 +192,6 @@ export function resolveProjectRepositoryKeys(
   return keys;
 }
 
-function resolveDisplayName(project: PickerProject): string {
-  if (project.repositoryIdentity) {
-    return (
-      repositoryGroupingDisplayNameOf(project.repositoryIdentity) ??
-      project.repositoryIdentity.name ??
-      project.title
-    );
-  }
-  return project.title;
-}
-
 function uniquePathDisambiguators(paths: ReadonlyArray<string>): Map<string, string> {
   const segmentsByPath = new Map<string, ReadonlyArray<string>>();
   for (const raw of paths) {
@@ -362,7 +352,7 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
       rawEntries.push({
         key: repositoryKey,
         repositoryKey,
-        displayName: resolveDisplayName(sharedProjects[0]!),
+        displayName: resolveRepositoryDisplayName(repositoryKey, sharedProjects),
         disambiguator: null,
         tagIds,
         availableEnvironmentIds,
@@ -391,7 +381,7 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
         rawEntries.push({
           key: `${repositoryKey}::${envId}::${normalizedPath}`,
           repositoryKey,
-          displayName: resolveDisplayName(representative),
+          displayName: resolveRepositoryDisplayName(repositoryKey, cloneProjects),
           disambiguator:
             disambiguatorByRoot.get(representative.workspaceRoot) ?? representative.workspaceRoot,
           tagIds,

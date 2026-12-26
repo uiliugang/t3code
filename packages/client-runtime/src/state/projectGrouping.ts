@@ -373,6 +373,26 @@ export function deriveProjectGroupLabel(input: {
   return input.representative.title;
 }
 
+export function resolveRepositoryDisplayName<
+  TProject extends Pick<
+    EnvironmentProject,
+    "title" | "hasCustomTitle" | "repositoryIdentity" | "workspaceRoot"
+  > &
+    Partial<Pick<EnvironmentProject, "archivedAt">>,
+>(repositoryKey: string, members: ReadonlyArray<TProject>): string {
+  const pickable = members.filter(isPickableProjectMember);
+  const candidates = pickable.length > 0 ? pickable : members;
+  const representative = selectGroupDefaultProject(candidates) ?? candidates[0];
+  if (representative === undefined) return repositoryKey;
+  return members.length > 1
+    ? deriveProjectGroupLabel({
+        groupKey: repositoryKey,
+        representative,
+        members,
+      })
+    : representative.title;
+}
+
 export interface ProjectGroupMember<TProject extends EnvironmentProject = EnvironmentProject> {
   readonly physicalProjectKey: string;
   readonly project: TProject;

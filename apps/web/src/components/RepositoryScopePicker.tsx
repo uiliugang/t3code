@@ -29,10 +29,11 @@ import { useRef, useState } from "react";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 
 import { cn } from "~/lib/utils";
+import { filterNonBotProjects } from "../lib/bot";
 import { projectIconSwatchClassName } from "../projectIconColors";
 import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { useEnvironmentMachines, useEnvironments } from "../state/environments";
-import { useProjects } from "../state/entities";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../state/entities";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useMergedTagRegistry } from "../state/tags";
@@ -131,6 +132,8 @@ export function RepositoryScopePicker({
   const gt = useGT();
   const m = useMessages();
   const contextProjects = useProjects();
+  const contextThreads = useQuietThreadShells();
+  const contextServerConfigs = useServerConfigs();
   const { environments } = useEnvironments();
   const contextMachinesById = useEnvironmentMachines();
   const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
@@ -139,7 +142,8 @@ export function RepositoryScopePicker({
   const contextTagRegistry = useMergedTagRegistry();
   const tagRegistry = tagRegistryProp ?? contextTagRegistry;
 
-  const projects = projectsProp ?? contextProjects;
+  const projects =
+    projectsProp ?? filterNonBotProjects(contextProjects, contextThreads, contextServerConfigs);
   const currentEnvironmentId =
     currentEnvironmentIdProp !== undefined
       ? currentEnvironmentIdProp
