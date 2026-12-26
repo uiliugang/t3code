@@ -565,7 +565,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           Effect.mapError(mapDescriptorError),
           Effect.provideService(HttpClient.HttpClient, httpClient),
         );
-      // When verifying a stale relay endpoint concurrently with bootstrap, reuse its live
+      // When probing a cached relay endpoint concurrently with bootstrap, reuse its live
       // no-store probe if the relay returns the same hostname; fall back on non-timeout errors
       // (e.g. tunnel came up during bootstrap or the initiating caller was interrupted).
       const descriptor = yield* (
@@ -732,20 +732,22 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       ),
       Effect.withSpan("environment.authorization.dpopKey.resolve"),
     );
-    const isUsableToken = (token: TokenStore.RemoteDpopAccessToken, now: number) => {
+    const isSameOwner = (token: TokenStore.RemoteDpopAccessToken) => {
       const owner = tokenOwners.get(input.expectedEnvironmentId);
       return (
         token.environmentId === input.expectedEnvironmentId &&
         token.accountId === identity.accountId &&
         token.dpopThumbprint === thumbprint &&
-        token.expiresAtEpochMs > now + DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS &&
-        token.accessToken !== input.rejectedAccessToken &&
-        token.accessToken !== refreshToken?.accessToken &&
         (owner?.accessToken !== token.accessToken || owner.identity === identity)
       );
     };
+    const isUsableToken = (token: TokenStore.RemoteDpopAccessToken, now: number) =>
+      isSameOwner(token) &&
+      token.expiresAtEpochMs > now + DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS &&
+      token.accessToken !== input.rejectedAccessToken &&
+      token.accessToken !== refreshToken?.accessToken;
     let staleEndpoint: TokenStore.RemoteDpopAccessToken | undefined;
-    let staleDescriptorRead:
+    let prefetchedDescriptorRead:
       | Fiber.Fiber<ExecutionEnvironmentDescriptor, ConnectionAttemptError>
       | undefined;
     const selected = yield* tokenLock.withPermits(1)(
@@ -801,12 +803,17 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           refreshToken?.accessToken ?? (observed === rejected ? null : observed);
         const startVersion = tokenCacheVersions.get(input.expectedEnvironmentId) ?? 0;
         const id = {};
-        if (staleEndpoint !== undefined) {
+        const prefetchedEndpoint =
+          staleEndpoint?.endpoint.httpBaseUrl ??
+          (expectedIdentity === undefined &&
+          input.directEndpoint === undefined &&
+          Option.isSome(cached) &&
+          isSameOwner(cached.value)
+            ? cached.value.endpoint.httpBaseUrl
+            : undefined);
+        if (prefetchedEndpoint !== undefined) {
           // Only public metadata can be read before the relay makes its authorization decision.
-          staleDescriptorRead = yield* fetchDescriptor(
-            staleEndpoint.endpoint.httpBaseUrl,
-            "relay",
-          ).pipe(
+          prefetchedDescriptorRead = yield* fetchDescriptor(prefetchedEndpoint, "relay").pipe(
             Effect.provideService(FetchHttpClient.RequestInit, { cache: "no-store" }),
             Effect.provideService(HttpClient.HttpClient, httpClient),
             Effect.forkScoped,
@@ -818,10 +825,10 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           identity,
           discovery ?? obtainBootstrap(input.expectedEnvironmentId, identity),
           input.directEndpoint?.httpBaseUrl,
-          staleEndpoint !== undefined && staleDescriptorRead !== undefined
+          prefetchedEndpoint !== undefined && prefetchedDescriptorRead !== undefined
             ? {
-                httpBaseUrl: staleEndpoint.endpoint.httpBaseUrl,
-                fiber: staleDescriptorRead,
+                httpBaseUrl: prefetchedEndpoint,
+                fiber: prefetchedDescriptorRead,
               }
             : undefined,
         ).pipe(
@@ -909,7 +916,12 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       ? selected.pipe(
           Effect.catchTags({ AuthorizationUnavailable: ({ cause }) => Effect.fail(cause) }),
         )
-      : rediscoverOrVerifyCachedEndpoint(staleEndpoint, identity, selected, staleDescriptorRead);
+      : rediscoverOrVerifyCachedEndpoint(
+          staleEndpoint,
+          identity,
+          selected,
+          prefetchedDescriptorRead,
+        );
     yield* Effect.annotateCurrentSpan({
       "connection.remote_token_cache": issued.source === "exchange" ? "miss" : "hit",
     });
