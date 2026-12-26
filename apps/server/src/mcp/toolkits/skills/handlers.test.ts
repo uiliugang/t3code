@@ -906,3 +906,71 @@ it.effect(
       }
     }),
 );
+
+it.effect("enforces runtime input bounds and trimming on t3_skill_list and t3_skill_read", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skills-validation-" });
+    const harness = yield* makeHarness(dir);
+
+    const skillDir = yield* makeSkillSource(fs, path, dir, {
+      dirName: "valid",
+      name: "code-review",
+      description: "Review TypeScript changes carefully",
+      extraFiles: {
+        "references/style.md": "# Style\nKeep it small.\n",
+      },
+    });
+    yield* harness.installSkill(skillDir);
+
+    // Valid boundaries and trimmed inputs succeed.
+    const maxQuery = yield* harness.callTool("t3_skill_list", agScope(), {
+      query: "a".repeat(200),
+      limit: 100,
+    });
+    expect(maxQuery.isError).toBe(false);
+
+    const trimmedRead = yield* harness.callTool("t3_skill_read", agScope(), {
+      skill: "  code-review  ",
+      file: "  references/style.md  ",
+      startLine: 1,
+      maxLines: 2000,
+    });
+    expect(trimmedRead.isError).toBe(false);
+    expect(trimmedRead.json).toMatchObject({
+      name: "code-review",
+      file: "references/style.md",
+      content: "# Style\nKeep it small.\n",
+    });
+
+    // Out-of-bounds t3_skill_list inputs return invalid_request.
+    for (const [label, args] of [
+      ["query>200", { query: "a".repeat(201) }],
+      ["limit=0", { limit: 0 }],
+      ["limit=-1", { limit: -1 }],
+      ["limit=101", { limit: 101 }],
+    ] as const) {
+      const res = yield* harness.callTool("t3_skill_list", agScope(), args);
+      expect(res.isError, label).toBe(true);
+      expect(res.json, label).toMatchObject({ code: "invalid_request" });
+    }
+
+    // Blank/out-of-bounds t3_skill_read inputs return invalid_request.
+    for (const [label, args] of [
+      ["skill empty", { skill: "" }],
+      ["skill blank", { skill: "   " }],
+      ["file empty", { skill: "code-review", file: "" }],
+      ["file blank", { skill: "code-review", file: " \t\n " }],
+      ["startLine=0", { skill: "code-review", startLine: 0 }],
+      ["startLine=-2", { skill: "code-review", startLine: -2 }],
+      ["maxLines=0", { skill: "code-review", maxLines: 0 }],
+      ["maxLines=-1", { skill: "code-review", maxLines: -1 }],
+      ["maxLines=2001", { skill: "code-review", maxLines: 2001 }],
+    ] as const) {
+      const res = yield* harness.callTool("t3_skill_read", agScope(), args);
+      expect(res.isError, label).toBe(true);
+      expect(res.json, label).toMatchObject({ code: "invalid_request" });
+    }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
