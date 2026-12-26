@@ -26,6 +26,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -35,6 +36,7 @@ import * as McpSignInNotices from "./McpSignInNotices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
 import * as McpGatewayHttp from "./McpGatewayHttp.ts";
@@ -74,10 +76,12 @@ const mockUpstream = Effect.acquireRelease(
         /** Resolves when a stalled call reached the upstream. */
         readonly stallArrived: Promise<void>;
         readonly releaseHeld: () => void;
+        readonly setGetStatus: (status: number) => void;
         readonly close: () => void;
       }>((resolve) => {
         const hits: Array<UpstreamHit> = [];
         const refused = new Set<string>();
+        let getStatus = 200;
         let held: NodeHttp.ServerResponse | undefined;
         let markClosed: () => void = () => undefined;
         const heldClosed = new Promise<void>((done) => (markClosed = done));
@@ -127,6 +131,16 @@ const mockUpstream = Effect.acquireRelease(
                   "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`,
                 },
               );
+            }
+            if (request.method === "GET") {
+              if (getStatus === 200) {
+                response.writeHead(200, { "content-type": "text/event-stream" });
+                response.end(": keep-alive\n\n");
+              } else {
+                response.writeHead(getStatus);
+                response.end();
+              }
+              return;
             }
             const message = JSON.parse(body) as {
               id?: number;
@@ -206,6 +220,9 @@ const mockUpstream = Effect.acquireRelease(
             heldClosed,
             stallArrived,
             releaseHeld: () => held?.end(),
+            setGetStatus: (status: number) => {
+              getStatus = status;
+            },
             close: () => {
               held?.destroy();
               server.close();
@@ -351,31 +368,35 @@ const handlerFor = (
   options: {
     readonly servers: ReadonlyArray<ResolvedMcpServer>;
     readonly meituanIntegrationEnabled?: boolean;
+    readonly tracer?: Tracer.Tracer;
   },
 ) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const layerServices = Layer.succeedContext(services);
-      return HttpRouter.toWebHandler(
-        McpGatewayHttp.layer.pipe(
-          Layer.provide(layerServices),
-          Layer.provide(NodeServices.layer),
-          Layer.provide(registry),
-          Layer.provide(McpSignInNotices.layer.pipe(Layer.provide(layerServices))),
-          Layer.provide(
-            ServerSettings.ServerSettingsService.layerTest({
-              ...(options.meituanIntegrationEnabled === undefined
-                ? {}
-                : { meituanIntegrationEnabled: options.meituanIntegrationEnabled }),
-              mcpServers: Object.fromEntries(
-                options.servers.map((server) => [
-                  server.name,
-                  { enabled: true, transport: server.transport },
-                ]),
-              ),
-            }),
-          ),
+      const baseLayer = McpGatewayHttp.layer.pipe(
+        Layer.provide(layerServices),
+        Layer.provide(NodeServices.layer),
+        Layer.provide(registry),
+        Layer.provide(McpSignInNotices.layer.pipe(Layer.provide(layerServices))),
+        Layer.provide(
+          ServerSettings.ServerSettingsService.layerTest({
+            ...(options.meituanIntegrationEnabled === undefined
+              ? {}
+              : { meituanIntegrationEnabled: options.meituanIntegrationEnabled }),
+            mcpServers: Object.fromEntries(
+              options.servers.map((server) => [
+                server.name,
+                { enabled: true, transport: server.transport },
+              ]),
+            ),
+          }),
         ),
+      );
+      return HttpRouter.toWebHandler(
+        options.tracer === undefined
+          ? baseLayer
+          : Layer.merge(baseLayer, Layer.succeed(Tracer.Tracer, options.tracer)),
         { disableLogger: true },
       );
     }),
@@ -435,22 +456,24 @@ const call = (
   handler: (request: Request) => Promise<Response>,
   path: string,
   init: {
+    readonly method?: "GET" | "POST" | "DELETE";
     readonly bearer?: string;
     readonly body?: string | ReadableStream<Uint8Array>;
     readonly headers?: object;
     readonly signal?: AbortSignal;
   } = {},
-) =>
-  Effect.promise(() =>
+) => {
+  const method = init.method ?? "POST";
+  return Effect.promise(() =>
     handler(
       new Request(`http://t3.local${path}`, {
-        method: "POST",
-        body: init.body ?? rpc("initialize"),
+        method,
+        ...(method === "GET" ? {} : { body: init.body ?? rpc("initialize") }),
         // A streamed body has no Content-Length, which is what the size cap must not rely on.
         ...(init.body instanceof ReadableStream ? { duplex: "half" } : {}),
         ...(init.signal === undefined ? {} : { signal: init.signal }),
         headers: {
-          "content-type": "application/json",
+          ...(method === "GET" ? {} : { "content-type": "application/json" }),
           accept: "application/json, text/event-stream",
           ...(init.bearer === undefined ? {} : { authorization: `Bearer ${init.bearer}` }),
           ...init.headers,
@@ -458,6 +481,7 @@ const call = (
       } as RequestInit),
     ),
   );
+};
 
 /** Opens a held tools/call stream and returns its reader once the first event arrived. */
 const openHeldStream = Effect.fn("openHeldStream")(function* (
@@ -1301,5 +1325,100 @@ it.live(
         .policyChanged({ ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: false })
         .pipe(Effect.provide(services));
       assert.strictEqual(resets, 1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  "annotates GET /mcp/up/* SSE streams with t3.trace.long_lived without marking POST or rejected GET requests",
+  () =>
+    Effect.gen(function* () {
+      const { route, services, gateway, servers, upstream } = yield* setup;
+      yield* route();
+      const collector = makeSpanCollector();
+      const { handler } = yield* handlerFor(services, { servers, tracer: collector.tracer });
+
+      const routes = yield* gateway.stdio(threadA, "credential-a");
+      assert.isDefined(routes);
+      const local = yield* makeStdioRoute(
+        { name: "files", transport: { type: "stdio", command: "files-mcp", args: [], env: [] } },
+        () => ({
+          closed: false,
+          send: () => {},
+          close: () => {},
+          initialize: async () => ({}),
+          ask: async () => ({ result: { capabilities: {} } }),
+        }),
+        undefined,
+        () => "stdio-session",
+        Effect.void,
+      );
+      routes.set("~files", local);
+      yield* Effect.addFinalizer(() => Effect.sync(local.close));
+
+      // 1. Initialize stdio session (POST -> not long_lived), then open its GET SSE stream (200 -> long_lived).
+      const init = yield* call(handler, "/mcp/up/~files", {
+        bearer: "session-a",
+        body: rpc("initialize"),
+      });
+      assert.strictEqual(init.status, 200);
+      const stdioStream = yield* call(handler, "/mcp/up/~files", {
+        method: "GET",
+        bearer: "session-a",
+        headers: { "mcp-session-id": "stdio-session" },
+      });
+      assert.strictEqual(stdioStream.status, 200);
+      yield* Effect.promise(() => stdioStream.body?.cancel() ?? Promise.resolve());
+
+      // 2. Rejected stdio GET (missing session -> 404) must NOT be long_lived.
+      const stdioRejected = yield* call(handler, "/mcp/up/~files", {
+        method: "GET",
+        bearer: "session-a",
+      });
+      assert.strictEqual(stdioRejected.status, 404);
+
+      // 3. Upstream HTTP GET 200 stream -> long_lived; upstream HTTP GET 405 -> not long_lived.
+      upstream.setGetStatus(200);
+      const upstreamStream = yield* call(handler, "/mcp/up/logs", {
+        method: "GET",
+        bearer: "session-a",
+      });
+      assert.strictEqual(upstreamStream.status, 200);
+      yield* Effect.promise(() => upstreamStream.text());
+
+      upstream.setGetStatus(405);
+      const upstreamRejected = yield* call(handler, "/mcp/up/logs", {
+        method: "GET",
+        bearer: "session-a",
+      });
+      assert.strictEqual(upstreamRejected.status, 405);
+
+      // 4. Unauthenticated GET (401) must NOT be long_lived.
+      const unauth = yield* call(handler, "/mcp/up/logs", { method: "GET" });
+      assert.strictEqual(unauth.status, 401);
+
+      // 5. Ordinary POST to upstream HTTP -> not long_lived.
+      const post = yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
+      assert.strictEqual(post.status, 200);
+      yield* Effect.promise(() => post.text());
+
+      const httpSpans = collector.ended.filter(
+        (span) => span.kind === "server" && (span.name === "GET" || span.name === "POST"),
+      );
+      assert.deepEqual(
+        httpSpans.map((span) => [
+          span.name,
+          span.attributes.get("http.response.status_code"),
+          span.attributes.get("t3.trace.long_lived"),
+        ]),
+        [
+          ["POST", 200, undefined],
+          ["GET", 200, true],
+          ["GET", 404, undefined],
+          ["GET", 200, true],
+          ["GET", 405, undefined],
+          ["GET", 401, undefined],
+          ["POST", 200, undefined],
+        ],
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

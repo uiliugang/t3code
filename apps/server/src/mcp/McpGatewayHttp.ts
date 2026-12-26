@@ -189,7 +189,11 @@ const makeHandler = Effect.gen(function* () {
         !(yield* stillAllowed(threadId, route))
       )
         return HttpServerResponse.empty({ status: 404 });
-      return yield* route.handle(method, sessionId, body);
+      const response = yield* route.handle(method, sessionId, body);
+      if (method === "GET" && response.status === 200) {
+        yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
+      }
+      return response;
     }
     const { upstream } = route;
     const forwarded: Record<string, string> = {};
@@ -306,6 +310,9 @@ const makeHandler = Effect.gen(function* () {
     };
     for (const [header, value] of Object.entries(response.headers)) {
       if (value !== undefined && isForwardedResponseHeader(header)) headers[header] = value;
+    }
+    if (method === "GET" && response.status === 200) {
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
     }
     return HttpServerResponse.stream(
       // Revoking the credential or changing settings ends a stream already open.
