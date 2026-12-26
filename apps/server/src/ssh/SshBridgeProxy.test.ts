@@ -1575,6 +1575,42 @@ it.live(
             handleSpans.map((span) => span.attributes.get("t3.trace.long_lived")),
             [true, undefined, undefined],
           );
+
+          // 4. awaitBridgeInvalidation marks long-lived only after entering the wait loop, not on immediate exits.
+          const isBridgeEnabledEnded = yield* Deferred.make<void>();
+          const invalidationCollector = makeSpanCollector((span) => {
+            if (span.name === "ServerSshEnvironmentManager.isBridgeEnabled") {
+              Deferred.doneUnsafe(isBridgeEnabledEnded, Exit.succeed(undefined));
+            }
+          });
+          const waitFiber = yield* manager
+            .awaitBridgeInvalidation(added.id)
+            .pipe(Effect.withTracer(invalidationCollector.tracer), Effect.forkChild);
+          yield* Deferred.await(isBridgeEnabledEnded);
+          yield* manager.setBridgeEnabled(added.id, false);
+          yield* Fiber.join(waitFiber);
+
+          yield* manager
+            .awaitBridgeInvalidation(added.id)
+            .pipe(Effect.withTracer(invalidationCollector.tracer));
+
+          yield* manager.setBridgeEnabled(added.id, true);
+          const peerToken = yield* manager.createBridgePeerToken({
+            bridgeId: added.id,
+            label: "Span Peer",
+          });
+          yield* manager.revokeBridgePeerToken(peerToken.token.id);
+          yield* manager
+            .awaitBridgeInvalidation(added.id, peerToken.token.id)
+            .pipe(Effect.withTracer(invalidationCollector.tracer));
+
+          const invalidationSpans = invalidationCollector.ended.filter(
+            (span) => span.name === "ServerSshEnvironmentManager.awaitBridgeInvalidation",
+          );
+          assert.deepStrictEqual(
+            invalidationSpans.map((span) => span.attributes.get("t3.trace.long_lived")),
+            [true, undefined, undefined],
+          );
         }).pipe(Effect.provide(layer));
       }),
     ),

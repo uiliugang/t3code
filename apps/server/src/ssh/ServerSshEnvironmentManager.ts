@@ -1482,6 +1482,7 @@ const make = Effect.gen(function* () {
               );
               if (rows[0] === undefined || rows[0].revoked_at !== null) return;
             }
+            yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
             while (true) {
               const event = yield* PubSub.take(subscription);
               if (event.bridgeId !== bridgeId) continue;
