@@ -415,6 +415,9 @@ interface AgentListener {
   readonly isAgentCli: boolean;
 }
 
+const isAgentServerListener = (listener: AgentListener | null): listener is AgentListener =>
+  listener !== null && !listener.isAgentCli;
+
 const isServerSpawnedChild = (
   parentPid: number | null,
   serverPid: number,
@@ -804,7 +807,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     completedAgentScan = request;
     const owners = new Map(terminalOwners);
     for (const [pid, listener] of threads) {
-      if (listener !== null && !listener.isAgentCli) {
+      if (isAgentServerListener(listener)) {
         owners.set(pid, { terminal: null, agent: { threadId: listener.threadId } });
       }
     }
@@ -1085,7 +1088,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
   const hasPendingAgentScan = () => requestedAgentScan !== completedAgentScan;
 
   const hasKnownAgentListener = Ref.get(agentThreadsRef).pipe(
-    Effect.map((threads) => [...threads.values()].some((listener) => listener !== null)),
+    Effect.map((threads) => [...threads.values()].some(isAgentServerListener)),
   );
 
   // A server an agent started can outlive the agent, so listeners are read while the last scan
@@ -1158,7 +1161,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     yield* Ref.set(socketOwnersRef, new Map());
     yield* Ref.set(socketOwnerMissesRef, new Map());
     const threads = yield* Ref.getAndSet(agentThreadsRef, new Map());
-    if ([...threads.values()].some((listener) => listener !== null)) requestedAgentScan += 1;
+    if ([...threads.values()].some(isAgentServerListener)) requestedAgentScan += 1;
   });
 
   const emptyThreadSet: ReadonlySet<ThreadId> = new Set();
