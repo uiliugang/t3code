@@ -133,6 +133,10 @@ const server = net.createServer((socket) => {
         const parts = line.trim().split(/\\s+/);
         const verb = parts[0] || "";
         if (verb === "size") {
+          if (path.basename(apkPath).includes("post-port-fail")) {
+            process.stderr.write("[apksim] exit 1: the launch failed: java.io.IOException: Negative seek offset\\n");
+            process.exit(1);
+          }
           socket.write((presetSizes[devicePreset] || presetSizes.phone) + "\\n");
         } else if (verb === "activity") {
           const pkg = path.basename(apkPath).includes("second")
@@ -514,6 +518,7 @@ describe("ApksimDeviceHost", () => {
         expect(initialLoadedDetail.settings).toMatchObject({
           appearance: "light",
           networkEnabled: true,
+          reduceMotion: false,
         });
 
         // Screenshot returns valid PNG bytes.
@@ -731,6 +736,23 @@ describe("ApksimDeviceHost", () => {
         const launches = yield* f.readLaunches;
         expect(launches).toHaveLength(1);
         expect(yield* f.fs.exists(launches[0]!.tokenFile)).toBe(false);
+
+        // Also fail cleanly when apksim announces its control port and accepts auth,
+        // then exits while parsing/loading the APK before answering `size`.
+        const postPortFailApk = f.path.join(f.workspaceDir, "post-port-fail.apk");
+        yield* f.fs.writeFileString(postPortFailApk, "bad-zip");
+        const postPortError = yield* ready.devices
+          .boot(preset, { workspaceRoot: f.workspaceDir, apkPath: postPortFailApk })
+          .pipe(Effect.flip);
+        expect(postPortError).toBeInstanceOf(DeviceBootError);
+        if (postPortError._tag === "DeviceBootError") {
+          expect(postPortError.diagnostics).toContain("Negative seek offset");
+          expect(postPortError.diagnostics).toContain("QEMU Android emulator");
+        }
+        expect((yield* ready.devices.list).devices).toHaveLength(3);
+        const launchesAfterPostPort = yield* f.readLaunches;
+        expect(launchesAfterPostPort).toHaveLength(2);
+        expect(yield* f.fs.exists(launchesAfterPostPort[1]!.tokenFile)).toBe(false);
       }).pipe(Effect.scoped, Effect.provide(testLayers)),
   );
 

@@ -4082,6 +4082,22 @@ describe("apksim device host integration", () => {
         expect(initial.hosts.map((host) => host.id)).toEqual([LOCAL_DEVICE_HOST_ID]);
         expect(initial.sessions).toEqual([]);
 
+        // Installing apksim onto PATH and refreshing devices discovers and registers it without a restart.
+        yield* realFs.writeFileString(
+          pathApksimPath,
+          "#!/usr/bin/env node\nprocess.stdout.write('apksim 0.102.0\\n');\n",
+        );
+        yield* realFs.chmod(pathApksimPath, 0o755);
+        const afterRefreshDiscovery = yield* service.list;
+        expect(afterRefreshDiscovery.hosts).toContainEqual(
+          expect.objectContaining({
+            id: APKSIM_DEVICE_HOST_ID,
+            kind: "apksim",
+            apksimVersion: "0.102.0",
+          }),
+        );
+        yield* realFs.remove(pathApksimPath, { force: true });
+
         // Setting a valid custom binary path registers apksim with its probed version.
         const enabled = yield* applyPatch({ apksimBinaryPath: fakeApksimPath });
         expect(enabled.hosts).toContainEqual(

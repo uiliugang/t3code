@@ -494,6 +494,15 @@ const scanApkDirectory = Effect.fnUntraced(function* (
   );
 });
 
+const isPathWithinRoot = (candidate: string, root: string, platform: NodeJS.Platform): boolean => {
+  const normalizedCandidate = normalizePosixPath(candidate);
+  const normalizedRoot = normalizePosixPath(root);
+  const left = platform === "darwin" ? normalizedCandidate.toLowerCase() : normalizedCandidate;
+  const right = platform === "darwin" ? normalizedRoot.toLowerCase() : normalizedRoot;
+  if (right === "/") return left.startsWith("/");
+  return left === right || left.startsWith(`${right}/`);
+};
+
 export const discoverWorkspaceApks = Effect.fn("ApksimBinary.discoverWorkspaceApks")(function* (
   workspaceRoot: string,
 ): Effect.fn.Return<ReadonlyArray<string>, never, FileSystem.FileSystem | Path.Path> {
@@ -502,7 +511,11 @@ export const discoverWorkspaceApks = Effect.fn("ApksimBinary.discoverWorkspaceAp
 
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
   const resolvedRoot = path.resolve(trimmedRoot);
+  const canonicalRoot = yield* fs
+    .realPath(resolvedRoot)
+    .pipe(Effect.orElseSucceed(() => resolvedRoot));
   const visitedDirs = new Map<string, number>();
   const discovered = new Map<string, { readonly entryPath: string; readonly mtimeMs: number }>();
 
@@ -515,7 +528,20 @@ export const discoverWorkspaceApks = Effect.fn("ApksimBinary.discoverWorkspaceAp
   ];
 
   yield* Effect.forEach(scanTargets, ({ directory, maxDepth }) =>
-    scanApkDirectory(fs, path, directory, 1, maxDepth, visitedDirs, discovered),
+    Effect.gen(function* () {
+      if (directory !== resolvedRoot) {
+        const canonicalTarget = yield* fs
+          .realPath(directory)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          canonicalTarget === null ||
+          !isPathWithinRoot(canonicalTarget, canonicalRoot, platform)
+        ) {
+          return;
+        }
+      }
+      yield* scanApkDirectory(fs, path, directory, 1, maxDepth, visitedDirs, discovered);
+    }),
   );
 
   return [...discovered.values()]

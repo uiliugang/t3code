@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/deviceHubAccess";
 import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
 import {
+  APKSIM_DEVICE_HOST_ID,
   type DeviceDetail,
   type DeviceServiceState,
   type EnvironmentId,
@@ -127,29 +128,53 @@ export const deviceDetailAtom = Atom.family((key: DeviceDetailKey) =>
   ),
 );
 
+const apksimDeviceRevisionAtom = Atom.family((key: DeviceDetailKey) =>
+  Atom.make((get) => {
+    const result = get(deviceEnvironment.state({ environmentId: key.environmentId, input: {} }));
+    const state = AsyncResult.getOrElse(result, () => null);
+    if (state === null) return 0;
+    const exists = state.devices.some(
+      (device) => device.hostId === key.hostId && device.id === key.deviceId,
+    );
+    return exists ? state.revision : null;
+  }).pipe(Atom.withLabel(`apksim-device-revision:${key.environmentId}:${key.deviceId}`)),
+);
+
 /**
  * Reads a device's settings into its detail view while mounted. Reads and
  * actions share one serial lane per environment, so a read never answers
  * before an action that was sent ahead of it.
  */
 export const deviceDetailReadAtom = Atom.family((key: DeviceDetailKey) =>
-  Atom.make((get) =>
-    deviceEnvironment.detail
+  Atom.make((get) => {
+    if (key.hostId === APKSIM_DEVICE_HOST_ID) {
+      // Re-read apksim detail whenever the server publishes a device state revision
+      // (external agent APK loads, hot-swap resets, or unexpected crashes).
+      const revision = get(apksimDeviceRevisionAtom(key));
+      if (revision === null) return Effect.void;
+    }
+    return deviceEnvironment.detail
       .run(get.registry, {
         environmentId: key.environmentId,
         input: { hostId: key.hostId, deviceId: key.deviceId },
       })
       .pipe(
         Effect.matchCause({
-          onSuccess: (detail) => get.set(deviceDetailAtom(key), { detail, error: null }),
+          onSuccess: (detail) => {
+            const current = get.registry.get(deviceDetailAtom(key));
+            get.set(deviceDetailAtom(key), {
+              detail,
+              error: current.detail !== null && detail.loadedApk === null ? current.error : null,
+            });
+          },
           onFailure: (cause) =>
             get.set(deviceDetailAtom(key), {
               detail: null,
               error: cause,
             }),
         }),
-      ),
-  ).pipe(Atom.withLabel(`device-detail-read:${key.hostId}:${key.deviceId}`)),
+      );
+  }).pipe(Atom.withLabel(`device-detail-read:${key.hostId}:${key.deviceId}`)),
 );
 
 /**

@@ -1,10 +1,16 @@
-import { EnvironmentId, type DeviceDetail, type DeviceSummary } from "@t3tools/contracts";
+import {
+  APKSIM_DEVICE_HOST_ID,
+  EnvironmentId,
+  type DeviceDetail,
+  type DeviceServiceState,
+  type DeviceSummary,
+} from "@t3tools/contracts";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/device/hub-access";
 import type { AtomCommandConcurrency } from "@t3tools/client-runtime/state/runtime";
 import { RegistryContext } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import type { Effect } from "effect/Effect";
-import { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { useEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -59,7 +65,7 @@ vi.mock(import("./deviceHubApi"), async (original) => ({
   subscribeDeviceForeground: subscribe as never,
 }));
 
-import { deviceDetailReadAtom } from "~/state/device";
+import { deviceDetailReadAtom, deviceEnvironment } from "~/state/device";
 import { useDeviceControls, type DeviceControls } from "./useDeviceControls";
 
 const offline = Cause.fail(new Error("Device offline"));
@@ -91,8 +97,16 @@ function deferred() {
 }
 let controls: DeviceControls;
 const environmentId = EnvironmentId.make("environment");
-function Probe({ visible, access = null }: { visible: boolean; access?: DeviceHubAccess | null }) {
-  const next = useDeviceControls({ environmentId, device, access, visible });
+function Probe({
+  visible,
+  access = null,
+  target = device,
+}: {
+  visible: boolean;
+  access?: DeviceHubAccess | null;
+  target?: DeviceSummary;
+}) {
+  const next = useDeviceControls({ environmentId, device: target, access, visible });
   useEffect(() => {
     controls = next;
   }, [next]);
@@ -145,4 +159,79 @@ it("serializes rapid actions and retains confirmed settings while pending or aft
   expect(controls.detail?.settings.appearance).toBe("dark");
   expect(controls.error).toBe("Device offline");
   expect(controls.disabled).toBe(false);
+});
+
+it("refreshes apksim detail on state revisions and failed loadApk while preserving the error", async () => {
+  setup();
+  const apksimDevice: DeviceSummary = {
+    hostId: APKSIM_DEVICE_HOST_ID,
+    id: "apksim:run:phone-1",
+    name: "Phone",
+    platform: "android",
+    version: "Android 17",
+    booted: true,
+    physical: false,
+  };
+  const apksimDetail = (loadedApk: string | null): Result => ({
+    _tag: "Success",
+    value: {
+      hostId: APKSIM_DEVICE_HOST_ID,
+      deviceId: apksimDevice.id,
+      settings: {},
+      foregroundApp: null,
+      readAt: "2026-09-20T00:00:00Z",
+      loadedApk,
+      workspaceApks: [],
+    },
+  });
+  const baseState: DeviceServiceState = {
+    hosts: [],
+    hostStatus: "ready",
+    hostStatuses: {},
+    devices: [apksimDevice],
+    sessions: [],
+    onboardingCompleted: true,
+    agentAccessEnabled: true,
+    hubBasePath: "/api/device-hub",
+    revision: 1,
+  };
+  const stateAtom = Atom.make<AsyncResult.AsyncResult<DeviceServiceState>>(
+    AsyncResult.success(baseState),
+  );
+  using _stateSpy = vi.spyOn(deviceEnvironment, "state").mockReturnValue(stateAtom);
+  read.mockResolvedValueOnce(apksimDetail(null));
+
+  const registry = AtomRegistry.make();
+  await using _screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <Probe visible target={apksimDevice} />
+    </RegistryContext.Provider>,
+  );
+  await vi.waitFor(() => expect(controls.detail?.loadedApk).toBeNull());
+  expect(read).toHaveBeenCalledTimes(1);
+
+  // External APK load increments server revision -> detail refreshes and picks up loadedApk.
+  read.mockResolvedValueOnce(apksimDetail("/repo/app-debug.apk"));
+  await act(() => {
+    registry.set(stateAtom, AsyncResult.success({ ...baseState, revision: 2 }));
+  });
+  await vi.waitFor(() => expect(controls.detail?.loadedApk).toBe("/repo/app-debug.apk"));
+  expect(read).toHaveBeenCalledTimes(2);
+
+  // Failed loadApk hot-swap re-reads detail (loadedApk cleared) while preserving the action error.
+  const badApkError = Cause.fail(new Error("Invalid APK archive"));
+  action.mockResolvedValueOnce({ _tag: "Failure", cause: badApkError });
+  read.mockResolvedValueOnce(apksimDetail(null));
+  await act(async () => {
+    expect(await controls.act({ type: "loadApk", apkPath: "/repo/bad.apk" })).toBe(false);
+  });
+  expect(controls.detail?.loadedApk).toBeNull();
+  expect(controls.error).toBe("Invalid APK archive");
+  expect(read).toHaveBeenCalledTimes(3);
+
+  // Removing the device from state.devices on shutdown does not fire a doomed detail read.
+  await act(() => {
+    registry.set(stateAtom, AsyncResult.success({ ...baseState, devices: [], revision: 3 }));
+  });
+  expect(read).toHaveBeenCalledTimes(3);
 });

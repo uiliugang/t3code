@@ -711,6 +711,9 @@ describe("discoverWorkspaceApks", () => {
         yield* fs.writeFileString(insideApk, "apk");
         yield* fs.symlink(insideApk, path.join(root, "latest.apk"));
         yield* fs.symlink(outside, path.join(insideDir, "escape-link"));
+        // Candidate parent directory symlink pointing outside workspace must also be skipped.
+        yield* fs.makeDirectory(path.join(root, "build/app/outputs"), { recursive: true });
+        yield* fs.symlink(outside, path.join(root, "build/app/outputs/flutter-apk"));
 
         const found = yield* discoverWorkspaceApks(root);
         expect(found).toHaveLength(1);

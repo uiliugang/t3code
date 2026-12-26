@@ -1164,6 +1164,8 @@ function ApksimLocalSettings({
             <T>Turned off on this environment.</T>
           ) : !deviceSupportEnabled ? (
             <T>Turn on device support to detect apksim.</T>
+          ) : apksimAndroid?.reason ? (
+            apksimAndroid.reason
           ) : (
             <T>
               Not detected. Install with <code>brew install aglose/apksim/apksim</code>.

@@ -55,7 +55,11 @@ import {
   type ApksimBridgeServer,
   startApksimBridgeServer,
 } from "./ApksimBridgeServer.ts";
-import { type ApksimControlSession, connectApksimControl } from "./ApksimControlClient.ts";
+import {
+  type ApksimControlSession,
+  type ApksimInfo,
+  connectApksimControl,
+} from "./ApksimControlClient.ts";
 import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 
@@ -562,7 +566,10 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
     instance: ApksimInstance,
     executable: string,
     resolvedApkPath: string,
-  ): Effect.fn.Return<SpawnedApksimProcess, DeviceBootError> {
+  ): Effect.fn.Return<
+    { readonly spawned: SpawnedApksimProcess; readonly info: ApksimInfo },
+    DeviceBootError
+  > {
     const tempDir = resolveTokenTempDir(path, hostPlatform, effectiveHome);
     if (tempDir === null) {
       return yield* new DeviceBootError({
@@ -751,11 +758,38 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
         provideCaptured,
         Effect.catch((cause) =>
           Effect.gen(function* () {
-            const alive = yield* child.isRunning.pipe(Effect.orElseSucceed(() => false));
-            if (!alive) yield* drainOutput;
+            yield* Effect.result(child.exitCode).pipe(
+              Effect.timeout(Duration.seconds(1)),
+              Effect.ignore,
+            );
+            yield* drainOutput;
             return yield* buildLaunchFailure(
               cause.reason === "timeout" ? "timeout" : "launch_failed",
               "Failed to connect to apksim control channel.",
+              cause,
+            );
+          }),
+        ),
+      );
+
+      // apksim announces its control port and accepts auth before finishing APK load;
+      // verify `size` + `activity` respond so early APK parse/launch crashes fail boot cleanly.
+      const info = yield* control.info().pipe(
+        Effect.catch((cause) =>
+          Effect.gen(function* () {
+            yield* control.close.pipe(Effect.ignore);
+            const exited = yield* Effect.result(child.exitCode).pipe(
+              Effect.timeout(Duration.seconds(1)),
+              Effect.orElseSucceed(() => null),
+            );
+            yield* drainOutput;
+            const detail =
+              exited !== null && exited._tag === "Success"
+                ? `apksim exited with exit code ${Number(exited.success)} while loading the APK.`
+                : "apksim failed to finish loading the APK.";
+            return yield* buildLaunchFailure(
+              cause.reason === "timeout" ? "timeout" : "launch_failed",
+              detail,
               cause,
             );
           }),
@@ -791,7 +825,7 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
         procScope,
       );
 
-      return spawned;
+      return { spawned, info };
     }).pipe(
       Effect.onError(() => cleanupOnFailure),
       Effect.onInterrupt(() => cleanupOnFailure),
@@ -894,36 +928,27 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
           yield* notifyDevicesChanged;
         }
 
-        const spawned = yield* spawnApksimProcess(
+        const { spawned, info } = yield* spawnApksimProcess(
           instance,
           resolvedBinary.binary.executablePath,
           resolvedApkPath,
         );
 
-        let committed = false;
-        const info = yield* Effect.gen(function* () {
-          const resolvedInfo = yield* spawned.control.info().pipe(Effect.orElseSucceed(() => null));
-          if (instance.removed) {
-            return yield* new DeviceOperationError({
-              operation: "loadApk",
-              reason: "command_failed",
-              cause: new Error(`apksim device ${instance.id} was shut down while loading APK.`),
-            });
-          }
-          instance.process = spawned;
-          instance.loadedApk = resolvedApkPath;
-          instance.settings = {};
-          if (resolvedInfo !== null && resolvedInfo.width > 0 && resolvedInfo.height > 0) {
-            instance.width = resolvedInfo.width;
-            instance.height = resolvedInfo.height;
-          }
-          committed = true;
-          return resolvedInfo;
-        }).pipe(
-          Effect.ensuring(
-            Effect.suspend(() => (committed ? Effect.void : stopSpawnedProcess(spawned))),
-          ),
-        );
+        if (instance.removed) {
+          yield* stopSpawnedProcess(spawned);
+          return yield* new DeviceOperationError({
+            operation: "loadApk",
+            reason: "command_failed",
+            cause: new Error(`apksim device ${instance.id} was shut down while loading APK.`),
+          });
+        }
+        instance.process = spawned;
+        instance.loadedApk = resolvedApkPath;
+        instance.settings = {};
+        if (info.width > 0 && info.height > 0) {
+          instance.width = info.width;
+          instance.height = info.height;
+        }
 
         yield* persistLedger;
         const runningBridge = yield* Ref.get(runningBridgeRef);
@@ -931,8 +956,8 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
         yield* notifyDevicesChanged;
 
         return {
-          packageName: info?.packageName ?? null,
-          activity: info?.activity ?? null,
+          packageName: info.packageName,
+          activity: info.activity,
           apkPath: resolvedApkPath,
         };
       }),
@@ -1176,9 +1201,7 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
     const settings: DeviceSettings = {
       ...(appearance === undefined ? {} : { appearance }),
       ...(textSize === undefined ? {} : { textSize }),
-      ...(instance.settings.reduceMotion === undefined
-        ? {}
-        : { reduceMotion: instance.settings.reduceMotion }),
+      reduceMotion: instance.settings.reduceMotion ?? false,
       ...(networkEnabled === undefined ? {} : { networkEnabled }),
       ...(location === undefined ? {} : { location }),
     };

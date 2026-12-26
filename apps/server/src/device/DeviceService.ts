@@ -384,6 +384,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     readonly initial: ReadonlyArray<DeviceSession>;
     readonly save: (sessions: ReadonlyArray<DeviceSession>) => Effect.Effect<void>;
   },
+  beforeRefresh?: Effect.Effect<void>,
 ) {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
@@ -873,6 +874,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const list: DeviceService["Service"]["list"] = Effect.gen(function* () {
     if (!(yield* syncSettings).enabled) return (yield* SynchronizedRef.get(stateRef)).state;
+    if (beforeRefresh) yield* beforeRefresh;
     yield* Effect.forEach(
       hosts.values(),
       (host) => {
@@ -899,6 +901,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   }).pipe(Effect.withSpan("DeviceService.list"));
 
   const inspect = Effect.gen(function* () {
+    if (beforeRefresh) yield* beforeRefresh;
     yield* Effect.forEach(
       hosts.values(),
       (host) =>
@@ -2262,6 +2265,7 @@ export const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
   }, Effect.orDie);
+  let refreshApksimRegistration: Effect.Effect<void> = Effect.void;
   const service = yield* makeWithHosts(
     hosts,
     (host) =>
@@ -2309,6 +2313,7 @@ export const make = Effect.gen(function* () {
       ),
     launchers,
     { initial: initialSessions, save: saveSessions },
+    Effect.suspend(() => refreshApksimRegistration),
   );
   const hostContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof SshDeviceHost.make>>>();
@@ -2441,6 +2446,7 @@ export const make = Effect.gen(function* () {
       }),
     );
   });
+  const apksimReconcileLock = yield* Semaphore.make(1);
   let registeredApksim: {
     readonly binaryPath: string;
     readonly scope: Scope.Closeable;
@@ -2495,7 +2501,11 @@ export const make = Effect.gen(function* () {
         yield* service.refreshHosts;
       }),
     );
-  });
+  }, apksimReconcileLock.withPermit);
+  refreshApksimRegistration = settings.getSettings.pipe(
+    Effect.flatMap(reconcileApksim),
+    Effect.ignoreCause,
+  );
   const changes = yield* settings.subscribeChanges;
   // Each kind has its own settings list; an id two lists share stays the first one's.
   const configuredHosts = (value: {
