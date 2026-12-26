@@ -47,11 +47,23 @@ const existingFile = Effect.fn("NativeAppIconResolver.existingFile")(function* (
     Effect.asSome,
     Effect.catchTags({
       PlatformError: (error) =>
-        error.reason._tag === "NotFound" ? Effect.succeedNone : Effect.fail(error),
+        error.reason._tag === "NotFound" || error.reason._tag === "BadResource"
+          ? Effect.succeedNone
+          : Effect.fail(error),
     }),
   );
   return Option.isSome(info) && info.value.type === "File" ? filePath : null;
 });
+
+const existingRealPath = (fileSystem: FileSystem.FileSystem, filePath: string) =>
+  fileSystem.realPath(filePath).pipe(
+    Effect.catchTags({
+      PlatformError: (error) =>
+        error.reason._tag === "NotFound" || error.reason._tag === "BadResource"
+          ? Effect.succeed(null)
+          : Effect.fail(error),
+    }),
+  );
 
 const commandOutput = Effect.fn("NativeAppIconResolver.commandOutput")(function* (
   command: string,
@@ -145,7 +157,8 @@ const resolveNativeAppIconUncached = Effect.fn("NativeAppIconResolver.resolveUnc
   const appPath = yield* resolveApplicationPath(app);
   if (!appPath) return null;
 
-  const canonicalAppPath = yield* fileSystem.realPath(appPath);
+  const canonicalAppPath = yield* existingRealPath(fileSystem, appPath);
+  if (canonicalAppPath === null) return null;
   const infoPlistPath = path.join(canonicalAppPath, "Contents", "Info.plist");
   const resourcesDirectory = path.join(canonicalAppPath, "Contents", "Resources");
   const iconName =
@@ -165,7 +178,8 @@ const resolveNativeAppIconUncached = Effect.fn("NativeAppIconResolver.resolveUnc
     (yield* existingFile(path.join(resourcesDirectory, "AppIcon.icns"))) ??
     (yield* findFirstIcns);
   if (!sourceIconCandidate) return null;
-  const sourceIconPath = yield* fileSystem.realPath(sourceIconCandidate);
+  const sourceIconPath = yield* existingRealPath(fileSystem, sourceIconCandidate);
+  if (sourceIconPath === null) return null;
   const relativeSource = path.relative(resourcesDirectory, sourceIconPath);
   if (
     relativeSource === ".." ||
