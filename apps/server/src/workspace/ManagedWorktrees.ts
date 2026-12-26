@@ -1328,9 +1328,11 @@ const make = Effect.gen(function* () {
     readonly includeIgnored: boolean;
     readonly includeUntracked: boolean;
   }) => [
+    "--no-optional-locks",
     "status",
     "--porcelain",
     "-z",
+    "--no-renames",
     // Git's `--untracked-files=no` silently suppresses `--ignored` output.
     options.includeUntracked || options.includeIgnored
       ? "--untracked-files=normal"
@@ -1715,6 +1717,7 @@ const make = Effect.gen(function* () {
     return { report, identities, inspectedHeads, saved, excluded };
   });
   const list = Effect.fn("ManagedWorktrees.list")(function* (input: ManagedWorktreesListOptions) {
+    const backgroundGitWork = yield* GitVcsDriver.BackgroundGitWork;
     const {
       groups: filteredGroups,
       threads,
@@ -1785,7 +1788,8 @@ const make = Effect.gen(function* () {
             }),
           ),
         ),
-      { concurrency: 4 },
+      // Match VcsProcess's 2-slot background git lane so extra inspects do not queue inside open spans.
+      { concurrency: backgroundGitWork ? 2 : 4 },
     ).pipe(Effect.map((reports) => reports.filter((report) => report !== null)));
   }, Effect.mapError(failure));
   const remove = Effect.fn("ManagedWorktrees.remove")(function* (

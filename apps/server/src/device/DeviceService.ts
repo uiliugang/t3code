@@ -477,27 +477,34 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   // Binding and pruning read sessions under the lock, so neither acts on a session list the other has outdated.
   // A retired session's agent-device session ends before its launcher goes, and a reopen of the same
   // device waits for the lock, so the close cannot end the reopened session.
-  const pruneLaunchers = launcherLock.withPermit(
-    Effect.gen(function* () {
-      if (!launchers) return;
-      const { state } = yield* SynchronizedRef.get(stateRef);
-      const live = new Set(
-        yield* Effect.forEach(state.sessions, (session) =>
-          agentDeviceSession(session.threadId, session.hostId, session.deviceId),
-        ).pipe(Effect.provideService(Digest.Digest, digest)),
-      );
-      const retired = [...boundLaunchers].filter(([session]) => !live.has(session));
-      for (const [session] of retired) boundLaunchers.delete(session);
-      const ending = retired.filter(([session]) => !hostSessionLaunchers.delete(session));
-      yield* Effect.forEach(ending, ([session, bound]) => releaseLauncher(session, bound), {
-        concurrency: "unbounded",
-        discard: true,
-      });
-      yield* launchers.prune(live);
-    }),
-  );
+  const pruneLaunchers = (alreadyReleased?: ReadonlySet<string>) =>
+    launcherLock.withPermit(
+      Effect.gen(function* () {
+        if (!launchers) return;
+        const { state } = yield* SynchronizedRef.get(stateRef);
+        const live = new Set(
+          yield* Effect.forEach(state.sessions, (session) =>
+            agentDeviceSession(session.threadId, session.hostId, session.deviceId),
+          ).pipe(Effect.provideService(Digest.Digest, digest)),
+        );
+        const retired = [...boundLaunchers].filter(([session]) => !live.has(session));
+        for (const [session] of retired) boundLaunchers.delete(session);
+        const ending = retired.filter(([session]) => {
+          const isHostSession = hostSessionLaunchers.delete(session);
+          return !isHostSession && !alreadyReleased?.has(session);
+        });
+        yield* Effect.forEach(ending, ([session, bound]) => releaseLauncher(session, bound), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+        yield* launchers.prune(live);
+      }),
+    );
 
-  const releaseLaunchers = (sessions: ReadonlyArray<DeviceSession>) =>
+  const releaseLaunchers = (
+    sessions: ReadonlyArray<DeviceSession>,
+    alreadyReleased?: ReadonlySet<string>,
+  ) =>
     launcherLock.withPermit(
       Effect.forEach(
         sessions,
@@ -510,7 +517,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             ).pipe(Effect.provideService(Digest.Digest, digest));
             const bound = boundLaunchers.get(name);
             if (!bound || hostSessionLaunchers.has(name)) return;
-            yield* releaseLauncher(name, bound);
+            if (!alreadyReleased?.has(name)) {
+              yield* releaseLauncher(name, bound);
+            }
             boundLaunchers.delete(name);
           }),
         { discard: true },
@@ -518,7 +527,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     );
 
   // Uninterruptible so a committed retirement always prunes, even if its caller is cancelled.
-  const publish = (update: (state: DeviceServiceState) => DeviceServiceState) =>
+  const publish = (
+    update: (state: DeviceServiceState) => DeviceServiceState,
+    alreadyReleased?: ReadonlySet<string>,
+  ) =>
     SynchronizedRef.modifyEffect(stateRef, ({ state }) => {
       const next = { ...update(state), revision: state.revision + 1 };
       const retired = state.sessions.some((session) => !next.sessions.includes(session));
@@ -530,7 +542,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         Effect.as([{ next, retired }, { state: next }] as const),
       );
     }).pipe(
-      Effect.tap(({ retired }) => (retired ? pruneLaunchers : Effect.void)),
+      Effect.tap(({ retired }) => (retired ? pruneLaunchers(alreadyReleased) : Effect.void)),
       Effect.map(({ next }) => next),
       Effect.uninterruptible,
     );
@@ -1364,13 +1376,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const releaseAgentSession = Effect.fn("DeviceService.releaseAgentSession")(function* (
     session: DeviceSession,
     shouldRelease?: Effect.Effect<boolean, DeviceError>,
+    releasedViaHost?: Set<string>,
   ) {
     const host = yield* resolveHost(session.hostId);
     const name = yield* agentDeviceSession(session.threadId, session.hostId, session.deviceId).pipe(
       Effect.provideService(Digest.Digest, digest),
     );
     if (shouldRelease && !(yield* shouldRelease)) return false;
+    const ready = yield* host.current;
     yield* host.releaseAgentSession(name, session.deviceId);
+    if (ready?.releaseAgentSession) releasedViaHost?.add(name);
     return true;
   });
 
@@ -1438,12 +1453,13 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             )
           : closing;
         const released: DeviceSession[] = [];
+        const releasedViaHost = new Set<string>();
         for (const session of ending) {
-          if (!(yield* releaseAgentSession(session, shouldClose))) break;
+          if (!(yield* releaseAgentSession(session, shouldClose, releasedViaHost))) break;
           released.push(session);
         }
         if (shouldClose && !(yield* shouldClose)) return [];
-        if (input.shutdown) yield* releaseLaunchers(ending);
+        if (input.shutdown) yield* releaseLaunchers(ending, releasedViaHost);
         const shutdownTargets = input.shutdown
           ? closing
           : expectedSession
@@ -1482,17 +1498,20 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               });
             if (!device?.booted || device.physical) continue;
             if (shouldClose && !(yield* shouldClose)) return [];
-            yield* releaseLaunchers([session]);
+            yield* releaseLaunchers([session], releasedViaHost);
           }
           if (shouldClose && !(yield* shouldClose)) return [];
           yield* shutdownDevice(ready, session.deviceId, session.platform);
           didShutdown = true;
         }
         if (shouldClose && !(yield* shouldClose)) return [];
-        yield* publish((current) => ({
-          ...current,
-          sessions: current.sessions.filter((session) => !released.includes(session)),
-        }));
+        yield* publish(
+          (current) => ({
+            ...current,
+            sessions: current.sessions.filter((session) => !released.includes(session)),
+          }),
+          releasedViaHost,
+        );
         return closing;
       }),
     );
@@ -1634,17 +1653,21 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             const sessions = yield* hostSessionsFor(hostId, deviceId);
             const shouldShutdown = isIdleDue(managed, sessions, false);
             if (!(yield* shouldShutdown)) return;
+            const releasedViaHost = new Set<string>();
             for (const session of sessions) {
-              if (!(yield* releaseAgentSession(session, shouldShutdown))) return;
+              if (!(yield* releaseAgentSession(session, shouldShutdown, releasedViaHost))) return;
             }
             if (sessions.length > 0 && !(yield* shouldShutdown)) return;
-            yield* releaseLaunchers(sessions);
+            yield* releaseLaunchers(sessions, releasedViaHost);
             yield* shutdownDevice(ready, deviceId, platform);
             shutdownPlatforms.add(platform);
-            yield* publish((current) => ({
-              ...current,
-              sessions: current.sessions.filter((session) => !sessions.includes(session)),
-            }));
+            yield* publish(
+              (current) => ({
+                ...current,
+                sessions: current.sessions.filter((session) => !sessions.includes(session)),
+              }),
+              releasedViaHost,
+            );
           }),
         ),
       );
@@ -1778,12 +1801,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         // Identity, not thread/host/device: a reopened session is a new claim.
         if (!state.sessions.includes(claim)) return false;
         if (!(yield* idle)) return false;
-        if (!(yield* releaseAgentSession(claim, idle))) return false;
+        const releasedViaHost = new Set<string>();
+        if (!(yield* releaseAgentSession(claim, idle, releasedViaHost))) return false;
         if (!(yield* idle)) return false;
-        yield* publish((current) => ({
-          ...current,
-          sessions: current.sessions.filter((session) => session !== claim),
-        }));
+        yield* publish(
+          (current) => ({
+            ...current,
+            sessions: current.sessions.filter((session) => session !== claim),
+          }),
+          releasedViaHost,
+        );
         return true;
       }),
     );
@@ -1877,7 +1904,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   });
 
   // Sessions live in memory, so this removes every launcher a previous run left behind.
-  yield* pruneLaunchers;
+  yield* pruneLaunchers();
 
   return {
     ...DeviceService.of({
