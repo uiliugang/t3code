@@ -3781,10 +3781,18 @@ describe("apksim device host integration", () => {
         expect(releasedLaunchers).toEqual([]);
         expect(prunedLiveSets.at(-1)).toEqual(new Set([expectedSessionB]));
 
-        // Missing stateDir fails with DeviceHostUnavailableError for live sessions without crashing closed ones.
+        // Missing stateDir fails with DeviceHostUnavailableError for live sessions and returns None for closed ones.
         const noStateDirService = yield* DeviceService.makeWithHosts(
           new Map([[host.id, host]]),
         ).pipe(Effect.provide(NodeCrypto.layer));
+        expect(
+          yield* noStateDirService.agentLauncher({
+            threadId: threadA,
+            hostId: APKSIM_DEVICE_HOST_ID,
+            deviceId,
+            targetArgs: [],
+          }),
+        ).toEqual(Option.none());
         yield* noStateDirService.open({
           threadId: threadA,
           hostId: APKSIM_DEVICE_HOST_ID,
@@ -3955,12 +3963,27 @@ describe("apksim device host integration", () => {
           prefix: "t3-device-apksim-reconcile-",
         });
         const baseDir = path.join(rootDir, "base");
-        const emptyPathDir = path.join(rootDir, "empty-bin");
+        const pathBinDir = path.join(rootDir, "path-bin");
         const homeDir = path.join(rootDir, "home");
-        yield* realFs.makeDirectory(baseDir, { recursive: true });
-        yield* realFs.makeDirectory(emptyPathDir, { recursive: true });
+        const sessionsFile = path.join(baseDir, "userdata", "device", "sessions.json");
+        yield* realFs.makeDirectory(path.dirname(sessionsFile), { recursive: true });
+        yield* realFs.makeDirectory(pathBinDir, { recursive: true });
         yield* realFs.makeDirectory(homeDir, { recursive: true });
+        // Seed a persisted apksim session from a previous run; startup must prune it when apksim is absent.
+        yield* realFs.writeFileString(
+          sessionsFile,
+          JSON.stringify([
+            {
+              threadId: "persisted-apksim-thread",
+              hostId: APKSIM_DEVICE_HOST_ID,
+              deviceId: "apksim:run:phone-stale",
+              platform: "android",
+              openedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ]),
+        );
         const fakeApksimPath = path.join(rootDir, "fake-apksim");
+        const pathApksimPath = path.join(pathBinDir, "apksim");
         yield* realFs.writeFileString(
           fakeApksimPath,
           "#!/usr/bin/env node\nprocess.stdout.write('apksim 0.102.0\\n');\n",
@@ -4028,7 +4051,7 @@ describe("apksim device host integration", () => {
           Effect.provideService(FileSystem.FileSystem, isolatedFs),
           Effect.provideService(HostProcess.Platform, "darwin"),
           Effect.provideService(HostProcess.Architecture, "arm64"),
-          Effect.provideService(HostProcess.Environment, { PATH: emptyPathDir, HOME: homeDir }),
+          Effect.provideService(HostProcess.Environment, { PATH: pathBinDir, HOME: homeDir }),
           Effect.provideService(HostProcess.HomeDirectory, homeDir),
           Effect.provideService(
             HttpClient.HttpClient,
@@ -4053,10 +4076,11 @@ describe("apksim device host integration", () => {
           return yield* service.state;
         });
 
-        // No installed binary and empty custom path -> apksim host is not registered.
+        // No installed binary and empty custom path -> apksim host is not registered and persisted ghost session is pruned.
         const initial = yield* service.state;
         expect(initial.supportsApksimHosts).toBe(true);
         expect(initial.hosts.map((host) => host.id)).toEqual([LOCAL_DEVICE_HOST_ID]);
+        expect(initial.sessions).toEqual([]);
 
         // Setting a valid custom binary path registers apksim with its probed version.
         const enabled = yield* applyPatch({ apksimBinaryPath: fakeApksimPath });
@@ -4068,11 +4092,7 @@ describe("apksim device host integration", () => {
           }),
         );
 
-        // Unrelated settings updates do not republish or recreate the registered apksim host.
-        const unchanged = yield* applyPatch({ deviceOnboardingCompleted: true });
-        expect(unchanged.hosts).toEqual(enabled.hosts);
-
-        // Boot an awaiting-APK preset and shut it down through DeviceService to verify onDevicesChanged does not deadlock.
+        // Boot an awaiting-APK preset, then verify an unrelated settings update keeps the live session intact.
         const opened = yield* service.open({
           threadId: ThreadId.make("apksim-real-reconcile"),
           hostId: APKSIM_DEVICE_HOST_ID,
@@ -4080,6 +4100,15 @@ describe("apksim device host integration", () => {
           platform: "android",
         });
         expect(opened.deviceId).toMatch(/^apksim:run:phone-/);
+        const unchanged = yield* applyPatch({ deviceOnboardingCompleted: true });
+        expect(unchanged.sessions).toContainEqual(
+          expect.objectContaining({
+            hostId: APKSIM_DEVICE_HOST_ID,
+            deviceId: opened.deviceId,
+          }),
+        );
+
+        // Shut down through DeviceService to verify onDevicesChanged does not deadlock.
         const updates = yield* service.subscribe;
         yield* service.shutdown({
           hostId: APKSIM_DEVICE_HOST_ID,
@@ -4094,6 +4123,35 @@ describe("apksim device host integration", () => {
           Stream.runHead,
         );
         expect(Option.isSome(afterRefresh)).toBe(true);
+
+        // Auto-discovery on PATH (apksimBinaryPath: "") must not re-probe or tear down live sessions on unrelated updates.
+        yield* realFs.writeFileString(
+          pathApksimPath,
+          "#!/usr/bin/env node\nprocess.stdout.write('apksim 0.102.0\\n');\n",
+        );
+        yield* realFs.chmod(pathApksimPath, 0o755);
+        const autoDiscovered = yield* applyPatch({ apksimBinaryPath: "" });
+        expect(autoDiscovered.hosts.map((host) => host.id)).toContain(APKSIM_DEVICE_HOST_ID);
+        const openedAuto = yield* service.open({
+          threadId: ThreadId.make("apksim-auto-path"),
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: DeviceId.make("apksim:phone"),
+          platform: "android",
+        });
+        // Simulate a transient unlink (e.g. brew upgrade) during an unrelated settings change.
+        yield* realFs.remove(pathApksimPath, { force: true });
+        const afterUnrelatedWithAuto = yield* applyPatch({ localDeviceIdleMinutes: 15 });
+        expect(afterUnrelatedWithAuto.sessions).toContainEqual(
+          expect.objectContaining({
+            hostId: APKSIM_DEVICE_HOST_ID,
+            deviceId: openedAuto.deviceId,
+          }),
+        );
+        yield* service.shutdown({
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: openedAuto.deviceId,
+          platform: "android",
+        });
 
         // Pointing at a missing custom path keeps the host visible as unavailable without failing list.
         const missingPath = path.join(rootDir, "missing-apksim");

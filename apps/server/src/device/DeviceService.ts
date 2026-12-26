@@ -1194,12 +1194,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             .pipe(Effect.catch(orMissing));
           if (idleManagedSimulator) {
             const { idleMinutes } = yield* readDeviceSettings;
-            managedLocalDevices.set(managedLocalDeviceKey(host.id, id), {
-              hostId: host.id,
-              deviceId: id,
-              platform: starting.platform,
-              idleSince: idleMinutes === 0 ? null : DateTime.toEpochMillis(yield* DateTime.now),
-            });
+            const idleSince =
+              idleMinutes === 0 ? null : DateTime.toEpochMillis(yield* DateTime.now);
+            if (hosts.get(host.id) === host) {
+              managedLocalDevices.set(managedLocalDeviceKey(host.id, id), {
+                hostId: host.id,
+                deviceId: id,
+                platform: starting.platform,
+                idleSince,
+              });
+            }
           }
           if (!fixedId) {
             state = yield* refresh(ready);
@@ -1973,13 +1977,6 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         targetArgs,
         ...target
       }) {
-        const ready = yield* hosts.get(target.hostId)?.current ?? Effect.succeed(null);
-        const bindCustomLauncher = ready?.devices.bindAgentLauncher;
-        if (!bindCustomLauncher && !launchers)
-          return yield* new DeviceHostUnavailableError({
-            hostId: target.hostId,
-            reason: "Agent launchers are unavailable in this device service.",
-          });
         const session = yield* agentDeviceSession(
           target.threadId,
           target.hostId,
@@ -1997,6 +1994,20 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               )
             )
               return Option.none();
+            const ready = yield* hosts.get(target.hostId)?.current ?? Effect.succeed(null);
+            const bindCustomLauncher = ready?.devices.bindAgentLauncher;
+            if (!bindCustomLauncher) {
+              if (target.hostId === APKSIM_DEVICE_HOST_ID)
+                return yield* new DeviceHostUnavailableError({
+                  hostId: target.hostId,
+                  reason: "apksim device host is not ready.",
+                });
+              if (!launchers)
+                return yield* new DeviceHostUnavailableError({
+                  hostId: target.hostId,
+                  reason: "Agent launchers are unavailable in this device service.",
+                });
+            }
             yield* touchManagedLocalDevice(target.hostId, target.deviceId);
             let launcher: string;
             if (bindCustomLauncher) {
@@ -2432,7 +2443,6 @@ export const make = Effect.gen(function* () {
   });
   let registeredApksim: {
     readonly binaryPath: string;
-    readonly host: DeviceHost.DeviceHost["Service"];
     readonly scope: Scope.Closeable;
   } | null = null;
   const unregisterApksim = Effect.fn("DeviceService.unregisterApksim")(function* () {
@@ -2447,7 +2457,6 @@ export const make = Effect.gen(function* () {
       }),
     );
     if (!previous) return;
-    yield* previous.host.stop.pipe(Effect.ignoreCause);
     yield* Scope.close(previous.scope, Exit.void).pipe(Effect.ignoreCause);
   });
   const reconcileApksim = Effect.fn("DeviceService.reconcileApksim")(function* (value: {
@@ -2459,15 +2468,15 @@ export const make = Effect.gen(function* () {
       return;
     }
     const binaryPath = value.apksimBinaryPath.trim();
+    if (registeredApksim !== null && registeredApksim.binaryPath === binaryPath) {
+      return;
+    }
     const shouldRegister =
       binaryPath !== "" ||
       (yield* ApksimBinary.resolveApksimBinary("").pipe(Effect.provide(apksimContext))).binary !==
         null;
     if (!shouldRegister) {
       yield* unregisterApksim();
-      return;
-    }
-    if (registeredApksim !== null && registeredApksim.binaryPath === binaryPath) {
       return;
     }
     yield* unregisterApksim();
@@ -2482,7 +2491,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.forkIn(hostScope), Effect.asVoid),
         ).pipe(Effect.provideService(Scope.Scope, hostScope), Effect.provide(apksimContext));
         hosts.set(APKSIM_DEVICE_HOST_ID, instance);
-        registeredApksim = { binaryPath, host: instance, scope: hostScope };
+        registeredApksim = { binaryPath, scope: hostScope };
         yield* service.refreshHosts;
       }),
     );
@@ -2503,16 +2512,9 @@ export const make = Effect.gen(function* () {
   const initialSettingsValue = yield* settings.getSettings;
   yield* reconcile(configuredHosts(initialSettingsValue));
   yield* reconcileApksim(initialSettingsValue);
-  yield* changes.pipe(
-    Stream.runForEach((value) =>
-      service.syncSettings.pipe(
-        Effect.ignore,
-        Effect.andThen(reconcile(configuredHosts(value))),
-        Effect.andThen(reconcileApksim(value)),
-      ),
-    ),
-    Effect.forkIn(scope),
-  );
+  if ((yield* service.state).sessions.some((session) => !hosts.has(session.hostId))) {
+    yield* service.withLifecycleLock(service.refreshHosts);
+  }
   yield* Effect.addFinalizer(() =>
     Effect.all(
       [
@@ -2523,15 +2525,23 @@ export const make = Effect.gen(function* () {
         Effect.suspend(() => {
           const current = registeredApksim;
           registeredApksim = null;
-          if (!current) return Effect.void;
-          return current.host.stop.pipe(
-            Effect.ignoreCause,
-            Effect.ensuring(Scope.close(current.scope, Exit.void).pipe(Effect.ignoreCause)),
-          );
+          return current
+            ? Scope.close(current.scope, Exit.void).pipe(Effect.ignoreCause)
+            : Effect.void;
         }),
       ],
       { concurrency: "unbounded", discard: true },
     ),
+  );
+  yield* changes.pipe(
+    Stream.runForEach((value) =>
+      service.syncSettings.pipe(
+        Effect.ignore,
+        Effect.andThen(reconcile(configuredHosts(value))),
+        Effect.andThen(reconcileApksim(value)),
+      ),
+    ),
+    Effect.forkIn(scope),
   );
   const easAccount: DeviceService["Service"]["easAccount"] = Effect.fn("DeviceService.easAccount")(
     function* (input) {
