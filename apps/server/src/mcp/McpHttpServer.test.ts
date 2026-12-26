@@ -35,6 +35,7 @@ import * as NetAddress from "effect/net/NetAddress";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { workspaceFixture } from "../../testkit/workspaceFixtures.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
@@ -2060,4 +2061,151 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "annotates tools/call and POST /mcp spans with t3.trace.long_poll for direct and proxied long-poll tool calls",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const collector = makeSpanCollector();
+        const registryContext = yield* Layer.build(layerSessionRegistry);
+        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+        const issued = yield* registry.issue({
+          threadId: ThreadId.make("thread-mcp-long-poll-spans"),
+          providerInstanceId: ProviderInstanceId.make("codex-main"),
+        });
+        const authorization = issued.config.authorizationHeader;
+
+        const Ok = Schema.Struct({ ok: Schema.Literal(true) });
+        const ProbeToolkit = Toolkit.make(
+          Tool.make("t3_thread_wait", { description: "Wait on a thread.", success: Ok }),
+          Tool.make("t3_thread_read", { description: "Read a thread.", success: Ok }),
+          Tool.make("delegate_task", {
+            description: "Delegate a child task.",
+            parameters: Schema.Struct({ mode: Schema.optional(Schema.String) }),
+            success: Ok,
+          }),
+        );
+        const ok = McpToolAccess.reads(() => Effect.succeed({ ok: true as const }));
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.toolkitRegistration(
+              ProbeToolkit,
+              McpToolAccess.toLayer(ProbeToolkit, {
+                t3_thread_wait: ok,
+                t3_thread_read: ok,
+                delegate_task: ok,
+              }),
+            ),
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(
+          Layer.provide(layerLiveThreadShell),
+          Layer.provide(makeLayerMcpSupport("t3-mcp-long-poll-test-")),
+          Layer.provide(Layer.succeedContext(registryContext)),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+          Effect.provideService(Tracer.Tracer, collector.tracer),
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const headers = {
+          accept: "application/json, text/event-stream",
+          authorization,
+          "t3-tool-exposure": "deferred-proxy",
+        };
+        const initialize = yield* httpClient.post("/mcp", {
+          headers,
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+            "application/json",
+          ),
+        });
+        const sessionHeaders = {
+          ...headers,
+          "mcp-session-id": initialize.headers["mcp-session-id"]!,
+          "mcp-protocol-version": "2025-06-18",
+        };
+        const call = (name: string, args: object) =>
+          httpClient
+            .post("/mcp", {
+              headers: sessionHeaders,
+              body: HttpBody.text(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 2,
+                  method: "tools/call",
+                  params: { name, arguments: args },
+                }),
+                "application/json",
+              ),
+            })
+            .pipe(Effect.flatMap((response) => response.text));
+
+        collector.ended.length = 0;
+
+        expect(yield* call("t3_thread_wait", {})).toContain('"ok":true');
+        yield* call("delegate_task", { mode: "wait" });
+        yield* call("delegate_task", { mode: "async" });
+        yield* call("tool_call", { name: "t3_thread_wait", arguments: {} });
+        yield* call("tool_call", { name: "delegate_task", arguments: { mode: "wait" } });
+        yield* call("tool_call", { name: "delegate_task", arguments: { mode: "async" } });
+        yield* call("tool_call", { name: "t3_thread_read", arguments: {} });
+        yield* httpClient
+          .post("/mcp", {
+            headers: { accept: "application/json, text/event-stream" },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 3,
+                method: "tools/call",
+                params: { name: "t3_thread_wait", arguments: {} },
+              }),
+              "application/json",
+            ),
+          })
+          .pipe(Effect.flatMap((response) => response.text));
+
+        const serverPosts = collector.ended.filter(
+          (span) => span.name === "POST" && span.kind === "server",
+        );
+        expect(serverPosts.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
+          true,
+          true,
+          undefined,
+          true,
+          true,
+          undefined,
+          undefined,
+          undefined,
+        ]);
+
+        const toolCalls = collector.ended.filter((span) => span.name.startsWith("tools/call "));
+        expect(
+          toolCalls.map((span) => [span.name, span.attributes.get("t3.trace.long_poll")]),
+        ).toEqual([
+          ["tools/call t3_thread_wait", true],
+          ["tools/call delegate_task", true],
+          ["tools/call delegate_task", undefined],
+          ["tools/call tool_call", true],
+          ["tools/call tool_call", true],
+          ["tools/call tool_call", undefined],
+          ["tools/call tool_call", undefined],
+        ]);
+
+        const mcpTools = collector.ended.filter((span) => span.name.startsWith("mcp.tool."));
+        expect(
+          mcpTools.map((span) => [span.name, span.attributes.get("t3.trace.long_poll")]),
+        ).toEqual([
+          ["mcp.tool.t3_thread_wait", true],
+          ["mcp.tool.delegate_task", true],
+          ["mcp.tool.delegate_task", undefined],
+          ["mcp.tool.t3_thread_wait", true],
+          ["mcp.tool.delegate_task", true],
+          ["mcp.tool.delegate_task", undefined],
+          ["mcp.tool.t3_thread_read", undefined],
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
