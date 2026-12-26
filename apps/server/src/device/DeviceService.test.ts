@@ -1,10 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  APKSIM_DEVICE_HOST_ID,
+  APKSIM_DEVICE_HOST_LABEL,
   DeviceId,
   DeviceOperationError,
   DeviceError,
   LOCAL_DEVICE_HOST_ID,
   ThreadId,
+  type DeviceActionInput,
+  type DeviceAppearance,
   type DeviceSummary,
   type DeviceSession,
   type ServerSettings as Settings,
@@ -13,6 +17,7 @@ import {
 import { SshCommandError } from "@t3tools/ssh/errors";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -23,6 +28,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -977,7 +983,7 @@ it.effect.each([
     Effect.provideService(LocalDeviceHostAddresses, new Set(["127.0.0.1", "::1"])),
     Effect.provide(
       Layer.mergeAll(
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest({ apksimEnabled: false }),
         layerSecretResolver,
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-device-probe-" }),
         NodeCrypto.layer,
@@ -2111,7 +2117,11 @@ it.effect.each(["exit"] as const)("a failed tool update reports a safe %s failur
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: false }),
+        ServerSettings.layerTest({
+          enableDeviceSupport: true,
+          enableAgentDeviceAccess: false,
+          apksimEnabled: false,
+        }),
         layerSecretResolver,
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-device-update-" }),
         NodeCrypto.layer,
@@ -3325,5 +3335,800 @@ describe("Android boot and stream readiness", () => {
         reason: "launch_failed",
       });
     }),
+  );
+});
+
+describe("apksim device host integration", () => {
+  it.effect(
+    "advertises supportsApksimHosts and skips an unavailable apksim host without failing list",
+    () =>
+      Effect.gen(function* () {
+        const unavailableHost: DeviceHost.DeviceHost["Service"] = {
+          id: APKSIM_DEVICE_HOST_ID,
+          label: APKSIM_DEVICE_HOST_LABEL,
+          summary: Effect.succeed({
+            id: APKSIM_DEVICE_HOST_ID,
+            kind: "apksim",
+            label: APKSIM_DEVICE_HOST_LABEL,
+            platforms: [
+              { platform: "ios", available: false, reason: "apksim only supports Android APKs." },
+              { platform: "android", available: false, reason: "apksim binary was not found." },
+            ],
+            hubInstalled: true,
+            agentDeviceInstalled: true,
+          }),
+          platformAvailability: (platform) =>
+            Effect.succeed({
+              platform,
+              available: false,
+              reason:
+                platform === "ios"
+                  ? "apksim only supports Android APKs."
+                  : "apksim binary was not found.",
+            }),
+          ensureReady: () => Effect.die("Unavailable apksim host must not start"),
+          ensureAgentReady: () => Effect.die("Unavailable apksim host must not start agent"),
+          current: Effect.succeed(null),
+          releaseAgentSession: () => Effect.void,
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        };
+        const service = yield* DeviceService.makeWithHosts(
+          new Map([[unavailableHost.id, unavailableHost]]),
+        ).pipe(Effect.provide(NodeCrypto.layer));
+
+        const initial = yield* service.state;
+        expect(initial.supportsApksimHosts).toBe(true);
+        expect(yield* service.readinessIfSupported(APKSIM_DEVICE_HOST_ID)).toBeNull();
+        expect(yield* service.agentReadinessIfSupported(APKSIM_DEVICE_HOST_ID)).toBeNull();
+
+        const listed = yield* service.list;
+        expect(listed.hostStatuses[APKSIM_DEVICE_HOST_ID]).toBeUndefined();
+        expect(listed.hosts).toEqual([
+          expect.objectContaining({ id: APKSIM_DEVICE_HOST_ID, kind: "apksim" }),
+        ]);
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+        ),
+        Effect.scoped,
+      ),
+  );
+
+  it.effect(
+    "forwards merged apkPath and workspaceRoot into boot and attach, and delegates detail and action",
+    () =>
+      Effect.gen(function* () {
+        const bootCalls: Array<{
+          readonly deviceId: string;
+          readonly context: DeviceHost.DeviceOpenContext | undefined;
+        }> = [];
+        const attachCalls: Array<{
+          readonly deviceId: string;
+          readonly context: DeviceHost.DeviceOpenContext | undefined;
+        }> = [];
+        const actionCalls: Array<{ readonly deviceId: string; readonly input: DeviceActionInput }> =
+          [];
+        const instances = new Map<
+          string,
+          {
+            appearance: DeviceAppearance;
+            loadedApk: string | null;
+            workspaceApks: ReadonlyArray<string>;
+          }
+        >();
+        let nextInstanceNumber = 0;
+
+        const ready: DeviceHost.DeviceHostReady = {
+          nodePath: process.execPath,
+          hub: { origin: "http://127.0.0.1:43210" },
+          upstream: () => Effect.succeed(null),
+          devices: {
+            list: Effect.sync(() => ({
+              devices: [
+                ...[...instances.keys()].map((id) => ({
+                  id: DeviceId.make(id),
+                  platform: "android" as const,
+                  name: "apksim Phone",
+                  version: "Android 17",
+                  booted: true,
+                  physical: false,
+                })),
+                {
+                  id: DeviceId.make("apksim:phone"),
+                  platform: "android" as const,
+                  name: "apksim Phone",
+                  version: "Android 17",
+                  booted: false,
+                  physical: false,
+                },
+              ],
+              detail: undefined,
+            })),
+            boot: (device, context) =>
+              Effect.sync(() => {
+                bootCalls.push({ deviceId: device.id, context });
+                const id = `apksim:run:phone-${++nextInstanceNumber}`;
+                instances.set(id, {
+                  appearance: "light",
+                  loadedApk: context?.apkPath ?? null,
+                  workspaceApks: ["/ws/app-debug.apk"],
+                });
+                return id;
+              }),
+            attach: (device, context) =>
+              Effect.sync(() => {
+                attachCalls.push({ deviceId: device.id, context });
+                const entry = instances.get(device.id);
+                if (entry && context?.apkPath !== undefined) {
+                  entry.loadedApk = context.apkPath;
+                }
+              }),
+            shutdown: (device) =>
+              Effect.sync(() => {
+                instances.delete(device.id);
+              }),
+            screenshot: () => Effect.succeed(minimalPng),
+            detail: (device) =>
+              Effect.sync(() => {
+                const entry = instances.get(device.id);
+                return {
+                  settings: { appearance: entry?.appearance ?? "light" },
+                  foregroundApp: entry?.loadedApk ? { id: "com.example.demo" } : null,
+                  loadedApk: entry?.loadedApk ?? null,
+                  workspaceApks: entry?.workspaceApks ?? [],
+                };
+              }),
+            action: (device, input) =>
+              Effect.sync(() => {
+                actionCalls.push({ deviceId: device.id, input });
+                const entry = instances.get(device.id);
+                if (!entry) return;
+                if (input.type === "setAppearance") entry.appearance = input.value;
+                if (input.type === "loadApk") entry.loadedApk = input.apkPath;
+              }),
+            endsDevices: true,
+          },
+          run: () => Effect.die("apksim host must not invoke generic adb/simctl commands"),
+          helpers: { serveSimAxSettings: null, serveSimCli: null },
+        };
+
+        const host: DeviceHost.DeviceHost["Service"] = {
+          id: APKSIM_DEVICE_HOST_ID,
+          label: APKSIM_DEVICE_HOST_LABEL,
+          summary: Effect.succeed({
+            id: APKSIM_DEVICE_HOST_ID,
+            kind: "apksim",
+            label: APKSIM_DEVICE_HOST_LABEL,
+            platforms: [
+              { platform: "ios", available: false },
+              { platform: "android", available: true },
+            ],
+            hubInstalled: true,
+            agentDeviceInstalled: true,
+            apksimVersion: "0.102.0",
+          }),
+          platformAvailability: (platform) =>
+            Effect.succeed({ platform, available: platform === "android" }),
+          ensureReady: () => Effect.succeed(ready),
+          ensureAgentReady: () => Effect.succeed({ ...ready, agentDevice: null }),
+          current: Effect.succeed(ready),
+          releaseAgentSession: () => Effect.void,
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        };
+
+        const service = yield* DeviceService.makeWithHosts(new Map([[host.id, host]])).pipe(
+          Effect.provide(NodeCrypto.layer),
+        );
+
+        const first = yield* service.open(
+          {
+            threadId: ThreadId.make("apksim-open-1"),
+            hostId: APKSIM_DEVICE_HOST_ID,
+            deviceId: DeviceId.make("apksim:phone"),
+            platform: "android",
+            apkPath: "/ws/first.apk",
+          },
+          { workspaceRoot: "/ws" },
+        );
+        expect(first).toMatchObject({
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: "apksim:run:phone-1",
+          openedAs: "apksim:phone",
+        });
+        expect(bootCalls).toEqual([
+          {
+            deviceId: "apksim:phone",
+            context: { workspaceRoot: "/ws", apkPath: "/ws/first.apk" },
+          },
+        ]);
+
+        // Explicit context.apkPath takes precedence over input.apkPath; omitting it falls back to input.apkPath.
+        yield* service.open(
+          {
+            threadId: ThreadId.make("apksim-open-2"),
+            hostId: APKSIM_DEVICE_HOST_ID,
+            deviceId: first.deviceId,
+            platform: "android",
+            apkPath: "/ws/from-input.apk",
+          },
+          { workspaceRoot: "/ws-2", apkPath: "/ws/from-context.apk" },
+        );
+        yield* service.open(
+          {
+            threadId: ThreadId.make("apksim-open-3"),
+            hostId: APKSIM_DEVICE_HOST_ID,
+            deviceId: first.deviceId,
+            platform: "android",
+            apkPath: "/ws/attach-only.apk",
+          },
+          { workspaceRoot: "/ws-3" },
+        );
+        expect(attachCalls).toEqual([
+          {
+            deviceId: "apksim:run:phone-1",
+            context: { workspaceRoot: "/ws-2", apkPath: "/ws/from-context.apk" },
+          },
+          {
+            deviceId: "apksim:run:phone-1",
+            context: { workspaceRoot: "/ws-3", apkPath: "/ws/attach-only.apk" },
+          },
+        ]);
+
+        const initialDetail = yield* service.detail({
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: first.deviceId,
+        });
+        expect(initialDetail).toMatchObject({
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: first.deviceId,
+          settings: { appearance: "light" },
+          foregroundApp: { id: "com.example.demo" },
+          loadedApk: "/ws/attach-only.apk",
+          workspaceApks: ["/ws/app-debug.apk"],
+        });
+
+        const darkDetail = yield* service.action({
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: first.deviceId,
+          type: "setAppearance",
+          value: "dark",
+        });
+        expect(darkDetail).toMatchObject({
+          settings: { appearance: "dark" },
+          loadedApk: "/ws/attach-only.apk",
+          workspaceApks: ["/ws/app-debug.apk"],
+        });
+
+        const swappedDetail = yield* service.action({
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: first.deviceId,
+          type: "loadApk",
+          apkPath: "/ws/swapped.apk",
+        });
+        expect(swappedDetail.loadedApk).toBe("/ws/swapped.apk");
+        expect(actionCalls.map((call) => call.input.type)).toEqual(["setAppearance", "loadApk"]);
+
+        // Explicit null loadedApk is preserved on awaiting-APK instances rather than omitted.
+        const awaiting = yield* service.open({
+          threadId: ThreadId.make("apksim-awaiting"),
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: DeviceId.make("apksim:phone"),
+          platform: "android",
+        });
+        const awaitingDetail = yield* service.detail({
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: awaiting.deviceId,
+        });
+        expect("loadedApk" in awaitingDetail).toBe(true);
+        expect(awaitingDetail.loadedApk).toBeNull();
+        expect(awaitingDetail.workspaceApks).toEqual(["/ws/app-debug.apk"]);
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: false }),
+        ),
+        Effect.scoped,
+      ),
+  );
+
+  it.effect(
+    "binds apksim agent launchers without agentDevice or npm launcher bind, and avoids DEVICE_IN_USE claims",
+    () =>
+      Effect.gen(function* () {
+        const deviceId = DeviceId.make("apksim:run:phone-1");
+        const boundCalls: Array<{
+          readonly stateDir: string;
+          readonly session: string;
+          readonly deviceId: string;
+        }> = [];
+        const prunedLiveSets: Array<ReadonlySet<string>> = [];
+        const releasedLaunchers: Array<string> = [];
+
+        const ready: DeviceHost.DeviceHostAgentReady = {
+          nodePath: process.execPath,
+          hub: { origin: "http://127.0.0.1:43210" },
+          upstream: () => Effect.succeed(null),
+          agentDevice: null,
+          devices: {
+            list: Effect.succeed({
+              devices: [
+                {
+                  id: deviceId,
+                  platform: "android",
+                  name: "apksim Phone",
+                  version: "Android 17",
+                  booted: true,
+                  physical: false,
+                },
+              ],
+              detail: undefined,
+            }),
+            boot: () => Effect.succeed(deviceId),
+            attach: () => Effect.void,
+            shutdown: () => Effect.void,
+            screenshot: () => Effect.succeed(minimalPng),
+            bindAgentLauncher: (input) =>
+              Effect.sync(() => {
+                boundCalls.push(input);
+                return `${input.stateDir}/device/targets/${input.session}/agent-device`;
+              }),
+          },
+          run: () => Effect.die("Unexpected generic run"),
+          helpers: { serveSimAxSettings: null, serveSimCli: null },
+        };
+        const host: DeviceHost.DeviceHost["Service"] = {
+          id: APKSIM_DEVICE_HOST_ID,
+          label: APKSIM_DEVICE_HOST_LABEL,
+          summary: Effect.succeed({
+            id: APKSIM_DEVICE_HOST_ID,
+            kind: "apksim",
+            label: APKSIM_DEVICE_HOST_LABEL,
+            platforms: [
+              { platform: "ios", available: false },
+              { platform: "android", available: true },
+            ],
+            hubInstalled: true,
+            agentDeviceInstalled: true,
+          }),
+          platformAvailability: (platform) =>
+            Effect.succeed({ platform, available: platform === "android" }),
+          ensureReady: () => Effect.succeed(ready),
+          ensureAgentReady: () => Effect.succeed(ready),
+          current: Effect.succeed(ready),
+          releaseAgentSession: () => Effect.void,
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        };
+
+        const service = yield* DeviceService.makeWithHosts(
+          new Map([[host.id, host]]),
+          undefined,
+          () => Effect.die("apksim must not call configureAgent"),
+          undefined,
+          {
+            stateDir: "/tmp/apksim-state",
+            bind: () => Effect.die("apksim must not invoke npm agent-device launchers.bind"),
+            prune: (live) => Effect.sync(() => void prunedLiveSets.push(new Set(live))),
+            release: (launcher) => Effect.sync(() => void releasedLaunchers.push(launcher)),
+          },
+        ).pipe(Effect.provide(NodeCrypto.layer));
+
+        const threadA = ThreadId.make("apksim-agent-a");
+        const threadB = ThreadId.make("apksim-agent-b");
+        yield* service.open({
+          threadId: threadA,
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId,
+          platform: "android",
+        });
+        yield* service.open({
+          threadId: threadB,
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId,
+          platform: "android",
+        });
+
+        const expectedSessionA = yield* agentDeviceSession(
+          threadA,
+          APKSIM_DEVICE_HOST_ID,
+          deviceId,
+        ).pipe(Effect.provide(NodeCrypto.layer));
+        const expectedSessionB = yield* agentDeviceSession(
+          threadB,
+          APKSIM_DEVICE_HOST_ID,
+          deviceId,
+        ).pipe(Effect.provide(NodeCrypto.layer));
+
+        const targetA = yield* service.agentTarget({
+          threadId: threadA,
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId,
+        });
+        expect(targetA).toEqual({
+          agentDeviceId: null,
+          session: expectedSessionA,
+          args: [],
+        });
+
+        const launcherA = yield* service.agentLauncher({
+          threadId: threadA,
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId,
+          targetArgs: targetA.args,
+        });
+        expect(launcherA).toEqual(
+          Option.some(`/tmp/apksim-state/device/targets/${expectedSessionA}/agent-device`),
+        );
+        expect(boundCalls).toEqual([
+          {
+            stateDir: "/tmp/apksim-state",
+            session: expectedSessionA,
+            deviceId,
+          },
+        ]);
+
+        // ApksimBridgeServer never emits DEVICE_IN_USE, so peer threads see no exclusive claims.
+        expect(
+          yield* service.agentClaims({
+            threadId: threadB,
+            hostId: APKSIM_DEVICE_HOST_ID,
+            deviceId,
+          }),
+        ).toEqual([]);
+
+        yield* service.close({ threadId: threadA });
+        expect(releasedLaunchers).toEqual([]);
+        expect(prunedLiveSets.at(-1)).toEqual(new Set([expectedSessionB]));
+
+        // Missing stateDir fails with DeviceHostUnavailableError for live sessions without crashing closed ones.
+        const noStateDirService = yield* DeviceService.makeWithHosts(
+          new Map([[host.id, host]]),
+        ).pipe(Effect.provide(NodeCrypto.layer));
+        yield* noStateDirService.open({
+          threadId: threadA,
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId,
+          platform: "android",
+        });
+        const missingDirError = yield* noStateDirService
+          .agentLauncher({
+            threadId: threadA,
+            hostId: APKSIM_DEVICE_HOST_ID,
+            deviceId,
+            targetArgs: [],
+          })
+          .pipe(Effect.flip);
+        expect(missingDirError).toMatchObject({
+          _tag: "DeviceHostUnavailableError",
+          reason: "Agent launcher state directory is unavailable in this device service.",
+        });
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+        ),
+        Effect.scoped,
+      ),
+  );
+
+  it.effect(
+    "cleans up idle apksim devices independently of local devices sharing the same id",
+    () =>
+      Effect.gen(function* () {
+        const sharedId = DeviceId.make("shared-android-1");
+        const localShutdowns: Array<string> = [];
+        const apksimShutdowns: Array<string> = [];
+        const stoppedHosts: Array<string> = [];
+        let localBooted = false;
+        let apksimBooted = false;
+
+        const makeTestHost = (kind: "local" | "apksim"): DeviceHost.DeviceHost["Service"] => {
+          const id = kind === "local" ? LOCAL_DEVICE_HOST_ID : APKSIM_DEVICE_HOST_ID;
+          const isBooted = () => (kind === "local" ? localBooted : apksimBooted);
+          const setBooted = (next: boolean) => {
+            if (kind === "local") localBooted = next;
+            else apksimBooted = next;
+          };
+          const shutdowns = kind === "local" ? localShutdowns : apksimShutdowns;
+          const ready: DeviceHost.DeviceHostReady = {
+            nodePath: process.execPath,
+            hub: { origin: `http://${kind}.test` },
+            upstream: () => Effect.succeed(null),
+            devices: {
+              list: Effect.sync(() => ({
+                devices: [
+                  {
+                    id: sharedId,
+                    platform: "android",
+                    name: `${kind} Android`,
+                    version: "Android 17",
+                    booted: isBooted(),
+                    physical: false,
+                  },
+                ],
+                detail: undefined,
+              })),
+              boot: () =>
+                Effect.sync(() => {
+                  setBooted(true);
+                  return sharedId;
+                }),
+              attach: () => Effect.void,
+              shutdown: (device) =>
+                Effect.sync(() => {
+                  shutdowns.push(device.id);
+                  setBooted(false);
+                }),
+              screenshot: () => Effect.succeed(minimalPng),
+              detail: () => Effect.succeed({ settings: {}, foregroundApp: null }),
+            },
+            run: () => Effect.succeed({ code: 0, stdout: " V....D libx264", stderr: "" }),
+            helpers: { serveSimAxSettings: null, serveSimCli: null },
+          };
+          return {
+            id,
+            label: kind === "local" ? "This machine" : APKSIM_DEVICE_HOST_LABEL,
+            summary: Effect.succeed({
+              id,
+              kind,
+              label: kind === "local" ? "This machine" : APKSIM_DEVICE_HOST_LABEL,
+              platforms: [{ platform: "android", available: true }],
+              hubInstalled: true,
+              agentDeviceInstalled: true,
+            }),
+            platformAvailability: (platform) =>
+              Effect.succeed({ platform, available: platform === "android" }),
+            ensureReady: () => Effect.succeed(ready),
+            ensureAgentReady: () => Effect.succeed({ ...ready, agentDevice: null }),
+            current: Effect.succeed(ready),
+            releaseAgentSession: () => Effect.void,
+            stopAgent: Effect.void,
+            stop: Effect.sync(() => void stoppedHosts.push(kind)),
+          };
+        };
+
+        const localHost = makeTestHost("local");
+        const apksimHost = makeTestHost("apksim");
+        const service = yield* DeviceService.makeWithHosts(
+          new Map([
+            [localHost.id, localHost],
+            [apksimHost.id, apksimHost],
+          ]),
+        ).pipe(Effect.provide(NodeCrypto.layer));
+
+        const apksimThread = ThreadId.make("idle-apksim");
+        const localThread = ThreadId.make("idle-local");
+        yield* service.open({
+          threadId: apksimThread,
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: sharedId,
+          platform: "android",
+        });
+        // Opening local still succeeds under maxLocalDeviceInstances: 1 because apksim uses its own cap.
+        yield* service.open({
+          threadId: localThread,
+          hostId: LOCAL_DEVICE_HOST_ID,
+          deviceId: sharedId,
+          platform: "android",
+        });
+
+        // Touch only the local device at 6 minutes so only apksim is due at 10 minutes.
+        yield* TestClock.adjust("6 minutes");
+        yield* service.screenshot({ hostId: LOCAL_DEVICE_HOST_ID, deviceId: sharedId });
+        yield* TestClock.adjust("4 minutes");
+        yield* service.cleanupIdleLocalDevices(() => Effect.succeed(false));
+
+        expect(apksimShutdowns).toEqual([sharedId]);
+        expect(localShutdowns).toEqual([]);
+        expect((yield* service.state).sessions.map((session) => session.hostId)).toEqual([
+          LOCAL_DEVICE_HOST_ID,
+        ]);
+
+        // After 6 more minutes, the local device reaches its 10-minute idle threshold too.
+        yield* TestClock.adjust("6 minutes");
+        yield* service.cleanupIdleLocalDevices(() => Effect.succeed(false));
+        expect(localShutdowns).toEqual([sharedId]);
+        expect((yield* service.state).sessions).toEqual([]);
+
+        yield* service.stopLocalHelpers;
+        expect(stoppedHosts).toEqual(["local", "apksim"]);
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            enableDeviceSupport: true,
+            enableAgentDeviceAccess: false,
+            localDeviceIdleMinutes: 10,
+            maxLocalDeviceInstances: 1,
+          }),
+        ),
+        Effect.scoped,
+      ),
+  );
+
+  it.live(
+    "reconciles ApksimDeviceHost dynamically from settings and shuts down instances without deadlock",
+    () =>
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* realFs.makeTempDirectoryScoped({
+          prefix: "t3-device-apksim-reconcile-",
+        });
+        const baseDir = path.join(rootDir, "base");
+        const emptyPathDir = path.join(rootDir, "empty-bin");
+        const homeDir = path.join(rootDir, "home");
+        yield* realFs.makeDirectory(baseDir, { recursive: true });
+        yield* realFs.makeDirectory(emptyPathDir, { recursive: true });
+        yield* realFs.makeDirectory(homeDir, { recursive: true });
+        const fakeApksimPath = path.join(rootDir, "fake-apksim");
+        yield* realFs.writeFileString(
+          fakeApksimPath,
+          "#!/usr/bin/env node\nprocess.stdout.write('apksim 0.102.0\\n');\n",
+        );
+        yield* realFs.chmod(fakeApksimPath, 0o755);
+
+        // Hide host-global standard apksim paths so absence/presence depends strictly on this fixture.
+        const hiddenStandardPaths = new Set(["/opt/homebrew/bin/apksim", "/usr/local/bin/apksim"]);
+        const isolatedFs: FileSystem.FileSystem = {
+          ...realFs,
+          stat: (target) =>
+            hiddenStandardPaths.has(target)
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "stat",
+                    description: "hidden in test",
+                  }),
+                )
+              : realFs.stat(target),
+        };
+
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const changes = yield* Queue.unbounded<{
+          value: Settings;
+          done: Deferred.Deferred<void>;
+        }>();
+        const localHost: DeviceHost.DeviceHost["Service"] = {
+          id: LOCAL_DEVICE_HOST_ID,
+          label: "This machine",
+          summary: Effect.succeed({
+            id: LOCAL_DEVICE_HOST_ID,
+            label: "This machine",
+            kind: "local",
+            platforms: [],
+            hubInstalled: false,
+            agentDeviceInstalled: false,
+          }),
+          platformAvailability: (platform) => Effect.succeed({ platform, available: false }),
+          current: Effect.succeed(null),
+          ensureReady: () => Effect.die("Local host is unused in this test"),
+          ensureAgentReady: () => Effect.die("Local host agent is unused in this test"),
+          releaseAgentSession: () => Effect.void,
+          stop: Effect.void,
+          stopAgent: Effect.void,
+        };
+
+        const service = yield* DeviceService.make.pipe(
+          Effect.provideService(DeviceHost.DeviceHost, localHost),
+          Effect.provideService(ServerSettings.ServerSettingsService, {
+            ...settings,
+            subscribeChanges: Effect.succeed(
+              Stream.fromQueue(changes).pipe(
+                Stream.flatMap(({ value, done }) =>
+                  Stream.make(value).pipe(
+                    Stream.concat(
+                      Stream.fromEffect(Deferred.succeed(done, undefined)).pipe(Stream.drain),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          }),
+          Effect.provideService(FileSystem.FileSystem, isolatedFs),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(HostProcess.Architecture, "arm64"),
+          Effect.provideService(HostProcess.Environment, { PATH: emptyPathDir, HOME: homeDir }),
+          Effect.provideService(HostProcess.HomeDirectory, homeDir),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("Unexpected HTTP request")),
+          ),
+          Effect.provide(
+            Layer.mergeAll(
+              ServerConfig.layerTest(baseDir, baseDir),
+              ProcessRunner.layer,
+              NetService.layer,
+            ),
+          ),
+        );
+
+        const applyPatch = Effect.fnUntraced(function* (
+          patch: Parameters<typeof settings.updateSettings>[0],
+        ) {
+          const value = yield* settings.updateSettings(patch);
+          const done = yield* Deferred.make<void>();
+          yield* Queue.offer(changes, { value, done });
+          yield* Deferred.await(done);
+          return yield* service.state;
+        });
+
+        // No installed binary and empty custom path -> apksim host is not registered.
+        const initial = yield* service.state;
+        expect(initial.supportsApksimHosts).toBe(true);
+        expect(initial.hosts.map((host) => host.id)).toEqual([LOCAL_DEVICE_HOST_ID]);
+
+        // Setting a valid custom binary path registers apksim with its probed version.
+        const enabled = yield* applyPatch({ apksimBinaryPath: fakeApksimPath });
+        expect(enabled.hosts).toContainEqual(
+          expect.objectContaining({
+            id: APKSIM_DEVICE_HOST_ID,
+            kind: "apksim",
+            apksimVersion: "0.102.0",
+          }),
+        );
+
+        // Unrelated settings updates do not republish or recreate the registered apksim host.
+        const unchanged = yield* applyPatch({ deviceOnboardingCompleted: true });
+        expect(unchanged.hosts).toEqual(enabled.hosts);
+
+        // Boot an awaiting-APK preset and shut it down through DeviceService to verify onDevicesChanged does not deadlock.
+        const opened = yield* service.open({
+          threadId: ThreadId.make("apksim-real-reconcile"),
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: DeviceId.make("apksim:phone"),
+          platform: "android",
+        });
+        expect(opened.deviceId).toMatch(/^apksim:run:phone-/);
+        const updates = yield* service.subscribe;
+        yield* service.shutdown({
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: opened.deviceId,
+          platform: "android",
+        });
+        expect((yield* service.state).sessions).toEqual([]);
+        const afterRefresh = yield* Stream.fromSubscription(updates).pipe(
+          Stream.filter(
+            (snapshot) => !snapshot.devices.some((device) => device.id === opened.deviceId),
+          ),
+          Stream.runHead,
+        );
+        expect(Option.isSome(afterRefresh)).toBe(true);
+
+        // Pointing at a missing custom path keeps the host visible as unavailable without failing list.
+        const missingPath = path.join(rootDir, "missing-apksim");
+        const unavailable = yield* applyPatch({ apksimBinaryPath: missingPath });
+        expect(unavailable.hosts).toContainEqual(
+          expect.objectContaining({
+            id: APKSIM_DEVICE_HOST_ID,
+            kind: "apksim",
+            platforms: expect.arrayContaining([
+              expect.objectContaining({ platform: "android", available: false }),
+            ]),
+          }),
+        );
+        const listedUnavailable = yield* service.list;
+        expect(listedUnavailable.hostStatuses[APKSIM_DEVICE_HOST_ID]).toBeUndefined();
+
+        // Disabling apksim unregisters the host cleanly.
+        const disabled = yield* applyPatch({ apksimEnabled: false });
+        expect(disabled.hosts.map((host) => host.id)).toEqual([LOCAL_DEVICE_HOST_ID]);
+      }).pipe(
+        Effect.provideService(LocalDeviceHostAddresses, new Set(["127.0.0.1", "::1"])),
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            ServerSettings.layerTest({
+              enableDeviceSupport: true,
+              enableAgentDeviceAccess: true,
+              apksimEnabled: true,
+              apksimBinaryPath: "",
+            }),
+            layerSecretResolver,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 });
