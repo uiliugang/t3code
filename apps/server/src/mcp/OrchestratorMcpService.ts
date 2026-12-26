@@ -5157,6 +5157,7 @@ const make = Effect.gen(function* () {
         scope.client?.linked === true
           ? Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
           : yield* validateThreadWaitTimeoutMs(input.timeoutMs);
+      yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
