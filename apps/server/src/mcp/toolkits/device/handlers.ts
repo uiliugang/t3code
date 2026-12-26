@@ -1,4 +1,5 @@
 import {
+  APKSIM_DEVICE_HOST_ID,
   type DeviceError,
   type DeviceHostId,
   type DeviceHostSummary,
@@ -212,6 +213,7 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
     readonly deviceId?: DeviceId | undefined;
     readonly platform?: DevicePlatform | undefined;
     readonly hostId?: DeviceHostId | undefined;
+    readonly apkPath?: string | undefined;
   },
 ): Effect.fn.Return<DeviceSummary, DeviceToolUnavailableError, DeviceService.DeviceService> {
   if (input.deviceId !== undefined) {
@@ -234,7 +236,11 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
       ].join(" "),
     });
   }
-  const hostId = input.hostId ?? LOCAL_DEVICE_HOST_ID;
+  const hostId =
+    input.hostId ??
+    (input.apkPath !== undefined && input.platform !== "ios"
+      ? APKSIM_DEVICE_HOST_ID
+      : LOCAL_DEVICE_HOST_ID);
   const candidates = state.devices.filter(
     (device) =>
       device.hostId === hostId &&
@@ -353,7 +359,33 @@ const handlers = {
         });
       }
       const hostId = yield* resolveHostId(state.hosts, input.hostId);
+      if (input.apkPath !== undefined) {
+        if (input.platform === "ios") {
+          return yield* new DeviceToolUnavailableError({
+            reason:
+              "apkPath is only supported for Android on the apksim host. Omit platform or pass platform: 'android' with hostId: 'apksim'.",
+          });
+        }
+        if (hostId !== undefined) {
+          const explicitHost = state.hosts.find((host) => host.id === hostId);
+          if (explicitHost?.kind !== "apksim") {
+            return yield* new DeviceToolUnavailableError({
+              reason:
+                "apkPath is only supported on the apksim host. Pass hostId: 'apksim' to run an APK with apksim, or omit apkPath and install with the returned agent-device command.",
+            });
+          }
+        }
+      }
       const target = yield* pickDevice(state, { ...input, hostId });
+      if (input.apkPath !== undefined) {
+        const targetHost = state.hosts.find((host) => host.id === target.hostId);
+        if (targetHost?.kind !== "apksim") {
+          return yield* new DeviceToolUnavailableError({
+            reason:
+              "apkPath is only supported on the apksim host. Pass hostId: 'apksim' to run an APK with apksim, or omit apkPath and install with the returned agent-device command.",
+          });
+        }
+      }
       // Resolve consent and agent connectivity before booting or registering a session.
       if (!(yield* devices.agentReadinessIfSupported(target.hostId))) {
         return yield* new DeviceToolUnavailableError({

@@ -134,7 +134,10 @@ export interface DeviceOperations {
     context?: DeviceOpenContext,
   ) => Effect.Effect<string, DeviceOperationError | DeviceBootError | DeviceHostUnavailableError>;
   /** Prepares the stream of a device that is already booted. */
-  readonly attach: (device: HostDevice) => Effect.Effect<void, DeviceOperationError>;
+  readonly attach: (
+    device: HostDevice,
+    context?: DeviceOpenContext,
+  ) => Effect.Effect<void, DeviceOperationError | DeviceBootError | DeviceHostUnavailableError>;
   readonly shutdown: (device: {
     readonly id: string;
     readonly platform: DevicePlatform;
@@ -152,7 +155,17 @@ export interface DeviceOperations {
   readonly action?: (
     device: HostDevice,
     input: DeviceActionInput,
-  ) => Effect.Effect<void, DeviceOperationError | DeviceActionUnavailableError | DeviceBootError>;
+  ) => Effect.Effect<
+    void,
+    | DeviceOperationError
+    | DeviceActionUnavailableError
+    | DeviceBootError
+    | DeviceHostUnavailableError
+  >;
+  /**
+   * Writes `<stateDir>/device/targets/<session>/{agent-device,agent-device-launcher.mjs}` so
+   * `pruneAgentDeviceLaunchers` and `DeviceService`'s close fallback manage it cleanly.
+   */
   readonly bindAgentLauncher?: (input: {
     readonly stateDir: string;
     readonly session: string;
