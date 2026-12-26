@@ -3287,6 +3287,7 @@ const make = Effect.gen(function* () {
               projectIds: [...new Set(automaticCandidates.map((member) => member.projectId))],
               threadIds: new Set(automaticCandidates.map((member) => member.id)),
               skipBlockedInspection: true,
+              skipSubmoduleInspection: true,
               resolveKeepWhen: (projectId) =>
                 resolveWorktreeCleanup(serverSettings, projectId).worktreeKeepWhen,
               onResourceHead: (checkoutPath, commitSha) => {

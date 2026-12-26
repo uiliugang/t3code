@@ -1453,6 +1453,7 @@ it.effect(
       expect(fixture.workspaceListInputs()).toHaveLength(1);
       const listInput = fixture.workspaceListInputs()[0]!;
       expect(listInput.skipBlockedInspection).toBe(true);
+      expect(listInput.skipSubmoduleInspection).toBe(true);
       expect(listInput.resolveKeepWhen?.(ProjectId.make("project-1"))).toBe("uncommitted-changes");
       expect(report.entries).toContainEqual(
         expect.objectContaining({

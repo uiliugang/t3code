@@ -1011,6 +1011,20 @@ it.live("inspects large indexes and retains submodules beyond the output buffer"
       const [blocked] = yield* service.list({});
       assert.equal(blocked!.status, "blocked");
       assert.equal(blocked!.reason, "Worktrees containing submodules must be cleaned manually.");
+      const [deferred] = yield* service.list({
+        skipBlockedInspection: true,
+        skipSubmoduleInspection: true,
+      });
+      assert.equal(deferred!.status, "ready");
+      const [deferredRemoval] = yield* service.remove(
+        { targets: [deferred!], deleteIgnoredFiles: true },
+        { beforeRemove: Effect.void, releaseIdleSessions: true, keepWhen: "tracked-changes" },
+      );
+      assert.equal(deferredRemoval!.outcome, "failed");
+      assert.equal(
+        deferredRemoval!.detail,
+        "Worktrees containing submodules must be cleaned manually.",
+      );
       assert.equal(
         (yield* service.remove({ targets: [blocked!], deleteIgnoredFiles: true }))[0]!.outcome,
         "failed",
@@ -1680,6 +1694,7 @@ it.live(
         const reportedHeads = new Map<string, string>();
         const [trackedOnly] = yield* service.list({
           skipBlockedInspection: true,
+          skipSubmoduleInspection: true,
           resolveKeepWhen: () => "tracked-changes",
           onResourceHead: (checkoutPath, commitSha) => {
             reportedHeads.set(checkoutPath, commitSha);
@@ -1702,6 +1717,7 @@ it.live(
           ),
         );
         assert.notInclude(operations, "ManagedWorktrees.branch");
+        assert.notInclude(operations, "ManagedWorktrees.submodules");
 
         operations.length = 0;
         inspectArgs.length = 0;

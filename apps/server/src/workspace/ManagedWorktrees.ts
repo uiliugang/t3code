@@ -162,6 +162,8 @@ export type ManagedWorktreesListOptions = ManagedWorktreesListInput & {
   readonly threadIds?: ReadonlySet<ThreadId>;
   /** Automatic cleanup already proved nothing can be removed; skip worktree git inspection. */
   readonly skipBlockedInspection?: boolean;
+  /** Automatic cleanup defers full-index submodule scans to `remove` once a group is due. */
+  readonly skipSubmoduleInspection?: boolean;
   /** Resolves each thread's local-file retention rule during automatic cleanup listing. */
   readonly resolveKeepWhen?: (projectId: ProjectId) => WorktreeKeepWhen;
   /** Receives each inspected checkout's freshly resolved HEAD commit during listing. */
@@ -1347,11 +1349,13 @@ const make = Effect.gen(function* () {
     options?: {
       readonly keepWhen?: WorktreeKeepWhen | undefined;
       readonly skipBlockedInspection?: boolean | undefined;
+      readonly skipSubmoduleInspection?: boolean | undefined;
       readonly reportIgnoredFiles?: boolean | undefined;
     },
   ) {
     const keepWhen = options?.keepWhen;
     const skipBlockedInspection = options?.skipBlockedInspection ?? false;
+    const skipSubmoduleInspection = options?.skipSubmoduleInspection ?? false;
     const reportIgnoredFiles = options?.reportIgnoredFiles ?? true;
     const { projectRows, projectPaths, scopes, managedRoots } = context;
     const owner = group.threads.find((thread) => thread.deletedAt === null) ?? group.threads[0]!;
@@ -1540,7 +1544,9 @@ const make = Effect.gen(function* () {
                       ),
                 ),
               ),
-              reason === null ? hasSubmoduleFiles(identity) : Effect.succeed(false),
+              reason === null && !skipSubmoduleInspection
+                ? hasSubmoduleFiles(identity)
+                : Effect.succeed(false),
             ],
             { concurrency: 2 },
           );
@@ -1739,6 +1745,7 @@ const make = Effect.gen(function* () {
         inspect(group, context, {
           keepWhen: resolveGroupKeepWhen(group, input.resolveKeepWhen),
           skipBlockedInspection: input.skipBlockedInspection,
+          skipSubmoduleInspection: input.skipSubmoduleInspection,
           reportIgnoredFiles: !input.skipBlockedInspection,
         }).pipe(
           Effect.map((result) => {
