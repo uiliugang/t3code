@@ -13,11 +13,13 @@ import * as Path from "effect/Path";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as CommandRelay from "./CommandRelay.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
@@ -234,80 +236,92 @@ it.effect("stops the server of a client that left without ending its session", (
 
 it.effect("stops polling a rested shared stdio client until another request wakes it", () =>
   Effect.gen(function* () {
-    const running = new Set<number>();
-    let started = 0;
-    let firstBusyChecks = 0;
-    const server = {
-      name: "browser",
-      transport: { type: "stdio" as const, command: "browser-mcp", args: [], env: [] },
-    };
-    const route = yield* makeSharedStdioRoute(
-      server,
-      Effect.suspend(() => {
-        const session = `client-${started + 1}`;
-        return makeStdioRoute(
-          server,
-          async () => {
-            const id = ++started;
-            running.add(id);
-            return {
-              get closed() {
-                return !running.has(id);
-              },
-              close: () => void running.delete(id),
-              send: () => {},
-              initialize: async () => ({}),
-              ask: async () => ({ result: { capabilities: {}, content: [] } }),
-            };
-          },
-          undefined,
-          () => session,
-          Effect.void,
-        ).pipe(
-          Effect.map((inner) =>
-            session === "client-1"
-              ? {
-                  ...inner,
-                  busy: () => {
-                    firstBusyChecks += 1;
-                    return inner.busy();
-                  },
-                }
-              : inner,
-          ),
-        );
-      }),
+    const collector = makeSpanCollector();
+    yield* Effect.gen(function* () {
+      const running = new Set<number>();
+      let started = 0;
+      let firstBusyChecks = 0;
+      const server = {
+        name: "browser",
+        transport: { type: "stdio" as const, command: "browser-mcp", args: [], env: [] },
+      };
+      const route = yield* makeSharedStdioRoute(
+        server,
+        Effect.suspend(() => {
+          const session = `client-${started + 1}`;
+          return makeStdioRoute(
+            server,
+            async () => {
+              const id = ++started;
+              running.add(id);
+              return {
+                get closed() {
+                  return !running.has(id);
+                },
+                close: () => void running.delete(id),
+                send: () => {},
+                initialize: async () => ({}),
+                ask: async () => ({ result: { capabilities: {}, content: [] } }),
+              };
+            },
+            undefined,
+            () => session,
+            Effect.void,
+          ).pipe(
+            Effect.map((inner) =>
+              session === "client-1"
+                ? {
+                    ...inner,
+                    busy: () => {
+                      firstBusyChecks += 1;
+                      return inner.busy();
+                    },
+                  }
+                : inner,
+            ),
+          );
+        }),
+      );
+      const connect = route
+        .handle("POST", undefined, rpc("initialize"))
+        .pipe(Effect.map((response) => response.headers["mcp-session-id"]));
+      const first = yield* connect;
+      yield* connect;
+      yield* TestClock.adjust("25 minutes");
+      assert.deepEqual([...running], [2]);
+
+      firstBusyChecks = 0;
+      yield* TestClock.adjust("5 minutes");
+      assert.equal(firstBusyChecks, 0);
+
+      // Waking the rested session re-mounts its idle watcher.
+      yield* route.handle("POST", first, rpc("tools/call"));
+      assert.deepEqual([...running], [2, 3]);
+      const events = HttpServerResponse.toWeb(yield* route.handle("GET", first, undefined));
+      const reader = events.body!.getReader();
+      const reading = reader.read();
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual([...running], [2, 3]);
+      yield* Effect.promise(() => reader.cancel());
+      yield* Effect.promise(() => reading);
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual([...running], [2]);
+
+      firstBusyChecks = 0;
+      yield* TestClock.adjust("5 minutes");
+      assert.equal(firstBusyChecks, 0);
+
+      route.close();
+    }).pipe(Effect.provideService(Tracer.Tracer, collector.tracer));
+
+    const watcherSpans = collector.ended.filter(
+      (span) => span.name === "McpGateway.restWhenAbandoned",
     );
-    const connect = route
-      .handle("POST", undefined, rpc("initialize"))
-      .pipe(Effect.map((response) => response.headers["mcp-session-id"]));
-    const first = yield* connect;
-    yield* connect;
-    yield* TestClock.adjust("25 minutes");
-    assert.deepEqual([...running], [2]);
-
-    firstBusyChecks = 0;
-    yield* TestClock.adjust("5 minutes");
-    assert.equal(firstBusyChecks, 0);
-
-    // Waking the rested session re-mounts its idle watcher.
-    yield* route.handle("POST", first, rpc("tools/call"));
-    assert.deepEqual([...running], [2, 3]);
-    const events = HttpServerResponse.toWeb(yield* route.handle("GET", first, undefined));
-    const reader = events.body!.getReader();
-    const reading = reader.read();
-    yield* TestClock.adjust("1 minute");
-    assert.deepEqual([...running], [2, 3]);
-    yield* Effect.promise(() => reader.cancel());
-    yield* Effect.promise(() => reading);
-    yield* TestClock.adjust("1 minute");
-    assert.deepEqual([...running], [2]);
-
-    firstBusyChecks = 0;
-    yield* TestClock.adjust("5 minutes");
-    assert.equal(firstBusyChecks, 0);
-
-    route.close();
+    assert.equal(watcherSpans.length, 2);
+    assert.deepEqual(
+      watcherSpans.map((span) => span.attributes.get("t3.trace.long_lived")),
+      [true, true],
+    );
   }),
 );
 
