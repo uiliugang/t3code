@@ -32,6 +32,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as BrowserSession from "./BrowserSession.ts";
+import * as ZenCookieAutoSync from "./BrowserImport/ZenCookieAutoSync.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 import { HUMAN_INPUT_CHANNEL } from "./GuestProtocol.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -240,6 +241,7 @@ const layerFileSystem = FileSystem.layerNoop({
 const managerLayer = (
   platform: NodeJS.Platform = "darwin",
   artifacts?: { readonly directory: string; readonly fileSystem: FileSystem.FileSystem },
+  cookieAutoSync?: ZenCookieAutoSync.ZenCookieAutoSync["Service"],
 ) =>
   PreviewManager.layer.pipe(
     Layer.provideMerge(
@@ -250,6 +252,11 @@ const managerLayer = (
       }),
     ),
     Layer.provideMerge(DesktopBrowserHost.layer),
+    Layer.provide(
+      cookieAutoSync === undefined
+        ? Layer.empty
+        : Layer.succeed(ZenCookieAutoSync.ZenCookieAutoSync, cookieAutoSync),
+    ),
     Layer.provideMerge(layerBrowserSession),
     Layer.provideMerge(
       Layer.mock(ElectronDialog.ElectronDialog)({
@@ -3496,5 +3503,137 @@ describe("PreviewManager", () => {
         expect("cause" in error).toBe(false);
       }),
     ),
+  );
+
+  effectIt.effect(
+    "syncs cookies before refresh, hardReload, and keyboard refresh, and invalidates them on clearCookies and CDP clear",
+    () =>
+      Effect.gen(function* () {
+        const events: Array<string> = [];
+        const reloaded = yield* Deferred.make<void>();
+        const cdpInvalidated = yield* Deferred.make<void>();
+        const guestSession = { id: "guest-session" } as unknown as Electron.Session;
+        const cookieAutoSync = ZenCookieAutoSync.ZenCookieAutoSync.of({
+          configure: () => Effect.void,
+          syncNow: () =>
+            Effect.succeed({
+              imported: 0,
+              totalSynced: 0,
+              skipped: 0,
+              syncedAt: "2026-12-26T00:00:00.000Z",
+            }),
+          syncBeforeNavigate: () =>
+            Effect.sync(() => {
+              events.push("sync");
+            }),
+          invalidateCookies: (target) =>
+            Effect.sync(() => {
+              if (target?.session !== undefined) {
+                events.push(
+                  target.session === guestSession
+                    ? "invalidate:session"
+                    : "invalidate:other-session",
+                );
+                Deferred.doneUnsafe(cdpInvalidated, Effect.void);
+                return;
+              }
+              events.push(`invalidate:${target?.partitions?.join(",") ?? "all"}`);
+            }),
+          getStatus: Effect.succeed({
+            enabled: true,
+            syncing: false,
+            lastSyncedAt: null,
+            lastImported: 0,
+            totalSynced: 0,
+            lastError: null,
+          }),
+        });
+        const runtime = yield* Effect.all({
+          manager: PreviewManager.PreviewManager,
+          host: DesktopBrowserHost.DesktopBrowserHost,
+        }).pipe(Effect.provide(managerLayer("darwin", undefined, cookieAutoSync)));
+        const { manager, host } = runtime;
+        const hostLines = yield* Queue.unbounded<string>();
+        yield* host.events.pipe(
+          Stream.runForEach((line) => Queue.offer(hostLines, new TextDecoder().decode(line))),
+          Effect.forkScoped,
+        );
+        const preview = makeFaviconWebContents();
+        let reloadCount = 0;
+        Object.assign(preview.webContents, {
+          session: guestSession,
+          getUserAgent: () => "Electron",
+          isDevToolsOpened: () => false,
+          isFocused: () => true,
+          reload: vi.fn(() => {
+            reloadCount += 1;
+            events.push("reload");
+            if (reloadCount === 2) Deferred.doneUnsafe(reloaded, Effect.void);
+          }),
+          reloadIgnoringCache: vi.fn(() => {
+            events.push("hardReload");
+          }),
+          debugger: {
+            isAttached: () => false,
+            attach: vi.fn(),
+            detach: vi.fn(),
+            sendCommand: vi.fn(async () => ({})),
+            on: vi.fn(),
+            off: vi.fn(),
+          },
+        });
+        fromId.mockReturnValue(preview.webContents);
+        const serverTab = { threadId: "thread-sync", tabId: "server-tab-sync" };
+        yield* manager.createTab("tab_sync", { serverTab });
+        yield* manager.registerWebview("tab_sync", 42);
+        expect(JSON.parse(yield* Queue.take(hostLines))).toMatchObject({
+          type: "attached",
+          ...serverTab,
+        });
+
+        yield* manager.refresh("tab_sync");
+        yield* manager.hardReload("tab_sync");
+        preview.listeners.get("before-input-event")!(
+          { preventDefault() {} } as never,
+          {
+            type: "keyDown",
+            key: "r",
+            meta: true,
+            control: false,
+            shift: false,
+            alt: false,
+          } as never,
+        );
+        yield* Deferred.await(reloaded);
+
+        yield* manager.clearCookies(["persist:t3code-preview-test"]);
+        yield* manager.clearCookies();
+
+        const sendCdp = (message: Record<string, unknown>) =>
+          host.handleCommandLine(
+            JSON.stringify({ type: "cdp", ...serverTab, message: JSON.stringify(message) }),
+          );
+        yield* sendCdp({ id: 1, method: "Target.setAutoAttach", params: {} });
+        yield* sendCdp({ id: 2, method: "Target.attachToTarget", params: { targetId: "GUEST" } });
+        yield* sendCdp({
+          id: 3,
+          method: "Network.clearBrowserCookies",
+          params: {},
+          sessionId: "t3-preview-page",
+        });
+        yield* Deferred.await(cdpInvalidated);
+
+        expect(events).toEqual([
+          "sync",
+          "reload",
+          "sync",
+          "hardReload",
+          "sync",
+          "reload",
+          "invalidate:persist:t3code-preview-test",
+          "invalidate:all",
+          "invalidate:session",
+        ]);
+      }).pipe(Effect.scoped),
   );
 });

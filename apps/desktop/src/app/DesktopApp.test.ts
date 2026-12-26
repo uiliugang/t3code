@@ -226,6 +226,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
                 syncedAt: "1970-01-01T00:00:00.000Z",
               }),
             syncBeforeNavigate: () => Effect.void,
+            invalidateCookies: () => Effect.void,
             getStatus: Effect.succeed({
               enabled: false,
               syncing: false,
