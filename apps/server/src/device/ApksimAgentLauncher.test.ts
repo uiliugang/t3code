@@ -84,7 +84,7 @@ const closedLoopbackPort = Effect.promise(
 );
 
 describe("ApksimAgentLauncher", () => {
-  it.live(
+  it.effect(
     "writes agent-device (0o755) and apksim-target.json (0o600) under device/targets/<session>",
     () =>
       Effect.gen(function* () {
@@ -108,7 +108,7 @@ describe("ApksimAgentLauncher", () => {
         const execInfo = yield* fs.stat(command);
         const targetPath = path.join(targetDir, "apksim-target.json");
         const targetInfo = yield* fs.stat(targetPath);
-        const launcherPath = path.join(targetDir, "apksim-agent-launcher.mjs");
+        const launcherPath = path.join(targetDir, "agent-device-launcher.mjs");
 
         expect(dirInfo.mode & 0o777).toBe(0o700);
         expect(execInfo.mode & 0o777).toBe(0o755);
@@ -130,6 +130,62 @@ describe("ApksimAgentLauncher", () => {
         Effect.provideService(HostProcess.ExecutablePath, process.execPath),
         Effect.provide(NodeServices.layer),
       ),
+  );
+
+  it.live("rejects non-loopback or malformed bridgeOrigin at bind time and runtime", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-apksim-ssrf-" });
+
+      for (const badOrigin of [
+        "http://169.254.169.254:80",
+        "https://evil.example:443",
+        "http://127.0.0.1:43123/extra",
+        "http://user:pass@127.0.0.1:43123",
+        "http://127.0.0.1",
+      ]) {
+        const result = yield* Effect.result(
+          bindApksimAgentLauncher({
+            stateDir,
+            session: "t3-apksim-bad",
+            bridgeOrigin: badOrigin,
+            bridgeToken: "tok",
+            deviceId: "apksim:default",
+          }),
+        );
+        expect(result._tag).toBe("Failure");
+      }
+
+      const command = yield* bindApksimAgentLauncher({
+        stateDir,
+        session: "t3-apksim-tampered",
+        bridgeOrigin: "http://127.0.0.1:43123",
+        bridgeToken: "tok",
+        deviceId: "apksim:default",
+      });
+      const targetPath = path.join(path.dirname(command), "apksim-target.json");
+      yield* fs.writeFileString(
+        targetPath,
+        JSON.stringify({
+          bridgeOrigin: "http://evil.example:8080",
+          bridgeToken: "tok",
+          deviceId: "apksim:default",
+          session: "t3-apksim-tampered",
+        }),
+      );
+      yield* Effect.promise(() =>
+        expect(exec(command, ["snapshot"])).rejects.toMatchObject({
+          code: 1,
+          stderr: expect.stringContaining("Refused apksim bridge origin"),
+        }),
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(HostProcess.IsExecutable, false),
+      Effect.provideService(HostProcess.ExecutablePath, process.execPath),
+      Effect.provide(NodeServices.layer),
+    ),
   );
 
   it.live(
@@ -338,6 +394,17 @@ describe("ApksimAgentLauncher", () => {
       );
       expect(inlineResult.stdout).toBe("Captured frame\n");
       expect(Buffer.from(yield* fs.readFile(expectedInlinePath))).toEqual(pngBytes);
+
+      const densityShot = path.join("via-density", "capture.png");
+      const expectedDensityPath = path.join(realWorkDir, densityShot);
+      yield* Effect.promise(() =>
+        exec(
+          command,
+          ["--state-dir", "/tmp/ignored-state", "screenshot", "--pixel-density", "2", densityShot],
+          { cwd: realWorkDir },
+        ),
+      );
+      expect(Buffer.from(yield* fs.readFile(expectedDensityPath))).toEqual(pngBytes);
     }).pipe(
       Effect.scoped,
       Effect.provideService(HostProcess.IsExecutable, false),

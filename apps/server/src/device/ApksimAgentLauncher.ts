@@ -19,9 +19,12 @@ const encodeTarget = Schema.encodeEffect(
 
 const TARGETS_DIR = "device/targets";
 const TARGET_FILE = "apksim-target.json";
-const LAUNCHER_FILE = "apksim-agent-launcher.mjs";
+// Keep the same filename as AgentDeviceShim so DeviceService's close fallback finds it.
+const LAUNCHER_FILE = "agent-device-launcher.mjs";
 const STALE_RUNTIME =
   "This agent-device command is out of date because T3 Code moved or updated its runtime. Call device_open again for a fresh one.";
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 const MANAGED_COMMANDS: ReadonlyArray<string> = ["connect", "disconnect", "auth", "daemon"];
 
@@ -34,27 +37,38 @@ const GLOBAL_VALUE_FLAGS: ReadonlyArray<string> = [
   "--serial",
   "--session",
   "--state-dir",
+  "--timeout",
   "--udid",
   "-d",
   "-s",
 ];
 
 const SCREENSHOT_VALUE_FLAGS: ReadonlyArray<string> = [
-  "--config",
+  ...GLOBAL_VALUE_FLAGS,
   "--crop-on",
-  "--device",
   "--format",
-  "--platform",
+  "--pixel-density",
   "--quality",
   "--scale",
   "--screen-mask",
-  "--serial",
-  "--session",
   "--surface",
-  "--udid",
-  "-d",
-  "-s",
 ];
+
+function validateLoopbackBridgeOrigin(bridgeOrigin: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(bridgeOrigin);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (!LOOPBACK_HOSTS.has(parsed.hostname)) return null;
+  const port = Number(parsed.port);
+  if (!parsed.port || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  if (parsed.pathname !== "/" && parsed.pathname !== "") return null;
+  return parsed.origin;
+}
 
 const APKSIM_COMMANDS: Readonly<Record<string, string>> = {
   open: "open [apk|package]          Launch an app or load an APK in apksim",
@@ -114,6 +128,7 @@ const errorCode = (error) => {
 };
 
 const resolveScreenshotDestination = (cmdArgs) => {
+  let outValue;
   let positional;
   for (let index = 0; index < cmdArgs.length; index++) {
     const arg = cmdArgs[index];
@@ -121,27 +136,48 @@ const resolveScreenshotDestination = (cmdArgs) => {
       if (positional === undefined && index + 1 < cmdArgs.length) positional = cmdArgs[index + 1];
       break;
     }
-    if (arg === "--out" && index + 1 < cmdArgs.length) return cmdArgs[index + 1];
-    if (arg.startsWith("--out=") && arg.length > 6) return arg.slice(6);
+    if (arg === "--out") {
+      if (index + 1 < cmdArgs.length && cmdArgs[index + 1] !== "--") {
+        outValue = cmdArgs[index + 1];
+        index++;
+      }
+      continue;
+    }
+    if (arg.startsWith("--out=") && arg.length > 6) {
+      const candidate = arg.slice(6);
+      if (candidate !== "--") outValue = candidate;
+      continue;
+    }
     if (arg.startsWith("-")) {
       if (!arg.includes("=") && screenshotValueFlags.has(arg)) index++;
       continue;
     }
     if (positional === undefined) positional = arg;
   }
-  return positional;
+  return outValue ?? positional;
+};
+
+const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+const parseBridgeCommandUrl = (bridgeOrigin) => {
+  let parsed;
+  try {
+    parsed = new URL(bridgeOrigin);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (!loopbackHosts.has(parsed.hostname)) return null;
+  const port = Number(parsed.port);
+  if (!parsed.port || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  if (parsed.pathname !== "/" && parsed.pathname !== "") return null;
+  return new URL("/agent/command", parsed.origin);
 };
 
 const checkLoopback = (url) => {
-  if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return Promise.resolve(undefined);
-  const port = url.port
-    ? Number(url.port)
-    : url.protocol === "https:"
-      ? 443
-      : url.protocol === "http:"
-        ? 80
-        : 0;
-  if (!Number.isInteger(port) || port <= 0) return Promise.resolve(undefined);
+  const port = Number(url.port);
+  if (!Number.isInteger(port) || port <= 0) return Promise.resolve("EINVAL");
   return new Promise((resolve) => {
     const socket = connect({ host: url.hostname.replace(/^\\[|\\]$/g, ""), port });
     socket.setTimeout(3000, () => {
@@ -210,12 +246,12 @@ const postCommand = (url, token, body) =>
 
 const main = async () => {
   const args = process.argv.slice(2);
-  const end = args.indexOf("--");
-  const options = end < 0 ? args : args.slice(0, end);
+  let separatorIndex = -1;
   let commandIndex = -1;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === "--") {
+      separatorIndex = index;
       if (index + 1 < args.length) commandIndex = index + 1;
       break;
     }
@@ -225,24 +261,28 @@ const main = async () => {
     }
     if (!arg.includes("=") && globalValueFlags.has(arg)) index++;
   }
+  const end = separatorIndex >= 0 ? separatorIndex : args.indexOf("--");
+  const options = end < 0 ? args : args.slice(0, end);
   const command = commandIndex >= 0 ? args[commandIndex] : "";
   const commandArgs =
     commandIndex < 0
       ? args
-      : args[commandIndex - 1] === "--"
-        ? [...args.slice(0, commandIndex - 1), ...args.slice(commandIndex + 1)]
+      : separatorIndex >= 0 && commandIndex === separatorIndex + 1
+        ? [...args.slice(0, separatorIndex), ...args.slice(commandIndex + 1)]
         : [...args.slice(0, commandIndex), ...args.slice(commandIndex + 1)];
 
   const informational =
     args.length === 0 ||
-    ["help", "--help", "-h", "version", "--version"].includes(args[0]) ||
+    command === "help" ||
+    command === "version" ||
     options.includes("--help") ||
-    options.includes("-h");
+    options.includes("-h") ||
+    options.includes("--version");
   if (informational) {
     const topic =
-      args[0] === "help"
-        ? args[1]
-        : command && command !== "help" && command !== "version"
+      command === "help"
+        ? args[commandIndex + 1]
+        : command && command !== "version"
           ? command
           : undefined;
     if (topic && Object.hasOwn(commands, topic)) {
@@ -300,17 +340,10 @@ const main = async () => {
     return;
   }
 
-  let commandUrl;
-  try {
-    commandUrl = new URL(target.bridgeOrigin.replace(/[/]+$/, "") + "/agent/command");
-  } catch {
-    console.error("Invalid apksim bridge origin in target configuration. Call device_open again.");
-    process.exitCode = 1;
-    return;
-  }
-  if (commandUrl.protocol !== "http:" && commandUrl.protocol !== "https:") {
+  const commandUrl = parseBridgeCommandUrl(target.bridgeOrigin);
+  if (!commandUrl) {
     console.error(
-      "Unsupported apksim bridge protocol: " + commandUrl.protocol + ". Call device_open again.",
+      "Refused apksim bridge origin in target configuration (must be a loopback http/https origin with an explicit port). Call device_open again.",
     );
     process.exitCode = 1;
     return;
@@ -424,18 +457,32 @@ const main = async () => {
       if (typeof payload.stderr === "string" && payload.stderr.length > 0) {
         process.stderr.write(payload.stderr);
       }
-      process.exitCode = typeof payload.exitCode === "number" ? payload.exitCode : 0;
+      process.exitCode =
+        typeof payload.exitCode === "number" && Number.isInteger(payload.exitCode)
+          ? payload.exitCode
+          : 0;
       return;
     }
   }
 
-  if (typeof payload.stdout === "string" && payload.stdout.length > 0) {
+  const hasStdout = typeof payload.stdout === "string" && payload.stdout.length > 0;
+  const hasStderr = typeof payload.stderr === "string" && payload.stderr.length > 0;
+  if (hasStdout) {
     process.stdout.write(payload.stdout);
   }
-  if (typeof payload.stderr === "string" && payload.stderr.length > 0) {
+  if (hasStderr) {
     process.stderr.write(payload.stderr);
+  } else if (!ok && !hasStdout) {
+    console.error("apksim command \`" + command + "\` failed (HTTP " + response.status + ").");
   }
-  process.exitCode = typeof payload.exitCode === "number" ? payload.exitCode : ok ? 0 : 1;
+  const rawExitCode = payload.exitCode;
+  process.exitCode = ok
+    ? typeof rawExitCode === "number" && Number.isInteger(rawExitCode)
+      ? rawExitCode
+      : 0
+    : typeof rawExitCode === "number" && Number.isInteger(rawExitCode) && rawExitCode > 0
+      ? rawExitCode
+      : 1;
 };
 
 await main();
@@ -456,11 +503,26 @@ export const bindApksimAgentLauncher = Effect.fn("ApksimAgentLauncher.bind")(fun
   const path = yield* Path.Path;
   const targetsDir = path.join(input.stateDir, TARGETS_DIR);
   const dir = path.join(targetsDir, input.session);
-  if (!input.session || path.dirname(path.normalize(dir)) !== path.normalize(targetsDir)) {
+  if (
+    !input.session ||
+    input.session === "." ||
+    input.session === ".." ||
+    path.basename(input.session) !== input.session ||
+    path.dirname(path.normalize(dir)) !== path.normalize(targetsDir)
+  ) {
     return yield* PlatformError.badArgument({
       module: "ApksimAgentLauncher",
       method: "bind",
       description: "Invalid device session path",
+    });
+  }
+
+  const normalizedOrigin = validateLoopbackBridgeOrigin(input.bridgeOrigin);
+  if (!normalizedOrigin) {
+    return yield* PlatformError.badArgument({
+      module: "ApksimAgentLauncher",
+      method: "bind",
+      description: "Bridge origin must be a loopback http/https origin with an explicit port",
     });
   }
 
@@ -469,7 +531,7 @@ export const bindApksimAgentLauncher = Effect.fn("ApksimAgentLauncher.bind")(fun
 
   const targetPath = path.join(dir, TARGET_FILE);
   const targetContent = yield* encodeTarget({
-    bridgeOrigin: input.bridgeOrigin,
+    bridgeOrigin: normalizedOrigin,
     bridgeToken: input.bridgeToken,
     deviceId: input.deviceId,
     session: input.session,
