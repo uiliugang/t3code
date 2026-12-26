@@ -82,7 +82,7 @@ describe("bot inbox", () => {
       expect(BOT_ROUTER_INBOX_KIND_LABELS[kind]).toBeDefined();
       expect(mSource(BOT_ROUTER_INBOX_KIND_LABELS[kind])).toBe(expectedLabels[kind]);
     }
-    expect([...BOT_SUPERVISION_VIEWS]).toEqual(["router", "lanes", "watchdog", "ledger"]);
+    expect([...BOT_SUPERVISION_VIEWS]).toEqual(["router", "review", "lanes", "watchdog", "ledger"]);
   });
 
   it("ranks all ten kinds by the shared priority", () => {

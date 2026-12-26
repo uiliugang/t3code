@@ -13,6 +13,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   botLaneTargetThreadId,
@@ -73,11 +74,14 @@ import {
   type BotMissionDetailsView,
 } from "./BotMissionDetailsCard";
 import type { BotMissionPanelRuntime, BotMissionPanelTab } from "./BotMissionPanel";
+import { BotPendingSummaryBar } from "./BotPendingSummaryBar";
 import { BotPetIcon } from "./BotPetIcon";
+import { deriveBotPetVisualState } from "./botPetState";
+import { BotReviewView } from "./BotReviewView";
 import {
   BotRouterFallbackHeader,
-  BotRouterHeaderAddon,
   BotRouterHeaderTrailing,
+  BotRouterOverflowMenu,
 } from "./BotRouterHeader";
 import { BotWatchdogPanel } from "./BotWatchdogPanel";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
@@ -144,10 +148,15 @@ export function BotPage() {
     settings: candidate.settings,
   }));
 
+  const resolvedEnvironmentLabel =
+    environments.find((env) => env.environmentId === resolvedTarget.environmentId)?.label ??
+    String(resolvedTarget.environmentId);
+
   return (
     <BotEnvironmentSession
       key={resolvedTarget.environmentId}
       environmentId={resolvedTarget.environmentId}
+      environmentLabel={resolvedEnvironmentLabel}
       configuredThreadId={resolvedTarget.settings.botThreadId}
       botName={effectiveBotName(resolvedTarget.settings.botName)}
       botIcon={resolvedTarget.settings.botIcon}
@@ -171,6 +180,7 @@ interface BotPageEnvironmentTarget {
 
 function BotEnvironmentSession({
   environmentId,
+  environmentLabel,
   configuredThreadId,
   botName,
   botIcon,
@@ -178,6 +188,7 @@ function BotEnvironmentSession({
   onSelectEnvironment,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
   readonly configuredThreadId: ThreadId | null;
   readonly botName: string;
   readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
@@ -227,6 +238,34 @@ function BotEnvironmentSession({
     overview: reconciledOverview,
     onRefresh: () => overviewQuery.refresh(),
   });
+  const pendingCount = inbox.buckets.needsYou.length;
+  const [celebrateState, setCelebrateState] = useState<{
+    readonly prevCount: number;
+    readonly token: number;
+  }>({ prevCount: pendingCount, token: 0 });
+  const [clearedCelebrateToken, setClearedCelebrateToken] = useState(0);
+  if (pendingCount !== celebrateState.prevCount) {
+    setCelebrateState({
+      prevCount: pendingCount,
+      token:
+        celebrateState.prevCount > 0 && pendingCount === 0
+          ? celebrateState.token + 1
+          : celebrateState.token,
+    });
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expires the 2s post-clear celebratory pet timer
+  useEffect(() => {
+    if (celebrateState.token === 0) return;
+    const activeToken = celebrateState.token;
+    const timer = window.setTimeout(() => {
+      setClearedCelebrateToken(activeToken);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [celebrateState.token]);
+  const celebrating =
+    pendingCount === 0 &&
+    celebrateState.token > 0 &&
+    clearedCelebrateToken !== celebrateState.token;
   // `lane` may arrive already scoped (`bot:lane:<id>`) from a deep link; normalize before matching.
   const normalizedLane = lane !== null ? (botLaneTargetThreadId(lane) ?? lane) : null;
   const requestedLaneThreadRef =
@@ -277,13 +316,14 @@ function BotEnvironmentSession({
     !laneInList &&
     (!requestedLaneFamilyMounted || requestedLaneFamilyStatus === "pending");
 
-  const go = (next: { view: BotSupervisionView; lane?: ThreadId | null }) => {
+  const go = (next: { view: BotSupervisionView; lane?: ThreadId | null; item?: string | null }) => {
     void navigate({
       to: "/bot",
       search: {
         env: environmentId,
         view: next.view,
         ...(next.lane !== null && next.lane !== undefined ? { lane: next.lane } : {}),
+        ...(next.item !== null && next.item !== undefined ? { item: next.item } : {}),
       },
     });
   };
@@ -381,7 +421,7 @@ function BotEnvironmentSession({
               threads: threadShells,
               ...(isCurrent
                 ? {
-                    overviewPendingCount: inbox.buckets.needsYou.length,
+                    overviewPendingCount: pendingCount,
                     overviewHasDanger: inbox.badge.danger || laneSummary.failedCount > 0,
                   }
                 : {}),
@@ -398,6 +438,27 @@ function BotEnvironmentSession({
       />
     ) : null;
 
+  if (view === "review") {
+    return (
+      <BotWorkspaceShell>
+        <BotReviewView
+          environmentId={environmentId}
+          environmentLabel={environmentLabel}
+          botName={botName}
+          botIcon={botIcon ?? DEFAULT_BOT_ICON}
+          environmentSelector={environmentSelector}
+          inbox={inbox}
+          selectedItemId={search.item ?? null}
+          celebrating={celebrating}
+          onSelectItem={(itemId) => updateSearch({ view: "review", item: itemId ?? undefined })}
+          onBack={() => go({ view: "router" })}
+          onOpenLane={openLaneByThreadId}
+          onRefreshOverview={() => overviewQuery.refresh()}
+        />
+      </BotWorkspaceShell>
+    );
+  }
+
   return (
     <BotWorkspaceShell>
       <BotRouterView
@@ -412,8 +473,11 @@ function BotEnvironmentSession({
         onRetryOverview={() => overviewQuery.refresh()}
         inbox={inbox}
         lanes={lanes}
+        celebrating={celebrating}
+        onOpenReview={(itemId) => go({ view: "review", item: itemId ?? null })}
         onOpenLane={openLaneByThreadId}
         onOpenLedger={() => go({ view: "ledger" })}
+        onOpenWatchdog={() => go({ view: "watchdog" })}
       />
     </BotWorkspaceShell>
   );
@@ -474,8 +538,11 @@ function BotRouterView({
   onRetryOverview,
   inbox,
   lanes,
+  celebrating,
+  onOpenReview,
   onOpenLane,
   onOpenLedger,
+  onOpenWatchdog,
 }: {
   readonly environmentId: EnvironmentId;
   readonly configuredThreadId: ThreadId | null;
@@ -488,8 +555,11 @@ function BotRouterView({
   readonly onRetryOverview: () => void;
   readonly inbox: BotInboxActions;
   readonly lanes: ReadonlyArray<BotSupervisionLaneSummary>;
+  readonly celebrating: boolean;
+  readonly onOpenReview: (itemId?: string) => void;
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
   readonly onOpenLedger: () => void;
+  readonly onOpenWatchdog: () => void;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -595,30 +665,35 @@ function BotRouterView({
   const laneSummary = summarizeBotSupervisionLanes(lanes);
   const pendingCount = inbox.buckets.needsYou.length;
   const hasDanger = inbox.badge.danger || laneSummary.failedCount > 0;
+  const botThreadWorking = activeThreadShell !== null && isThreadWorking(activeThreadShell);
+  const petVisualState = deriveBotPetVisualState({
+    online: true,
+    stuck: hasDanger,
+    pendingCount,
+    working: botThreadWorking || laneSummary.runningCount > 0,
+    celebrating,
+  });
+  const openMemoryPanel = (controls: BotDetailsPanelControls) => {
+    setDetailsView("memory");
+    controls.setOpen(true);
+  };
+  const renderHeaderTrailing = (controls: BotDetailsPanelControls) => (
+    <BotRouterOverflowMenu
+      onOpenMemory={() => openMemoryPanel(controls)}
+      onOpenWatchdog={onOpenWatchdog}
+    />
+  );
   const fallbackControls: BotDetailsPanelControls = {
     open: fallbackDetailsOpen,
     presentation: "popover",
     setOpen: setFallbackDetailsOpen,
   };
-  const openMissionPanel = (tab: BotMissionPanelTab, controls: BotDetailsPanelControls) => {
-    setDetailsView("mission");
-    setMissionTab(tab);
-    controls.setOpen(true);
-  };
-  const headerAddonFor = (onOpenMissionPanel: (tab: BotMissionPanelTab) => void) => (
-    <BotRouterHeaderAddon
-      pendingCount={pendingCount}
-      runningCount={laneSummary.runningCount}
-      supervisedCount={laneSummary.total}
-      failedCount={laneSummary.failedCount}
-      attentionCount={laneSummary.attentionCount}
-      hasDanger={hasDanger}
-      environmentSelector={environmentSelector}
-      onOpenMissionPanel={onOpenMissionPanel}
-    />
-  );
   const fallbackTrailing = (
     <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+      <BotRouterOverflowMenu
+        onOpenMemory={() => openMemoryPanel(fallbackControls)}
+        onOpenWatchdog={onOpenWatchdog}
+      />
       <BotRouterHeaderTrailing
         missionPanelOpen={fallbackDetailsOpen}
         pendingCount={pendingCount}
@@ -650,6 +725,7 @@ function BotRouterView({
     onViewChange: setDetailsView,
     onMissionTabChange: setMissionTab,
     onMemoryTabChange: setMemoryTab,
+    onOpenWatchdog,
   };
   const showingFallback = readyThreadId === null || (poppedOut && activeThreadRef !== null);
 
@@ -662,7 +738,8 @@ function BotRouterView({
               headerRef={fallbackHeaderRef}
               botName={botName}
               botIcon={botIcon}
-              addon={headerAddonFor((tab) => openMissionPanel(tab, fallbackControls))}
+              visualState={petVisualState}
+              addon={environmentSelector}
               trailing={fallbackTrailing}
             />
             <PoppedOutThreadState threadRef={activeThreadRef} />
@@ -675,7 +752,18 @@ function BotRouterView({
             routeKind="server"
             botPage
             hideLegacyBotDetails
-            botHeaderAddon={(controls) => headerAddonFor((tab) => openMissionPanel(tab, controls))}
+            botPetVisualState={petVisualState}
+            botActiveTaskCount={laneSummary.runningCount}
+            botHeaderAddon={environmentSelector}
+            botHeaderTrailing={renderHeaderTrailing}
+            botSubHeader={
+              <BotPendingSummaryBar
+                environmentId={environmentId}
+                inbox={inbox}
+                onOpenReview={onOpenReview}
+                onOpenLane={onOpenLane}
+              />
+            }
             botMissionDetails={missionDetails}
           />
         ) : (
@@ -684,7 +772,8 @@ function BotRouterView({
               headerRef={fallbackHeaderRef}
               botName={botName}
               botIcon={botIcon}
-              addon={headerAddonFor((tab) => openMissionPanel(tab, fallbackControls))}
+              visualState={petVisualState}
+              addon={environmentSelector}
               trailing={fallbackTrailing}
             />
             <Empty className="flex-1">

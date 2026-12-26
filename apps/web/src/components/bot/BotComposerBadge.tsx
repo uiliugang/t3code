@@ -67,7 +67,7 @@ function BotComposerBadgeContent({
         }}
       >
         <ComposerBanner.Icon>
-          <BotPetIcon icon={target.settings.botIcon} status={indicator} />
+          <BotPetIcon icon={target.settings.botIcon} status={indicator} usePreferredAppearance />
         </ComposerBanner.Icon>
         <ComposerBanner.Content>{name}</ComposerBanner.Content>
         {statusText !== null ? (

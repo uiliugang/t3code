@@ -53,7 +53,7 @@ describe("SidebarNavigationSettings", () => {
     await expect.element(trigger).toBeVisible();
     await userEvent.click(trigger);
 
-    const issuesItem = page.getByRole("menuitemcheckbox", { name: "Requirements board" });
+    const issuesItem = page.getByRole("menuitemcheckbox", { name: "Requirements & deliveries" });
     await expect.element(issuesItem).toHaveAttribute("aria-checked", "true");
     await userEvent.click(issuesItem);
     await expect.element(issuesItem).toHaveAttribute("aria-checked", "false");
@@ -73,19 +73,19 @@ describe("SidebarNavigationSettings", () => {
     await expect.element(resetButton).not.toBeInTheDocument();
   });
 
-  it("hides the requirements board entry while Bot is enabled", async () => {
+  it("keeps both Bot and Requirements & deliveries configurable while Bot is enabled", async () => {
     using _cleanup = withCleanHiddenEntries();
     setBotEnabled(true);
     await page.viewport(900, 600);
     await using screen = await render(<SidebarNavigationSettings />);
 
-    const trigger = screen.getByRole("button", { name: "Navigation entries: 3 of 3 on" });
+    const trigger = screen.getByRole("button", { name: "Navigation entries: 4 of 4 on" });
     await expect.element(trigger).toBeVisible();
     await userEvent.click(trigger);
 
     await expect.element(page.getByRole("menuitemcheckbox", { name: "Bot" })).toBeVisible();
     await expect
-      .element(page.getByRole("menuitemcheckbox", { name: "Requirements board" }))
-      .not.toBeInTheDocument();
+      .element(page.getByRole("menuitemcheckbox", { name: "Requirements & deliveries" }))
+      .toBeVisible();
   });
 });

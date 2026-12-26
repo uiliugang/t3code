@@ -38,6 +38,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BOT_ICON_LABELS, BotPetIcon } from "../bot/BotPetIcon";
+import { setBotPetAppearance, useBotPetAppearance } from "../bot/botPetState";
 import {
   ComposerEffortColumn,
   ComposerPickerFooter,
@@ -468,11 +469,13 @@ function BotAgentSettingsSection({
   const botDisplayName = effectiveBotName(settings.botName);
   const instructionsDirty = instructionsDraft !== settings.botCustomInstructions;
 
+  const petAppearance = useBotPetAppearance();
+
   return (
     <SettingsSection
       id="bot"
       title={botDisplayName}
-      icon={<BotPetIcon icon={settings.botIcon} />}
+      icon={<BotPetIcon icon={settings.botIcon} usePreferredAppearance />}
       description={gt`Customize the assistant's name, icon, model, supervision scope, and instructions.`}
     >
       <SettingsRow
@@ -529,6 +532,34 @@ function BotAgentSettingsSection({
               }}
             />
           </div>
+        }
+      />
+
+      <SettingsRow
+        title={gt`Pet style`}
+        description={gt`Display a 5-state pixel cat or a classic linear icon for ${{ name: botDisplayName }}.`}
+        control={
+          <ToggleGroup
+            variant="outline"
+            size="sm"
+            aria-label={gt`Pet style`}
+            value={[petAppearance]}
+            onValueChange={(next) => {
+              const selected = next[0];
+              if (selected === "pixel_cat" || selected === "icon") {
+                setBotPetAppearance(selected);
+              }
+            }}
+          >
+            <Toggle value="pixel_cat">
+              <BotPetIcon icon={settings.botIcon} appearance="pixel_cat" />
+              {gt`Pixel cat`}
+            </Toggle>
+            <Toggle value="icon">
+              <BotPetIcon icon={settings.botIcon} appearance="icon" />
+              {gt`Linear icon`}
+            </Toggle>
+          </ToggleGroup>
         }
       />
 
@@ -711,7 +742,7 @@ function BotAgentSettingsSection({
           {...searchableSetting("bot-entry-placement")}
           title={gt`Entry position`}
           settingKeys={["botEntryPlacement"]}
-          description={gt`Where the shortcut to ${{ name: botDisplayName }} appears.`}
+          description={gt`Choose whether ${{ name: botDisplayName }} also shows a quick entry above the chat composer.`}
           resetAction={
             settings.botEntryPlacement !== DEFAULT_BOT_ENTRY_PLACEMENT ? (
               <SettingResetButton
@@ -735,13 +766,13 @@ function BotAgentSettingsSection({
                 <SelectTrigger size="sm" aria-label={gt`Entry position`}>
                   <SelectValue>
                     {settings.botEntryPlacement === "composer_top"
-                      ? gt`Above chat composer`
-                      : gt`Bottom of left sidebar`}
+                      ? gt`Sidebar & above chat composer`
+                      : gt`Sidebar only`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="sidebar_footer">{gt`Bottom of left sidebar`}</SelectItem>
-                  <SelectItem value="composer_top">{gt`Above chat composer`}</SelectItem>
+                  <SelectItem value="sidebar_footer">{gt`Sidebar only`}</SelectItem>
+                  <SelectItem value="composer_top">{gt`Sidebar & above chat composer`}</SelectItem>
                 </SelectPopup>
               </Select>
             </div>

@@ -1,11 +1,23 @@
+import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
-import { PanelRightIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  BookOpenIcon,
+  CalendarClockIcon,
+  CatIcon,
+  EllipsisIcon,
+  MessageCircleIcon,
+  PanelRightIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { RefObject } from "react";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { BotPetIcon } from "./BotPetIcon";
+import { setBotPetAppearance, useBotPetAppearance, type BotPetVisualState } from "./botPetState";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 
 function StatusPill({
@@ -219,16 +231,78 @@ export function BotRouterHeaderTrailing({
   );
 }
 
+export function BotRouterOverflowMenu({
+  onOpenMemory,
+  onOpenWatchdog,
+}: {
+  readonly onOpenMemory: () => void;
+  readonly onOpenWatchdog: () => void;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const petAppearance = useBotPetAppearance();
+
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            data-bot-overflow-trigger
+            className="shrink-0 [-webkit-app-region:no-drag]"
+            aria-label={gt`More Bot options`}
+          />
+        }
+      >
+        <EllipsisIcon className="size-4" aria-hidden strokeWidth={1.5} />
+      </MenuTrigger>
+      <MenuPopup align="end">
+        <MenuItem onClick={onOpenMemory}>
+          <BookOpenIcon aria-hidden strokeWidth={1.5} />
+          {gt`Memory & instructions`}
+        </MenuItem>
+        <MenuItem onClick={() => void navigate({ to: "/settings/scheduled-tasks" })}>
+          <CalendarClockIcon aria-hidden strokeWidth={1.5} />
+          {gt`Scheduled tasks`}
+        </MenuItem>
+        <MenuItem onClick={() => void navigate({ to: "/settings/access" })}>
+          <MessageCircleIcon aria-hidden strokeWidth={1.5} />
+          {gt`WeChat & channels`}
+        </MenuItem>
+        <MenuItem onClick={onOpenWatchdog}>
+          <ActivityIcon aria-hidden strokeWidth={1.5} />
+          {gt`Watchdog diagnostics`}
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem
+          onClick={() => setBotPetAppearance(petAppearance === "pixel_cat" ? "icon" : "pixel_cat")}
+        >
+          <CatIcon aria-hidden strokeWidth={1.5} />
+          {petAppearance === "pixel_cat" ? gt`Use linear icon` : gt`Use pixel cat`}
+        </MenuItem>
+        <MenuItem onClick={() => void navigate({ to: "/settings/bot" })}>
+          <SettingsIcon aria-hidden strokeWidth={1.5} />
+          {gt`Bot settings`}
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 /** The Router's own single-row header while ChatView is loading, failed, or popped out. */
 export function BotRouterFallbackHeader({
   botName,
   botIcon,
+  visualState,
   addon,
   trailing,
   headerRef,
 }: {
   readonly botName: string;
   readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
+  readonly visualState?: BotPetVisualState | undefined;
   readonly addon: React.ReactNode;
   readonly trailing: React.ReactNode;
   readonly headerRef?: RefObject<HTMLElement | null> | undefined;
@@ -241,7 +315,7 @@ export function BotRouterFallbackHeader({
     >
       <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-          <BotPetIcon icon={botIcon} />
+          <BotPetIcon icon={botIcon} visualState={visualState} usePreferredAppearance />
           <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{botName}</h2>
           {addon}
         </div>
