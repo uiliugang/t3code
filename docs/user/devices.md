@@ -58,8 +58,8 @@ Connect to a [Simlock](https://incubator.callstack.com/simlock/) device pool (re
 
 Run Android `.apk`, `.apks`, and `.xapk` apps locally without installing Android Studio or the Android Emulator:
 
-1. Install `apksim` on the environment's server machine: `brew install aglose/apksim/apksim` (or point **Settings → Devices → apksim binary path** at a custom executable).
-2. Enable **Settings → Devices → Use devices** and **Use apksim for Android APKs**.
+1. Install `apksim` on the environment's server machine: `brew install aglose/apksim/apksim` (or set a custom executable under **Settings → Devices → apksim → Executable path**).
+2. Enable **Settings → Labs → apksim Android simulator** and **Settings → Devices → Use devices**.
 3. Open the `apksim` device in the **Device** panel to pick a discovered workspace APK or enter an APK path, and use **Tools → Switch APK** to load another build. Agents can also pass `apkPath` to `device_open` to launch an app directly.
 
 Compared with the Android Emulator, `apksim` targets Android 17, does not include Google Play Services, and requires native libraries matching the host CPU architecture (ABI).

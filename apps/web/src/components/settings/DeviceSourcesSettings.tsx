@@ -432,7 +432,7 @@ export function DeviceSourcesSettings(props: {
     }),
   });
 
-  if (props.supportsApksim) {
+  if (props.supportsApksim && active.some((member) => member.settings?.apksimEnabled === true)) {
     const singleVersion =
       active.length === 1
         ? active[0]?.state?.hosts.find((host) => host.kind === "apksim")?.apksimVersion
@@ -450,9 +450,9 @@ export function DeviceSourcesSettings(props: {
         const apksim = member.state?.hosts.find((host) => host.kind === "apksim");
         const added = member.state
           ? member.state.supportsApksimHosts === true &&
-            member.settings?.apksimEnabled !== false &&
+            member.settings?.apksimEnabled === true &&
             apksim !== undefined
-          : member.settings?.apksimEnabled !== false;
+          : member.settings?.apksimEnabled === true;
         if (!added) {
           return { environmentId: member.environmentId, label: member.label, added: false };
         }

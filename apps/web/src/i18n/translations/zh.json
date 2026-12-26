@@ -13647,14 +13647,12 @@
   "ff8198064377737e": "刷新以查找本机设备。",
   "f1d9d30100b3aeb9": "本机设备",
   "86abc2f93a297307": "T3 Code 启动的本机模拟器连续这么久未被智能体使用时会自动关闭。设为 0 可关闭此功能。",
-  "241c959b3ca61aa3": "分钟",
   "3f6dd89a56ef1f7c": "限制同时运行或启动的本机模拟器数量。设为 0 表示不限。",
   "f2fd4b38b4524fa9": "设备清单",
   "de1814af610b6b67": "部分设备状态未能获取。",
+  "2d8185ffc9e351ce": "留空则自动搜索 PATH 和 Homebrew。",
   "13553ae67c0b285b": "使用 apksim 在本地运行 Android APK，无需 Android Studio 或 Android 模拟器。",
-  "deea3041055f3d5b": "将 apksim 设置重置为默认值",
-  "d9df50f5e924a810": "使用 apksim 运行 Android APK",
-  "0335dc3d47cd636f": "可选的 apksim 可执行文件自定义路径。留空则自动搜索 PATH 和 Homebrew。",
+  "7a7d4dc2429f37c3": "apksim Android 模拟器",
   "75d2f7c5d1fa8b4f": "将 apksim 可执行文件路径重置为默认值",
   "5442fc26954b6bd2": "apksim 可执行文件路径",
   "62017ef7b25bf4cd": "设备设置未在所有环境中保存",
@@ -13678,7 +13676,6 @@
     "。"
   ],
   "2c44c267d0fa7b8f": "已在此环境中检测到。",
-  "bd0d9d7e3a45b438": "已在此环境中关闭。",
   "208d7ad14780f768": "开启设备支持后即可检测 apksim。",
   "b3812f5cfed21a47": [
     "未检测到。请通过 ",
@@ -13866,6 +13863,16 @@
       "t": "Link",
       "i": 1,
       "c": "前往配置名称、图标、模型与监管策略"
+    },
+    "。"
+  ],
+  "f38b703ef6daf0a9": [
+    "使用 apksim 在本地运行 Android APK，无需 Android Studio 或 Android 模拟器。",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "前往设备设置配置"
     },
     "。"
   ],
@@ -16324,6 +16331,7 @@
   "8d64869059ad6f90": "访客链接",
   "88a0f175a2ee5030": "测试版 共享 访客 邀请 链接 队友 观看 t3 connect 隧道",
   "250a9fc4b7e8bbda": "测试版 工作流 workflow 持久 运行 自动化 步骤 计划 webhook 文件夹",
+  "8b9983110c5e659f": "实验 测试版 apksim android apk apks xapk 轻量 模拟器 运行时",
   "0601149630bdfde3": "beta bot 哈基米 宠物 助理 统筹 监管 合并请求 会话",
   "70c4276eea57cad1": "Bot 名称",
   "2b903c50e700cfb4": "bot 名称 昵称 哈基米 改名 提及 @",
@@ -16479,7 +16487,7 @@
   "1b2f5a8deec6762f": "模拟器 支持 xcode android studio sdk avd 运行时",
   "78936a86248645f6": "空闲关闭（分钟）",
   "ff2938c0ac223ce9": "本机模拟器实例上限",
-  "77b6cff4512abfd9": "apksim android apk apks xapk 轻量 模拟器 运行时",
+  "1b694a111f04b226": "可执行文件路径",
   "a89e8ff8080eb6e1": "apksim 自定义 可执行文件 二进制 路径 cli brew",
   "57f4ae0cbcf14d19": "浏览器配置文件",
   "6ab3d09cfcebe160": "浏览",

@@ -1948,7 +1948,7 @@ export const ServerSettings = Schema.Struct({
   deviceHosts: SshDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-  apksimEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  apksimEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   apksimBinaryPath: TrimmedString.check(
     Schema.isMaxLength(4_096),
     Schema.isPattern(/^[^\0\r\n]*$/),

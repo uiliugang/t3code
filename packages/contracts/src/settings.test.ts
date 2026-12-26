@@ -208,7 +208,7 @@ describe("built-in preferences", () => {
       deviceHosts: [],
       easDeviceHosts: [],
       simlockDeviceHosts: [],
-      apksimEnabled: true,
+      apksimEnabled: false,
       apksimBinaryPath: "",
       projectSettingsFolded: false,
       providerInstances: {},
@@ -228,13 +228,13 @@ describe("built-in preferences", () => {
       guestSharingEnabled: false,
       promptSuggestionsEnabled: false,
       offeredSourceControlProviders: { gitlab: true },
-      apksimEnabled: false,
+      apksimEnabled: true,
       apksimBinaryPath: "/usr/local/bin/apksim",
     };
     expect(
       decodeServerSettings(encodeServerSettings(decodeServerSettings(serverOverrides))),
     ).toMatchObject(serverOverrides);
-    expect(requiredScopesForServerSettingsPatch({ apksimEnabled: false })).toEqual([
+    expect(requiredScopesForServerSettingsPatch({ apksimEnabled: true })).toEqual([
       AuthSettingsWriteScope,
     ]);
     expect(

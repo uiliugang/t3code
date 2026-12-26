@@ -250,6 +250,35 @@ describe("searchSettings", () => {
     expect(enabledSearchPaths).toContain("/settings/meituan");
   });
 
+  it("gates the apksim device executable path search entry behind the Labs switch", () => {
+    const baseAvailability = {
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: false,
+      hasThreadAutoSettlement: false,
+    };
+    const disabledIds = searchSettings(
+      "apksim",
+      filterAvailableSettingsSearchItems({
+        ...baseAvailability,
+        hasApksimEnvironment: false,
+      }),
+    ).map((item) => item.id);
+    expect(disabledIds).toContain("apksim-beta");
+    expect(disabledIds).not.toContain("apksim-binary-path");
+
+    const enabledIds = searchSettings(
+      "apksim",
+      filterAvailableSettingsSearchItems({
+        ...baseAvailability,
+        hasApksimEnvironment: true,
+      }),
+    ).map((item) => item.id);
+    expect(enabledIds).toContain("apksim-beta");
+    expect(enabledIds).toContain("apksim-binary-path");
+  });
+
   it("finds where subagents and side chats open by any of its names", () => {
     for (const query of ["side panel", "subagent", "side chat", "linked thread", "middle click"]) {
       expect(searchSettings(query).map((item) => item.id)).toContain("side-thread-open-target");

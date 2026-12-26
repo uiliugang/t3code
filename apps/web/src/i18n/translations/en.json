@@ -14593,14 +14593,12 @@
   "ff8198064377737e": "Refresh to find local devices.",
   "f1d9d30100b3aeb9": "Local devices",
   "86abc2f93a297307": "Close local simulators started by T3 Code after this long without agent use. Enter 0 to turn off idle shutdown.",
-  "241c959b3ca61aa3": "min",
   "3f6dd89a56ef1f7c": "Limits how many local simulators can run or start at once. Enter 0 for no limit.",
   "f2fd4b38b4524fa9": "Device inventory",
   "de1814af610b6b67": "Some devices could not be listed.",
+  "2d8185ffc9e351ce": "Leave empty to search PATH and Homebrew.",
   "13553ae67c0b285b": "Run Android APKs locally with apksim without Android Studio or the Android Emulator.",
-  "deea3041055f3d5b": "Reset apksim setting to default",
-  "d9df50f5e924a810": "Use apksim for Android APKs",
-  "0335dc3d47cd636f": "Optional custom path to the apksim executable. Leave empty to search PATH and Homebrew.",
+  "7a7d4dc2429f37c3": "apksim Android simulator",
   "75d2f7c5d1fa8b4f": "Reset apksim binary path to default",
   "5442fc26954b6bd2": "apksim binary path",
   "62017ef7b25bf4cd": "Device settings not saved on all environments",
@@ -14624,7 +14622,6 @@
     "."
   ],
   "2c44c267d0fa7b8f": "Detected on this environment.",
-  "bd0d9d7e3a45b438": "Turned off on this environment.",
   "208d7ad14780f768": "Turn on device support to detect apksim.",
   "b3812f5cfed21a47": [
     "Not detected. Install with ",
@@ -14812,6 +14809,16 @@
       "t": "Link",
       "i": 1,
       "c": "Configure name, icon, model, and supervision"
+    },
+    "."
+  ],
+  "f38b703ef6daf0a9": [
+    "Run Android APKs locally with apksim without Android Studio or the Android Emulator.",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Configure in Devices"
     },
     "."
   ],
@@ -17337,6 +17344,7 @@
   "8d64869059ad6f90": "Guest links",
   "88a0f175a2ee5030": "beta share guest invite link teammate watch t3 connect tunnel",
   "250a9fc4b7e8bbda": "beta workflow durable runs automation steps schedule webhook folder",
+  "8b9983110c5e659f": "beta experimental apksim android apk apks xapk lightweight simulator runtime",
   "0601149630bdfde3": "beta bot assistant pet coordinator supervise fleet pull requests threads",
   "70c4276eea57cad1": "Bot name",
   "2b903c50e700cfb4": "bot name nickname display mention",
@@ -17492,7 +17500,7 @@
   "1b2f5a8deec6762f": "simulator support xcode android studio sdk avd runtime",
   "78936a86248645f6": "Idle shutdown (minutes)",
   "ff2938c0ac223ce9": "Maximum local simulator instances",
-  "77b6cff4512abfd9": "apksim android apk apks xapk lightweight simulator runtime",
+  "1b694a111f04b226": "Executable path",
   "a89e8ff8080eb6e1": "apksim custom executable binary path cli brew",
   "57f4ae0cbcf14d19": "Browser profiles",
   "6ab3d09cfcebe160": "Browsing",
