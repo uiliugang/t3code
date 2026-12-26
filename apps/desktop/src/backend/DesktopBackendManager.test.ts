@@ -17,6 +17,7 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -29,6 +30,7 @@ import * as Sink from "effect/Sink";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -1010,5 +1012,81 @@ describe("DesktopBackendManager", () => {
       yield* Fiber.join(quitFiber);
       assert.isTrue(yield* Deferred.isDone(teardownFinished));
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "marks desktop.backendProcess.awaitExit long-lived and succeeds on signal termination",
+    () =>
+      Effect.gen(function* () {
+        const awaitExitSpans: Array<{
+          readonly exitTag: Exit.Exit<unknown, unknown>["_tag"];
+          readonly longLived: unknown;
+        }> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (endTime, exit) => {
+              end(endTime, exit);
+              if (span.name === "desktop.backendProcess.awaitExit") {
+                awaitExitSpans.push({
+                  exitTag: exit._tag,
+                  longLived: span.attributes.get("t3.trace.long_lived"),
+                });
+              }
+            };
+            return span;
+          },
+        });
+        const runWithExit = (
+          exitCode: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>,
+        ) =>
+          DesktopBackendManager.runBackendProcess({
+            ...baseConfig,
+            desktopTelemetryStream: Stream.empty,
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(
+                  ChildProcessSpawner.ChildProcessSpawner,
+                  ChildProcessSpawner.make(() => Effect.succeed(makeProcess({ exitCode }))),
+                ),
+                layerHealthyHttpClient,
+                Layer.mock(NetService.NetService, {}),
+              ),
+            ),
+            Effect.provideService(Tracer.Tracer, tracer),
+          );
+
+        const signalResult = yield* runWithExit(
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "ChildProcess",
+              method: "exitCode",
+              cause: new Error("Process interrupted due to receipt of signal: 'SIGKILL'"),
+            }),
+          ),
+        );
+        assert.isTrue(Option.isNone(signalResult.code));
+        assert.equal(signalResult.reason, "killed by SIGKILL");
+
+        const unexpectedExit = yield* runWithExit(
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "ChildProcess",
+              method: "exitCode",
+              cause: new Error("waitpid failed"),
+            }),
+          ),
+        ).pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(unexpectedExit));
+
+        assert.deepEqual(awaitExitSpans, [
+          { exitTag: "Success", longLived: true },
+          { exitTag: "Failure", longLived: true },
+        ]);
+      }),
   );
 });
