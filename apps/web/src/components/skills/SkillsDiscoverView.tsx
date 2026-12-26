@@ -522,7 +522,14 @@ function SkillsDiscoverEnvironmentPane({
   };
 
   const handleRemoveCustomSource = async (source: MarketplaceSourceDescriptor) => {
-    if (!canUseMarketplace || removingSourceId !== null) return;
+    if (
+      !canUseMarketplace ||
+      removingSourceId !== null ||
+      source.builtIn ||
+      !source.capabilities.removable
+    ) {
+      return;
+    }
     const confirmed = await requestConfirmDialog(
       gt`Remove custom marketplace source ${{ name: source.label }}?`,
       { variant: "destructive" },
@@ -546,6 +553,10 @@ function SkillsDiscoverEnvironmentPane({
       });
       if (selectedSourceId === source.id) {
         setSelectedSourceId(null);
+      }
+      setSelectedSummary((current) => (current?.sourceId === source.id ? null : current));
+      if (selectedSummary?.sourceId === source.id) {
+        setMobilePreviewOpen(false);
       }
       setCatalogNonce((current) => current + 1);
       setSearchNonce((current) => current + 1);
@@ -744,7 +755,7 @@ function SkillsDiscoverEnvironmentPane({
                       {source.enabled ? displayLabel : gt`${{ source: displayLabel }} (Disabled)`}
                     </span>
                   </button>
-                  {source.capabilities.removable ? (
+                  {!source.builtIn && source.capabilities.removable ? (
                     <Button
                       size="icon-xs"
                       variant="ghost"
@@ -1041,6 +1052,8 @@ function SkillsDiscoverEnvironmentPane({
           onAdded={(sourceId) => {
             setAddSourceOpen(false);
             setSelectedSourceId(sourceId);
+            setSelectedSummary(null);
+            setMobilePreviewOpen(false);
             setCatalogNonce((current) => current + 1);
             setSearchNonce((current) => current + 1);
           }}

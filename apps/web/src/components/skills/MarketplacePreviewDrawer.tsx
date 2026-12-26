@@ -83,7 +83,7 @@ export function formatMarketplaceSourceLabel(
       source.label === "Meituan mtskills" ||
       source.label === "mtskills"
     ) {
-      return resolve(msg("Meituan mtskills"));
+      return resolve(msg({ context: "marketplace source name" })`Meituan mtskills`);
     }
     return source.label;
   }
@@ -112,13 +112,13 @@ function toSafeExternalUrl(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
-  if (typeof URL.parse === "function") {
-    const parsed = URL.parse(trimmed);
-    if (parsed === null) return null;
+  try {
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
     return parsed.hostname.length > 0 ? parsed.toString() : null;
+  } catch {
+    return null;
   }
-  return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed : null;
 }
 
 function formatByteSize(bytes: number): string {
@@ -240,11 +240,22 @@ export function MarketplacePreviewDrawer({
   const [propagationMode, setPropagationMode] = useState<SkillPropagationPolicy["mode"]>(
     initialPropagation.mode,
   );
-  const [propagationEnvIds, setPropagationEnvIds] = useState<ReadonlyArray<EnvironmentId>>(() =>
-    connectedEnvironments.length > 0
-      ? connectedEnvironments.map((env) => env.environmentId)
-      : [environmentId],
-  );
+  const [propagationEnvIds, setPropagationEnvIds] = useState<ReadonlyArray<EnvironmentId>>(() => {
+    if (initialPropagation.mode === "local-only") {
+      return [environmentId];
+    }
+    const ids: EnvironmentId[] = [];
+    const seen = new Set<EnvironmentId>();
+    for (const env of connectedEnvironments) {
+      if (seen.has(env.environmentId)) continue;
+      seen.add(env.environmentId);
+      ids.push(env.environmentId);
+    }
+    if (!seen.has(environmentId)) {
+      ids.unshift(environmentId);
+    }
+    return ids;
+  });
   const [envScopeMode, setEnvScopeMode] = useState<"all" | "selected">("all");
   const [envScopeIds, setEnvScopeIds] = useState<ReadonlyArray<EnvironmentId>>([environmentId]);
   const [tagScopeMode, setTagScopeMode] = useState<"all" | "selected">("all");
@@ -287,6 +298,7 @@ export function MarketplacePreviewDrawer({
           setPreviewError(null);
           setCandidateChanged(false);
           setInstallError(null);
+          setInstalledSkillKey(null);
           return;
         }
         setPreview(null);
@@ -308,6 +320,7 @@ export function MarketplacePreviewDrawer({
     setPreviewError(null);
     setCandidateChanged(false);
     setInstallError(null);
+    setInstalledSkillKey(null);
     setPreviewNonce((current) => current + 1);
   };
 
@@ -349,6 +362,7 @@ export function MarketplacePreviewDrawer({
   const normalizedTagScopeIds = normalizeCanonicalTagIds(tagScopeIds, tagRegistry);
   const tagOptions = buildTagScopeOptions(tagRegistry, normalizedTagScopeIds);
 
+  const previewConsumed = installedSkillKey !== null;
   const hasEmptySelectedPropagation =
     propagationMode === "selected-environments" && propagationEnvIds.length === 0;
   const existingInstalledKey =
@@ -367,6 +381,7 @@ export function MarketplacePreviewDrawer({
       loading ||
       installing ||
       candidateChanged ||
+      previewConsumed ||
       hasEmptySelectedPropagation
     ) {
       return;
@@ -439,7 +454,7 @@ export function MarketplacePreviewDrawer({
   const updatePolicyLabels: Record<MarketplaceInstallPolicy, string> = {
     notify: gt`Notify`,
     automatic: gt`Auto`,
-    pinned: gt`Pin`,
+    pinned: gt`Pin version`,
   };
 
   const contentTabs: ReadonlyArray<{ readonly id: PreviewContentTab; readonly label: string }> = [
@@ -726,7 +741,7 @@ export function MarketplacePreviewDrawer({
               {gt`Install configuration`}
             </h3>
 
-            <div className="flex flex-col gap-2">
+            <div role="group" aria-label={gt`Propagation policy`} className="flex flex-col gap-2">
               <span className="text-xs font-medium text-foreground">{gt`Propagation policy`}</span>
               <div className="flex flex-wrap gap-2">
                 {(
@@ -802,7 +817,7 @@ export function MarketplacePreviewDrawer({
             </div>
 
             {propagationMode !== "local-only" ? (
-              <div className="flex flex-col gap-2">
+              <div role="group" aria-label={gt`Environment scope`} className="flex flex-col gap-2">
                 <span className="text-xs font-medium text-foreground">{gt`Environment scope`}</span>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -849,6 +864,11 @@ export function MarketplacePreviewDrawer({
                     );
                   })}
                 </div>
+                {envScopeMode === "selected" && envScopeIds.length === 0 ? (
+                  <p className="text-xs text-warning-foreground">
+                    {gt`No environments selected; this skill will stay inactive until at least one environment is chosen.`}
+                  </p>
+                ) : null}
               </div>
             ) : null}
 
@@ -1063,7 +1083,7 @@ export function MarketplacePreviewDrawer({
               <Alert variant="success" size="compact">
                 <CheckCircle2Icon aria-hidden="true" />
                 <AlertDescription>
-                  {gt`Installed ${{ name: preview.declaredName }} on ${{ environment: environmentLabel }}.`}
+                  {gt`Installed ${{ name: preview.declaredName }} on ${{ environment: environmentLabel }}. Reload preview to install again with different settings.`}
                 </AlertDescription>
                 {onViewInstalledSkill ? (
                   <AlertAction>
@@ -1080,18 +1100,18 @@ export function MarketplacePreviewDrawer({
             ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="font-mono text-xs text-muted-foreground">
+              <span data-privacy="project" className="font-mono text-xs text-muted-foreground">
                 {gt`Target: ${{ environment: environmentLabel }} · ${{ digest: preview.digest.slice(0, 12) }}`}
               </span>
               <div className="flex items-center gap-2">
                 <Button
                   size="sm"
-                  variant="ghost"
+                  variant={previewConsumed ? "outline" : "ghost"}
                   disabled={loading || installing}
                   onClick={handleReloadPreview}
                 >
                   <RefreshCwIcon />
-                  {gt`Refresh`}
+                  {previewConsumed ? gt`Reload preview` : gt`Refresh`}
                 </Button>
                 <Button
                   size="sm"
@@ -1101,15 +1121,18 @@ export function MarketplacePreviewDrawer({
                     loading ||
                     installing ||
                     candidateChanged ||
+                    previewConsumed ||
                     hasEmptySelectedPropagation
                   }
                   onClick={() => void handleConfirmInstall()}
                 >
                   {installing
                     ? gt`Installing...`
-                    : installedMatch.installed
-                      ? gt`Reinstall / Update`
-                      : gt`Confirm install`}
+                    : previewConsumed
+                      ? gt`Installed`
+                      : installedMatch.installed
+                        ? gt`Reinstall / Update`
+                        : gt`Confirm install`}
                 </Button>
               </div>
             </div>

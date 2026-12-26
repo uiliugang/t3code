@@ -18160,8 +18160,8 @@
     " again from the update button."
   ],
   "9e415f0ae5ad30e1": "Provider update interrupted",
+  "a0ba8f9573f29c6a": "Meituan mtskills",
   "0373b02574e6f68f": "Tencent SkillHub",
-  "9cc1ac1b431dc72e": "Meituan mtskills",
   "52ee652d9d5dec9f": "Safe",
   "757d376bb86f6109": "Could not load a preview for this skill.",
   "558f3f297f08986b": ["Installed ", ["name"]],
@@ -18169,6 +18169,7 @@
   "a960dc9fc2e166f1": "Could not install skill",
   "f9486b6e65bc81f8": "Notify",
   "bad8d825cfbc6c4c": "Auto",
+  "bdb0172de0cb07b2": "Pin version",
   "273265319e634022": ["Files (", ["count"], ")"],
   "098b9e2f07fce0ea": "Verified",
   "3832c0c9763881d4": "Locked to this previewed content digest",
@@ -18252,7 +18253,13 @@
   "10dd299ab951138d": "Script",
   "589ab460fbdede3b": "The upstream skill package changed after preview. Reload the preview and verify the new digest before installing.",
   "427b31f74abef5e3": "Reload preview",
-  "db54c2a41dd709f4": ["Installed ", ["name"], " on ", ["environment"], "."],
+  "ef382c37cc750b48": [
+    "Installed ",
+    ["name"],
+    " on ",
+    ["environment"],
+    ". Reload preview to install again with different settings."
+  ],
   "90af14e4c69bfb18": ["Target: ", ["environment"], " · ", ["digest"]],
   "5e59d41fc9df8456": "Reinstall / Update",
   "bf15992106123d37": "Confirm install",
