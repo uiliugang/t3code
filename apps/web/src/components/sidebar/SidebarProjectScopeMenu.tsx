@@ -271,12 +271,8 @@ export function SidebarProjectScopeMenu({
       : onlineSelectedCount === selected.length
         ? "online"
         : "partial";
-  const statusDotClassName =
-    onlineState === "online"
-      ? "bg-success"
-      : onlineState === "partial"
-        ? "bg-warning"
-        : "bg-destructive";
+  const showStatusDot = onlineState !== "online";
+  const statusDotClassName = onlineState === "partial" ? "bg-warning" : "bg-destructive";
   const statusBadgeText =
     selected.length === 0
       ? "0"
@@ -302,35 +298,35 @@ export function SidebarProjectScopeMenu({
           ? gt`${{ online: onlineSelectedCount }}/${{ total: selected.length }} online`
           : filtered
             ? gt`${{ selected: selected.length }}/${{ total: environments.length }} environments · all online`
-            : selected.length === 1
-              ? gt`Connected`
-              : gt`${{ online: onlineSelectedCount }}/${{ total: selected.length }} online`;
-  const statusIndicator =
-    environments.length > 0 ? (
-      <>
-        <span id={statusDescriptionId} className="sr-only">
-          {statusTooltip}
-        </span>
-        <SharedTooltipTrigger
-          label={statusTooltip}
-          render={
-            <span
-              data-environment-status={onlineState}
-              className="inline-flex shrink-0 items-center gap-1"
-            />
-          }
-        >
+            : null;
+  const showStatusIndicator = environments.length > 0 && statusTooltip !== null;
+  const statusIndicator = showStatusIndicator ? (
+    <>
+      <span id={statusDescriptionId} className="sr-only">
+        {statusTooltip}
+      </span>
+      <SharedTooltipTrigger
+        label={statusTooltip}
+        render={
+          <span
+            data-environment-status={onlineState}
+            className="inline-flex shrink-0 items-center gap-1"
+          />
+        }
+      >
+        {showStatusDot ? (
           <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", statusDotClassName)} />
-          {statusBadgeText ? (
-            <span
-              className={cn("text-2xs leading-none font-medium tabular-nums", statusTextClassName)}
-            >
-              {statusBadgeText}
-            </span>
-          ) : null}
-        </SharedTooltipTrigger>
-      </>
-    ) : null;
+        ) : null}
+        {statusBadgeText ? (
+          <span
+            className={cn("text-2xs leading-none font-medium tabular-nums", statusTextClassName)}
+          >
+            {statusBadgeText}
+          </span>
+        ) : null}
+      </SharedTooltipTrigger>
+    </>
+  ) : null;
   return (
     <Combobox
       items={orderedKeys}
@@ -384,7 +380,7 @@ export function SidebarProjectScopeMenu({
                 ? gt`${{ projects: projectAriaLabel }} · ${{ environments: environmentLabel }}`
                 : projectAriaLabel
             }
-            aria-describedby={environments.length > 0 ? statusDescriptionId : undefined}
+            aria-describedby={showStatusIndicator ? statusDescriptionId : undefined}
             icon={
               selectedProject ? (
                 <ProjectFavicon
