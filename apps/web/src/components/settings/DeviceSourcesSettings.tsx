@@ -163,6 +163,7 @@ const hostPlatforms = (state: DeviceServiceState | undefined, hostId: string) =>
 export function DeviceSourcesSettings(props: {
   readonly supportsEas: boolean;
   readonly supportsSimlock: boolean;
+  readonly supportsApksim?: boolean;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -430,6 +431,47 @@ export function DeviceSourcesSettings(props: {
       };
     }),
   });
+
+  if (props.supportsApksim) {
+    const singleVersion =
+      active.length === 1
+        ? active[0]?.state?.hosts.find((host) => host.kind === "apksim")?.apksimVersion
+        : undefined;
+    rows.push({
+      key: "apksim",
+      shared: false,
+      title: "apksim",
+      description: singleVersion
+        ? gt`Lightweight local Android APK simulator (${{ version: singleVersion }}).`
+        : members.length > 1
+          ? gt`Lightweight Android APK simulator on each environment's machine.`
+          : gt`Lightweight Android APK simulator on this environment's machine.`,
+      environments: active.map((member) => {
+        const added = member.settings?.apksimEnabled !== false;
+        if (!added) {
+          return { environmentId: member.environmentId, label: member.label, added: false };
+        }
+        const apksim = member.state?.hosts.find((host) => host.kind === "apksim");
+        const status = apksim ? hostStatus(member.state, apksim.id, m) : undefined;
+        return {
+          environmentId: member.environmentId,
+          label: member.label,
+          added: true,
+          platforms: apksim?.platforms,
+          status:
+            status?.tone === "error"
+              ? {
+                  ...status,
+                  action: {
+                    label: gt`Refresh`,
+                    run: () => void list({ environmentId: member.environmentId, input: {} }),
+                  },
+                }
+              : status,
+        };
+      }),
+    });
+  }
 
   const grouped = groupDeviceHosts(
     members.map((member) => ({

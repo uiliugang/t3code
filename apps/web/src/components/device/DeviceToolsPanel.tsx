@@ -1,5 +1,10 @@
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
-import type { DevicePermission, DeviceSummary, DeviceTextSize } from "@t3tools/contracts";
+import type {
+  DeviceHostSummary,
+  DevicePermission,
+  DeviceSummary,
+  DeviceTextSize,
+} from "@t3tools/contracts";
 import { ChevronDown, X } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { msg, useGT, useMessages } from "gt-react";
@@ -15,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
@@ -82,8 +88,15 @@ const LOCATION_PRESETS = [
   { label: msg({ context: "city name" })`Tokyo`, latitude: 35.6762, longitude: 139.6503 },
 ] as const;
 
+function apkBasename(apkPath: string): string {
+  const normalized = apkPath.replace(/[/\\]+$/u, "");
+  const separator = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  return separator >= 0 ? normalized.slice(separator + 1) : normalized;
+}
+
 export function DeviceToolsPanel(props: {
   readonly controls: DeviceControls;
+  readonly hostKind?: DeviceHostSummary["kind"] | undefined;
   readonly hostDiagnostics: string | undefined;
   readonly device: DeviceSummary;
   readonly access: DeviceHubAccess | null;
@@ -93,10 +106,13 @@ export function DeviceToolsPanel(props: {
   readonly className?: string;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const { device, controls } = props;
   const { detail, pending, error, foregroundApp, disabled, act } = controls;
   const settings = detail?.settings;
   const isIos = device.platform === "ios";
+  const isApksim = props.hostKind === "apksim";
+  const loadedApk = detail?.loadedApk ?? null;
 
   return (
     <div
@@ -134,6 +150,28 @@ export function DeviceToolsPanel(props: {
         ) : null}
 
         <Section title={t("App")}>
+          {isApksim ? (
+            <>
+              <Row label={gt`Loaded APK`}>
+                {loadedApk ? (
+                  <SharedTooltipTrigger
+                    label={loadedApk}
+                    render={<span className="truncate font-mono text-xs" />}
+                  >
+                    {apkBasename(loadedApk)}
+                  </SharedTooltipTrigger>
+                ) : (
+                  <span className="truncate font-mono text-xs">-</span>
+                )}
+              </Row>
+              <SubmitRow
+                placeholder={gt`Path to .apk, .apks, or .xapk`}
+                action={gt`Switch APK`}
+                disabled={disabled}
+                onSubmit={(apkPath) => act({ type: "loadApk", apkPath })}
+              />
+            </>
+          ) : null}
           <Row label={t("Foreground")}>
             <span className="truncate font-mono text-xs">{foregroundApp?.id ?? "-"}</span>
           </Row>
@@ -171,7 +209,7 @@ export function DeviceToolsPanel(props: {
           />
         </Section>
 
-        <Section title={t(isIos ? "Simulator" : "Emulator")}>
+        <Section title={t(isIos || isApksim ? "Simulator" : "Emulator")}>
           <Row label={t("Appearance")}>
             <ToggleGroup
               aria-label={t("Appearance")}

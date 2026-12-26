@@ -1,17 +1,21 @@
 import {
+  APKSIM_DEVICE_HOST_ID,
   EnvironmentId,
   ThreadId,
+  type DeviceDetail,
   type DeviceServiceState,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
 import type { RightPanelSurface } from "~/rightPanelStore";
 
 import { act, render } from "../../../test/render";
 
 import { DevicePanel } from "./DevicePanel";
+import type { DeviceControls } from "./useDeviceControls";
 import "~/index.css";
 
 type CommandResult =
@@ -22,6 +26,8 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   list: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   shutdown: vi.fn<(request: unknown) => Promise<CommandResult>>(),
+  deviceAct: vi.fn<(body: unknown) => Promise<boolean>>(),
+  useDeviceControls: vi.fn<(options: unknown) => DeviceControls>(),
   openDevice: vi.fn(),
   closeSurface: vi.fn(),
   closeStoppedDevice: vi.fn(),
@@ -75,6 +81,8 @@ vi.mock("~/state/device", async () => {
     ),
     NO_DEVICE_PROBE_ATOM: Atom.make(AsyncResult.initial<void, never>()),
     useDeviceState: () => ({ state: currentState, loaded: true }),
+    useDeviceHubAccess: () => null,
+    refreshDeviceHubAccess: () => undefined,
   };
 });
 vi.mock("~/state/use-atom-command", () => ({
@@ -112,10 +120,37 @@ vi.mock("~/components/preview/agentOpenedPreviews", () => ({
   trackUserDeviceOpen: () => () => undefined,
 }));
 vi.mock("~/components/device/DeviceHostUpdates", () => ({ DeviceHostUpdates: () => null }));
-vi.mock("~/components/device/DeviceWorkspace", () => ({
-  DeviceWorkspace: ({ onPowerOff }: { onPowerOff: () => void }) => (
-    <button onClick={onPowerOff}>Power off</button>
+vi.mock("~/components/device/DeviceStreamView", () => ({
+  DeviceStreamView: ({
+    renderControls,
+  }: {
+    renderControls?: (view: {
+      phone: boolean;
+      streaming: boolean;
+      phoneUnavailableReason: string | null;
+      showPhone: () => void;
+      showFlat: () => void;
+      resetView: () => void;
+      keyboard: null;
+      handle: null;
+    }) => ReactNode;
+  }) => (
+    <div data-testid="device-stream">
+      {renderControls?.({
+        phone: false,
+        streaming: false,
+        phoneUnavailableReason: null,
+        showPhone: () => undefined,
+        showFlat: () => undefined,
+        resetView: () => undefined,
+        keyboard: null,
+        handle: null,
+      })}
+    </div>
   ),
+}));
+vi.mock("~/components/device/useDeviceControls", () => ({
+  useDeviceControls: (options: unknown) => mocks.useDeviceControls(options),
 }));
 vi.mock("~/components/preview/PreviewPanelShell", () => ({
   PreviewPanelShell: ({ children }: { children: ReactNode }) => (
@@ -166,9 +201,22 @@ const click = (button: HTMLButtonElement | null) =>
   });
 const errors = () => container.querySelectorAll('[role="alert"]');
 
+function defaultControls(detail: DeviceDetail | null = null): DeviceControls {
+  return {
+    detail,
+    pending: false,
+    error: null,
+    act: (body) => mocks.deviceAct(body),
+    disabled: detail === null,
+    foregroundApp: detail?.foregroundApp ?? null,
+  };
+}
+
 function setup() {
   vi.resetAllMocks();
   mocks.list.mockResolvedValue({ _tag: "Success", value: { hostId: "local", deviceId: "" } });
+  mocks.deviceAct.mockResolvedValue(true);
+  mocks.useDeviceControls.mockImplementation(() => defaultControls());
   currentState = deviceState;
   container = document.createElement("div");
   container.style.width = "480px";
@@ -247,6 +295,93 @@ describe("DevicePanel stopping devices", () => {
     await screen.getByRole("button", { name: "Stop all devices" }).click();
     await vi.waitFor(() =>
       expect(mocks.shutdown.mock.calls).toEqual([shutdownOf(runningPhone), shutdownOf(tablet)]),
+    );
+  });
+});
+
+describe("DevicePanel apksim APK launcher", () => {
+  const apksimDevice = {
+    hostId: APKSIM_DEVICE_HOST_ID,
+    id: "apksim-default",
+    name: "apksim",
+    platform: "android",
+    version: "Android 17",
+    booted: true,
+    physical: false,
+  } as const;
+
+  it("shows APK launcher overlay for an apksim device without a loaded APK and dispatches loadApk", async () => {
+    setup();
+    const workspaceApk = "/repo/app/build/outputs/apk/debug/app-debug.apk";
+    currentState = {
+      ...deviceState,
+      supportsApksimHosts: true,
+      hosts: [
+        {
+          id: APKSIM_DEVICE_HOST_ID,
+          kind: "apksim",
+          label: "apksim",
+          apksimVersion: "0.4.2",
+          platforms: [{ platform: "android", available: true }],
+          hubInstalled: true,
+          agentDeviceInstalled: true,
+        },
+      ],
+      hostStatuses: { [APKSIM_DEVICE_HOST_ID]: { status: "ready" } },
+      devices: [apksimDevice],
+      sessions: [
+        {
+          threadId: threadA.threadId,
+          hostId: APKSIM_DEVICE_HOST_ID,
+          deviceId: apksimDevice.id,
+          platform: "android",
+          openedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+    mocks.useDeviceControls.mockImplementation(() =>
+      defaultControls({
+        hostId: APKSIM_DEVICE_HOST_ID,
+        deviceId: apksimDevice.id,
+        settings: {},
+        foregroundApp: null,
+        readAt: "2026-01-01T00:00:00.000Z",
+        loadedApk: null,
+        workspaceApks: [workspaceApk],
+      }),
+    );
+
+    const apksimSurface: Extract<RightPanelSurface, { kind: "device" }> = {
+      id: "device:apksim",
+      kind: "device",
+      target: {
+        hostId: APKSIM_DEVICE_HOST_ID,
+        deviceId: apksimDevice.id,
+        platform: "android",
+        name: apksimDevice.name,
+      },
+    };
+    await using screen = await render(devicePanel(threadA, apksimSurface), { container });
+
+    expect(mocks.useDeviceControls).toHaveBeenCalledWith(
+      expect.objectContaining({ visible: true }),
+    );
+    await expect.element(screen.getByText("Launch an Android APK")).toBeVisible();
+    await expect.element(screen.getByText("app-debug.apk")).toBeVisible();
+
+    await screen.getByRole("button", { name: "Launch app-debug.apk" }).click();
+    await vi.waitFor(() =>
+      expect(mocks.deviceAct).toHaveBeenCalledWith({ type: "loadApk", apkPath: workspaceApk }),
+    );
+
+    mocks.deviceAct.mockClear();
+    await userEvent.fill(screen.getByRole("textbox", { name: "APK path" }), "/tmp/custom.apk");
+    await screen.getByRole("button", { name: "Launch APK" }).click();
+    await vi.waitFor(() =>
+      expect(mocks.deviceAct).toHaveBeenCalledWith({
+        type: "loadApk",
+        apkPath: "/tmp/custom.apk",
+      }),
     );
   });
 });

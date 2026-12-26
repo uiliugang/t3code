@@ -1,5 +1,7 @@
 import type { DevicePlatform, DeviceServiceState } from "@t3tools/contracts";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
+import { mSource, msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 
 const platformName = (platform: DevicePlatform) => (platform === "ios" ? "iOS" : "Android");
 
@@ -38,6 +40,7 @@ export function platformSetupStatus(
   state: DeviceServiceState,
   platform: DevicePlatform,
   t: UiTranslator = (message, values) => translateUi("en", message, values),
+  resolve: MessageResolver = mSource,
 ) {
   const hasDevices = state.devices.some((device) => device.platform === platform);
   if (platform === "android" && !hasDevices && isAndroidDiscoveryUncertain(state)) {
@@ -62,6 +65,8 @@ export function platformSetupStatus(
         t("{platform} support was not detected.", { platform: platformName(platform) }),
     };
   }
+  const hasLocal = supportingHosts.some((host) => host.kind === "local");
+  const apksimHost = supportingHosts.find((host) => host.kind === "apksim");
   const readyHosts = supportingHosts.filter(
     (host) =>
       state.hostStatuses[host.id]?.status === "ready" ||
@@ -81,19 +86,23 @@ export function platformSetupStatus(
         ),
       };
     }
-    return {
-      ready: false,
-      message:
-        platform === "ios"
-          ? t(
-              "Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.",
-            )
-          : t(
-              "The Android SDK is installed, but no virtual device exists. Create one in Android Studio → Device Manager.",
-            ),
-    };
+    if (!(platform === "android" && apksimHost)) {
+      return {
+        ready: false,
+        message:
+          platform === "ios"
+            ? t(
+                "Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.",
+              )
+            : t(
+                "The Android SDK is installed, but no virtual device exists. Create one in Android Studio → Device Manager.",
+              ),
+      };
+    }
   }
-  const remoteHost = supportingHosts.every((host) => host.kind !== "local")
+  const remoteHost = supportingHosts.every(
+    (host) => host.kind !== "local" && host.kind !== "apksim",
+  )
     ? supportingHosts[0]
     : undefined;
   return {
@@ -108,10 +117,14 @@ export function platformSetupStatus(
           ? remoteHost
             ? t("Xcode and iOS Simulator are available on {host}.", { host: remoteHost.label })
             : t("Xcode and iOS Simulator are available.")
-          : remoteHost
-            ? t("The Android SDK and Emulator are available on {host}.", {
-                host: remoteHost.label,
-              })
-            : t("The Android SDK and Emulator are available."),
+          : hasLocal
+            ? t("The Android SDK and Emulator are available.")
+            : apksimHost
+              ? resolve(msg`${{ host: apksimHost.label }} runs Android APKs locally with apksim.`)
+              : remoteHost
+                ? t("The Android SDK and Emulator are available on {host}.", {
+                    host: remoteHost.label,
+                  })
+                : t("The Android SDK and Emulator are available."),
   };
 }

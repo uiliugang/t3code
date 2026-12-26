@@ -7,6 +7,7 @@ import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings"
 import { ScopedSwitch } from "./ScopedSwitch";
 import { DeviceSourcesSettings } from "./DeviceSourcesSettings";
 import {
+  type ApksimDeviceHostSummary,
   AuthSettingsWriteScope,
   BrowserImportFailureReason,
   BROWSER_PROFILE_MAX_COUNT,
@@ -46,7 +47,7 @@ import { MoreVertical, Plus as PlusIcon } from "lucide-react";
 import { useAtomMount } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
-import { msg, T, useGT, useMessages, type Msg, getMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var, type Msg, getMessages } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
 import { ScreenRotationIcon } from "~/browser/ScreenRotationIcon";
@@ -95,6 +96,8 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
+import { Input } from "../ui/input";
+import { Spinner } from "../ui/spinner";
 import {
   Select,
   SelectGroup,
@@ -890,6 +893,7 @@ function DeviceIntegrationSettings() {
       <DeviceSourcesSettings
         supportsEas={state.supportsEasHosts === true}
         supportsSimlock={state.supportsSimlockHosts === true}
+        supportsApksim={state.supportsApksimHosts === true}
       />
     </>
   );
@@ -1007,6 +1011,16 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
           />
         );
       })}
+      {state.supportsApksimHosts === true ? (
+        <ApksimLocalSettings
+          environmentId={environmentId}
+          editable={editable}
+          deviceSupportEnabled={enabled}
+          apksimEnabled={settings?.apksimEnabled ?? DEFAULT_SERVER_SETTINGS.apksimEnabled}
+          apksimBinaryPath={settings?.apksimBinaryPath ?? DEFAULT_SERVER_SETTINGS.apksimBinaryPath}
+          apksimHost={state.hosts.find((host) => host.kind === "apksim")}
+        />
+      ) : null}
       <SettingsRow title={gt`Device inventory`} description={inventory}>
         {discoveryIncomplete ? (
           <p className="text-sm text-muted-foreground">{gt`Some devices could not be listed.`}</p>
@@ -1032,6 +1046,175 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
         ) : null}
       </SettingsRow>
     </SettingsSection>
+  );
+}
+
+function ApksimLocalSettings({
+  environmentId,
+  editable,
+  deviceSupportEnabled,
+  apksimEnabled,
+  apksimBinaryPath,
+  apksimHost,
+}: {
+  readonly environmentId: EnvironmentId | null;
+  readonly editable: boolean;
+  readonly deviceSupportEnabled: boolean;
+  readonly apksimEnabled: boolean;
+  readonly apksimBinaryPath: string;
+  readonly apksimHost: ApksimDeviceHostSummary | undefined;
+}) {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
+  const update = useAtomCommand(serverEnvironment.updateSettings);
+  const [binaryPathDraft, setBinaryPathDraft] = useState<string | null>(null);
+  const [savingBinaryPath, setSavingBinaryPath] = useState(false);
+
+  const binaryPath = binaryPathDraft ?? apksimBinaryPath;
+  const trimmedBinaryPath = binaryPath.trim();
+  const binaryPathDirty = trimmedBinaryPath !== apksimBinaryPath;
+
+  const apksimAndroid = apksimHost?.platforms.find((platform) => platform.platform === "android");
+  const apksimDetected = apksimAndroid?.available === true || Boolean(apksimHost?.apksimVersion);
+
+  const saveApksimEnabled = (next: boolean) => {
+    if (
+      !environmentId ||
+      !editable ||
+      next === apksimEnabled ||
+      !readEnvironmentScope(environmentId, AuthSettingsWriteScope)
+    ) {
+      return;
+    }
+    void update({ environmentId, input: { patch: { apksimEnabled: next } } });
+  };
+
+  const saveBinaryPath = async () => {
+    if (
+      !environmentId ||
+      !editable ||
+      !binaryPathDirty ||
+      !readEnvironmentScope(environmentId, AuthSettingsWriteScope)
+    ) {
+      return;
+    }
+    setSavingBinaryPath(true);
+    const result = await update({
+      environmentId,
+      input: { patch: { apksimBinaryPath: trimmedBinaryPath } },
+    });
+    setSavingBinaryPath(false);
+    if (result._tag === "Success") setBinaryPathDraft(null);
+  };
+
+  const resetBinaryPath = async () => {
+    setBinaryPathDraft(null);
+    if (
+      !environmentId ||
+      !editable ||
+      apksimBinaryPath === DEFAULT_SERVER_SETTINGS.apksimBinaryPath ||
+      !readEnvironmentScope(environmentId, AuthSettingsWriteScope)
+    ) {
+      return;
+    }
+    setSavingBinaryPath(true);
+    await update({
+      environmentId,
+      input: { patch: { apksimBinaryPath: DEFAULT_SERVER_SETTINGS.apksimBinaryPath } },
+    });
+    setSavingBinaryPath(false);
+  };
+
+  return (
+    <>
+      <SettingsRow
+        {...searchableSetting("apksim-enabled")}
+        serverScoped
+        settingKeys={["apksimEnabled"]}
+        description={gt`Run Android APKs locally with apksim without Android Studio or the Android Emulator.`}
+        status={
+          apksimDetected ? (
+            apksimHost?.apksimVersion ? (
+              <T>
+                Detected <Var>{apksimHost.apksimVersion}</Var>.
+              </T>
+            ) : (
+              <T>Detected on this environment.</T>
+            )
+          ) : !apksimEnabled ? (
+            <T>Turned off on this environment.</T>
+          ) : !deviceSupportEnabled ? (
+            <T>Turn on device support to detect apksim.</T>
+          ) : (
+            <T>
+              Not detected. Install with <code>brew install aglose/apksim/apksim</code>.
+            </T>
+          )
+        }
+        resetAction={
+          editable && apksimEnabled !== DEFAULT_SERVER_SETTINGS.apksimEnabled ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset apksim setting to default`}
+              onClick={() => saveApksimEnabled(DEFAULT_SERVER_SETTINGS.apksimEnabled)}
+            />
+          ) : null
+        }
+        control={
+          <Switch
+            checked={apksimEnabled}
+            disabled={!environmentId || !editable}
+            aria-label={gt`Use apksim for Android APKs`}
+            onCheckedChange={(checked) => saveApksimEnabled(Boolean(checked))}
+          />
+        }
+      />
+      <SettingsRow
+        {...searchableSetting("apksim-binary-path")}
+        serverScoped
+        settingKeys={["apksimBinaryPath"]}
+        description={gt`Optional custom path to the apksim executable. Leave empty to search PATH and Homebrew.`}
+        resetAction={
+          editable && (apksimBinaryPath !== "" || binaryPathDraft !== null) ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset apksim binary path to default`}
+              disabled={savingBinaryPath}
+              onClick={() => void resetBinaryPath()}
+            />
+          ) : null
+        }
+        control={
+          <form
+            className="flex w-full items-center gap-2 sm:w-auto"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveBinaryPath();
+            }}
+          >
+            <Input
+              size="sm"
+              font="mono"
+              className="min-w-0 flex-1 sm:w-56"
+              aria-label={gt`apksim binary path`}
+              placeholder="apksim"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={binaryPath}
+              disabled={!environmentId || !editable || savingBinaryPath}
+              onChange={(event) => setBinaryPathDraft(event.target.value)}
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              disabled={!environmentId || !editable || !binaryPathDirty || savingBinaryPath}
+            >
+              {savingBinaryPath ? <Spinner size="xs" /> : null}
+              <T>Save</T>
+            </Button>
+          </form>
+        }
+      />
+    </>
   );
 }
 

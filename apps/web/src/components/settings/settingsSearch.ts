@@ -1603,7 +1603,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/devices",
     searchTerms: [
       msg(
-        "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators",
+        "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators apksim",
       ),
     ],
   },
@@ -1639,6 +1639,23 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Maximum local simulator instances"),
     to: "/settings/devices",
     targetId: "local-devices",
+  },
+  {
+    id: "apksim-enabled",
+    title: msg("Use apksim for Android APKs"),
+    to: "/settings/devices",
+    targetId: "local-devices",
+    searchTerms: [
+      msg("apksim android apk apks xapk lightweight simulator runtime"),
+      "apksim android apk 模拟器 运行时",
+    ],
+  },
+  {
+    id: "apksim-binary-path",
+    title: msg("apksim binary path"),
+    to: "/settings/devices",
+    targetId: "local-devices",
+    searchTerms: [msg("apksim custom executable binary path cli brew"), "apksim 二进制 路径"],
   },
   {
     id: "browser-profiles",

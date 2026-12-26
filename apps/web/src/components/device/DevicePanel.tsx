@@ -117,6 +117,8 @@ export function DevicePanel(props: {
     ? state.hosts.find((host) => host.id === activeDevice.hostId)
     : undefined;
 
+  const isApksimDevice = (device: DeviceSummary) =>
+    state.hosts.find((host) => host.id === device.hostId)?.kind === "apksim";
   const grouped = groupDevices(state);
   const stoppable = state.devices.filter((device) => device.booted && !device.physical);
 
@@ -393,7 +395,9 @@ export function DevicePanel(props: {
                           <h3 className="font-medium">
                             {group.platform === "ios"
                               ? t("iOS Simulators")
-                              : group.devices.some((device) => device.physical)
+                              : group.devices.some(
+                                    (device) => device.physical || isApksimDevice(device),
+                                  )
                                 ? t("Android Devices")
                                 : t("Android Emulators")}
                           </h3>
@@ -412,7 +416,7 @@ export function DevicePanel(props: {
                                   {device.name}
                                 </span>
                                 <span className="truncate text-xs text-muted-foreground">
-                                  {`${state.hosts.find((host) => host.id === device.hostId)?.label} · ${device.version} · ${t(device.booted ? "Running" : "Stopped")}`}
+                                  {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? t("Device host")} · ${device.version} · ${t(device.booted ? "Running" : "Stopped")}`}
                                 </span>
                               </div>
                               {device.booted && !device.physical ? (

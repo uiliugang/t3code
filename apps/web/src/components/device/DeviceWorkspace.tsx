@@ -2,21 +2,33 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import * as Schema from "effect/Schema";
 import type { DeviceHostSummary, DeviceSummary, EnvironmentId } from "@t3tools/contracts";
-import { useMessages, useGT } from "gt-react";
+import { Package, Play, Smartphone } from "lucide-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 import {
   captureDeviceScreenshot,
   DeviceScreenshotError,
 } from "@t3tools/client-runtime/device/screenshot";
+import { Button } from "~/components/ui/button";
+import { DiscoveryList } from "~/components/ui/discovery-list";
+import { Input } from "~/components/ui/input";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { Spinner } from "~/components/ui/spinner";
 import { refreshDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceStreamView } from "./DeviceStreamView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
-import { useDeviceControls } from "./useDeviceControls";
+import { type DeviceControls, useDeviceControls } from "./useDeviceControls";
 
 const isDeviceScreenshotError = Schema.is(DeviceScreenshotError);
 
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
+
+function apkBasename(apkPath: string): string {
+  const normalized = apkPath.replace(/[/\\]+$/u, "");
+  const separator = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  return separator >= 0 ? normalized.slice(separator + 1) : normalized;
+}
 
 export function DeviceWorkspace(props: {
   environmentId: EnvironmentId;
@@ -39,12 +51,14 @@ export function DeviceWorkspace(props: {
   const capturing = useRef(false);
   const access = useDeviceHubAccess(props.environmentId, props.device.hostId);
   // Settings and tools run commands on the device's own machine, which Expo and Simlock do not expose.
-  const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
+  const runsHostCommands =
+    props.hostKind === "local" || props.hostKind === "ssh" || props.hostKind === "apksim";
   const controls = useDeviceControls({
     ...props,
     access,
     visible: props.visible && runsHostCommands,
   });
+  const showApkLauncher = props.hostKind === "apksim" && controls.detail?.loadedApk === null;
   const saveScreenshot = () => {
     if (!access || capturing.current || !props.visible) return;
     capturing.current = true;
@@ -81,12 +95,12 @@ export function DeviceWorkspace(props: {
   return (
     <>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {screenshotError || (controls.error && !toolsOpen) ? (
+        {screenshotError || (controls.error && !toolsOpen && !showApkLauncher) ? (
           <p role="alert" className="px-3 py-2 text-xs text-destructive">
             {screenshotError ?? controls.error}
           </p>
         ) : null}
-        <div className="min-h-0 flex-1">
+        <div className="relative min-h-0 flex-1">
           <DeviceStreamView
             environmentId={props.environmentId}
             platform={props.device.platform}
@@ -115,11 +129,13 @@ export function DeviceWorkspace(props: {
               />
             )}
           />
+          {showApkLauncher ? <ApksimApkLauncherOverlay controls={controls} /> : null}
         </div>
       </div>
       {toolsOpen ? (
         <DeviceToolsPanel
           device={props.device}
+          hostKind={props.hostKind}
           controls={controls}
           hostDiagnostics={props.hostDiagnostics}
           access={access}
@@ -130,5 +146,123 @@ export function DeviceWorkspace(props: {
         />
       ) : null}
     </>
+  );
+}
+
+function ApksimApkLauncherOverlay(props: { readonly controls: DeviceControls }) {
+  const gt = useGT();
+  const [apkPathInput, setApkPathInput] = useState("");
+  const [launchingPath, setLaunchingPath] = useState<string | null>(null);
+  const workspaceApks = [...new Set(props.controls.detail?.workspaceApks ?? [])];
+  const trimmedInput = apkPathInput.trim();
+
+  const launch = async (apkPath: string) => {
+    const trimmed = apkPath.trim();
+    if (!trimmed) return;
+    setLaunchingPath(trimmed);
+    const loaded = await props.controls.act({ type: "loadApk", apkPath: trimmed });
+    setLaunchingPath(null);
+    if (loaded && trimmed === apkPathInput.trim()) setApkPathInput("");
+  };
+
+  return (
+    <div className="scrollbar-gutter-both absolute inset-0 flex overflow-y-auto bg-background/95 py-8 pl-6 pr-20">
+      <div className="m-auto flex w-full max-w-md flex-col gap-5">
+        <div className="flex flex-col items-center gap-2 text-center">
+          <div className="grid size-11 place-items-center rounded-xl border border-border/60 bg-muted/30">
+            <Smartphone className="size-5 text-muted-foreground" />
+          </div>
+          <h2 className="text-base font-medium text-foreground">
+            <T>Launch an Android APK</T>
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            <T>
+              This apksim instance is ready to launch an Android APK. Choose a workspace build or
+              enter the path to an APK package.
+            </T>
+          </p>
+        </div>
+
+        {workspaceApks.length > 0 ? (
+          <section className="space-y-2">
+            <h3 className="text-xs font-medium text-muted-foreground">
+              <T>Workspace APKs</T>
+            </h3>
+            <DiscoveryList>
+              {workspaceApks.map((apkPath) => {
+                const name = apkBasename(apkPath);
+                const launchingThis = launchingPath === apkPath && props.controls.pending;
+                return (
+                  <div key={apkPath} className="flex items-center gap-3 px-3 py-2.5">
+                    <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border/60">
+                      <Package className="size-4 text-muted-foreground" />
+                    </span>
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-sm font-medium text-foreground">{name}</span>
+                      <SharedTooltipTrigger
+                        label={apkPath}
+                        render={
+                          <span className="truncate font-mono text-xs text-muted-foreground" />
+                        }
+                      >
+                        {apkPath}
+                      </SharedTooltipTrigger>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={props.controls.disabled}
+                      aria-label={gt`Launch ${{ name }}`}
+                      onClick={() => void launch(apkPath)}
+                    >
+                      {launchingThis ? <Spinner size="xs" /> : <Play />}
+                      <T>Launch</T>
+                    </Button>
+                  </div>
+                );
+              })}
+            </DiscoveryList>
+          </section>
+        ) : null}
+
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void launch(apkPathInput);
+          }}
+        >
+          <Input
+            size="sm"
+            font="mono"
+            className="min-w-0 flex-1"
+            aria-label={gt`APK path`}
+            placeholder={gt`Path to .apk, .apks, or .xapk`}
+            value={apkPathInput}
+            disabled={props.controls.disabled}
+            onChange={(event) => setApkPathInput(event.target.value)}
+          />
+          <Button
+            type="submit"
+            size="sm"
+            disabled={props.controls.disabled || trimmedInput.length === 0}
+          >
+            {launchingPath !== null && launchingPath === trimmedInput && props.controls.pending ? (
+              <Spinner size="xs" />
+            ) : null}
+            <T>Launch APK</T>
+          </Button>
+        </form>
+
+        {props.controls.error ? (
+          <p
+            role="alert"
+            className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {props.controls.error}
+          </p>
+        ) : null}
+      </div>
+    </div>
   );
 }
