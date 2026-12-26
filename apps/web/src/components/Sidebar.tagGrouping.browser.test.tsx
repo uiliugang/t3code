@@ -215,6 +215,11 @@ describe("Sidebar tag grouping integration", () => {
     expect(onNewThread).toHaveBeenCalledWith(TAG_C, null);
     expect(onToggle).not.toHaveBeenCalled();
 
+    onNewThread.mockClear();
+    const plusButton = page.getByRole("button", { name: "New thread in PinnedEmpty" }).element();
+    plusButton.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    expect(onNewThread).toHaveBeenCalledWith(TAG_C, null, { forcePicker: true });
+
     const touch = async (enabled: boolean) => {
       await cdp().send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });
     };

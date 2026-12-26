@@ -1,7 +1,9 @@
 import {
   type EnvironmentId,
+  MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
   resolveCanonicalTagId,
   resolveRepositoryKey as resolveContractRepositoryKey,
+  resolveTagDraftScopeDefault,
   type TagId,
 } from "@t3tools/contracts";
 import { mSource, msg, type M } from "gt-i18n";
@@ -50,6 +52,46 @@ export interface PickerRepositoriesInput<TProject extends PickerProject = Picker
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
+
+/**
+ * Matches a search query against repository texts and tag names:
+ * - Queries prefixed with `#` match tags only (bare `#` matches any tagged entry).
+ * - Plain queries match repositories (rank 0) or tags (rank 1), prioritizing repository matches.
+ */
+export function matchRepositoryOrTagSearch(input: {
+  readonly query: string;
+  readonly repositoryTexts: ReadonlyArray<string>;
+  readonly tagNames: ReadonlyArray<string>;
+}): 0 | 1 | null {
+  const rawQuery = input.query.trim().normalize("NFC");
+  if (rawQuery.length === 0) return 0;
+
+  const isTagOnlySearch = rawQuery.startsWith("#");
+  const normalizedQuery = rawQuery.toLowerCase();
+  const normalizedTagQuery = isTagOnlySearch
+    ? rawQuery.slice(1).trim().toLowerCase()
+    : normalizedQuery;
+
+  const matchesTag = isTagOnlySearch
+    ? normalizedTagQuery.length === 0
+      ? input.tagNames.length > 0
+      : input.tagNames.some((name) =>
+          name.normalize("NFC").toLowerCase().includes(normalizedTagQuery),
+        )
+    : input.tagNames.some((name) =>
+        name.normalize("NFC").toLowerCase().includes(normalizedTagQuery),
+      );
+
+  if (isTagOnlySearch) {
+    return matchesTag ? 0 : null;
+  }
+
+  const matchesRepo = input.repositoryTexts.some((text) =>
+    text.normalize("NFC").toLowerCase().includes(normalizedQuery),
+  );
+  if (matchesRepo) return 0;
+  return matchesTag ? 1 : null;
+}
 
 export function orderPickerEnvironments<T extends { readonly environmentId: EnvironmentId }>(
   environments: ReadonlyArray<T>,
@@ -259,7 +301,7 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
   const selectedKeySet = new Set(input.selectedKeys ?? []);
   const environmentLabelsById = input.environmentLabelsById;
   const resolveMessage = input.resolveMessage ?? mSource;
-  const query = input.searchQuery?.trim().toLowerCase() ?? "";
+  const query = input.searchQuery?.trim() ?? "";
 
   const compareEnvironmentIds = (left: EnvironmentId, right: EnvironmentId): number => {
     if (preferredEnvironmentId !== null) {
@@ -398,7 +440,10 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
       ? computeCompatibleEnvironmentIds(rawEntries, input.selectedKeys ?? [])
       : null;
 
-  const result: Array<PickerRepositoryEntry<TProject>> = [];
+  const rankedEntries: Array<{
+    readonly entry: PickerRepositoryEntry<TProject>;
+    readonly searchRank: 0 | 1;
+  }> = [];
   for (const entry of rawEntries) {
     const selected = selectedKeySet.has(entry.key);
     if (!selected && canonicalTagFilter !== null && !showAllRepositories) {
@@ -406,22 +451,30 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
         continue;
       }
     }
+    let searchRank: 0 | 1 = 0;
     if (query.length > 0) {
       const envLabels = entry.availableEnvironmentIds
         .map((envId) => environmentLabelsById?.get(envId) ?? envId)
         .join(" ");
-      const haystack = [
-        entry.displayName,
-        entry.repositoryKey,
-        entry.disambiguator ?? "",
-        envLabels,
-        ...entry.members.map((member) => member.workspaceRoot),
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!haystack.includes(query)) {
+      const tagNames = entry.tagIds.flatMap((tagId) => {
+        const tag = input.tagRegistry.activeTagsById.get(tagId);
+        return tag ? [tag.name, tag.normalizedName] : [];
+      });
+      const matchRank = matchRepositoryOrTagSearch({
+        query,
+        repositoryTexts: [
+          entry.displayName,
+          entry.repositoryKey,
+          entry.disambiguator ?? "",
+          envLabels,
+          ...entry.members.map((member) => member.workspaceRoot),
+        ],
+        tagNames,
+      });
+      if (matchRank === null) {
         continue;
       }
+      searchRank = matchRank;
     }
 
     const disabledByEnvironmentIntersection =
@@ -438,33 +491,375 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
         )
       : null;
 
-    result.push({
-      key: entry.key,
-      repositoryKey: entry.repositoryKey,
-      displayName: entry.displayName,
-      disambiguator: entry.disambiguator,
-      tagIds: entry.tagIds,
-      availableEnvironmentIds: entry.availableEnvironmentIds,
-      members: entry.members,
-      selected,
-      disabledByEnvironmentIntersection,
-      disabledReason,
+    rankedEntries.push({
+      searchRank,
+      entry: {
+        key: entry.key,
+        repositoryKey: entry.repositoryKey,
+        displayName: entry.displayName,
+        disambiguator: entry.disambiguator,
+        tagIds: entry.tagIds,
+        availableEnvironmentIds: entry.availableEnvironmentIds,
+        members: entry.members,
+        selected,
+        disabledByEnvironmentIntersection,
+        disabledReason,
+      },
     });
   }
 
-  result.sort((left, right) => {
+  rankedEntries.sort((left, right) => {
+    if (left.searchRank !== right.searchRank) {
+      return left.searchRank - right.searchRank;
+    }
     if (preferredEnvironmentId !== null && environmentScope === "all") {
-      const leftHasPreferred = left.availableEnvironmentIds.includes(preferredEnvironmentId);
-      const rightHasPreferred = right.availableEnvironmentIds.includes(preferredEnvironmentId);
+      const leftHasPreferred = left.entry.availableEnvironmentIds.includes(preferredEnvironmentId);
+      const rightHasPreferred =
+        right.entry.availableEnvironmentIds.includes(preferredEnvironmentId);
       if (leftHasPreferred !== rightHasPreferred) return leftHasPreferred ? -1 : 1;
     }
-    const byName = compareStrings(left.displayName.toLowerCase(), right.displayName.toLowerCase());
+    const byName = compareStrings(
+      left.entry.displayName.toLowerCase(),
+      right.entry.displayName.toLowerCase(),
+    );
     if (byName !== 0) return byName;
-    const byDisambiguator = compareStrings(left.disambiguator ?? "", right.disambiguator ?? "");
-    return byDisambiguator !== 0 ? byDisambiguator : compareStrings(left.key, right.key);
+    const byDisambiguator = compareStrings(
+      left.entry.disambiguator ?? "",
+      right.entry.disambiguator ?? "",
+    );
+    return byDisambiguator !== 0
+      ? byDisambiguator
+      : compareStrings(left.entry.key, right.entry.key);
   });
 
-  return result;
+  return rankedEntries.map((item) => item.entry);
+}
+
+export interface TagBoundRepositoryOption {
+  readonly repositoryKey: string;
+  readonly displayName: string;
+  readonly availableEnvironmentIds: ReadonlyArray<EnvironmentId>;
+}
+
+/**
+ * Lists deduplicated single repositories currently bound to `tagId` (including offline bindings
+ * present only in `tagRegistry`) for configuring a tag's default new-thread scope.
+ */
+export function deriveTagBoundRepositories<TProject extends PickerProject = PickerProject>(input: {
+  readonly tagId: TagId;
+  readonly projects: ReadonlyArray<TProject>;
+  readonly tagRegistry: Pick<
+    MergedTagRegistry,
+    "tagsById" | "activeTagsById" | "tagIdsByRepositoryKey" | "repositoryKeysByTagId"
+  >;
+  readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string>;
+  readonly preferredEnvironmentId?: EnvironmentId | null;
+}): TagBoundRepositoryOption[] {
+  const canonicalTagId = resolveCanonicalTagId(input.tagId, input.tagRegistry.tagsById);
+  if (canonicalTagId === null) return [];
+
+  const entries = derivePickerRepositories({
+    projects: input.projects,
+    tagRegistry: input.tagRegistry,
+    ...(input.environmentLabelsById === undefined
+      ? {}
+      : { environmentLabelsById: input.environmentLabelsById }),
+    environmentScope: "all",
+    preferredEnvironmentId: input.preferredEnvironmentId ?? null,
+    tagFilter: canonicalTagId,
+    showAllRepositories: false,
+  });
+
+  const byRepoKey = new Map<
+    string,
+    {
+      readonly repositoryKey: string;
+      readonly displayName: string;
+      readonly envIds: Set<EnvironmentId>;
+    }
+  >();
+
+  for (const entry of entries) {
+    let existing = byRepoKey.get(entry.repositoryKey);
+    if (!existing) {
+      existing = {
+        repositoryKey: entry.repositoryKey,
+        displayName: entry.displayName,
+        envIds: new Set<EnvironmentId>(),
+      };
+      byRepoKey.set(entry.repositoryKey, existing);
+    }
+    for (const envId of entry.availableEnvironmentIds) {
+      existing.envIds.add(envId);
+    }
+  }
+
+  for (const boundRepoKey of input.tagRegistry.repositoryKeysByTagId.get(canonicalTagId) ?? []) {
+    if (!byRepoKey.has(boundRepoKey)) {
+      byRepoKey.set(boundRepoKey, {
+        repositoryKey: boundRepoKey,
+        displayName: resolveRepositoryDisplayName(boundRepoKey, []),
+        envIds: new Set<EnvironmentId>(),
+      });
+    }
+  }
+
+  return Array.from(byRepoKey.values())
+    .map((item) => ({
+      repositoryKey: item.repositoryKey,
+      displayName: item.displayName,
+      availableEnvironmentIds: Array.from(item.envIds),
+    }))
+    .sort((left, right) => {
+      const byName = compareStrings(
+        left.displayName.toLowerCase(),
+        right.displayName.toLowerCase(),
+      );
+      return byName !== 0 ? byName : compareStrings(left.repositoryKey, right.repositoryKey);
+    });
+}
+
+export interface ResolveTagQuickStartInput<TProject extends PickerProject = PickerProject> {
+  readonly tagId: TagId;
+  readonly projects: ReadonlyArray<TProject>;
+  readonly tagRegistry: Pick<
+    MergedTagRegistry,
+    "tagsById" | "activeTagsById" | "tagIdsByRepositoryKey"
+  >;
+  readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string> | undefined;
+  readonly environmentScope?: EnvironmentId | "all" | undefined;
+  readonly preferredEnvironmentId?: EnvironmentId | null | undefined;
+  readonly availableEnvironmentIds?: ReadonlyArray<EnvironmentId> | undefined;
+  readonly connectedEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
+  readonly forcePicker?: boolean | undefined;
+}
+
+export type TagQuickStartAction<TProject extends PickerProject = PickerProject> =
+  | {
+      readonly kind: "open-picker";
+      readonly initialTagFilter: TagId;
+      readonly initialSelectedKeys: ReadonlyArray<string>;
+    }
+  | {
+      readonly kind: "start-scratch";
+      readonly tagId: TagId;
+      readonly targetEnvironmentId: EnvironmentId;
+      readonly initialScratchTagIds: ReadonlyArray<TagId>;
+    }
+  | {
+      readonly kind: "start-repositories";
+      readonly tagId: TagId;
+      readonly targetEnvironmentId: EnvironmentId;
+      readonly projects: ReadonlyArray<TProject>;
+    };
+
+/**
+ * Resolves clicking `+` on a tag header into a direct draft start (`auto` single repo, configured
+ * `repositories` combo, or `scratch`) or a picker launch (`ask`, `forcePicker`, or fallback).
+ */
+export function resolveTagQuickStartAction<TProject extends PickerProject = PickerProject>(
+  input: ResolveTagQuickStartInput<TProject>,
+): TagQuickStartAction<TProject> {
+  const canonicalTagId = resolveCanonicalTagId(input.tagId, input.tagRegistry.tagsById);
+  const tag =
+    canonicalTagId !== null ? (input.tagRegistry.activeTagsById.get(canonicalTagId) ?? null) : null;
+  if (tag === null) {
+    return {
+      kind: "open-picker",
+      initialTagFilter: input.tagId,
+      initialSelectedKeys: [],
+    };
+  }
+
+  const environmentScope = input.environmentScope ?? "all";
+  const preferredEnvironmentId = input.preferredEnvironmentId ?? null;
+  const availableEnvironmentIds = input.availableEnvironmentIds ?? [];
+  const connectedEnvironmentIds = input.connectedEnvironmentIds;
+
+  const isConnected = (envId: EnvironmentId): boolean =>
+    connectedEnvironmentIds === undefined || connectedEnvironmentIds.has(envId);
+
+  const pickTargetEnvironment = (
+    compatibleEnvIds: ReadonlySet<EnvironmentId>,
+  ): EnvironmentId | null => {
+    if (compatibleEnvIds.size === 0) return null;
+    if (environmentScope !== "all") {
+      return compatibleEnvIds.has(environmentScope) ? environmentScope : null;
+    }
+    if (
+      preferredEnvironmentId !== null &&
+      compatibleEnvIds.has(preferredEnvironmentId) &&
+      isConnected(preferredEnvironmentId)
+    ) {
+      return preferredEnvironmentId;
+    }
+    for (const envId of availableEnvironmentIds) {
+      if (compatibleEnvIds.has(envId) && isConnected(envId)) {
+        return envId;
+      }
+    }
+    if (preferredEnvironmentId !== null && compatibleEnvIds.has(preferredEnvironmentId)) {
+      return preferredEnvironmentId;
+    }
+    for (const envId of availableEnvironmentIds) {
+      if (compatibleEnvIds.has(envId)) {
+        return envId;
+      }
+    }
+    for (const envId of compatibleEnvIds) {
+      if (isConnected(envId)) return envId;
+    }
+    return Array.from(compatibleEnvIds)[0] ?? null;
+  };
+
+  const pickScratchEnvironment = (): EnvironmentId | null => {
+    if (environmentScope !== "all") {
+      return isConnected(environmentScope) ? environmentScope : null;
+    }
+    if (preferredEnvironmentId !== null && isConnected(preferredEnvironmentId)) {
+      return preferredEnvironmentId;
+    }
+    for (const envId of availableEnvironmentIds) {
+      if (isConnected(envId)) return envId;
+    }
+    return preferredEnvironmentId ?? availableEnvironmentIds[0] ?? null;
+  };
+
+  const taggedEntries = derivePickerRepositories({
+    projects: input.projects,
+    tagRegistry: input.tagRegistry,
+    ...(input.environmentLabelsById === undefined
+      ? {}
+      : { environmentLabelsById: input.environmentLabelsById }),
+    environmentScope,
+    preferredEnvironmentId,
+    tagFilter: tag.id,
+    showAllRepositories: false,
+  });
+
+  const defaultConfig = resolveTagDraftScopeDefault(tag);
+
+  const resolveConfiguredRepositories = (): {
+    readonly selectedKeys: ReadonlyArray<string>;
+    readonly targetEnvironmentId: EnvironmentId;
+    readonly projects: ReadonlyArray<TProject>;
+  } | null => {
+    if (defaultConfig.mode !== "repositories") return null;
+    if (
+      defaultConfig.repositoryKeys.length === 0 ||
+      defaultConfig.repositoryKeys.length > MAX_TAG_DRAFT_SCOPE_REPOSITORIES
+    ) {
+      return null;
+    }
+    const matchedEntries: Array<PickerRepositoryEntry<TProject>> = [];
+    for (const repoKey of defaultConfig.repositoryKeys) {
+      const matches = taggedEntries.filter((entry) => entry.repositoryKey === repoKey);
+      // Require an unambiguous single entry per configured repo (duplicate same-host clones fall back to picker).
+      if (matches.length !== 1) return null;
+      matchedEntries.push(matches[0]!);
+    }
+    const selectedKeys = matchedEntries.map((entry) => entry.key);
+    const compatibleEnvIds = computeCompatibleEnvironmentIds(taggedEntries, selectedKeys);
+    if (compatibleEnvIds === null || compatibleEnvIds.size === 0) return null;
+    const targetEnvironmentId = pickTargetEnvironment(compatibleEnvIds);
+    if (targetEnvironmentId === null) return null;
+
+    const chosenProjects: Array<TProject> = [];
+    for (const entry of matchedEntries) {
+      const member = entry.members.find(
+        (candidate) => candidate.environmentId === targetEnvironmentId,
+      );
+      if (!member) return null;
+      chosenProjects.push(member);
+    }
+    return {
+      selectedKeys,
+      targetEnvironmentId,
+      projects: chosenProjects,
+    };
+  };
+
+  if (input.forcePicker) {
+    const configured = resolveConfiguredRepositories();
+    return {
+      kind: "open-picker",
+      initialTagFilter: tag.id,
+      initialSelectedKeys: configured ? configured.selectedKeys : [],
+    };
+  }
+
+  switch (defaultConfig.mode) {
+    case "ask":
+      return {
+        kind: "open-picker",
+        initialTagFilter: tag.id,
+        initialSelectedKeys: [],
+      };
+    case "scratch": {
+      const targetEnvironmentId = pickScratchEnvironment();
+      if (targetEnvironmentId === null) {
+        return {
+          kind: "open-picker",
+          initialTagFilter: tag.id,
+          initialSelectedKeys: [],
+        };
+      }
+      return {
+        kind: "start-scratch",
+        tagId: tag.id,
+        targetEnvironmentId,
+        initialScratchTagIds: [tag.id],
+      };
+    }
+    case "repositories": {
+      const configured = resolveConfiguredRepositories();
+      if (configured === null) {
+        return {
+          kind: "open-picker",
+          initialTagFilter: tag.id,
+          initialSelectedKeys: [],
+        };
+      }
+      return {
+        kind: "start-repositories",
+        tagId: tag.id,
+        targetEnvironmentId: configured.targetEnvironmentId,
+        projects: configured.projects,
+      };
+    }
+    case "auto": {
+      if (taggedEntries.length !== 1) {
+        return {
+          kind: "open-picker",
+          initialTagFilter: tag.id,
+          initialSelectedKeys: [],
+        };
+      }
+      const singleEntry = taggedEntries[0]!;
+      const targetEnvironmentId = pickTargetEnvironment(
+        new Set(singleEntry.availableEnvironmentIds),
+      );
+      const member =
+        targetEnvironmentId === null
+          ? undefined
+          : singleEntry.members.find(
+              (candidate) => candidate.environmentId === targetEnvironmentId,
+            );
+      if (targetEnvironmentId === null || member === undefined) {
+        return {
+          kind: "open-picker",
+          initialTagFilter: tag.id,
+          initialSelectedKeys: [],
+        };
+      }
+      return {
+        kind: "start-repositories",
+        tagId: tag.id,
+        targetEnvironmentId,
+        projects: [member],
+      };
+    }
+  }
 }
 
 /**

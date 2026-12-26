@@ -1,8 +1,10 @@
 import {
   EnvironmentId,
   IsoDateTime,
+  normalizeTagDraftScopeDefault,
   ProjectIconColor,
   type RepositoryTagBinding,
+  TagDraftScopeDefault,
   TagError,
   type TagEntity,
   TagId,
@@ -13,6 +15,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -23,6 +26,7 @@ interface TagDbRow {
   readonly color: string;
   readonly sort_order: number;
   readonly pinned_at: string | null;
+  readonly draft_scope_default_json: string | null;
   readonly created_at: string;
   readonly updated_at: string;
   readonly updated_by_environment_id: string;
@@ -39,6 +43,25 @@ interface RepositoryTagDbRow {
 }
 
 const decodeColor = Schema.decodeUnknownSync(ProjectIconColor);
+const decodeDraftScopeDefaultOption = Schema.decodeUnknownOption(TagDraftScopeDefault);
+
+const parseDraftScopeDefault = (raw: string | null): TagDraftScopeDefault | null => {
+  if (raw === null || raw.trim().length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const decoded = decodeDraftScopeDefaultOption(parsed);
+    return Option.isSome(decoded) ? normalizeTagDraftScopeDefault(decoded.value) : null;
+  } catch {
+    return null;
+  }
+};
+
+const serializeDraftScopeDefault = (
+  value: TagDraftScopeDefault | null | undefined,
+): string | null => {
+  const normalized = normalizeTagDraftScopeDefault(value);
+  return normalized === null ? null : JSON.stringify(normalized);
+};
 
 const toTagEntity = (row: TagDbRow): TagEntity => ({
   id: TagId.make(row.tag_id),
@@ -47,6 +70,7 @@ const toTagEntity = (row: TagDbRow): TagEntity => ({
   color: decodeColor(row.color),
   sortOrder: row.sort_order,
   pinnedAt: row.pinned_at === null ? null : IsoDateTime.make(row.pinned_at),
+  draftScopeDefault: parseDraftScopeDefault(row.draft_scope_default_json),
   createdAt: IsoDateTime.make(row.created_at),
   updatedAt: IsoDateTime.make(row.updated_at),
   updatedByEnvironmentId: EnvironmentId.make(row.updated_by_environment_id),
@@ -98,6 +122,7 @@ const make = Effect.gen(function* () {
       color,
       sort_order,
       pinned_at,
+      draft_scope_default_json,
       created_at,
       updated_at,
       updated_by_environment_id,
@@ -131,6 +156,7 @@ const make = Effect.gen(function* () {
       color,
       sort_order,
       pinned_at,
+      draft_scope_default_json,
       created_at,
       updated_at,
       updated_by_environment_id,
@@ -177,6 +203,7 @@ const make = Effect.gen(function* () {
           color,
           sort_order,
           pinned_at,
+          draft_scope_default_json,
           created_at,
           updated_at,
           updated_by_environment_id,
@@ -189,6 +216,7 @@ const make = Effect.gen(function* () {
           ${tag.color},
           ${tag.sortOrder},
           ${tag.pinnedAt},
+          ${serializeDraftScopeDefault(tag.draftScopeDefault)},
           ${tag.createdAt},
           ${tag.updatedAt},
           ${tag.updatedByEnvironmentId},
@@ -201,6 +229,7 @@ const make = Effect.gen(function* () {
           color = excluded.color,
           sort_order = excluded.sort_order,
           pinned_at = excluded.pinned_at,
+          draft_scope_default_json = excluded.draft_scope_default_json,
           created_at = excluded.created_at,
           updated_at = excluded.updated_at,
           updated_by_environment_id = excluded.updated_by_environment_id,

@@ -21,6 +21,7 @@ import {
   type TagEntity,
   TagId,
   ThreadId,
+  TrimmedNonEmptyString,
   WorkspaceRootId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -43,6 +44,13 @@ const nowIso = IsoDateTime.make("2026-12-24T01:00:00.000Z");
 const harness = vi.hoisted(() => ({
   tagRegistry: null as MergedTagRegistry | null,
   projects: [] as EnvironmentProject[],
+  capabilities: {
+    repositoryTags: true,
+    multiRepositoryWorkspaces: true,
+  } as {
+    repositoryTags?: boolean;
+    multiRepositoryWorkspaces?: boolean;
+  },
   openScratch: vi.fn(),
   createProject: vi.fn(),
   waitForProject: vi.fn(),
@@ -64,6 +72,7 @@ function makeTag(input: {
   sortOrder: number;
   color?: TagEntity["color"];
   pinnedAt?: IsoDateTime | null;
+  draftScopeDefault?: TagEntity["draftScopeDefault"];
 }): TagEntity {
   return {
     id: input.id,
@@ -72,6 +81,9 @@ function makeTag(input: {
     color: input.color ?? "blue",
     sortOrder: input.sortOrder,
     pinnedAt: input.pinnedAt ?? null,
+    ...(input.draftScopeDefault === undefined
+      ? {}
+      : { draftScopeDefault: input.draftScopeDefault }),
     createdAt: nowIso,
     updatedAt: nowIso,
     updatedByEnvironmentId: envA,
@@ -279,7 +291,7 @@ vi.mock("../../state/session", () => ({
 }));
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
-    get: () => ({ environment: { capabilities: { repositoryTags: true } } }),
+    get: () => ({ environment: { capabilities: harness.capabilities } }),
   },
 }));
 vi.mock("../../state/server", () => ({
@@ -337,6 +349,7 @@ import { buildThreadListItems, buildThreadListRowItems } from "../threads/thread
 import { TagGroupHeader } from "./TagGroupHeader";
 import { DraftScratchTagSheet, ScratchThreadTagSheet } from "./ScratchThreadTagSheet";
 import { RepositoryScopePickerSheet } from "./RepositoryScopePickerSheet";
+import { useTagQuickStart } from "./useTagQuickStart";
 import { SettingsTagsAndRepositoriesRouteScreen } from "../settings/SettingsTagsAndRepositoriesRouteScreen";
 
 const repoA = makeProject({
@@ -471,6 +484,7 @@ function render(node: ReactNode) {
 beforeEach(() => {
   harness.tagRegistry = buildDefaultRegistry();
   harness.projects = [repoA, repoB, repoOnlyEnvB, manualMultiRootCombo, scratchProject];
+  harness.capabilities = { repositoryTags: true, multiRepositoryWorkspaces: true };
   harness.openScratch.mockReset().mockResolvedValue({ _tag: "Success", value: scratchProject });
   harness.createProject
     .mockReset()
@@ -563,6 +577,7 @@ describe("TagGroupHeader", () => {
     const tag = harness.tagRegistry!.activeTagsById.get(tagAId)!;
     const onToggle = vi.fn();
     const onNewThreadForTag = vi.fn();
+    const onChooseRepositoriesForTag = vi.fn();
     const onTogglePinTag = vi.fn();
     const onEditTag = vi.fn();
     const onDeleteTag = vi.fn();
@@ -581,6 +596,7 @@ describe("TagGroupHeader", () => {
         dot="attention"
         onToggle={onToggle}
         onNewThreadForTag={onNewThreadForTag}
+        onChooseRepositoriesForTag={onChooseRepositoriesForTag}
         onTogglePinTag={onTogglePinTag}
         onEditTag={onEditTag}
         onDeleteTag={onDeleteTag}
@@ -596,13 +612,16 @@ describe("TagGroupHeader", () => {
     expect(onNewThreadForTag).toHaveBeenCalledWith(tagAId);
 
     expect(harness.menuActions.map((action) => action.id)).toEqual([
+      "choose-repositories",
       "pin-toggle",
       "edit",
       "delete",
     ]);
+    act(() => harness.lastMenuPress?.({ nativeEvent: { event: "choose-repositories" } }));
     act(() => harness.lastMenuPress?.({ nativeEvent: { event: "pin-toggle" } }));
     act(() => harness.lastMenuPress?.({ nativeEvent: { event: "edit" } }));
     act(() => harness.lastMenuPress?.({ nativeEvent: { event: "delete" } }));
+    expect(onChooseRepositoriesForTag).toHaveBeenCalledWith(tagAId);
     expect(onTogglePinTag).toHaveBeenCalledWith(tag);
     expect(onEditTag).toHaveBeenCalledWith(tag);
     expect(onDeleteTag).toHaveBeenCalledWith(tag);
@@ -888,6 +907,35 @@ describe("SettingsTagsAndRepositoriesRouteScreen", () => {
       repositoryKey: "github.com/org/dipper-fe",
       tagIds: [],
     });
+
+    // Edit TagA to configure specific default repository.
+    const editTagBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit tag TagA"]',
+    )!;
+    act(() => editTagBtn.click());
+    const specificModeBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Specific repositories"]',
+    )!;
+    act(() => specificModeBtn.click());
+    const repoCheckbox = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="dipper-fe"]',
+    )!;
+    act(() => repoCheckbox.click());
+    const saveTagBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Save",
+    )!;
+    await act(async () => {
+      saveTagBtn.click();
+    });
+    expect(harness.updateTag).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: tagAId,
+        draftScopeDefault: {
+          mode: "repositories",
+          repositoryKeys: ["github.com/org/dipper-fe"],
+        },
+      }),
+    );
   });
 });
 
@@ -1029,5 +1077,201 @@ describe("Neon review regression guards (mobile)", () => {
         project: serverCreatedProject,
       }),
     );
+  });
+
+  it("reuses live multi-root workspaces in useTagQuickStart, clears cached attempts after success, and guards legacy server capabilities", async () => {
+    const comboTagId = TagId.make("55555555-5555-4555-8555-555555555555");
+    const scratchTagId = TagId.make("66666666-6666-4666-8666-666666666666");
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [
+          makeTag({
+            id: comboTagId,
+            name: "Combo",
+            sortOrder: 0,
+            draftScopeDefault: {
+              mode: "repositories",
+              repositoryKeys: [
+                TrimmedNonEmptyString.make("github.com/org/dipper-fe"),
+                TrimmedNonEmptyString.make("github.com/org/beidou-api"),
+              ],
+            },
+          }),
+          makeTag({
+            id: scratchTagId,
+            name: "Memo",
+            sortOrder: 1,
+            draftScopeDefault: { mode: "scratch" },
+          }),
+        ],
+        repositoryTags: [
+          makeBinding("github.com/org/dipper-fe", comboTagId),
+          makeBinding("github.com/org/beidou-api", comboTagId),
+        ],
+      },
+    ]);
+
+    const onOpenPicker = vi.fn();
+    const onResolved = vi.fn();
+    let triggerQuickStart: ((tagId: TagId) => void) | null = null;
+
+    function QuickStartProbe(props: { readonly projects: ReadonlyArray<EnvironmentProject> }) {
+      triggerQuickStart = useTagQuickStart({
+        projects: props.projects,
+        tagRegistry: registry,
+        environments: [{ environmentId: envA, label: "GM5pro", connected: true }],
+        selectedEnvironmentId: envA,
+        onOpenPicker,
+        onResolved,
+      });
+      return null;
+    }
+
+    // 1. Reuses existing live multi-root workspace without calling createProject.
+    {
+      using _screen = render(
+        <QuickStartProbe projects={[repoA, repoB, manualMultiRootCombo, scratchProject]} />,
+      );
+      act(() => triggerQuickStart!(comboTagId));
+      expect(harness.createProject).not.toHaveBeenCalled();
+      expect(onResolved).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "multi-repo", project: manualMultiRootCombo }),
+      );
+    }
+
+    // 2. Creating a multi-repo workspace and later recreating it after deletion mints fresh IDs.
+    onResolved.mockClear();
+    onOpenPicker.mockClear();
+    const createdFirst: EnvironmentProject = {
+      ...manualMultiRootCombo,
+      id: ProjectId.make("created-1"),
+    };
+    const createdSecond: EnvironmentProject = {
+      ...manualMultiRootCombo,
+      id: ProjectId.make("created-2"),
+    };
+    harness.createProject
+      .mockResolvedValueOnce({ _tag: "Success", value: createdFirst })
+      .mockResolvedValueOnce({ _tag: "Success", value: createdSecond });
+    harness.waitForProject.mockResolvedValueOnce(createdFirst).mockResolvedValueOnce(createdSecond);
+
+    {
+      using _screen = render(<QuickStartProbe projects={[repoA, repoB, scratchProject]} />);
+      await act(async () => {
+        triggerQuickStart!(comboTagId);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        triggerQuickStart!(comboTagId);
+        await Promise.resolve();
+      });
+      expect(harness.createProject).toHaveBeenCalledTimes(2);
+      const firstInput = harness.createProject.mock.calls[0]![0].input;
+      const secondInput = harness.createProject.mock.calls[1]![0].input;
+      expect(secondInput.projectId).not.toBe(firstInput.projectId);
+      expect(secondInput.commandId).not.toBe(firstInput.commandId);
+    }
+
+    // 3. Legacy server omitting repositoryTags / multiRepositoryWorkspaces falls back to picker.
+    harness.capabilities = {};
+    onOpenPicker.mockClear();
+    harness.openScratch.mockClear();
+    harness.createProject.mockClear();
+    {
+      using _screen = render(<QuickStartProbe projects={[repoA, repoB, scratchProject]} />);
+      act(() => triggerQuickStart!(scratchTagId));
+      act(() => triggerQuickStart!(comboTagId));
+      expect(harness.openScratch).not.toHaveBeenCalled();
+      expect(harness.createProject).not.toHaveBeenCalled();
+      expect(onOpenPicker).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("guards omitted repositoryTags and multiRepositoryWorkspaces and caps 16 repos in RepositoryScopePickerSheet", async () => {
+    // Legacy server omits both repositoryTags and multiRepositoryWorkspaces.
+    harness.capabilities = {};
+    const onResolved = vi.fn();
+    {
+      using screen = render(
+        <RepositoryScopePickerSheet
+          projects={[repoA, repoB, scratchProject]}
+          tagRegistry={harness.tagRegistry!}
+          environments={[{ environmentId: envA, label: "GM5pro", connected: true }]}
+          initialTagFilter={tagAId}
+          onClose={vi.fn()}
+          onResolved={onResolved}
+        />,
+      );
+      const startBtn = Array.from(screen.container.querySelectorAll("button")).find((btn) =>
+        btn.textContent?.includes("Start without repository"),
+      );
+      expect(startBtn).toBeDefined();
+      expect(screen.container.textContent).not.toContain("Start in #TagA");
+      await act(async () => {
+        startBtn!.click();
+      });
+      expect(onResolved).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "scratch", initialScratchTagIds: null }),
+      );
+    }
+
+    // Without multiRepositoryWorkspaces, selecting a second repo replaces the first.
+    {
+      using screen = render(
+        <RepositoryScopePickerSheet
+          projects={[repoA, repoB, scratchProject]}
+          tagRegistry={harness.tagRegistry!}
+          environments={[{ environmentId: envA, label: "GM5pro", connected: true }]}
+          initialTagFilter={null}
+          onClose={vi.fn()}
+          onResolved={vi.fn()}
+        />,
+      );
+      const repoABtn = screen.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="dipper-fe"]',
+      )!;
+      const repoBBtn = screen.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="beidou-api"]',
+      )!;
+      act(() => repoABtn.click());
+      act(() => repoBBtn.click());
+      expect(repoABtn.getAttribute("aria-checked")).toBe("false");
+      expect(repoBBtn.getAttribute("aria-checked")).toBe("true");
+    }
+
+    // With multiRepositoryWorkspaces enabled, selection caps at 16 repositories.
+    harness.capabilities = { repositoryTags: true, multiRepositoryWorkspaces: true };
+    const manyRepos = Array.from({ length: 17 }, (_, index) =>
+      makeProject({
+        environmentId: envA,
+        id: ProjectId.make(`repo-cap-${index}`),
+        title: `cap-repo-${index}`,
+        workspaceRoot: `/work/cap-repo-${index}`,
+      }),
+    );
+    {
+      using screen = render(
+        <RepositoryScopePickerSheet
+          projects={[...manyRepos, scratchProject]}
+          tagRegistry={harness.tagRegistry!}
+          environments={[{ environmentId: envA, label: "GM5pro", connected: true }]}
+          initialTagFilter={null}
+          onClose={vi.fn()}
+          onResolved={vi.fn()}
+        />,
+      );
+      for (let index = 0; index < 17; index += 1) {
+        const btn = screen.container.querySelector<HTMLButtonElement>(
+          `button[aria-label="cap-repo-${index}"]`,
+        )!;
+        act(() => btn.click());
+      }
+      expect(
+        screen.container
+          .querySelector<HTMLButtonElement>('button[aria-label="cap-repo-16"]')!
+          .getAttribute("aria-checked"),
+      ).toBe("false");
+      expect(screen.container.textContent).toContain("Continue with 16 repositories");
+    }
   });
 });

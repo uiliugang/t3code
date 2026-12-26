@@ -117,6 +117,7 @@ describe("V2 preview upgrade", () => {
           [208, "WorkflowStepMessage"],
           [209, "SkillSyncAndScopes"],
           [210, "ScheduledTaskTagIds"],
+          [211, "TagDraftScopeDefault"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -205,6 +206,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowStepMessage" },
             { name: "SkillSyncAndScopes" },
             { name: "ScheduledTaskTagIds" },
+            { name: "TagDraftScopeDefault" },
           ],
         );
         assert.deepStrictEqual(
@@ -309,6 +311,7 @@ describe("V2 preview upgrade", () => {
                 [208, "WorkflowStepMessage"],
                 [209, "SkillSyncAndScopes"],
                 [210, "ScheduledTaskTagIds"],
+                [211, "TagDraftScopeDefault"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -381,6 +384,7 @@ describe("V2 preview upgrade", () => {
                 [208, "WorkflowStepMessage"],
                 [209, "SkillSyncAndScopes"],
                 [210, "ScheduledTaskTagIds"],
+                [211, "TagDraftScopeDefault"],
               ],
         );
         assert.deepStrictEqual(
@@ -457,6 +461,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowStepMessage" },
             { name: "SkillSyncAndScopes" },
             { name: "ScheduledTaskTagIds" },
+            { name: "TagDraftScopeDefault" },
           ],
         );
         assert.deepStrictEqual(
@@ -634,6 +639,7 @@ describe("V2 preview upgrade", () => {
         [208, "WorkflowStepMessage"],
         [209, "SkillSyncAndScopes"],
         [210, "ScheduledTaskTagIds"],
+        [211, "TagDraftScopeDefault"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -872,6 +878,7 @@ describe("V2 preview upgrade", () => {
         [208, "WorkflowStepMessage"],
         [209, "SkillSyncAndScopes"],
         [210, "ScheduledTaskTagIds"],
+        [211, "TagDraftScopeDefault"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

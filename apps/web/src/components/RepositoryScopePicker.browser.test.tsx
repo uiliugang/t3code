@@ -841,4 +841,27 @@ describe("RepositoryScopePicker", () => {
     expect(activeRect.right).toBeLessThanOrEqual(stripRect.right + 1);
     void screen;
   });
+
+  it("supports tag search prioritizing repository matches and #-prefixed tag-only search", async () => {
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_BANK]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    const searchInput = page.getByRole("textbox", { name: "Search repositories" });
+    await searchInput.fill("#Bank");
+    await expect.element(page.getByRole("option", { name: /bank-api/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /beidou-fe/ })).not.toBeInTheDocument();
+
+    await searchInput.fill("Bank");
+    await expect.element(page.getByRole("option", { name: /bank-api/ })).toBeVisible();
+    void screen;
+  });
 });

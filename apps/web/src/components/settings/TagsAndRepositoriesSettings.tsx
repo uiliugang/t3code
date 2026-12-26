@@ -1,5 +1,6 @@
 import { resolveRepositoryDisplayName } from "@t3tools/client-runtime/state/project-grouping";
 import {
+  deriveTagBoundRepositories,
   isMultiRootProject,
   isScratchLikeProject,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
@@ -10,8 +11,10 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  resolveTagDraftScopeDefault,
   type EnvironmentId,
   type ProjectIconColor,
+  type TagDraftScopeDefault,
   type TagEntity,
   type TagId,
 } from "@t3tools/contracts";
@@ -131,9 +134,33 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     );
   };
 
+  const repoDisplayNameByKey = new Map<string, string>(
+    singleRepos.map((repo) => [repo.repositoryKey, repo.displayName]),
+  );
+
+  const describeDraftScopeDefault = (tag: TagEntity): string | null => {
+    const config = resolveTagDraftScopeDefault(tag);
+    switch (config.mode) {
+      case "auto":
+        return null;
+      case "ask":
+        return gt`Default: Always ask`;
+      case "scratch":
+        return gt`Default: No repository`;
+      case "repositories":
+        if (config.repositoryKeys.length === 1) {
+          const key = config.repositoryKeys[0]!;
+          const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
+          return gt`Default: ${{ repository: name }}`;
+        }
+        return gt`Default: ${{ count: config.repositoryKeys.length }} repositories`;
+    }
+  };
+
   const handleSaveTag = async (input: {
     readonly name: string;
     readonly color: ProjectIconColor;
+    readonly draftScopeDefault: TagDraftScopeDefault | null;
   }) => {
     setSaving(true);
     const editing = dialogState.tag;
@@ -142,6 +169,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
         id: editing.id,
         name: input.name,
         color: input.color,
+        draftScopeDefault: input.draftScopeDefault,
       });
       setSaving(false);
       if (result._tag === "Success") {
@@ -156,6 +184,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
       name: input.name,
       color: input.color,
       sortOrder: maxSort + 1,
+      draftScopeDefault: input.draftScopeDefault,
     });
     setSaving(false);
     if (result._tag === "Success") {
@@ -243,6 +272,12 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
         ) : (
           tagRegistry.tags.map((tag, index) => {
             const boundCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
+            const defaultSummary = describeDraftScopeDefault(tag);
+            const descriptionParts = [
+              ...(tag.pinnedAt ? [gt`Pinned`] : []),
+              gt`${{ count: boundCount }} bound repositories`,
+              ...(defaultSummary ? [defaultSummary] : []),
+            ];
             return (
               <SettingsRow
                 key={tag.id}
@@ -258,11 +293,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
                     <span>#{tag.name}</span>
                   </span>
                 }
-                description={
-                  tag.pinnedAt
-                    ? gt`Pinned · ${{ count: boundCount }} bound repositories`
-                    : gt`${{ count: boundCount }} bound repositories`
-                }
+                description={descriptionParts.join(" · ")}
                 control={
                   <div className="flex items-center gap-1">
                     <Button
@@ -389,6 +420,17 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
         open={dialogState.open}
         tag={dialogState.tag}
         defaultColor={nextDefaultTagColor(tagRegistry.tags.length)}
+        boundRepositories={
+          dialogState.tag
+            ? deriveTagBoundRepositories({
+                tagId: dialogState.tag.id,
+                projects,
+                tagRegistry,
+                environmentLabelsById: envLabelById,
+              })
+            : []
+        }
+        environmentLabelsById={envLabelById}
         saving={saving}
         onOpenChange={(open) => setDialogState((current) => ({ ...current, open }))}
         onSave={(input) => {

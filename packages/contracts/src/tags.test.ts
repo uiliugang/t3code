@@ -4,10 +4,12 @@ import * as Schema from "effect/Schema";
 import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   mergeTagRegistries,
+  normalizeTagDraftScopeDefault,
   normalizeTagName,
   resolveActiveRepositoryBindings,
   resolveCanonicalTagIds,
   resolveRepositoryKey,
+  resolveTagDraftScopeDefault,
   ScratchThreadTagAssignment,
   TagEntity,
   TagId,
@@ -28,6 +30,9 @@ const makeTag = (
   color: overrides.color ?? "blue",
   sortOrder: overrides.sortOrder ?? 0,
   pinnedAt: overrides.pinnedAt ?? null,
+  ...(overrides.draftScopeDefault !== undefined
+    ? { draftScopeDefault: overrides.draftScopeDefault }
+    : {}),
   createdAt: overrides.createdAt ?? IsoDateTime.make("2026-12-24T00:00:00.000Z"),
   updatedAt: overrides.updatedAt ?? IsoDateTime.make("2026-12-24T00:00:00.000Z"),
   updatedByEnvironmentId: overrides.updatedByEnvironmentId ?? envA,
@@ -426,5 +431,52 @@ describe("tag contracts", () => {
         repositoryIdentity: null,
       }),
     ).toBe("folder:env-a:/Users/dev/repo");
+  });
+
+  it("normalizes and sync-merges TagDraftScopeDefault across peers via LWW", () => {
+    expect(normalizeTagDraftScopeDefault(undefined)).toBeNull();
+    expect(normalizeTagDraftScopeDefault({ mode: "auto" })).toBeNull();
+    expect(normalizeTagDraftScopeDefault({ mode: "repositories", repositoryKeys: [] })).toBeNull();
+    expect(
+      normalizeTagDraftScopeDefault({
+        mode: "repositories",
+        repositoryKeys: [
+          TrimmedNonEmptyString.make("repo:b"),
+          TrimmedNonEmptyString.make("repo:a"),
+          TrimmedNonEmptyString.make("repo:b"),
+        ],
+      }),
+    ).toEqual({
+      mode: "repositories",
+      repositoryKeys: [TrimmedNonEmptyString.make("repo:a"), TrimmedNonEmptyString.make("repo:b")],
+    });
+    expect(resolveTagDraftScopeDefault({ draftScopeDefault: null })).toEqual({ mode: "auto" });
+
+    const localTag = makeTag({
+      id: "tag-sync-default",
+      name: "Beidou",
+      updatedAt: IsoDateTime.make("2026-12-25T00:00:00.000Z"),
+      updatedByEnvironmentId: envA,
+      draftScopeDefault: null,
+    });
+    const remoteTag = makeTag({
+      id: "tag-sync-default",
+      name: "Beidou",
+      updatedAt: IsoDateTime.make("2026-12-25T01:00:00.000Z"),
+      updatedByEnvironmentId: envB,
+      draftScopeDefault: {
+        mode: "repositories",
+        repositoryKeys: [TrimmedNonEmptyString.make("repo:a")],
+      },
+    });
+    const { merged, changed } = mergeTagRegistries(
+      { tags: [localTag], repositoryTags: [] },
+      { tags: [remoteTag], repositoryTags: [] },
+    );
+    expect(changed.tags).toHaveLength(1);
+    expect(merged.tags[0]?.draftScopeDefault).toEqual({
+      mode: "repositories",
+      repositoryKeys: [TrimmedNonEmptyString.make("repo:a")],
+    });
   });
 });

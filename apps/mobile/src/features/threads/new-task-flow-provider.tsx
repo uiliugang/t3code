@@ -88,6 +88,8 @@ import {
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isScratchLikeProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -309,6 +311,19 @@ export function NewTaskFlowProvider(
     () => filterMobileNonBotProjects(rawProjects, threads, serverConfigs),
     [rawProjects, serverConfigs, threads],
   );
+  // Bot shares the scratch container when no ordinary scratch thread exists yet, so
+  // `filterMobileNonBotProjects` hides it from project pickers; route-bound scratch drafts
+  // (e.g. tag quick-start or pre-tagged No-project drafts) must still resolve it here,
+  // including cached offline scratch entries whose server config has not hydrated yet.
+  const routeDraftProjects = React.useMemo(() => {
+    const allowed = new Set(projects);
+    return rawProjects.filter(
+      (project) =>
+        allowed.has(project) ||
+        isScratchProject(project, serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot) ||
+        isScratchLikeProject(project),
+    );
+  }, [projects, rawProjects, serverConfigs]);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
 
@@ -347,7 +362,7 @@ export function NewTaskFlowProvider(
       routeDraftId: props.routeDraftId,
       draftsLoaded: loaded,
       stamp,
-      projects,
+      projects: routeDraftProjects,
       stampedEnvironmentLoading,
     });
   const routeDraftResolution = resolveRoute(storedFlowState, draftsLoaded, routeDraft.project);

@@ -7308,6 +7308,7 @@
   "cdf3e0b86fa4f6c9": ["Hold ", ["shortcut"], " or press twice to quit"],
   "d71dae2d1974f886": ["Press ", ["shortcut"], " again to quit"],
   "95edd468c7119d8f": "Could not reopen view",
+  "5d94b106c774f467": ["Choose repositories in #", ["name"]],
   "bd64f274f3a7c225": "Browser previews are only available in the T3 Code desktop app.",
   "0391227db64b87f9": "Terminal surfaces are only available from a project thread.",
   "102c7f0fb471514a": "Files are only available when a project is open.",
@@ -7492,6 +7493,7 @@
   "34a59f5a86403a52": "Could not turn thread into a project",
   "c20515b04d978265": ["Failed to update ", ["name"], " supervision"],
   "2713f967f437f01d": "Failed to delete thread",
+  "30ac9aec361f4b01": "Choose repositories…",
   "67869bdb794465ef": "Thread search results",
   "234faf7d865dd9e7": "Couldn't search thread messages",
   "783b07af89f80cc1": "No threads found",
@@ -7520,6 +7522,8 @@
   "2c9a9539e606d4fd": "No threads in the selected environments",
   "067beea7d8f6e2c9": "Show all environments",
   "c07e952ac796cc4b": "Show all repositories",
+  "89d35f96068fbc93": "Clear selection",
+  "32a1664ea1bd1766": "Multi-repository workspaces are unavailable on the selected environment.",
   "6392f9e0f61ae70c": "No projects yet",
   "19df05d390e2c3ae": "Show all projects",
   "84fa7d3765db7e84": "No threads yet",
@@ -9862,9 +9866,18 @@
   "8e06c110d8bdbf7b": ["Use ", ["model"]],
   "2609a5de095121e5": "Dismiss fallback model notice",
   "31451e5eb9f7d327": "Search repositories or #tags…",
-  "861a6e21a86d725d": "Filter by tag",
-  "d7f2e3ff24324436": "More tags",
   "819a8bbfd17f717a": ["No repositories in #", ["name"], "."],
+  "8738fbeb3a1cf5db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " selected"],
+        "other": [["count"], " selected"]
+      }
+    ]
+  ],
+  "1d712cbfb1c36bc6": "Group name",
   "b3e05febafc1d4c9": "Add tag",
   "90f531e74be9f1ea": ["What should we build in ", ["project"], "?"],
   "2c283e575bd29741": "Media",
@@ -15119,6 +15132,8 @@
   "78f6d1e1dbb5b986": "Emoji",
   "094ddd39c2536c8d": "Monogram",
   "b0cbc9acb4698e63": "Color",
+  "4c67dcaaac41ba4d": "New thread default",
+  "8c77bd239a8ec768": "Bind repositories to this tag in Settings first.",
   "236f83dec2ef4eba": "Letters",
   "cd2acbace965052d": "One or two letters or numbers.",
   "19fd1473d84aba97": "Choose project icon",
@@ -16501,6 +16516,10 @@
   "2843b5e02c1d158e": "Main view",
   "e79128045796685d": "Side panel",
   "d81dc62319ba223e": "Main view",
+  "64ad0ef71bd10427": "Default: Always ask",
+  "ccd37f629ce74639": "Default: No repository",
+  "24f3298400f06ae5": ["Default: ", ["repository"]],
+  "f60f508163a444bf": ["Default: ", ["count"], " repositories"],
   "d359c0e820b71a1f": "Traces endpoint",
   "e3c9ceb7fbf1f7e7": "Metrics endpoint",
   "92331a279d905231": "Logs endpoint",
@@ -19275,6 +19294,7 @@
   "527be028ac4c4156": "Switch sidebar to flat list",
   "7e116602c21c5f36": "Requirements & deliveries",
   "8635a6ab1cd3aecd": ["New thread in #", ["name"]],
+  "36ab1fcfd7366db9": "Select 0, 1, or multiple repositories for this draft.",
   "5279f7365b589632": ["Select repositories, or start without one to pre-fill #", ["name"], "."],
   "42c30fa4199c366b": "Select 0, 1, or multiple repositories to start a thread.",
   "442f0b28549f1847": "Search repositories…",
@@ -19283,17 +19303,23 @@
   "157c35337e21c7b6": "This machine",
   "f5065ffe02812006": "Remote",
   "99a646af07e96ea9": "Save tags",
+  "849a52f98591ca07": "Auto (direct when 1 repository)",
+  "b1832c065fed0f48": "Specific repositories",
+  "ea65d62bf7fd0bec": "No repository",
+  "eae9326573d40595": "Always ask",
   "1618eb9eabefe88d": "Edit tag",
   "f5f8c03e18405e44": "New tag",
-  "9f57e799f0f40ebf": "Rename this tag or pick a different color.",
+  "f50f070a36dd27e9": "Update this tag's name, color, and default new-thread scope.",
   "2d54686e4ba00170": "Create a tag to group repositories and scratch threads.",
   "628d0461438442ca": "e.g. T3code",
   "3532f9d742578b92": "Tag name",
+  "92beda1a69c0e207": "New thread default",
+  "a1d3aa660a94d7cc": "Default repositories",
   "b38f93331f18d47b": "This thread's tags are determined by its bound repositories. Adjust tags in repository settings.",
   "ba24d96765a7a9bc": "Failed to update tags",
   "113d5057ce7da851": "Unpin tag",
   "97a84ccdc8d2fb00": "Pin tag",
-  "891088fa17c02ba4": "Rename & color…",
+  "a2fe2e57e7d9f804": "Edit tag…",
   "59549afed6672581": "Delete tag…",
   "3a793664fef5b5c4": "Failed to update tag",
   "e9880a7a4383c220": [
@@ -19341,7 +19367,7 @@
   "f8cf91e003dedb27": "Failed to update repository tags",
   "41ea012f50a9d8c8": "Failed to create tag",
   "da17a66c46e4fb54": "Failed to reorder tags",
-  "a6facfbf3f80e3a5": ["Pinned · ", ["count"], " bound repositories"],
+  "5d951bbad16901a1": "Pinned",
   "79beb266c329416b": [["count"], " bound repositories"],
   "6edcccc09b3cec57": ["Move #", ["name"], " up"],
   "c50d480a4e3ef7b4": ["Move #", ["name"], " down"],
@@ -19361,6 +19387,16 @@
   "9694e2d0ecae5b5f": "Show all repositories",
   "2b14c69068233450": ["Start in #", ["name"], " (No repo)"],
   "1848ff3b0cb52b7b": "Start without repository",
+  "281461b5bf089f6a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Use ", ["count"], " repository"],
+        "other": ["Use ", ["count"], " repositories"]
+      }
+    ]
+  ],
   "fbccbec67fc29f23": [
     [
       "count",
@@ -19386,6 +19422,14 @@
   "b81fd1ad62b019ae": "No matching repositories.",
   "88f2ab1f71cc4b0d": "Scratch threads are unavailable on the selected environment.",
   "0835c108d19201de": "Run on",
+  "ab4333d57e1658f8": [
+    "Use",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "0976b640a7e8201a": [
     "Start in",
     " ",

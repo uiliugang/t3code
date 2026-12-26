@@ -16,12 +16,16 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
+import {
+  resolveActiveCanonicalTagFilter,
+  type MergedTagRegistry,
+} from "@t3tools/client-runtime/state/tags";
 import {
   AuthOrchestrationOperateScope,
   CommandId,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
   ProjectId,
   type TagId,
 } from "@t3tools/contracts";
@@ -118,6 +122,7 @@ export function RepositoryScopePickerSheet(props: {
   readonly tagRegistry: MergedTagRegistry;
   readonly environments: ReadonlyArray<RepositoryScopePickerEnvironment>;
   readonly initialTagFilter: TagId | null;
+  readonly initialSelectedKeys?: ReadonlyArray<string>;
   readonly initialEnvironmentId?: EnvironmentId | null;
   readonly onClose: () => void;
   readonly onResolved: (result: PickerSubmissionResult) => void;
@@ -126,6 +131,10 @@ export function RepositoryScopePickerSheet(props: {
   const m = useMessages();
   const preferredEnvironmentId = props.initialEnvironmentId ?? null;
   const orderedEnvironments = orderPickerEnvironments(props.environments, preferredEnvironmentId);
+  const environmentLabelsById = new Map(
+    orderedEnvironments.map((env) => [env.environmentId, env.label] as const),
+  );
+  const initialSelectedKeys = props.initialSelectedKeys ?? [];
   const [environmentScope, setEnvironmentScope] = useState<EnvironmentId | "all">(() =>
     resolveInitialPickerEnvironmentScope({
       explicitScope: props.initialEnvironmentId,
@@ -135,7 +144,9 @@ export function RepositoryScopePickerSheet(props: {
   );
   const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(props.initialTagFilter);
   const [showAllRepositories, setShowAllRepositories] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<ReadonlyArray<string>>([]);
+  const [selectedKeys, setSelectedKeys] = useState<ReadonlyArray<string>>(
+    () => initialSelectedKeys,
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,9 +156,6 @@ export function RepositoryScopePickerSheet(props: {
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
 
-  const environmentLabelsById = new Map(
-    orderedEnvironments.map((env) => [env.environmentId, env.label] as const),
-  );
   const environmentMachineById = new Map(
     orderedEnvironments.map((env) => [env.environmentId, env.machineKind ?? "server"] as const),
   );
@@ -180,36 +188,83 @@ export function RepositoryScopePickerSheet(props: {
   });
 
   const selectedEntries = allEligibleEntries.filter((entry) => selectedKeys.includes(entry.key));
+  const canonicalInitialTagFilter = resolveActiveCanonicalTagFilter(
+    props.initialTagFilter,
+    props.tagRegistry,
+  );
   const initialTag =
-    props.initialTagFilter === null
+    canonicalInitialTagFilter === null
       ? null
-      : (props.tagRegistry.activeTagsById.get(props.initialTagFilter) ?? null);
+      : (props.tagRegistry.activeTagsById.get(canonicalInitialTagFilter) ?? null);
+
+  const environmentSupportsMultiRepo = (envId: EnvironmentId): boolean => {
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(envId));
+    if (config != null && config.environment.capabilities.multiRepositoryWorkspaces !== true) {
+      return false;
+    }
+    return readEnvironmentScope(envId, AuthOrchestrationOperateScope);
+  };
+
+  const compatibleEnvIds =
+    environmentScope === "all"
+      ? computeCompatibleEnvironmentIds(allEligibleEntries, selectedKeys)
+      : null;
+  const canAddSecondRepo =
+    environmentScope !== "all"
+      ? environmentSupportsMultiRepo(environmentScope)
+      : compatibleEnvIds !== null && compatibleEnvIds.size > 0
+        ? Array.from(compatibleEnvIds).some(environmentSupportsMultiRepo)
+        : orderedEnvironments.some(
+            (env) => env.connected && environmentSupportsMultiRepo(env.environmentId),
+          );
+
+  const multiRepoEnvironments =
+    selectedEntries.length >= 2
+      ? orderedEnvironments.filter((env) => environmentSupportsMultiRepo(env.environmentId))
+      : orderedEnvironments;
+  const resolvedTargetEnvironmentId = resolvePickerTargetEnvironmentId({
+    selectedEntries,
+    environmentScope,
+    preferredEnvironmentId: props.initialEnvironmentId ?? null,
+    environments: multiRepoEnvironments.length > 0 ? multiRepoEnvironments : orderedEnvironments,
+  });
+  const resolvedTargetServerConfig =
+    resolvedTargetEnvironmentId === null
+      ? undefined
+      : appAtomRegistry.get(serverEnvironment.configValueAtom(resolvedTargetEnvironmentId));
+  const targetSupportsRepositoryTags =
+    resolvedTargetServerConfig == null
+      ? true
+      : resolvedTargetServerConfig.environment.capabilities.repositoryTags === true;
+  const effectiveScratchTag = targetSupportsRepositoryTags ? initialTag : null;
 
   const toggleEntry = (entry: PickerRepositoryEntry<EnvironmentProject>) => {
     if (submitting || entry.disabledByEnvironmentIntersection) return;
     setError(null);
-    setSelectedKeys((current) =>
-      current.includes(entry.key)
-        ? current.filter((key) => key !== entry.key)
-        : [...current, entry.key],
-    );
+    setSelectedKeys((current) => {
+      if (current.includes(entry.key)) {
+        return current.filter((key) => key !== entry.key);
+      }
+      if (current.length >= 1 && !canAddSecondRepo) {
+        return [entry.key];
+      }
+      if (current.length >= MAX_TAG_DRAFT_SCOPE_REPOSITORIES) {
+        return current;
+      }
+      return [...current, entry.key];
+    });
   };
 
   const handleConfirm = async () => {
     if (submitting) return;
-    const targetEnvironmentId = resolvePickerTargetEnvironmentId({
-      selectedEntries,
-      environmentScope,
-      preferredEnvironmentId: props.initialEnvironmentId ?? null,
-      environments: orderedEnvironments,
-    });
+    const targetEnvironmentId = resolvedTargetEnvironmentId;
     if (targetEnvironmentId === null) {
       setError(gt`No connected environment is compatible with the selected repositories.`);
       return;
     }
 
     const { initialScratchTagIds } = resolveNewThreadTagIntent({
-      initialTagFilter: props.initialTagFilter,
+      initialTagFilter: targetSupportsRepositoryTags ? canonicalInitialTagFilter : null,
       selectedRepoCount: selectedEntries.length,
     });
 
@@ -261,7 +316,14 @@ export function RepositoryScopePickerSheet(props: {
         return;
       }
 
-      if (!readEnvironmentScope(targetEnvironmentId, AuthOrchestrationOperateScope)) {
+      const targetServerConfig = appAtomRegistry.get(
+        serverEnvironment.configValueAtom(targetEnvironmentId),
+      );
+      if (
+        (targetServerConfig != null &&
+          targetServerConfig.environment.capabilities.multiRepositoryWorkspaces !== true) ||
+        !readEnvironmentScope(targetEnvironmentId, AuthOrchestrationOperateScope)
+      ) {
         setError(gt`This connection cannot create a multi-repository workspace right now.`);
         setSubmitting(false);
         return;
@@ -306,9 +368,6 @@ export function RepositoryScopePickerSheet(props: {
         return;
       }
 
-      const targetServerConfig = appAtomRegistry.get(
-        serverEnvironment.configValueAtom(targetEnvironmentId),
-      );
       const createInput = {
         ...workspaceCreateInput({
           projectId: attempt.projectId,
@@ -332,6 +391,7 @@ export function RepositoryScopePickerSheet(props: {
         setSubmitting(false);
         return;
       }
+      groupAttempts.current.delete(attemptKey);
       // Server deduplication may return an existing multi-root project ID instead of attempt.projectId.
       const resolvedProjectId = result.value.id;
       const created = await waitForProject(
@@ -381,8 +441,8 @@ export function RepositoryScopePickerSheet(props: {
 
   const confirmLabel =
     selectedEntries.length === 0
-      ? initialTag !== null
-        ? gt`Start in #${{ tag: initialTag.name }}`
+      ? effectiveScratchTag !== null
+        ? gt`Start in #${{ tag: effectiveScratchTag.name }}`
         : gt`Start without repository`
       : selectedEntries.length === 1
         ? gt`Continue with 1 repository`
@@ -397,7 +457,11 @@ export function RepositoryScopePickerSheet(props: {
             autoFocus={false}
             accessibilityLabel={gt`Search repositories`}
             clearAccessibilityLabel={gt`Clear search`}
-            placeholder={gt`Search repositories`}
+            placeholder={
+              props.tagRegistry.tags.length > 0
+                ? gt`Search repositories or #tags…`
+                : gt`Search repositories`
+            }
             value={searchQuery}
             onChangeText={setSearchQuery}
           />
@@ -469,7 +533,9 @@ export function RepositoryScopePickerSheet(props: {
             <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
               {showAllRepositories
                 ? gt`Showing all single repositories`
-                : gt`Filtered by #${{ tag: initialTag?.name ?? "" }}`}
+                : initialTag !== null
+                  ? gt`Filtered by #${{ tag: initialTag.name }}`
+                  : gt`Filtered by tag`}
             </Text>
             <Pressable
               accessibilityRole="button"

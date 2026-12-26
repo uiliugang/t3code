@@ -174,6 +174,24 @@ describe("TagsAndRepositoriesSettings", () => {
     expect(actions.createTag).toHaveBeenCalledWith(
       expect.objectContaining({ name: "Ops", sortOrder: 2 }),
     );
+
+    // Edit #Beidou to configure specific default repository.
+    await userEvent.click(page.getByRole("button", { name: "Edit #Beidou" }));
+    await userEvent.click(page.getByTestId("tag-edit-default-scope-trigger"));
+    await userEvent.click(page.getByRole("option", { name: "Specific repositories" }));
+    await userEvent.click(
+      page.getByTestId("tag-edit-default-repos").getByRole("option", { name: /beidou-fe/ }),
+    );
+    await userEvent.click(page.getByRole("button", { name: "Save", exact: true }));
+    expect(actions.updateTag).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: TAG_A,
+        draftScopeDefault: {
+          mode: "repositories",
+          repositoryKeys: ["repo:beidou-fe"],
+        },
+      }),
+    );
     void screen;
   });
 });

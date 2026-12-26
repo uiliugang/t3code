@@ -859,6 +859,7 @@ export function renderThreadListTagGroupRow(input: {
   readonly onToggle: (groupKey: string) => void;
   readonly onToggleShowAll: (groupKey: string) => void;
   readonly onNewThreadForTag?: ((tagId: TagId) => void) | undefined;
+  readonly onChooseRepositoriesForTag?: ((tagId: TagId) => void) | undefined;
   readonly onTogglePinTag?: ((tag: TagEntity) => void) | undefined;
   readonly onEditTag?: ((tag: TagEntity) => void) | undefined;
   readonly onDeleteTag?: ((tag: TagEntity) => void) | undefined;
@@ -890,6 +891,7 @@ export function renderThreadListTagGroupRow(input: {
       pane={input.pane}
       onToggle={input.onToggle}
       onNewThreadForTag={input.onNewThreadForTag}
+      onChooseRepositoriesForTag={input.onChooseRepositoriesForTag}
       onTogglePinTag={input.onTogglePinTag}
       onEditTag={input.onEditTag}
       onDeleteTag={input.onDeleteTag}

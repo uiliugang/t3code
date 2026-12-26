@@ -227,6 +227,7 @@ import Migration0207 from "./Migrations/207_DropActiveThreadGroupIndex.ts";
 import Migration0208 from "./Migrations/208_WorkflowStepMessage.ts";
 import Migration0209 from "./Migrations/209_SkillSyncAndScopes.ts";
 import Migration0210 from "./Migrations/210_ScheduledTaskTagIds.ts";
+import Migration0211 from "./Migrations/211_TagDraftScopeDefault.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -442,6 +443,7 @@ const migrationEntries = [
   [208, "WorkflowStepMessage", Migration0208],
   [209, "SkillSyncAndScopes", Migration0209],
   [210, "ScheduledTaskTagIds", Migration0210],
+  [211, "TagDraftScopeDefault", Migration0211],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

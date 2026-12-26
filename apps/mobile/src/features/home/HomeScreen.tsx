@@ -66,13 +66,15 @@ import {
   useThreadListSnoozePresets,
 } from "../threads/useThreadList";
 import { useMergedTagRegistry, tagEnvironment } from "../../state/tags";
+import { deriveTagBoundRepositories } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   RepositoryScopePickerSheet,
   type PickerSubmissionResult,
 } from "../tags/RepositoryScopePickerSheet";
 import { TagEditorSheet } from "../tags/TagEditorSheet";
+import { useTagQuickStart, type TagPickerLaunchState } from "../tags/useTagQuickStart";
 import * as Dialog from "../../components/ui/Dialog";
-import { IsoDateTime, type TagEntity, type TagId } from "@t3tools/contracts";
+import { IsoDateTime, type TagEntity } from "@t3tools/contracts";
 import type { SidebarGroupBy, SidebarTagMembershipMode } from "@t3tools/contracts/settings";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
@@ -525,7 +527,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const tagRegistry = useMergedTagRegistry();
   const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
   const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
-  const [pickerTagFilter, setPickerTagFilter] = useState<TagId | null | undefined>(undefined);
+  const [pickerLaunch, setPickerLaunch] = useState<TagPickerLaunchState | null>(null);
   const [editingTag, setEditingTag] = useState<TagEntity | null>(null);
   const {
     projectFolders,
@@ -564,6 +566,27 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
   } = listEnvironments;
+  const pickerEnvironments = props.environments.map((env) => ({
+    environmentId: env.environmentId,
+    label: env.label,
+    connected: env.connectionState === "connected",
+    machineKind: machineByEnvironmentId.get(env.environmentId) ?? "server",
+  }));
+  const handlePickerResolved = (result: PickerSubmissionResult) => {
+    if (props.onPickerResolved) {
+      props.onPickerResolved(result);
+    } else {
+      props.onNewThreadInProject(result.project);
+    }
+  };
+  const startTagQuickThread = useTagQuickStart({
+    projects: props.projects,
+    tagRegistry,
+    environments: pickerEnvironments,
+    selectedEnvironmentId: props.selectedEnvironmentId,
+    onOpenPicker: setPickerLaunch,
+    onResolved: handlePickerResolved,
+  });
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListSnoozePresets(snoozePresetsByEnvironmentId, now);
@@ -773,7 +796,8 @@ export function HomeScreen(props: HomeScreenProps) {
         item,
         onToggle: toggleTagGroup,
         onToggleShowAll: toggleTagGroupShowAll,
-        onNewThreadForTag: (tagId) => setPickerTagFilter(tagId),
+        onNewThreadForTag: (tagId) => startTagQuickThread(tagId),
+        onChooseRepositoriesForTag: (tagId) => startTagQuickThread(tagId, { forcePicker: true }),
         onTogglePinTag: (tag) => {
           void updateTag({
             id: tag.id,
@@ -1224,26 +1248,16 @@ export function HomeScreen(props: HomeScreenProps) {
         </View>
       </ScreenContent>
       {bottomNotice}
-      {pickerTagFilter !== undefined ? (
+      {pickerLaunch !== null ? (
         <RepositoryScopePickerSheet
           projects={props.projects}
           tagRegistry={tagRegistry}
-          environments={props.environments.map((env) => ({
-            environmentId: env.environmentId,
-            label: env.label,
-            connected: env.connectionState === "connected",
-            machineKind: machineByEnvironmentId.get(env.environmentId) ?? "server",
-          }))}
-          initialTagFilter={pickerTagFilter}
+          environments={pickerEnvironments}
+          initialTagFilter={pickerLaunch.initialTagFilter}
+          initialSelectedKeys={pickerLaunch.initialSelectedKeys}
           initialEnvironmentId={props.selectedEnvironmentId}
-          onClose={() => setPickerTagFilter(undefined)}
-          onResolved={(result) => {
-            if (props.onPickerResolved) {
-              props.onPickerResolved(result);
-            } else {
-              props.onNewThreadInProject(result.project);
-            }
-          }}
+          onClose={() => setPickerLaunch(null)}
+          onResolved={handlePickerResolved}
         />
       ) : null}
       {editingTag !== null ? (
@@ -1251,12 +1265,21 @@ export function HomeScreen(props: HomeScreenProps) {
           mode="edit"
           initialTag={editingTag}
           existingTags={tagRegistry.allTags}
+          boundRepositories={deriveTagBoundRepositories({
+            tagId: editingTag.id,
+            projects: props.projects,
+            tagRegistry,
+            environmentLabelsById,
+            preferredEnvironmentId: props.selectedEnvironmentId,
+          })}
+          environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
-          onSubmit={async ({ name, color }) => {
+          onSubmit={async ({ name, color, draftScopeDefault }) => {
             const res = await updateTag({
               id: editingTag.id,
               name,
               color,
+              draftScopeDefault,
             });
             return res._tag === "Success";
           }}

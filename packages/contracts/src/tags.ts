@@ -39,6 +39,70 @@ export function resolveRepositoryKey(input: {
 const TAG_ID_MAX_LENGTH = 64;
 const TAG_NAME_MAX_LENGTH = 40;
 export const MAX_AUTO_SCRATCH_TAGS = 2;
+export const MAX_TAG_DRAFT_SCOPE_REPOSITORIES = 16;
+
+export const TagDraftScopeDefault = Schema.Union([
+  Schema.Struct({
+    mode: Schema.Literal("auto"),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("ask"),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("scratch"),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("repositories"),
+    repositoryKeys: Schema.Array(TrimmedNonEmptyString).check(
+      Schema.isMaxLength(MAX_TAG_DRAFT_SCOPE_REPOSITORIES),
+    ),
+  }),
+]);
+export type TagDraftScopeDefault = typeof TagDraftScopeDefault.Type;
+
+export function normalizeTagDraftScopeDefault(
+  value: TagDraftScopeDefault | null | undefined,
+): TagDraftScopeDefault | null {
+  if (value == null || value.mode === "auto") return null;
+  if (value.mode === "repositories") {
+    const unique = Array.from(
+      new Set(value.repositoryKeys.map((key) => key.trim()).filter((key) => key.length > 0)),
+    ).sort();
+    if (unique.length === 0) return null;
+    return {
+      mode: "repositories",
+      repositoryKeys: unique.map((key) => TrimmedNonEmptyString.make(key)),
+    };
+  }
+  return value;
+}
+
+export function resolveTagDraftScopeDefault(
+  tag: { readonly draftScopeDefault?: TagDraftScopeDefault | null | undefined } | null | undefined,
+): TagDraftScopeDefault {
+  return normalizeTagDraftScopeDefault(tag?.draftScopeDefault) ?? { mode: "auto" };
+}
+
+function tagDraftScopeDefaultsEqual(
+  left: TagDraftScopeDefault | null | undefined,
+  right: TagDraftScopeDefault | null | undefined,
+): boolean {
+  const normalizedLeft = normalizeTagDraftScopeDefault(left);
+  const normalizedRight = normalizeTagDraftScopeDefault(right);
+  if (normalizedLeft === null || normalizedRight === null) {
+    return normalizedLeft === normalizedRight;
+  }
+  if (normalizedLeft.mode !== normalizedRight.mode) return false;
+  if (normalizedLeft.mode !== "repositories" || normalizedRight.mode !== "repositories") {
+    return true;
+  }
+  if (normalizedLeft.repositoryKeys.length !== normalizedRight.repositoryKeys.length) {
+    return false;
+  }
+  return normalizedLeft.repositoryKeys.every(
+    (key, index) => key === normalizedRight.repositoryKeys[index],
+  );
+}
 
 export const TagId = TrimmedNonEmptyString.check(Schema.isMaxLength(TAG_ID_MAX_LENGTH)).pipe(
   Schema.brand("TagId"),
@@ -64,6 +128,7 @@ export const TagEntity = Schema.Struct({
   color: ProjectIconColor,
   sortOrder: Schema.Number,
   pinnedAt: Schema.NullOr(IsoDateTime),
+  draftScopeDefault: Schema.optionalKey(Schema.NullOr(TagDraftScopeDefault)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   updatedByEnvironmentId: EnvironmentId,
@@ -112,6 +177,7 @@ export const TagCreateInput = Schema.Struct({
   color: ProjectIconColor,
   sortOrder: Schema.optional(Schema.Number),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  draftScopeDefault: Schema.optional(Schema.NullOr(TagDraftScopeDefault)),
   updatedAt: Schema.optional(IsoDateTime),
 });
 export type TagCreateInput = typeof TagCreateInput.Type;
@@ -122,6 +188,7 @@ export const TagUpdateInput = Schema.Struct({
   color: Schema.optional(ProjectIconColor),
   sortOrder: Schema.optional(Schema.Number),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  draftScopeDefault: Schema.optional(Schema.NullOr(TagDraftScopeDefault)),
   updatedAt: Schema.optional(IsoDateTime),
 });
 export type TagUpdateInput = typeof TagUpdateInput.Type;
@@ -223,6 +290,7 @@ const tagsEqual = (left: TagEntity, right: TagEntity): boolean =>
   left.color === right.color &&
   left.sortOrder === right.sortOrder &&
   left.pinnedAt === right.pinnedAt &&
+  tagDraftScopeDefaultsEqual(left.draftScopeDefault, right.draftScopeDefault) &&
   left.createdAt === right.createdAt &&
   left.updatedAt === right.updatedAt &&
   left.updatedByEnvironmentId === right.updatedByEnvironmentId &&

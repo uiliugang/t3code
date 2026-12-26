@@ -1,5 +1,19 @@
-import type { ProjectIconColor, TagEntity, TagId } from "@t3tools/contracts";
-import { CheckIcon } from "lucide-react";
+import {
+  computeCompatibleEnvironmentIds,
+  type TagBoundRepositoryOption,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
+  normalizeTagDraftScopeDefault,
+  resolveTagDraftScopeDefault,
+  TrimmedNonEmptyString,
+  type EnvironmentId,
+  type ProjectIconColor,
+  type TagDraftScopeDefault,
+  type TagEntity,
+  type TagId,
+} from "@t3tools/contracts";
+import { CheckIcon, FolderIcon } from "lucide-react";
 import { useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -17,6 +31,7 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 
 export function ScratchThreadTagDialog({
   open,
@@ -137,10 +152,14 @@ export function ScratchThreadTagDialog({
   );
 }
 
+type TagDraftDefaultMode = TagDraftScopeDefault["mode"];
+
 export function TagEditDialog({
   open,
   tag,
   defaultColor = "blue",
+  boundRepositories = [],
+  environmentLabelsById,
   saving,
   onOpenChange,
   onSave,
@@ -148,24 +167,86 @@ export function TagEditDialog({
   readonly open: boolean;
   readonly tag: TagEntity | null;
   readonly defaultColor?: ProjectIconColor;
+  readonly boundRepositories?: ReadonlyArray<TagBoundRepositoryOption>;
+  readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string>;
   readonly saving?: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onSave: (input: { readonly name: string; readonly color: ProjectIconColor }) => void;
+  readonly onSave: (input: {
+    readonly name: string;
+    readonly color: ProjectIconColor;
+    readonly draftScopeDefault: TagDraftScopeDefault | null;
+  }) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const initialDefault = resolveTagDraftScopeDefault(tag);
   const [name, setName] = useState(tag?.name ?? "");
   const [color, setColor] = useState<ProjectIconColor>(tag?.color ?? defaultColor);
+  const [defaultMode, setDefaultMode] = useState<TagDraftDefaultMode>(initialDefault.mode);
+  const [defaultRepoKeys, setDefaultRepoKeys] = useState<ReadonlyArray<string>>(
+    initialDefault.mode === "repositories" ? initialDefault.repositoryKeys : [],
+  );
   const [lastKey, setLastKey] = useState<string | null>(null);
   const currentKey = open ? (tag?.id ?? "__new__") : null;
   if (currentKey !== lastKey) {
     setLastKey(currentKey);
     if (open) {
+      const nextDefault = resolveTagDraftScopeDefault(tag);
       setName(tag?.name ?? "");
       setColor(tag?.color ?? defaultColor);
+      setDefaultMode(nextDefault.mode);
+      setDefaultRepoKeys(nextDefault.mode === "repositories" ? nextDefault.repositoryKeys : []);
     }
   }
   const trimmedName = name.trim();
+  const boundRepoKeySet = new Set(boundRepositories.map((repo) => repo.repositoryKey));
+  const activeSelectedRepoKeys = defaultRepoKeys.filter((key) => boundRepoKeySet.has(key));
+  const compatibleEnvIds = computeCompatibleEnvironmentIds(
+    boundRepositories
+      .filter((repo) => repo.availableEnvironmentIds.length > 0)
+      .map((repo) => ({
+        key: repo.repositoryKey,
+        availableEnvironmentIds: repo.availableEnvironmentIds,
+      })),
+    activeSelectedRepoKeys,
+  );
+  const buildDraftScopeDefault = (): TagDraftScopeDefault | null => {
+    if (defaultMode === "auto") return null;
+    if (defaultMode === "ask") return { mode: "ask" };
+    if (defaultMode === "scratch") return { mode: "scratch" };
+    return normalizeTagDraftScopeDefault({
+      mode: "repositories",
+      repositoryKeys: activeSelectedRepoKeys.map((key) => TrimmedNonEmptyString.make(key)),
+    });
+  };
+  const requiresRepositories =
+    defaultMode === "repositories" && activeSelectedRepoKeys.length === 0;
+  const canSave = !saving && trimmedName.length > 0 && !requiresRepositories;
+
+  const modeLabel = (mode: TagDraftDefaultMode): string => {
+    switch (mode) {
+      case "auto":
+        return gt`Auto (direct when 1 repository)`;
+      case "repositories":
+        return gt`Specific repositories`;
+      case "scratch":
+        return gt`No repository`;
+      case "ask":
+        return gt`Always ask`;
+    }
+  };
+
+  const toggleDefaultRepo = (repositoryKey: string, disabled: boolean) => {
+    if (disabled && !activeSelectedRepoKeys.includes(repositoryKey)) return;
+    setDefaultRepoKeys((current) => {
+      const active = current.filter((key) => boundRepoKeySet.has(key));
+      if (active.includes(repositoryKey)) {
+        return active.filter((key) => key !== repositoryKey);
+      }
+      if (active.length >= MAX_TAG_DRAFT_SCOPE_REPOSITORIES) return active;
+      return [...active, repositoryKey];
+    });
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -174,7 +255,7 @@ export function TagEditDialog({
           <DialogTitle>{tag ? gt`Edit tag` : gt`New tag`}</DialogTitle>
           <DialogDescription>
             {tag
-              ? gt`Rename this tag or pick a different color.`
+              ? gt`Update this tag's name, color, and default new-thread scope.`
               : gt`Create a tag to group repositories and scratch threads.`}
           </DialogDescription>
         </DialogHeader>
@@ -190,14 +271,13 @@ export function TagEditDialog({
                 maxLength={40}
                 onChange={(event) => setName(event.currentTarget.value)}
                 onKeyDown={(event) => {
-                  if (
-                    event.key === "Enter" &&
-                    !event.nativeEvent.isComposing &&
-                    trimmedName.length > 0 &&
-                    !saving
-                  ) {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing && canSave) {
                     event.preventDefault();
-                    onSave({ name: trimmedName, color });
+                    onSave({
+                      name: trimmedName,
+                      color,
+                      draftScopeDefault: buildDraftScopeDefault(),
+                    });
                   }
                 }}
                 placeholder={gt`e.g. T3code`}
@@ -226,6 +306,111 @@ export function TagEditDialog({
                 ))}
               </div>
             </div>
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>New thread default</T>
+              </span>
+              <Select<TagDraftDefaultMode>
+                value={defaultMode}
+                onValueChange={(value) => {
+                  if (value === null) return;
+                  setDefaultMode(value);
+                }}
+              >
+                <SelectTrigger
+                  className="w-full"
+                  aria-label={gt`New thread default`}
+                  data-testid="tag-edit-default-scope-trigger"
+                >
+                  <SelectValue>{modeLabel(defaultMode)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup alignItemWithTrigger={false} className="w-(--anchor-width)">
+                  <SelectItem value="auto">{modeLabel("auto")}</SelectItem>
+                  <SelectItem value="repositories" disabled={boundRepositories.length === 0}>
+                    {modeLabel("repositories")}
+                  </SelectItem>
+                  <SelectItem value="scratch">{modeLabel("scratch")}</SelectItem>
+                  <SelectItem value="ask">{modeLabel("ask")}</SelectItem>
+                </SelectPopup>
+              </Select>
+              {defaultMode === "repositories" ? (
+                boundRepositories.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Bind repositories to this tag in Settings first.</T>
+                  </p>
+                ) : (
+                  <div
+                    role="listbox"
+                    aria-multiselectable="true"
+                    aria-label={gt`Default repositories`}
+                    data-testid="tag-edit-default-repos"
+                    className="max-h-48 space-y-1 overflow-y-auto rounded-xl border border-border/75 bg-muted/20 p-1.5"
+                  >
+                    {boundRepositories.map((repo) => {
+                      const selected = activeSelectedRepoKeys.includes(repo.repositoryKey);
+                      const disabledByEnv =
+                        !selected &&
+                        compatibleEnvIds !== null &&
+                        repo.availableEnvironmentIds.length > 0 &&
+                        !repo.availableEnvironmentIds.some((envId) => compatibleEnvIds.has(envId));
+                      const envLabels = repo.availableEnvironmentIds
+                        .map((envId) => environmentLabelsById?.get(envId) ?? envId)
+                        .join(", ");
+                      return (
+                        <button
+                          key={repo.repositoryKey}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          aria-disabled={disabledByEnv}
+                          disabled={disabledByEnv}
+                          onClick={() => toggleDefaultRepo(repo.repositoryKey, disabledByEnv)}
+                          className={cn(
+                            "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            disabledByEnv
+                              ? "cursor-not-allowed opacity-45"
+                              : "cursor-pointer hover:bg-accent/80",
+                            selected && "bg-accent",
+                          )}
+                        >
+                          <FolderIcon
+                            aria-hidden
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span
+                              data-privacy="project"
+                              className="block truncate font-medium text-foreground"
+                            >
+                              {repo.displayName}
+                            </span>
+                            {envLabels.length > 0 ? (
+                              <span
+                                data-privacy="project"
+                                className="block truncate text-2xs text-muted-foreground"
+                              >
+                                {envLabels}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
+                              selected
+                                ? "border-primary bg-primary text-primary-foreground"
+                                : "border-border/90 bg-background/70",
+                            )}
+                          >
+                            {selected ? <CheckIcon className="size-3" /> : null}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )
+              ) : null}
+            </div>
           </div>
         </DialogPanel>
         <DialogFooter>
@@ -239,8 +424,14 @@ export function TagEditDialog({
           </Button>
           <Button
             type="button"
-            disabled={saving || trimmedName.length === 0}
-            onClick={() => onSave({ name: trimmedName, color })}
+            disabled={!canSave}
+            onClick={() =>
+              onSave({
+                name: trimmedName,
+                color,
+                draftScopeDefault: buildDraftScopeDefault(),
+              })
+            }
           >
             {tag ? gt`Save` : gt`Create`}
           </Button>

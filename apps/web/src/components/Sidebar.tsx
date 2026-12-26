@@ -86,6 +86,11 @@ import {
 } from "@t3tools/contracts";
 import { resolveDraftProjectSelection } from "@t3tools/client-runtime/operations/create-workspace";
 import {
+  deriveTagBoundRepositories,
+  orderPickerEnvironments,
+  resolveTagQuickStartAction,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
   buildSidebarGroupedSections,
   computeScratchTagDropUpdate,
 } from "@t3tools/client-runtime/state/sidebar-tag-projection";
@@ -150,8 +155,15 @@ import {
 } from "../sidebarProjectGrouping";
 import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
 import { resolveProjectRepositoryKey, useMergedTagRegistry, useTagActions } from "../state/tags";
-import { RepositoryScopePicker } from "./RepositoryScopePicker";
+import {
+  RepositoryScopePicker,
+  resolvePickerClientHostEnvironmentId,
+  type RepositoryScopePickerSelection,
+} from "./RepositoryScopePicker";
 import { ScratchThreadTagDialog, TagEditDialog } from "./ScratchThreadTagDialog";
+import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
+import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { useScratchProject } from "../hooks/useScratchProject";
 import { SidebarViewOptionsMenu } from "./sidebar/SidebarViewOptionsMenu";
 import { SidebarBotTopEntry } from "./bot/SidebarBotTopEntry";
 import {
@@ -1201,7 +1213,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [repoPickerState, setRepoPickerState] = useState<{
     readonly open: boolean;
     readonly initialTagFilter: TagId | null;
-  }>({ open: false, initialTagFilter: null });
+    readonly initialSelectedKeys: ReadonlyArray<string>;
+  }>({ open: false, initialTagFilter: null, initialSelectedKeys: [] });
   const [scratchTagDialogState, setScratchTagDialogState] = useState<{
     readonly open: boolean;
     readonly environmentId: EnvironmentId;
@@ -1219,6 +1232,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
+  const localEnvironmentIsClientHost = useIsClientHostEnvironment(localEnvironmentId);
+  const { openScratchProject, scratchWorkspaceRootFor } = useScratchProject();
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
@@ -3484,96 +3500,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       group.memberProjects.some((member) => resolveProjectRepositoryKey(member) === repositoryKey),
     ),
   );
-  const handleTagGroupContextMenu = useStableCallback(
-    (
-      target: {
-        readonly kind: string;
-        readonly tag: TagEntity | null;
-        readonly repositoryKey: string | null;
-      },
-      position: { x: number; y: number },
-      source: ContextMenuSource,
-    ) => {
-      if (
-        (target.kind === "repository" || target.kind === "untagged_repository") &&
-        target.repositoryKey !== null
-      ) {
-        const group = findProjectGroupByRepositoryKey(target.repositoryKey);
-        if (group) handleProjectFolderContextMenu(group, position, source);
-        return;
-      }
-      const tag = target.tag;
-      if (target.kind !== "tag" || tag === null) return;
-      void (async () => {
-        const api = readLocalApi();
-        if (!api) return;
-        const boundRepoCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
-        const clicked = await settlePromise(() =>
-          api.contextMenu.show(
-            [
-              {
-                id: "toggle-pin",
-                label: tag.pinnedAt ? gt`Unpin tag` : gt`Pin tag`,
-              },
-              {
-                id: "edit",
-                label: gt`Rename & color…`,
-              },
-              {
-                id: "delete",
-                label: gt`Delete tag…`,
-                destructive: true,
-                separatorBefore: true,
-              },
-            ],
-            position,
-            source,
-          ),
-        );
-        if (clicked._tag === "Failure" || clicked.value === null) return;
-        if (clicked.value === "toggle-pin") {
-          const result = await updateTag({
-            id: tag.id,
-            pinnedAt: tag.pinnedAt ? null : new Date().toISOString(),
-          });
-          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-            toastManager.add(
-              stackedThreadToast({
-                type: "error",
-                title: gt`Failed to update tag`,
-                description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
-              }),
-            );
-          }
-          return;
-        }
-        if (clicked.value === "edit") {
-          setEditingTagState({ open: true, tag });
-          return;
-        }
-        if (clicked.value === "delete") {
-          const message =
-            boundRepoCount > 0
-              ? gt`Delete #${{ name: tag.name }}? This will unbind ${{ count: boundRepoCount }} repositories. Threads and code will not be deleted.`
-              : gt`Delete #${{ name: tag.name }}? Threads and code will not be deleted.`;
-          const confirmed = await settlePromise(() =>
-            api.dialogs.confirm(message, { variant: "destructive" }),
-          );
-          if (confirmed._tag === "Failure" || !confirmed.value) return;
-          const result = await deleteTag({ id: tag.id });
-          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-            toastManager.add(
-              stackedThreadToast({
-                type: "error",
-                title: gt`Failed to delete tag`,
-                description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
-              }),
-            );
-          }
-        }
-      })();
-    },
-  );
   const handleThreadContextMenu = useStableCallback(
     (
       threadRef: ScopedThreadRef,
@@ -4060,7 +3986,280 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? primaryEnvironmentId
         : (remainingEnvironmentIds[0] ?? null)
       : null);
-  const openNewThreadPicker = () => setRepoPickerState({ open: true, initialTagFilter: null });
+  const openNewThreadPicker = () =>
+    setRepoPickerState({ open: true, initialTagFilter: null, initialSelectedKeys: [] });
+
+  const applyRepositoryScopeSelection = (selection: RepositoryScopePickerSelection) => {
+    if (isMobile) setOpenMobile(false);
+    if (selection.selectedProjectIds && selection.selectedProjectIds.length >= 2) {
+      const envProjects = readProjects().filter(
+        (candidate) => candidate.environmentId === selection.projectRef.environmentId,
+      );
+      const selectedProjects = selection.selectedProjectIds.flatMap((id) => {
+        const found = envProjects.find((candidate) => candidate.id === id);
+        return found ? [found] : [];
+      });
+      const resolved = resolveDraftProjectSelection(selectedProjects, envProjects);
+      if (resolved?.kind === "existing-group") {
+        void handleNewThread(resolved.projectRef, {
+          envMode: "worktree",
+          initialScratchTagIds: null,
+        });
+        return;
+      }
+      if (resolved?.kind === "adhoc-group") {
+        void handleNewThread(resolved.primaryProjectRef, {
+          logicalProjectKey: resolved.logicalProjectKey,
+          envMode: "worktree",
+          selectedProjectIds: resolved.selectedProjectIds,
+          groupTitle: selection.groupTitle?.trim() || null,
+          initialScratchTagIds: null,
+        });
+        return;
+      }
+      if (resolved?.kind === "single") {
+        void handleNewThread(scopeProjectRef(resolved.project.environmentId, resolved.project.id), {
+          initialScratchTagIds: null,
+        });
+        return;
+      }
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: t("Choose up to 16 repositories from one environment."),
+        }),
+      );
+      return;
+    }
+    void handleNewThread(selection.projectRef, {
+      selectedProjectIds: selection.selectedProjectIds,
+      initialScratchTagIds: selection.initialScratchTagIds,
+    });
+  };
+
+  const handleNewThreadInTag = useStableCallback(
+    (tagId: TagId, options?: { readonly forcePicker?: boolean }) => {
+      const nonBotProjects = filterNonBotProjects(projects, observedThreads, allServerConfigs);
+      const clientHostEnvId = resolvePickerClientHostEnvironmentId({
+        localEnvironmentId,
+        isClientHost: localEnvironmentIsClientHost,
+      });
+      const visibleEnvironments = environments.filter((env) =>
+        isVisibleEnvironment(env.environmentId),
+      );
+      const preferredEnvId =
+        effectiveEnvironmentId ??
+        (clientHostEnvId !== null && isVisibleEnvironment(clientHostEnvId)
+          ? clientHostEnvId
+          : currentProjectRef !== null && isVisibleEnvironment(currentProjectRef.environmentId)
+            ? currentProjectRef.environmentId
+            : primaryEnvironmentId !== null && isVisibleEnvironment(primaryEnvironmentId)
+              ? primaryEnvironmentId
+              : null);
+      const orderedEnvs = orderPickerEnvironments(visibleEnvironments, preferredEnvId);
+      const action = resolveTagQuickStartAction({
+        tagId,
+        projects: nonBotProjects,
+        tagRegistry,
+        environmentLabelsById: environmentLabelById,
+        environmentScope: effectiveEnvironmentId ?? "all",
+        preferredEnvironmentId: preferredEnvId,
+        availableEnvironmentIds: orderedEnvs.map((env) => env.environmentId),
+        connectedEnvironmentIds: new Set(connectedEnvironmentIds),
+        forcePicker: options?.forcePicker,
+      });
+
+      if (action.kind === "open-picker") {
+        setRepoPickerState({
+          open: true,
+          initialTagFilter: action.initialTagFilter,
+          initialSelectedKeys: action.initialSelectedKeys,
+        });
+        return;
+      }
+
+      if (action.kind === "start-scratch") {
+        const targetSupportsTags =
+          allServerConfigs.get(action.targetEnvironmentId)?.environment.capabilities
+            .repositoryTags === true;
+        const existingScratch =
+          allProjects.find(
+            (project) => project.isScratch && project.environmentId === action.targetEnvironmentId,
+          ) ?? null;
+        if (!targetSupportsTags) {
+          setRepoPickerState({
+            open: true,
+            initialTagFilter: tagId,
+            initialSelectedKeys: [],
+          });
+          return;
+        }
+        if (existingScratch !== null) {
+          applyRepositoryScopeSelection({
+            projectRef: scopeProjectRef(existingScratch.environmentId, existingScratch.id),
+            selectedProjectIds: null,
+            initialScratchTagIds: action.initialScratchTagIds,
+          });
+          return;
+        }
+        if (scratchWorkspaceRootFor(action.targetEnvironmentId) !== null) {
+          void openScratchProject(action.targetEnvironmentId).then((opened) => {
+            if (opened !== null) {
+              applyRepositoryScopeSelection({
+                projectRef: scopeProjectRef(opened.environmentId, opened.id),
+                selectedProjectIds: null,
+                initialScratchTagIds: action.initialScratchTagIds,
+              });
+            } else {
+              setRepoPickerState({
+                open: true,
+                initialTagFilter: tagId,
+                initialSelectedKeys: [],
+              });
+            }
+          });
+          return;
+        }
+        setRepoPickerState({
+          open: true,
+          initialTagFilter: tagId,
+          initialSelectedKeys: [],
+        });
+        return;
+      }
+
+      if (action.projects.length === 1) {
+        const target = action.projects[0]!;
+        const ref = scopeProjectRef(target.environmentId, target.id);
+        applyRepositoryScopeSelection({
+          projectRef: effectiveEnvironmentId === null ? readNewThreadProjectRef(ref) : ref,
+          selectedProjectIds: null,
+          initialScratchTagIds: null,
+        });
+        return;
+      }
+
+      const targetSupportsMultiRepo =
+        allServerConfigs.get(action.targetEnvironmentId)?.environment.capabilities
+          .multiRepositoryWorkspaces === true &&
+        readEnvironmentScope(action.targetEnvironmentId, AuthOrchestrationOperateScope);
+      if (!targetSupportsMultiRepo) {
+        setRepoPickerState({
+          open: true,
+          initialTagFilter: tagId,
+          initialSelectedKeys: [],
+        });
+        return;
+      }
+
+      const first = action.projects[0];
+      if (!first) return;
+      applyRepositoryScopeSelection({
+        projectRef: scopeProjectRef(action.targetEnvironmentId, first.id),
+        selectedProjectIds: action.projects.map((project) => project.id),
+        initialScratchTagIds: null,
+      });
+    },
+  );
+  const handleTagGroupContextMenu = useStableCallback(
+    (
+      target: {
+        readonly kind: string;
+        readonly tag: TagEntity | null;
+        readonly repositoryKey: string | null;
+      },
+      position: { x: number; y: number },
+      source: ContextMenuSource,
+    ) => {
+      if (
+        (target.kind === "repository" || target.kind === "untagged_repository") &&
+        target.repositoryKey !== null
+      ) {
+        const group = findProjectGroupByRepositoryKey(target.repositoryKey);
+        if (group) handleProjectFolderContextMenu(group, position, source);
+        return;
+      }
+      const tag = target.tag;
+      if (target.kind !== "tag" || tag === null) return;
+      void (async () => {
+        const api = readLocalApi();
+        if (!api) return;
+        const boundRepoCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
+        const clicked = await settlePromise(() =>
+          api.contextMenu.show(
+            [
+              {
+                id: "choose-repositories",
+                label: gt`Choose repositories…`,
+              },
+              {
+                id: "toggle-pin",
+                label: tag.pinnedAt ? gt`Unpin tag` : gt`Pin tag`,
+                separatorBefore: true,
+              },
+              {
+                id: "edit",
+                label: gt`Edit tag…`,
+              },
+              {
+                id: "delete",
+                label: gt`Delete tag…`,
+                destructive: true,
+                separatorBefore: true,
+              },
+            ],
+            position,
+            source,
+          ),
+        );
+        if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (clicked.value === "choose-repositories") {
+          handleNewThreadInTag(tag.id, { forcePicker: true });
+          return;
+        }
+        if (clicked.value === "toggle-pin") {
+          const result = await updateTag({
+            id: tag.id,
+            pinnedAt: tag.pinnedAt ? null : new Date().toISOString(),
+          });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt`Failed to update tag`,
+                description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+              }),
+            );
+          }
+          return;
+        }
+        if (clicked.value === "edit") {
+          setEditingTagState({ open: true, tag });
+          return;
+        }
+        if (clicked.value === "delete") {
+          const message =
+            boundRepoCount > 0
+              ? gt`Delete #${{ name: tag.name }}? This will unbind ${{ count: boundRepoCount }} repositories. Threads and code will not be deleted.`
+              : gt`Delete #${{ name: tag.name }}? Threads and code will not be deleted.`;
+          const confirmed = await settlePromise(() =>
+            api.dialogs.confirm(message, { variant: "destructive" }),
+          );
+          if (confirmed._tag === "Failure" || !confirmed.value) return;
+          const result = await deleteTag({ id: tag.id });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt`Failed to delete tag`,
+                description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+              }),
+            );
+          }
+        }
+      })();
+    },
+  );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
@@ -4612,7 +4811,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 totalCount={section.totalCount}
                                 dot={section.dot}
                                 onToggle={toggleTagGroup}
-                                onNewThread={(tagId, repositoryKey) => {
+                                onNewThread={(tagId, repositoryKey, options) => {
                                   if (tagId === null && repositoryKey !== null) {
                                     const group = findProjectGroupByRepositoryKey(repositoryKey);
                                     if (group) {
@@ -4620,7 +4819,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                       return;
                                     }
                                   }
-                                  setRepoPickerState({ open: true, initialTagFilter: tagId });
+                                  if (tagId !== null) {
+                                    handleNewThreadInTag(tagId, options);
+                                    return;
+                                  }
+                                  setRepoPickerState({
+                                    open: true,
+                                    initialTagFilter: null,
+                                    initialSelectedKeys: [],
+                                  });
                                 }}
                                 onContextMenu={handleTagGroupContextMenu}
                               />,
@@ -4833,57 +5040,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       <RepositoryScopePicker
         open={repoPickerState.open}
         initialTagFilter={repoPickerState.initialTagFilter}
+        initialSelectedKeys={repoPickerState.initialSelectedKeys}
         initialEnvironmentScope={effectiveEnvironmentId}
         excludedEnvironmentIds={excludedEnvironmentIds}
         onOpenChange={(open) => setRepoPickerState((current) => ({ ...current, open }))}
-        onConfirm={(selection) => {
-          if (isMobile) setOpenMobile(false);
-          if (selection.selectedProjectIds && selection.selectedProjectIds.length >= 2) {
-            const envProjects = readProjects().filter(
-              (candidate) => candidate.environmentId === selection.projectRef.environmentId,
-            );
-            const selectedProjects = selection.selectedProjectIds.flatMap((id) => {
-              const found = envProjects.find((candidate) => candidate.id === id);
-              return found ? [found] : [];
-            });
-            const resolved = resolveDraftProjectSelection(selectedProjects, envProjects);
-            if (resolved?.kind === "existing-group") {
-              void handleNewThread(resolved.projectRef, {
-                envMode: "worktree",
-                initialScratchTagIds: null,
-              });
-              return;
-            }
-            if (resolved?.kind === "adhoc-group") {
-              void handleNewThread(resolved.primaryProjectRef, {
-                logicalProjectKey: resolved.logicalProjectKey,
-                envMode: "worktree",
-                selectedProjectIds: resolved.selectedProjectIds,
-                groupTitle: resolved.title,
-                initialScratchTagIds: null,
-              });
-              return;
-            }
-            if (resolved?.kind === "single") {
-              void handleNewThread(
-                scopeProjectRef(resolved.project.environmentId, resolved.project.id),
-                { initialScratchTagIds: null },
-              );
-              return;
-            }
-            toastManager.add(
-              stackedThreadToast({
-                type: "error",
-                title: t("Choose up to 16 repositories from one environment."),
-              }),
-            );
-            return;
-          }
-          void handleNewThread(selection.projectRef, {
-            selectedProjectIds: selection.selectedProjectIds,
-            initialScratchTagIds: selection.initialScratchTagIds,
-          });
-        }}
+        onConfirm={applyRepositoryScopeSelection}
       />
       <ScratchThreadTagDialog
         open={scratchTagDialogState?.open ?? false}
@@ -4920,13 +5081,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       <TagEditDialog
         open={editingTagState.open}
         tag={editingTagState.tag}
+        boundRepositories={
+          editingTagState.tag
+            ? deriveTagBoundRepositories({
+                tagId: editingTagState.tag.id,
+                projects: filterNonBotProjects(allProjects, observedThreads, allServerConfigs),
+                tagRegistry,
+                environmentLabelsById: environmentLabelById,
+              })
+            : []
+        }
+        environmentLabelsById={environmentLabelById}
         saving={tagMutationPending}
         onOpenChange={(open) => setEditingTagState((current) => ({ ...current, open }))}
-        onSave={({ name, color }) => {
+        onSave={({ name, color, draftScopeDefault }) => {
           const targetTag = editingTagState.tag;
           if (!targetTag) return;
           setTagMutationPending(true);
-          void updateTag({ id: targetTag.id, name, color }).then((result) => {
+          void updateTag({ id: targetTag.id, name, color, draftScopeDefault }).then((result) => {
             setTagMutationPending(false);
             if (result._tag === "Success") {
               setEditingTagState({ open: false, tag: null });
