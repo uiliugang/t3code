@@ -1990,6 +1990,7 @@ export function SourceEditor({
   mutate: Mutate;
   disabled: boolean;
 }) {
+  const gt = useGT();
   const t = useUiTranslation();
   const [draft, setDraft] = useState(source);
   const failure = source.health?.reason ? skillFailureMessage(source.health.reason) : null;
@@ -1997,6 +1998,24 @@ export function SourceEditor({
     failure && source.health?.detail && source.health.detail !== failure
       ? source.health.detail
       : null;
+  const sourceKindLabel = (() => {
+    switch (source.kind) {
+      case "local":
+        return t("Local directory");
+      case "skills":
+        return t("Vercel skills");
+      case "mtskills":
+        return t("Meituan mtskills");
+      case "skillhub":
+        return gt`Tencent SkillHub`;
+      case "clawhub":
+        return "ClawHub";
+      case "marketplace":
+        return gt`Marketplace catalog`;
+      case "git":
+        return t("Git repository");
+    }
+  })();
   return (
     <form
       className="space-y-4 border-b border-border px-3 py-5 sm:px-4"
@@ -2016,13 +2035,7 @@ export function SourceEditor({
           </div>
           <div className="min-w-0">
             <h3 className="text-sm font-semibold wrap-anywhere">{skillSourceName(source, t)}</h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {source.kind === "local"
-                ? t("Local directory")
-                : source.kind === "skills"
-                  ? t("Vercel skills")
-                  : t("Meituan mtskills")}
-            </p>
+            <p className="mt-1 text-xs text-muted-foreground">{sourceKindLabel}</p>
           </div>
         </div>
         <div className="ml-auto flex shrink-0 flex-wrap items-center gap-3">

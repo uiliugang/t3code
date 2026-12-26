@@ -39,6 +39,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import { SidebarInset, SidebarTrigger } from "../ui/sidebar";
 import { SkillDetailDrawer } from "./SkillDetailDrawer";
+import { SkillsDiscoverView } from "./SkillsDiscoverView";
 import { SkillsList } from "./SkillsList";
 import { SkillsManageView } from "./SkillsManageView";
 import {
@@ -366,41 +367,9 @@ function SkillsPageContent() {
           <div className="md:hidden">
             <SidebarTrigger variant="ghost" aria-label={gt`Toggle sidebar`} />
           </div>
-          <h1 className="text-base font-semibold tracking-tight text-foreground">{gt`Skills`}</h1>
-          <div
-            role="tablist"
-            aria-label={gt`Skills views`}
-            className="inline-flex items-center gap-1 rounded-lg bg-secondary p-1"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "installed"}
-              onClick={() => setActiveTab("installed")}
-              className={cn(
-                "cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                activeTab === "installed"
-                  ? "bg-background text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {gt`My Skills`}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "discover"}
-              onClick={() => setActiveTab("discover")}
-              className={cn(
-                "cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                activeTab === "discover"
-                  ? "bg-background text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {gt`Discover`}
-            </button>
-          </div>
+          <h1 className="truncate text-base font-semibold tracking-tight text-foreground">
+            {gt`Skills`}
+          </h1>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -429,6 +398,43 @@ function SkillsPageContent() {
         </div>
       </WorkspacePageHeader>
 
+      <div className="flex shrink-0 items-center border-b border-border px-4 py-2">
+        <div
+          role="tablist"
+          aria-label={gt`Skills views`}
+          className="inline-flex items-center gap-1 rounded-lg bg-secondary p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "installed"}
+            onClick={() => setActiveTab("installed")}
+            className={cn(
+              "cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              activeTab === "installed"
+                ? "bg-background text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {gt`My Skills`}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "discover"}
+            onClick={() => setActiveTab("discover")}
+            className={cn(
+              "cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              activeTab === "discover"
+                ? "bg-background text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {gt`Discover`}
+          </button>
+        </div>
+      </div>
+
       {legacyEnvironmentLabels.length > 0 ? (
         <div className="border-b border-border px-4 py-3">
           <Alert variant="info">
@@ -446,51 +452,18 @@ function SkillsPageContent() {
       ) : null}
 
       {activeTab === "discover" ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-12">
-          <div className="flex w-full max-w-lg flex-col gap-4">
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg font-semibold text-foreground">
-                {gt`Skill marketplace coming in Phase 2`}
-              </h2>
-              <Badge variant="secondary" size="sm">
-                {gt`Phase 2`}
-              </Badge>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              {gt`Built-in discovery, digest-locked security inspection, and one-click distribution across Tencent SkillHub, mtskills, skills.sh, ClawHub, and custom Git repositories will arrive in Phase 2.`}
-            </p>
-            <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-              {/* oxlint-disable t3code/no-untranslated-copy -- marketplace product names */}
-              <Badge variant="outline" size="sm">
-                Tencent SkillHub
-              </Badge>
-              <Badge variant="outline" size="sm">
-                mtskills
-              </Badge>
-              <Badge variant="outline" size="sm">
-                skills.sh
-              </Badge>
-              <Badge variant="outline" size="sm">
-                ClawHub
-              </Badge>
-              {/* oxlint-enable t3code/no-untranslated-copy */}
-              <Badge variant="outline" size="sm">
-                {gt`Custom Git`}
-              </Badge>
-            </div>
-            <div className="pt-2">
-              <Button
-                size="sm"
-                variant="default"
-                disabled={fallbackRegistryEnvironments.length === 0 || !canInstallAnywhere}
-                onClick={() => setInstallOpen(true)}
-              >
-                <PlusIcon />
-                {gt`Install from configured source`}
-              </Button>
-            </div>
-          </div>
-        </div>
+        <SkillsDiscoverView
+          registry={registry}
+          tagRegistry={tagRegistry}
+          environments={fallbackRegistryEnvironments}
+          environmentLabels={environmentLabels}
+          isCompactViewport={isCompactViewport}
+          onInstalledSkill={(skillKey) => {
+            clearFilters();
+            setSelectedSkillKey(skillKey);
+            setActiveTab("installed");
+          }}
+        />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">

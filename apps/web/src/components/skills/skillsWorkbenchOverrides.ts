@@ -19,6 +19,7 @@ export interface SkillsWorkbenchOverrides {
   readonly tagRegistry?: MergedTagRegistry;
   readonly bridgeStatus?: SkillSyncBridgeStatus;
   readonly environments?: ReadonlyArray<SkillWorkbenchEnvironment>;
+  readonly marketplaceEnvironmentIds?: ReadonlyArray<EnvironmentId>;
   readonly environmentLabels?: ReadonlyMap<EnvironmentId, string>;
   readonly actions?: ReturnType<typeof useSkillActions>;
   readonly legacySnapshots?: ReadonlyMap<EnvironmentId, SkillSnapshot>;
@@ -33,6 +34,8 @@ export interface SkillsWorkbenchOverrides {
     readonly canSetBridgeOptIn?: boolean;
     readonly canReadPackageFile?: boolean;
     readonly canReadPackageFileByEnvironment?: ReadonlyMap<EnvironmentId, boolean>;
+    readonly canUseMarketplace?: boolean;
+    readonly canUseMarketplaceByEnvironment?: ReadonlyMap<EnvironmentId, boolean>;
   };
 }
 
