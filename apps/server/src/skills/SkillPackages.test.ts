@@ -1,3 +1,4 @@
+import * as NodeZlib from "node:zlib";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -5,13 +6,84 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { ROUTINE_ATTRIBUTE } from "@t3tools/shared/routineSpan";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as ServerConfig from "../config.ts";
+import * as SkillMarketplaceArchive from "./SkillMarketplaceArchive.ts";
 import * as SkillPackages from "./SkillPackages.ts";
+
+const zipTextEncoder = new TextEncoder();
+
+function buildTestZip(entries: ReadonlyArray<{ readonly name: string; readonly content: string }>) {
+  const localParts: Array<Uint8Array> = [];
+  const centralParts: Array<Uint8Array> = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = zipTextEncoder.encode(entry.name);
+    const data = zipTextEncoder.encode(entry.content);
+    const compressed = new Uint8Array(NodeZlib.deflateRawSync(data));
+    const crc = NodeZlib.crc32(data) >>> 0;
+    const mode = (entry.name.endsWith("/") ? 0o040755 : 0o100644) << 16;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compressed.byteLength, 18);
+    local.writeUInt32LE(data.byteLength, 22);
+    local.writeUInt16LE(nameBytes.byteLength, 26);
+    localParts.push(local, nameBytes, compressed);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE((3 << 8) | 20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(compressed.byteLength, 20);
+    central.writeUInt32LE(data.byteLength, 24);
+    central.writeUInt16LE(nameBytes.byteLength, 28);
+    central.writeUInt32LE(mode >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBytes);
+
+    offset += local.byteLength + nameBytes.byteLength + compressed.byteLength;
+  }
+
+  const centralSize = centralParts.reduce((sum, part) => sum + part.byteLength, 0);
+  const eocdr = Buffer.alloc(22);
+  eocdr.writeUInt32LE(0x06054b50, 0);
+  eocdr.writeUInt16LE(entries.length, 8);
+  eocdr.writeUInt16LE(entries.length, 10);
+  eocdr.writeUInt32LE(centralSize, 12);
+  eocdr.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, ...centralParts, eocdr]);
+}
+
+function makeExitedHandle(code = 0, stdout = "", stderr = "") {
+  return ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(code)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(code) }),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    unref: Effect.succeed(Effect.void),
+    stdin: Sink.drain,
+    stdout: stdout ? Stream.make(zipTextEncoder.encode(stdout)) : Stream.empty,
+    stderr: stderr ? Stream.make(zipTextEncoder.encode(stderr)) : Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+  });
+}
 
 it.effect.each(["skills", "mtskills"] as const)(
   "prepares %s with the public or explicit enterprise registry",
@@ -588,4 +660,400 @@ it.effect("marks SkillPackages.metadata as a routine span", () =>
     expect(metadataSpans).toHaveLength(1);
     expect(metadataSpans[0]?.attributes.get(ROUTINE_ATTRIBUTE)).toBe(true);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "fetches and diagnoses skillhub packages over bounded HTTP with cross-host redirect credential stripping",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skillhub-pkg-" });
+      const zip = buildTestZip([
+        {
+          name: "weather-pro/SKILL.md",
+          content:
+            "---\nname: weather-pro\ndescription: SkillHub weather skill\nversion: 1.2.0\n---\n",
+        },
+        { name: "weather-pro/references/api.md", content: "# Weather API\n" },
+      ]);
+      const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> =
+        [];
+      const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input, init) => {
+        const url = String(input);
+        const headers = Object.fromEntries(new Headers(init?.headers).entries());
+        requests.push({ url, headers });
+        if (url === "https://api.skillhub.cn/api/skills?pageSize=1") {
+          return new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url === "https://api.skillhub.cn/api/v1/download?slug=weather-pro&version=1.2.0") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://cdn.skillhub.example/packages/weather-pro-1.2.0.zip" },
+          });
+        }
+        if (url === "https://cdn.skillhub.example/packages/weather-pro-1.2.0.zip") {
+          return new Response(zip, { status: 200, headers: { "content-type": "application/zip" } });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const forbidSpawn = ChildProcessSpawner.make(() =>
+        Effect.die("skillhub must not invoke npx, mtskills, or git"),
+      );
+      const source = {
+        id: "skillhub",
+        label: "Tencent SkillHub",
+        kind: "skillhub" as const,
+        enabled: true,
+        executable: "",
+        registry: "",
+      };
+
+      const pkg = yield* Effect.gen(function* () {
+        const packages = yield* SkillPackages.SkillPackages;
+        yield* packages.diagnose(source);
+        return yield* packages.fetch({
+          source,
+          locator: "weather-pro@1.2.0",
+          skill: "weather-pro",
+          staging: `${directory}/staging`,
+        });
+      }).pipe(
+        Effect.provide(
+          SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+        ),
+        Effect.provideService(HostProcess.Environment, { SKILLHUB_API_KEY: "sh-secret-token" }),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, forbidSpawn),
+        Effect.provideService(SkillMarketplaceArchive.MarketplaceHttpClient, { fetch: mockFetch }),
+      );
+
+      expect(pkg.name).toBe("weather-pro");
+      expect(pkg.version).toBe("1.2.0");
+      expect(pkg.files.map((file) => file.path).toSorted()).toEqual([
+        "SKILL.md",
+        "references/api.md",
+      ]);
+      expect(requests.map((req) => req.url)).toEqual([
+        "https://api.skillhub.cn/api/skills?pageSize=1",
+        "https://api.skillhub.cn/api/v1/download?slug=weather-pro&version=1.2.0",
+        "https://cdn.skillhub.example/packages/weather-pro-1.2.0.zip",
+      ]);
+      expect(requests[0]?.headers["x-api-key"]).toBe("sh-secret-token");
+      expect(requests[1]?.headers["x-api-key"]).toBe("sh-secret-token");
+      expect(requests[2]?.headers["x-api-key"]).toBeUndefined();
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("fetches and diagnoses clawhub packages with owner/slug resolution and bearer auth", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-clawhub-pkg-" });
+    const zip = buildTestZip([
+      {
+        name: "SKILL.md",
+        content: "---\nname: claw-helper\ndescription: ClawHub helper skill\n---\n",
+      },
+      { name: "references/notes.md", content: "notes\n" },
+    ]);
+    const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> = [];
+    const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input, init) => {
+      const url = String(input);
+      const headers = Object.fromEntries(new Headers(init?.headers).entries());
+      requests.push({ url, headers });
+      if (url === "https://clawhub.ai/api/v1/skills?limit=1") {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url === "https://clawhub.ai/api/v1/download?slug=claw-helper&version=2.0.0") {
+        return new Response(zip, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const forbidSpawn = ChildProcessSpawner.make(() =>
+      Effect.die("clawhub must not invoke npx, mtskills, or git"),
+    );
+    const source = {
+      id: "clawhub",
+      label: "ClawHub",
+      kind: "clawhub" as const,
+      enabled: true,
+      executable: "",
+      registry: "",
+    };
+
+    const pkg = yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      yield* packages.diagnose(source);
+      return yield* packages.fetch({
+        source,
+        locator: "openclaw/claw-helper@2.0.0",
+        skill: "claw-helper",
+        staging: `${directory}/staging`,
+      });
+    }).pipe(
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+      Effect.provideService(HostProcess.Environment, { CLAWHUB_TOKEN: "claw-bearer-secret" }),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, forbidSpawn),
+      Effect.provideService(SkillMarketplaceArchive.MarketplaceHttpClient, { fetch: mockFetch }),
+    );
+
+    expect(pkg.name).toBe("claw-helper");
+    expect(pkg.files.map((file) => file.path).toSorted()).toEqual([
+      "SKILL.md",
+      "references/notes.md",
+    ]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.headers.authorization).toBe("Bearer claw-bearer-secret");
+    expect(requests[1]?.headers.authorization).toBe("Bearer claw-bearer-secret");
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("fetches, fetchAlls, and diagnoses git sources with safe shallow clone flags", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-git-pkg-" });
+    const invocations: Array<{
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly gitPrompt: string | undefined;
+    }> = [];
+
+    const mockGitSpawner = ChildProcessSpawner.make((command) => {
+      if (!ChildProcess.isStandardCommand(command)) return Effect.die("Unexpected pipeline");
+      expect(command.command).not.toMatch(/npx|mtskills/i);
+      const args = command.args.map(String);
+      invocations.push({
+        command: command.command,
+        args,
+        gitPrompt:
+          command.options.env?.GIT_TERMINAL_PROMPT === undefined
+            ? undefined
+            : String(command.options.env.GIT_TERMINAL_PROMPT),
+      });
+      if (args.includes("--version")) {
+        return Effect.succeed(makeExitedHandle(0, "git version 2.45.0\n"));
+      }
+      const dest = args.at(-1)!;
+      return Effect.gen(function* () {
+        yield* fs.makeDirectory(path.join(dest, "skills", "alpha"), { recursive: true });
+        yield* fs.makeDirectory(path.join(dest, "skills", "beta"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(dest, "skills", "alpha", "SKILL.md"),
+          "---\nname: alpha\ndescription: Alpha from git\n---\n",
+        );
+        yield* fs.writeFileString(
+          path.join(dest, "skills", "beta", "SKILL.md"),
+          "---\nname: beta\ndescription: Beta from git\n---\n",
+        );
+        return makeExitedHandle(0);
+      });
+    });
+
+    const source = {
+      id: "team-git",
+      label: "Team Git",
+      kind: "git" as const,
+      enabled: true,
+      executable: "",
+      registry: "",
+    };
+
+    const { fetched, all } = yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      yield* packages.diagnose(source);
+      const fetched = yield* packages.fetch({
+        source,
+        locator: "https://github.com/org/team-skills.git#v2.1.0",
+        skill: "beta",
+        staging: `${directory}/staging-single`,
+      });
+      const all = yield* packages.fetchAll({
+        source,
+        locator: "https://github.com/org/team-skills.git#v2.1.0",
+        staging: `${directory}/staging-all`,
+      });
+      return { fetched, all };
+    }).pipe(
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+      Effect.provideService(HostProcess.Environment, { PATH: "" }),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, mockGitSpawner),
+    );
+
+    expect(fetched.name).toBe("beta");
+    expect(all.candidates.map((candidate) => candidate.name).toSorted()).toEqual(["alpha", "beta"]);
+    expect(invocations).toHaveLength(3);
+    expect(invocations[0]?.args).toEqual(["--version"]);
+    expect(invocations[1]?.gitPrompt).toBe("0");
+    expect(invocations[1]?.args.slice(0, -1)).toEqual([
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "protocol.file.allow=never",
+      "-c",
+      "protocol.ext.allow=never",
+      "clone",
+      "--depth",
+      "1",
+      "--no-recurse-submodules",
+      "--single-branch",
+      "--branch",
+      "v2.1.0",
+      "--",
+      "https://github.com/org/team-skills.git",
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "fetches, fetchAlls, and diagnoses marketplace.json sources pointing to ZIP, GitHub, and relative git plugins",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-marketplace-pkg-" });
+      const zipBytes = buildTestZip([
+        {
+          name: "zip-pack/SKILL.md",
+          content: "---\nname: zip-pack\ndescription: Marketplace ZIP skill\n---\n",
+        },
+      ]);
+      const manifestUrl = "https://market.example.test/.claude-plugin/marketplace.json";
+      const manifestJson = {
+        name: "example-market",
+        plugins: [
+          {
+            name: "zip-pack",
+            description: "ZIP entry",
+            source: { source: "url", url: "https://cdn.example.test/zip-pack.zip" },
+          },
+          {
+            name: "gh-pack",
+            description: "GitHub entry",
+            source: {
+              source: "github",
+              repo: "acme/skills",
+              ref: "main",
+              path: "./skills/gh-pack",
+            },
+          },
+        ],
+      };
+
+      const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+        const url = String(input);
+        if (url === manifestUrl) {
+          return new Response(JSON.stringify(manifestJson), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url === "https://cdn.example.test/zip-pack.zip") {
+          return new Response(zipBytes, { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const spawnedCommands: Array<ReadonlyArray<string>> = [];
+      const mockGitSpawner = ChildProcessSpawner.make((command) => {
+        if (!ChildProcess.isStandardCommand(command)) return Effect.die("Unexpected pipeline");
+        expect(command.command).not.toMatch(/npx|mtskills/i);
+        const args = command.args.map(String);
+        spawnedCommands.push(args);
+        const urlArg = args.at(-2)!;
+        const dest = args.at(-1)!;
+        return Effect.gen(function* () {
+          if (urlArg === "https://github.com/acme/skills.git") {
+            yield* fs.makeDirectory(path.join(dest, "skills", "gh-pack"), { recursive: true });
+            yield* fs.writeFileString(
+              path.join(dest, "skills", "gh-pack", "SKILL.md"),
+              "---\nname: gh-pack\ndescription: GitHub marketplace skill\n---\n",
+            );
+          } else if (urlArg === "https://git.example.test/team/marketplace.git") {
+            yield* fs.makeDirectory(path.join(dest, ".claude-plugin"), { recursive: true });
+            yield* fs.makeDirectory(path.join(dest, "plugins", "team-review"), { recursive: true });
+            yield* fs.writeFileString(
+              path.join(dest, ".claude-plugin", "marketplace.json"),
+              JSON.stringify({
+                name: "team-market",
+                plugins: [{ name: "team-review", source: "./plugins/team-review" }],
+              }),
+            );
+            yield* fs.writeFileString(
+              path.join(dest, "plugins", "team-review", "SKILL.md"),
+              "---\nname: team-review\ndescription: Relative git plugin\n---\n",
+            );
+          }
+          return makeExitedHandle(0);
+        });
+      });
+
+      const jsonSource = {
+        id: "json-market",
+        label: "JSON Market",
+        kind: "marketplace" as const,
+        enabled: true,
+        executable: "",
+        registry: manifestUrl,
+      };
+
+      const { zipPkg, ghPkg, allManifest, gitRelativePkg } = yield* Effect.gen(function* () {
+        const packages = yield* SkillPackages.SkillPackages;
+        yield* packages.diagnose(jsonSource);
+        const zipPkg = yield* packages.fetch({
+          source: jsonSource,
+          locator: manifestUrl,
+          skill: "zip-pack",
+          staging: `${directory}/staging-zip`,
+        });
+        const ghPkg = yield* packages.fetch({
+          source: jsonSource,
+          locator: manifestUrl,
+          skill: "gh-pack",
+          staging: `${directory}/staging-gh`,
+        });
+        const allManifest = yield* packages.fetchAll({
+          source: jsonSource,
+          locator: manifestUrl,
+          staging: `${directory}/staging-all`,
+        });
+        const gitRelativePkg = yield* packages.fetch({
+          source: {
+            id: "git-market",
+            label: "Git Market",
+            kind: "marketplace",
+            enabled: true,
+            executable: "",
+            registry: "",
+          },
+          locator: "https://git.example.test/team/marketplace.git",
+          skill: "team-review",
+          staging: `${directory}/staging-git-rel`,
+        });
+        return { zipPkg, ghPkg, allManifest, gitRelativePkg };
+      }).pipe(
+        Effect.provide(
+          SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+        ),
+        Effect.provideService(HostProcess.Environment, { PATH: "" }),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, mockGitSpawner),
+        Effect.provideService(SkillMarketplaceArchive.MarketplaceHttpClient, { fetch: mockFetch }),
+      );
+
+      expect(zipPkg.name).toBe("zip-pack");
+      expect(ghPkg.name).toBe("gh-pack");
+      expect(allManifest.candidates.map((candidate) => candidate.name).toSorted()).toEqual([
+        "gh-pack",
+        "zip-pack",
+      ]);
+      expect(gitRelativePkg.name).toBe("team-review");
+      expect(spawnedCommands.every((args) => args.includes("clone"))).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
