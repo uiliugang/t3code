@@ -1358,7 +1358,8 @@ const make = Effect.gen(function* () {
     const skipSubmoduleInspection = options?.skipSubmoduleInspection ?? false;
     const reportIgnoredFiles = options?.reportIgnoredFiles ?? true;
     const { projectRows, projectPaths, scopes, managedRoots } = context;
-    const owner = group.threads.find((thread) => thread.deletedAt === null) ?? group.threads[0]!;
+    const liveThreads = group.threads.filter((thread) => thread.deletedAt === null);
+    const owner = liveThreads[0] ?? group.threads[0]!;
     const project = projectRows.find((item) => item.projectId === owner.projectId);
     const saved = context.saved.find((item) => item.id === group.id);
     let reason: string | null = group.paths.some((root) =>
@@ -1598,19 +1599,23 @@ const make = Effect.gen(function* () {
       } else if (previous) {
         identities.push(previous);
       } else {
+        ordinaryDirectories += 1;
         reason ??= "Some working directories are missing and have no cleanup snapshot.";
       }
     }
     const missing = resources.filter((resource) => !resource.present).length;
     const nonBackgroundIdleReason =
-      saved !== undefined && idleReason !== null
+      saved !== undefined && liveThreads.length > 0 && idleReason !== null
         ? idleBlockReasonFromSnapshot(group, context.idleSnapshot, {
             ignorePendingBackgroundTasks: true,
           })
         : idleReason;
     // Only re-check live idle state when pending background tasks are the sole snapshot blocker.
     const restoreIdleReason =
-      saved !== undefined && idleReason !== null && nonBackgroundIdleReason === null
+      saved !== undefined &&
+      liveThreads.length > 0 &&
+      idleReason !== null &&
+      nonBackgroundIdleReason === null
         ? yield* idleBlockReason(group, { allowOwedDelegatedCompletion: true }).pipe(
             Effect.catch((cause) => Effect.succeed(failure(cause).message)),
           )
@@ -1623,7 +1628,7 @@ const make = Effect.gen(function* () {
     ) {
       reason = null;
     }
-    let restorable = saved !== undefined && restoreIdleReason === null;
+    let restorable = saved !== undefined && liveThreads.length > 0 && restoreIdleReason === null;
     if (restorable && saved) {
       const recovery = yield* Effect.forEach(saved.resources, (resource) =>
         Effect.gen(function* () {
@@ -1677,10 +1682,11 @@ const make = Effect.gen(function* () {
               ? "partial"
               : "ready";
     const excluded =
-      !saved &&
-      ordinaryDirectories === resources.length &&
-      group.threads.every((thread) => !thread.workspace && thread.branch === null) &&
-      group.paths.every((checkout) => !managedRoots.some((root) => contains(root, checkout)));
+      (liveThreads.length === 0 && status === "removed") ||
+      (!saved &&
+        ordinaryDirectories === resources.length &&
+        group.threads.every((thread) => !thread.workspace && thread.branch === null) &&
+        group.paths.every((checkout) => !managedRoots.some((root) => contains(root, checkout))));
     const token = yield* fingerprint({
       identities,
       threads: group.threads.map((thread) => [
@@ -1696,9 +1702,7 @@ const make = Effect.gen(function* () {
       projectId: owner.projectId,
       projectTitle: project?.title ?? owner.projectId,
       title: owner.title,
-      threads: group.threads
-        .filter((thread) => thread.deletedAt === null)
-        .map((thread) => ({ id: thread.id, title: thread.title })),
+      threads: liveThreads.map((thread) => ({ id: thread.id, title: thread.title })),
       resources,
       recoveryPending: saved !== undefined,
       status,

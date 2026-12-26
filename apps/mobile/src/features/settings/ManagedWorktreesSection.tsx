@@ -11,6 +11,7 @@ import type {
   ManagedWorktreeResult,
   ProjectId,
 } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -29,9 +30,11 @@ import { useOpenLinkedThread } from "../threads/useOpenLinkedThread";
 function WorktreeList({
   environmentId,
   projectIds,
+  projectPaths,
 }: {
   environmentId: EnvironmentId;
   projectIds?: readonly ProjectId[];
+  projectPaths?: readonly string[];
 }) {
   const t = useUiTranslation();
   const openThread = useOpenLinkedThread();
@@ -67,10 +70,15 @@ function WorktreeList({
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<ReadonlyArray<ManagedWorktreeResult>>([]);
   const rows = query.data ?? [];
+  const projectPathKeys = new Set(
+    (projectPaths ?? []).map((entry) => normalizeProjectPathForComparison(entry)),
+  );
   const cleanupEntries = (report.data?.entries ?? []).filter(
     (entry) =>
       (entry.kind === "worktree" || entry.kind === "branch") &&
       (!projectIds ||
+        (entry.projectPath !== null &&
+          projectPathKeys.has(normalizeProjectPathForComparison(entry.projectPath))) ||
         rows.some(
           (row) =>
             row.threads.some((thread) => thread.id === entry.threadId) ||
@@ -352,6 +360,7 @@ export function ManagedWorktreesSection(props: {
   environmentId: EnvironmentId;
   label: string;
   projectIds?: readonly ProjectId[];
+  projectPaths?: readonly string[];
 }) {
   const t = useUiTranslation();
   const [open, setOpen] = useState(false);

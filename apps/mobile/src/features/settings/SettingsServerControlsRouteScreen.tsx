@@ -915,6 +915,16 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                                 target.environment.environmentId === environment.environmentId,
                             )
                             .flatMap((target) => (target.projectId ? [target.projectId] : [])),
+                          projectPaths: (selectedProject?.members ?? []).flatMap((member) =>
+                            member.project.environmentId === environment.environmentId
+                              ? [
+                                  member.project.workspaceRoot,
+                                  ...(member.project.workspaceConfig?.roots.map(
+                                    (root) => root.sourcePath,
+                                  ) ?? []),
+                                ]
+                              : [],
+                          ),
                         }
                       : {})}
                   />

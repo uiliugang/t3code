@@ -7,6 +7,7 @@ import {
   managedWorktreeSection,
 } from "@t3tools/contracts";
 import type { EnvironmentId, ManagedWorktreeGroup, ProjectId } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { ChevronRightIcon, RefreshCwIcon, RotateCcwIcon, Trash2Icon, CopyIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -268,11 +269,13 @@ function EnvironmentWorktrees({
   environmentId,
   label,
   projectIds,
+  projectPaths,
   supportsReports,
 }: {
   environmentId: EnvironmentId;
   label: string;
   projectIds?: readonly ProjectId[];
+  projectPaths?: readonly string[];
   supportsReports: boolean;
 }) {
   const t = useUiTranslation();
@@ -334,10 +337,15 @@ function EnvironmentWorktrees({
   const historyCount = rows.filter(
     (group) => managedWorktreeSection(group) === "Missing working directories",
   ).length;
+  const projectPathKeys = new Set(
+    (projectPaths ?? []).map((entry) => normalizeProjectPathForComparison(entry)),
+  );
   const cleanupEntries = (report.data?.entries ?? []).filter(
     (entry) =>
       (entry.kind === "worktree" || entry.kind === "branch") &&
       (!projectIds ||
+        (entry.projectPath !== null &&
+          projectPathKeys.has(normalizeProjectPathForComparison(entry.projectPath))) ||
         rows.some(
           (row) =>
             row.threads.some((thread) => thread.id === entry.threadId) ||
@@ -718,11 +726,18 @@ export function ManagedWorktreesSettings() {
             environment.serverConfig?.environment.capabilities.storageCleanupRun === true
           }
           {...(scope.kind === "project" || scope.kind === "checkout"
-            ? {
-                projectIds: scope.members
-                  .filter((member) => member.environmentId === environment.environmentId)
-                  .map((member) => member.id),
-              }
+            ? (() => {
+                const envMembers = scope.members.filter(
+                  (member) => member.environmentId === environment.environmentId,
+                );
+                return {
+                  projectIds: envMembers.map((member) => member.id),
+                  projectPaths: envMembers.flatMap((member) => [
+                    member.workspaceRoot,
+                    ...(member.workspaceConfig?.roots.map((root) => root.sourcePath) ?? []),
+                  ]),
+                };
+              })()
             : {})}
         />
       ))}
