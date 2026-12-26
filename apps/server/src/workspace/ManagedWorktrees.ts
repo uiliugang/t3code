@@ -162,6 +162,8 @@ export type ManagedWorktreesListOptions = ManagedWorktreesListInput & {
   readonly threadIds?: ReadonlySet<ThreadId>;
   /** Automatic cleanup already proved nothing can be removed; skip worktree git inspection. */
   readonly skipBlockedInspection?: boolean;
+  /** Automatic cleanup defers `git status` checks to `localChangesReason` / `remove` once due. */
+  readonly skipStatusInspection?: boolean;
   /** Automatic cleanup defers full-index submodule scans to `remove` once a group is due. */
   readonly skipSubmoduleInspection?: boolean;
   /** Resolves each thread's local-file retention rule during automatic cleanup listing. */
@@ -1351,12 +1353,14 @@ const make = Effect.gen(function* () {
     options?: {
       readonly keepWhen?: WorktreeKeepWhen | undefined;
       readonly skipBlockedInspection?: boolean | undefined;
+      readonly skipStatusInspection?: boolean | undefined;
       readonly skipSubmoduleInspection?: boolean | undefined;
       readonly reportIgnoredFiles?: boolean | undefined;
     },
   ) {
     const keepWhen = options?.keepWhen;
     const skipBlockedInspection = options?.skipBlockedInspection ?? false;
+    const skipStatusInspection = options?.skipStatusInspection ?? false;
     const skipSubmoduleInspection = options?.skipSubmoduleInspection ?? false;
     const reportIgnoredFiles = options?.reportIgnoredFiles ?? true;
     const { projectRows, projectPaths, scopes, managedRoots } = context;
@@ -1489,7 +1493,7 @@ const make = Effect.gen(function* () {
           }
           // Blocked groups already cannot be removed; skip expensive status and submodule scans
           // while still resolving identity and branch for the manual worktree list.
-          if (reason === null) {
+          if (reason === null && !skipStatusInspection) {
             const status = yield* git.execute({
               operation: "ManagedWorktrees.inspect",
               cwd: checkout,
@@ -1752,6 +1756,7 @@ const make = Effect.gen(function* () {
         inspect(group, context, {
           keepWhen: resolveGroupKeepWhen(group, input.resolveKeepWhen),
           skipBlockedInspection: input.skipBlockedInspection,
+          skipStatusInspection: input.skipStatusInspection,
           skipSubmoduleInspection: input.skipSubmoduleInspection,
           reportIgnoredFiles: !input.skipBlockedInspection,
         }).pipe(

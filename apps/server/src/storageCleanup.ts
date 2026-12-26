@@ -3296,6 +3296,7 @@ const make = Effect.gen(function* () {
               projectIds: [...new Set(automaticCandidates.map((member) => member.projectId))],
               threadIds: new Set(automaticCandidates.map((member) => member.id)),
               skipBlockedInspection: true,
+              skipStatusInspection: true,
               skipSubmoduleInspection: true,
               resolveKeepWhen: (projectId) =>
                 resolveWorktreeCleanup(serverSettings, projectId).worktreeKeepWhen,
@@ -3350,8 +3351,8 @@ const make = Effect.gen(function* () {
           if (!workspaceGroup || handledWorkspaces.has(workspaceGroup.id)) continue;
           handledWorkspaces.add(workspaceGroup.id);
           if (workspaceGroup.resources.every((resource) => !resource.present)) continue;
-          // `ManagedWorktrees.list` already evaluated local-file blockers against each group's
-          // strictest `worktreeKeepWhen`, so any blocked or failed status here is final.
+          // `ManagedWorktrees.list` already evaluated structural and occupancy blockers, so any
+          // blocked or failed status here is final; local-file checks run only on due groups below.
           const blocker = workspaceGroup.reason;
           if (
             (workspaceGroup.status === "blocked" || workspaceGroup.status === "failed") &&
