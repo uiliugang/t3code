@@ -21,7 +21,13 @@ import { SkillsRuntimeToolkit } from "./tools.ts";
 const MAX_SKILL_MCP_RESPONSE_BYTES = 8_000;
 const MAX_LIST_DESCRIPTION_CHARS = 320;
 const MAX_READ_FILES_LIST_BYTES = 1_500;
+const MAX_LIST_QUERY_LENGTH = 200;
+const MAX_LIST_LIMIT = 100;
+const MAX_READ_MAX_LINES = 2_000;
 const textEncoder = new TextEncoder();
+
+const invalidRequest = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
@@ -212,6 +218,20 @@ export const layer = McpToolAccess.toLayer(
     return {
       t3_skill_list: McpToolAccess.readsAsCaller(({ query, limit }) =>
         Effect.gen(function* () {
+          if (query !== undefined && query.length > MAX_LIST_QUERY_LENGTH) {
+            return yield* invalidRequest(
+              `query must be at most ${MAX_LIST_QUERY_LENGTH} characters.`,
+            );
+          }
+          if (
+            limit !== undefined &&
+            (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
+          ) {
+            return yield* invalidRequest(
+              `limit must be an integer between 1 and ${MAX_LIST_LIMIT}.`,
+            );
+          }
+
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const skillManager = yield* SkillManager.SkillManager;
           const resolved = yield* resolveSessionSkills(services, skillManager, scope).pipe(
@@ -299,25 +319,47 @@ export const layer = McpToolAccess.toLayer(
       ),
       t3_skill_read: McpToolAccess.readsAsCaller(({ skill, file, startLine, maxLines }) =>
         Effect.gen(function* () {
+          const trimmedSkill = skill.trim();
+          if (trimmedSkill.length === 0) {
+            return yield* invalidRequest("skill must be a non-empty string.");
+          }
+          let targetFile = "SKILL.md";
+          if (file !== undefined) {
+            const trimmedFile = file.trim();
+            if (trimmedFile.length === 0) {
+              return yield* invalidRequest("file must be a non-empty string when provided.");
+            }
+            targetFile = trimmedFile;
+          }
+          if (startLine !== undefined && (!Number.isSafeInteger(startLine) || startLine < 1)) {
+            return yield* invalidRequest("startLine must be an integer >= 1.");
+          }
+          if (
+            maxLines !== undefined &&
+            (!Number.isSafeInteger(maxLines) || maxLines < 1 || maxLines > MAX_READ_MAX_LINES)
+          ) {
+            return yield* invalidRequest(
+              `maxLines must be an integer between 1 and ${MAX_READ_MAX_LINES}.`,
+            );
+          }
+
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const skillManager = yield* SkillManager.SkillManager;
           const resolved = yield* resolveSessionSkills(services, skillManager, scope).pipe(
             Effect.mapError(mapSkillManagerError),
           );
 
-          const matched = findMatchingManagedSkill(resolved.effective.skills, skill);
+          const matched = findMatchingManagedSkill(resolved.effective.skills, trimmedSkill);
           if (matched === undefined || !matched.eligible || !matched.enabled) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: `Skill '${skill}' is not available in this session.`,
-            });
+            return yield* invalidRequest(
+              `Skill '${trimmedSkill}' is not available in this session.`,
+            );
           }
 
           if (matched.deliveryMode !== "mcp-fallback") {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: `Skill '${matched.declaredName}' is delivered via native projection in this session and cannot be read through t3_skill_read.`,
-            });
+            return yield* invalidRequest(
+              `Skill '${matched.declaredName}' is delivered via native projection in this session and cannot be read through t3_skill_read.`,
+            );
           }
 
           if (matched.disableModelInvocation) {
@@ -327,8 +369,7 @@ export const layer = McpToolAccess.toLayer(
             });
           }
 
-          const targetFile = file ?? "SKILL.md";
-          const effectiveStartLine = startLine ?? PositiveInt.make(1);
+          const effectiveStartLine = PositiveInt.make(startLine ?? 1);
           const readResult = yield* skillManager
             .readPackageFile({
               skillId: matched.skillId,

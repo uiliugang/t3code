@@ -1,9 +1,4 @@
-import {
-  OrchestratorMcpFailure,
-  PositiveInt,
-  SkillId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { OrchestratorMcpFailure, PositiveInt, SkillId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -21,11 +16,10 @@ const SkillListItem = Schema.Struct({
 });
 
 const SkillListTool = Tool.make("t3_skill_list", {
-  description:
-    "List managed skills available in this session. Optional query filters by name or description.",
+  description: "List session managed skills (optional query/limit).",
   parameters: Schema.Struct({
-    query: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
-    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+    query: Schema.optional(Schema.String),
+    limit: Schema.optional(Schema.Int),
   }),
   success: Schema.Struct({
     skills: Schema.Array(SkillListItem),
@@ -43,13 +37,12 @@ const SkillListTool = Tool.make("t3_skill_list", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SkillReadTool = Tool.make("t3_skill_read", {
-  description:
-    "Read SKILL.md or a package file from one of this session's managed skills. Supports line paging.",
+  description: "Read session managed skill SKILL.md or package file; line-paged.",
   parameters: Schema.Struct({
-    skill: TrimmedNonEmptyString,
-    file: Schema.optional(TrimmedNonEmptyString),
-    startLine: Schema.optional(PositiveInt),
-    maxLines: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2000 }))),
+    skill: Schema.String,
+    file: Schema.optional(Schema.String),
+    startLine: Schema.optional(Schema.Int),
+    maxLines: Schema.optional(Schema.Int),
   }),
   success: Schema.Struct({
     skillId: SkillId,
