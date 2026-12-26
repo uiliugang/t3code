@@ -37,6 +37,7 @@ import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ServerConfig from "../config.ts";
@@ -1477,6 +1478,132 @@ it.effect("leaves a session its host leases to every thread open when one thread
       ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
     ),
   ),
+);
+
+it.effect(
+  "releases a bound daemon session once on close without failing POST spans on HTTP 404",
+  () =>
+    Effect.gen(function* () {
+      const deviceId = DeviceId.make("44444444-4444-4444-4444-444444444444");
+      const threadId = ThreadId.make("single-release-close");
+      const rpcCalls: string[] = [];
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          const url = new URL(request.url);
+          if (url.pathname === "/rpc") {
+            rpcCalls.push(url.pathname);
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({ error: { data: { code: "SESSION_NOT_FOUND" } } }, { status: 404 }),
+            );
+          }
+          if (url.pathname === "/api/devices") {
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                emulators: [],
+                simulators: [
+                  {
+                    id: deviceId,
+                    name: "iPhone",
+                    platform: "ios",
+                    version: "26",
+                    physical: false,
+                    booted: true,
+                  },
+                ],
+              }),
+            );
+          }
+          return HttpClientResponse.fromWeb(request, Response.json({ ok: true, id: deviceId }));
+        }),
+      );
+      const run = () => Effect.succeed({ code: 0, stdout: "", stderr: "" });
+      const release = releaseAgentDeviceSession(http, {
+        baseUrl: "http://agent.test",
+        token: "agent-token",
+      });
+      const ready: DeviceHost.DeviceHostAgentReady = {
+        nodePath: process.execPath,
+        hub: { origin: "http://device.test" },
+        devices: makeDeviceHubOperations({
+          hostId: LOCAL_DEVICE_HOST_ID,
+          origin: "http://device.test",
+          http,
+          run,
+          platformAvailable: () => Effect.succeed(true),
+        }),
+        helpers: { serveSimAxSettings: null, serveSimCli: null },
+        run,
+        agentDevice: { baseUrl: "http://agent.test", token: "agent-token", entryPath: "/agent" },
+        releaseAgentSession: release,
+      };
+      const host: DeviceHost.DeviceHost["Service"] = {
+        id: LOCAL_DEVICE_HOST_ID,
+        label: "Local",
+        summary: Effect.succeed({
+          id: LOCAL_DEVICE_HOST_ID,
+          kind: "local",
+          label: "Local",
+          platforms: [{ platform: "ios", available: true }],
+          hubInstalled: true,
+          agentDeviceInstalled: true,
+        }),
+        platformAvailability: () => Effect.succeed({ platform: "ios", available: true }),
+        ensureReady: () => Effect.succeed(ready),
+        ensureAgentReady: () => Effect.succeed(ready),
+        current: Effect.succeed(ready),
+        releaseAgentSession: release,
+        stopAgent: Effect.void,
+        stop: Effect.void,
+      };
+      const launchers = new Set<string>();
+      const service = yield* DeviceService.makeWithHosts(
+        new Map([[host.id, host]]),
+        undefined,
+        () => Effect.succeed("agent-device.json"),
+        undefined,
+        {
+          bind: ({ session }) =>
+            Effect.sync(() => {
+              launchers.add(session);
+              return session;
+            }),
+          prune: (live) =>
+            Effect.sync(() => {
+              for (const session of launchers) if (!live.has(session)) launchers.delete(session);
+            }),
+        },
+      ).pipe(Effect.provide(NodeCrypto.layer));
+
+      yield* service.open({ threadId, deviceId, platform: "ios" });
+      yield* service.agentLauncher({
+        threadId,
+        hostId: LOCAL_DEVICE_HOST_ID,
+        deviceId,
+        targetArgs: [],
+      });
+      expect(launchers.size).toBe(1);
+
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      yield* service.close({ threadId, deviceId }).pipe(Effect.withTracer(tracer));
+      expect(rpcCalls).toEqual(["/rpc"]);
+      expect(launchers).toEqual(new Set());
+      expect(
+        spans.filter((span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit)),
+      ).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+      ),
+    ),
 );
 
 it.effect.each([

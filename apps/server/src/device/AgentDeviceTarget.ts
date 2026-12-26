@@ -88,8 +88,11 @@ export const releaseAgentDeviceSession =
         method: "agent_device.command",
         params: { command: "close", session, positionals: [], flags: {} },
       }),
-      Effect.flatMap((request) => http.pipe(HttpClient.withScope).execute(request)),
-      // agent-device reports an already-released session as HTTP 404.
+      // agent-device returns HTTP 404 for already-released sessions, which HttpClient's auto-span
+      // marks as a failure; the caller's releaseAgentSession span still reports real errors.
+      Effect.flatMap((request) =>
+        http.pipe(HttpClient.withScope).execute(request).pipe(Effect.withTracerEnabled(false)),
+      ),
       Effect.filterOrElse((response) => response.status === 404, HttpClientResponse.filterStatusOk),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(AgentCloseResult)),
       Effect.scoped,
