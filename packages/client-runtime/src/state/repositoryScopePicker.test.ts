@@ -55,6 +55,8 @@ function makeProject(input: {
   title: string;
   root: string;
   canonicalKey?: string | null;
+  displayName?: string;
+  hasCustomTitle?: boolean;
   workspaceConfig?: PickerProject["workspaceConfig"];
   trackedFolders?: PickerProject["trackedFolders"];
   isScratch?: true;
@@ -63,13 +65,14 @@ function makeProject(input: {
     environmentId: input.env,
     id: ProjectId.make(input.id),
     title: input.title,
+    ...(input.hasCustomTitle === undefined ? {} : { hasCustomTitle: input.hasCustomTitle }),
     workspaceRoot: input.root,
     repositoryIdentity:
       input.canonicalKey === null
         ? null
         : {
             canonicalKey: input.canonicalKey ?? `github.com/org/${input.title}`,
-            displayName: input.title,
+            displayName: input.displayName ?? input.title,
             locator: {
               source: "git-remote",
               remoteName: "origin",
@@ -182,6 +185,44 @@ describe("derivePickerRepositories", () => {
       tagRegistry: registry,
     });
     expect(entries.map((entry) => entry.repositoryKey)).toEqual(["github.com/org/only-gm5"]);
+  });
+
+  it("uses configured project titles over repositoryIdentity.displayName", () => {
+    const single = makeProject({
+      env: envGM5,
+      id: "apksim",
+      title: "apksim",
+      root: "/gm5/apksim",
+      canonicalKey: "github.com/uiliugang/apksim",
+      displayName: "uiliugang/apksim",
+    });
+    const renamed = makeProject({
+      env: envGM5,
+      id: "shared-5",
+      title: "Shared Custom",
+      hasCustomTitle: true,
+      root: "/gm5/shared",
+      canonicalKey: "github.com/org/shared",
+      displayName: "org/shared",
+    });
+    const remote = makeProject({
+      env: envGM3,
+      id: "shared-3",
+      title: "shared",
+      hasCustomTitle: false,
+      root: "/gm3/shared",
+      canonicalKey: "github.com/org/shared",
+      displayName: "org/shared",
+    });
+
+    const entries = derivePickerRepositories({
+      projects: [single, remote, renamed],
+      tagRegistry: registry,
+      showAllRepositories: true,
+    });
+    const byKey = new Map(entries.map((entry) => [entry.repositoryKey, entry.displayName]));
+    expect(byKey.get("github.com/uiliugang/apksim")).toBe("apksim");
+    expect(byKey.get("github.com/org/shared")).toBe("Shared Custom");
   });
 
   it("merges cross-environment repos and disables incompatible repos via environment intersection", () => {

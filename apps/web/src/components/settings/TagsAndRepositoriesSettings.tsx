@@ -1,3 +1,4 @@
+import { resolveRepositoryDisplayName } from "@t3tools/client-runtime/state/project-grouping";
 import {
   isMultiRootProject,
   isScratchLikeProject,
@@ -9,7 +10,6 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
-  repositoryGroupingDisplayNameOf,
   type EnvironmentId,
   type ProjectIconColor,
   type TagEntity,
@@ -30,10 +30,11 @@ import { useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
 import { cn } from "~/lib/utils";
+import { filterNonBotProjects } from "../../lib/bot";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
 import { projectIconSwatchClassName } from "../../projectIconColors";
 import { useEnvironments } from "../../state/environments";
-import { useProjects } from "../../state/entities";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
@@ -70,12 +71,15 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
   const contextTagRegistry = useMergedTagRegistry();
   const contextActions = useTagActions();
   const contextProjects = useProjects();
+  const contextThreads = useQuietThreadShells();
+  const contextServerConfigs = useServerConfigs();
   const contextEnvironments = useEnvironments().environments;
 
   const tagRegistry = props.tagRegistry ?? contextTagRegistry;
   const { createTag, updateTag, deleteTag, setRepositoryTags, reorderTags } =
     props.actions ?? contextActions;
-  const projects = props.projects ?? contextProjects;
+  const projects =
+    props.projects ?? filterNonBotProjects(contextProjects, contextThreads, contextServerConfigs);
   const environments = props.environments ?? contextEnvironments;
 
   const [dialogState, setDialogState] = useState<{
@@ -89,7 +93,10 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
   );
 
   // Deduplicate single repositories by `repositoryKey`, hiding all multi-root combined projects.
-  const repoRowsMap = new Map<string, { displayName: string; envIds: Set<EnvironmentId> }>();
+  const repoRowsMap = new Map<
+    string,
+    { members: Array<(typeof projects)[number]>; envIds: Set<EnvironmentId> }
+  >();
   for (const project of projects) {
     if (isScratchLikeProject(project) || project.archivedAt != null || isMultiRootProject(project))
       continue;
@@ -97,15 +104,11 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     if (repositoryKey === null) continue;
     const existing = repoRowsMap.get(repositoryKey);
     if (existing) {
+      existing.members.push(project);
       existing.envIds.add(project.environmentId);
     } else {
-      const displayName =
-        (project.repositoryIdentity
-          ? (repositoryGroupingDisplayNameOf(project.repositoryIdentity) ??
-            project.repositoryIdentity.name)
-          : null) ?? project.title;
       repoRowsMap.set(repositoryKey, {
-        displayName,
+        members: [project],
         envIds: new Set([project.environmentId]),
       });
     }
@@ -113,7 +116,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
   const singleRepos: SingleRepoRow[] = [...repoRowsMap.entries()]
     .map(([repositoryKey, info]) => ({
       repositoryKey,
-      displayName: info.displayName,
+      displayName: resolveRepositoryDisplayName(repositoryKey, info.members),
       environmentLabels: [...info.envIds].map((id) => envLabelById.get(id) ?? id),
     }))
     .sort((left, right) => left.displayName.localeCompare(right.displayName));

@@ -1152,6 +1152,8 @@ it.live("deduplicates shared checkouts, protects nested project roots and filter
       assert.lengthOf(groups, 1);
       assert.lengthOf(groups[0]!.threads, 2);
       assert.lengthOf(groups[0]!.resources, 2);
+      yield* fs.remove(scratch, { recursive: true });
+      assert.lengthOf(yield* service.list({}), 1);
       assert.lengthOf(yield* service.list({ projectIds: [] }), 0);
       const nested = path.join(resources[1]!.checkoutRoot, "nested");
       yield* fs.makeDirectory(nested);
@@ -1190,7 +1192,7 @@ it.live("deduplicates shared checkouts, protects nested project roots and filter
 it.live("classifies missing and leftover worktrees without losing historical branches", () =>
   Effect.gen(function* () {
     const context = yield* fixture();
-    const { resources, git, fs, path, workspace } = context;
+    const { resources, git, fs, path, workspace, thread, persist, sql } = context;
     yield* Effect.gen(function* () {
       const service = yield* ManagedWorktrees.ManagedWorktrees;
       for (const resource of resources) {
@@ -1235,6 +1237,28 @@ it.live("classifies missing and leftover worktrees without losing historical bra
         "failed",
       );
       assert.equal(yield* fs.readFileString(path.join(leftover, "notes.txt")), "keep");
+
+      yield* persist({ ...thread, deletedAt: thread.createdAt });
+      assert.lengthOf(yield* service.list({}), 1);
+      yield* fs.remove(leftover, { recursive: true });
+      assert.lengthOf(yield* service.list({}), 0);
+      yield* sql`INSERT INTO managed_worktree_snapshots (group_id, payload_json) VALUES (${missing!.id}, ${JSON.stringify(
+        {
+          id: missing!.id,
+          threads: [{ id: thread.id, workspace }],
+          resources: resources.map((resource, index) => ({
+            identity: resource.identity,
+            branch: workspace.bindings.find((binding) => binding.resourceId === resource.id)!
+              .launchBranch,
+            commit: "0000000000000000000000000000000000000000",
+            ref: `refs/t3/worktree-cleanup/${missing!.id}/${index}`,
+            removed: true,
+          })),
+        },
+      )})`;
+      assert.lengthOf(yield* service.list({}), 0);
+      yield* persist({ ...thread, id: ThreadId.make("live-sibling") });
+      assert.lengthOf(yield* service.list({}), 1);
     }).pipe(Effect.provide(context.layer));
   }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );

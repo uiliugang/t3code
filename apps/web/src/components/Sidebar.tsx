@@ -303,6 +303,7 @@ import { onNavigationBlocked } from "../lib/navigationBlockers";
 import {
   buildBotSupervisionPatch,
   collectBotProjectKeys,
+  filterNonBotProjects,
   isBotStandaloneProject,
   isBotSupervisionEligible,
   isBotThread,
@@ -1002,6 +1003,7 @@ function useSidebarLookups(
   );
   return {
     hasAnyProjects: allProjects.length > 0,
+    allProjects,
     projects,
     allServerConfigs,
     serverConfigs,
@@ -1080,6 +1082,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (environmentFilterId === null || id === environmentFilterId) && !excludedEnvironmentIds.has(id);
   const {
     hasAnyProjects,
+    allProjects,
     projects,
     allServerConfigs,
     serverConfigs,
@@ -1727,7 +1730,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const groupedProjection = isTagGrouped
     ? buildSidebarGroupedSections({
         threads: activeThreads,
-        projects,
+        projects: filterNonBotProjects(allProjects, observedThreads, allServerConfigs),
         tagRegistry,
         groupBy: sidebarGroupBy,
         membershipMode: sidebarTagMembershipMode,
@@ -1757,8 +1760,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ? filterSearchableThreads(searchableThreads)
     : searchableThreads;
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
-    const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
-    return project && !project.isScratch ? project.title : null;
+    const key = `${thread.environmentId}:${thread.projectId}` as const;
+    const project = projectByKey.get(key);
+    return project && !project.isScratch
+      ? (projectDisplayNameByKey.get(key) ?? project.title)
+      : null;
   };
   const searchEnvironmentLabelOf =
     environmentLabelById.size > 1

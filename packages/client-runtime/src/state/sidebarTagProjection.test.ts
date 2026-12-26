@@ -52,15 +52,18 @@ function makeRepoProject(input: {
   title: string;
   root: string;
   canonicalKey: string;
+  displayName?: string;
+  hasCustomTitle?: boolean;
 }): ProjectionProject {
   return {
     environmentId: input.env ?? envA,
     id: ProjectId.make(input.id),
     title: input.title,
+    ...(input.hasCustomTitle === undefined ? {} : { hasCustomTitle: input.hasCustomTitle }),
     workspaceRoot: input.root,
     repositoryIdentity: {
       canonicalKey: input.canonicalKey,
-      displayName: input.title,
+      displayName: input.displayName ?? input.title,
       locator: {
         source: "git-remote",
         remoteName: "origin",
@@ -590,5 +593,57 @@ describe("buildSidebarGroupedSections", () => {
       .filter((s) => s.kind === "tag" && !s.pinned)
       .map((s) => s.tagId);
     expect(sectionTagIds).toEqual([tagA.id, tagB.id]);
+  });
+
+  it("uses configured project names over repositoryIdentity.displayName in untagged and repository headers", () => {
+    const single = makeRepoProject({
+      id: "p-apksim",
+      title: "apksim",
+      root: "/repos/apksim",
+      canonicalKey: "github.com/uiliugang/apksim",
+      displayName: "uiliugang/apksim",
+    });
+    const singleThread = makeThread({ id: "t-apksim", projectId: "p-apksim" });
+
+    const untaggedProjection = buildSidebarGroupedSections({
+      threads: [singleThread],
+      projects: [single],
+      tagRegistry,
+      groupBy: "tag",
+      membershipMode: "multi",
+    });
+    expect(untaggedProjection.sections.find((s) => s.kind === "untagged_repository")?.label).toBe(
+      "apksim",
+    );
+
+    const renamedLocal = makeRepoProject({
+      env: envA,
+      id: "p-apksim-a",
+      title: "APK Sim",
+      hasCustomTitle: true,
+      root: "/local/apksim",
+      canonicalKey: "github.com/uiliugang/apksim",
+      displayName: "uiliugang/apksim",
+    });
+    const remoteDefault = makeRepoProject({
+      env: envB,
+      id: "p-apksim-b",
+      title: "apksim",
+      hasCustomTitle: false,
+      root: "/remote/apksim",
+      canonicalKey: "github.com/uiliugang/apksim",
+      displayName: "uiliugang/apksim",
+    });
+    const remoteThreadFirst = makeThread({ id: "t-remote", projectId: "p-apksim-b", env: envB });
+    const localThread = makeThread({ id: "t-local", projectId: "p-apksim-a", env: envA });
+
+    const repoProjection = buildSidebarGroupedSections({
+      threads: [remoteThreadFirst, localThread],
+      projects: [remoteDefault, renamedLocal],
+      tagRegistry,
+      groupBy: "repository",
+      membershipMode: "multi",
+    });
+    expect(repoProjection.sections[0]?.label).toBe("APK Sim");
   });
 });

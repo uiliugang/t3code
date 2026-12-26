@@ -1,6 +1,5 @@
 import {
   type EnvironmentId,
-  repositoryGroupingDisplayNameOf,
   repositoryGroupingKeyOf,
   resolveRepositoryKey,
   type TagEntity,
@@ -11,6 +10,7 @@ import { mSource, msg, type M } from "gt-i18n";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
+import { resolveRepositoryDisplayName } from "./projectGrouping.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
 import { compareTags, type MergedTagRegistry, resolveActiveCanonicalTagIds } from "./tags.ts";
 import { resolveThreadActivityTimestamp, toSortableTimestamp } from "./threadSort.ts";
@@ -32,7 +32,9 @@ export type ProjectionProject = Pick<
   EnvironmentProject,
   "environmentId" | "id" | "title" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
 > &
-  Partial<Pick<EnvironmentProject, "workspaceConfig" | "trackedFolders">>;
+  Partial<
+    Pick<EnvironmentProject, "hasCustomTitle" | "archivedAt" | "workspaceConfig" | "trackedFolders">
+  >;
 
 export type ProjectionThread = Pick<
   EnvironmentThreadShell,
@@ -144,15 +146,20 @@ function makeEnvPathKey(environmentId: EnvironmentId, path: string): string {
   return `${environmentId}:${normalizeProjectPathForComparison(path)}`;
 }
 
-function defaultRepositoryDisplayName(project: ProjectionProject): string {
-  if (project.repositoryIdentity) {
-    return (
-      repositoryGroupingDisplayNameOf(project.repositoryIdentity) ??
-      project.repositoryIdentity.name ??
-      project.title
-    );
-  }
-  return project.title;
+function resolveProjectRepositoryKeyForProjection(
+  project: ProjectionProject,
+  repositoryKeysByPath: ReadonlyMap<string, string> | undefined,
+): string {
+  const normalizedPath = normalizeProjectPathForComparison(project.workspaceRoot);
+  const envPathKey = `${project.environmentId}:${normalizedPath}`;
+  return (
+    repositoryKeysByPath?.get(envPathKey) ??
+    repositoryKeysByPath?.get(project.workspaceRoot) ??
+    repositoryKeysByPath?.get(normalizedPath) ??
+    (project.repositoryIdentity
+      ? repositoryGroupingKeyOf(project.repositoryIdentity)
+      : makeFolderRepositoryKey(project.environmentId, project.workspaceRoot))
+  );
 }
 
 function lookupRepositoryKeyByPath(
@@ -160,6 +167,7 @@ function lookupRepositoryKeyByPath(
   path: string,
   repositoryKeysByPath: ReadonlyMap<string, string> | undefined,
   projectsByEnvPath: ReadonlyMap<string, ProjectionProject>,
+  displayNameByRepositoryKey: ReadonlyMap<string, string>,
 ): ResolvedRepositoryRef | null {
   const normalizedPath = normalizeProjectPathForComparison(path);
   const envPathKey = `${environmentId}:${normalizedPath}`;
@@ -171,21 +179,22 @@ function lookupRepositoryKeyByPath(
   if (explicitKey !== undefined) {
     return {
       repositoryKey: explicitKey,
-      displayName: matchedProject
-        ? defaultRepositoryDisplayName(matchedProject)
-        : pathBasename(path),
+      displayName:
+        displayNameByRepositoryKey.get(explicitKey) ?? matchedProject?.title ?? pathBasename(path),
     };
   }
   if (matchedProject?.repositoryIdentity) {
+    const repositoryKey = repositoryGroupingKeyOf(matchedProject.repositoryIdentity);
     return {
-      repositoryKey: repositoryGroupingKeyOf(matchedProject.repositoryIdentity),
-      displayName: defaultRepositoryDisplayName(matchedProject),
+      repositoryKey,
+      displayName: displayNameByRepositoryKey.get(repositoryKey) ?? matchedProject.title,
     };
   }
   if (matchedProject && !matchedProject.isScratch) {
+    const repositoryKey = makeFolderRepositoryKey(environmentId, matchedProject.workspaceRoot);
     return {
-      repositoryKey: makeFolderRepositoryKey(environmentId, matchedProject.workspaceRoot),
-      displayName: matchedProject.title,
+      repositoryKey,
+      displayName: displayNameByRepositoryKey.get(repositoryKey) ?? matchedProject.title,
     };
   }
   return null;
@@ -197,6 +206,7 @@ function resolveThreadRepositoryRefs(
   tagRegistry: BuildSidebarGroupedSectionsInput<ProjectionThread>["tagRegistry"],
   repositoryKeysByPath: ReadonlyMap<string, string> | undefined,
   projectsByEnvPath: ReadonlyMap<string, ProjectionProject>,
+  displayNameByRepositoryKey: ReadonlyMap<string, string>,
 ): ResolvedRepositoryRef[] {
   const refsByKey = new Map<string, ResolvedRepositoryRef>();
   const addRef = (ref: ResolvedRepositoryRef) => {
@@ -216,6 +226,7 @@ function resolveThreadRepositoryRefs(
       sourcePath,
       repositoryKeysByPath,
       projectsByEnvPath,
+      displayNameByRepositoryKey,
     );
     if (resolved !== null) return resolved;
     if (
@@ -226,7 +237,7 @@ function resolveThreadRepositoryRefs(
     ) {
       return {
         repositoryKey: singleRepoIdentityKey,
-        displayName: defaultRepositoryDisplayName(project),
+        displayName: displayNameByRepositoryKey.get(singleRepoIdentityKey) ?? project.title,
       };
     }
     return {
@@ -247,17 +258,11 @@ function resolveThreadRepositoryRefs(
         addRef(resolveRootPath(root.sourcePath, root.alias));
       }
     } else if (project !== undefined && !project.isScratch) {
-      if (project.repositoryIdentity) {
-        addRef({
-          repositoryKey: repositoryGroupingKeyOf(project.repositoryIdentity),
-          displayName: defaultRepositoryDisplayName(project),
-        });
-      } else {
-        addRef({
-          repositoryKey: makeFolderRepositoryKey(project.environmentId, project.workspaceRoot),
-          displayName: project.title,
-        });
-      }
+      const repositoryKey = resolveProjectRepositoryKeyForProjection(project, repositoryKeysByPath);
+      addRef({
+        repositoryKey,
+        displayName: displayNameByRepositoryKey.get(repositoryKey) ?? project.title,
+      });
     }
   }
 
@@ -269,6 +274,7 @@ function resolveThreadRepositoryRefs(
         folder.path,
         repositoryKeysByPath,
         projectsByEnvPath,
+        displayNameByRepositoryKey,
       );
       if (resolved !== null) {
         addRef(resolved);
@@ -278,7 +284,7 @@ function resolveThreadRepositoryRefs(
       if ((tagRegistry.tagIdsByRepositoryKey.get(fallbackKey)?.length ?? 0) > 0) {
         addRef({
           repositoryKey: fallbackKey,
-          displayName: folder.name,
+          displayName: displayNameByRepositoryKey.get(fallbackKey) ?? folder.name,
         });
       }
     }
@@ -471,6 +477,27 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
       }
     }
   }
+  const projectsByRepositoryKey = new Map<string, ProjectionProject[]>();
+  for (const project of projectsByEnvPath.values()) {
+    if ((project.workspaceConfig?.roots.length ?? 0) >= 2) continue;
+    const repositoryKey = resolveProjectRepositoryKeyForProjection(
+      project,
+      input.repositoryKeysByPath,
+    );
+    const members = projectsByRepositoryKey.get(repositoryKey);
+    if (members === undefined) {
+      projectsByRepositoryKey.set(repositoryKey, [project]);
+    } else {
+      members.push(project);
+    }
+  }
+  const displayNameByRepositoryKey = new Map<string, string>();
+  for (const [repositoryKey, members] of projectsByRepositoryKey) {
+    displayNameByRepositoryKey.set(
+      repositoryKey,
+      resolveRepositoryDisplayName(repositoryKey, members),
+    );
+  }
 
   const unreadThreadKeys = new Set<string>();
   const attentionThreadKeys = new Set<string>();
@@ -499,6 +526,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
         input.tagRegistry,
         input.repositoryKeysByPath,
         projectsByEnvPath,
+        displayNameByRepositoryKey,
       );
       const occurrenceKey = makeOccurrenceKey("scratch", null, threadKey);
       occurrenceToThreadKey.set(occurrenceKey, threadKey);
@@ -562,6 +590,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
         input.tagRegistry,
         input.repositoryKeysByPath,
         projectsByEnvPath,
+        displayNameByRepositoryKey,
       );
       if (repoRefs.length === 0) {
         const occurrenceKey = makeOccurrenceKey("scratch", null, threadKey);
@@ -685,6 +714,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
       input.tagRegistry,
       input.repositoryKeysByPath,
       projectsByEnvPath,
+      displayNameByRepositoryKey,
     );
 
     if (repoRefs.length === 0) {
