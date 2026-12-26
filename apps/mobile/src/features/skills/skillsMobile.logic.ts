@@ -7,6 +7,8 @@ import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
   resolveCanonicalTagId,
   type EnvironmentId,
+  type MarketplaceSkillSummary,
+  type MarketplaceSourceKind,
   type SkillDefinition,
   type SkillDigest,
   type SkillId,
@@ -14,6 +16,7 @@ import {
   type SkillPropagationPolicy,
   type SkillRelease,
   type SkillScope,
+  type SkillSourceKind,
   type TagId,
 } from "@t3tools/contracts";
 import { msg, part, plural } from "gt-react-native";
@@ -665,4 +668,248 @@ export function resolveSelectedMobileSkillItem(
     if (preferred !== undefined) return preferred;
   }
   return matchingLocal[0] ?? null;
+}
+
+export interface MobileMarketplaceEnvironmentOption {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly canUseMarketplace: boolean;
+}
+
+export function resolveMarketplaceTargetEnvironmentId(input: {
+  readonly marketplaceEnvironments: ReadonlyArray<MobileMarketplaceEnvironmentOption>;
+  readonly selectedEnvironmentId?: EnvironmentId | null;
+  readonly preferredEnvironmentId?: EnvironmentId | null;
+}): EnvironmentId | null {
+  const { marketplaceEnvironments, selectedEnvironmentId, preferredEnvironmentId } = input;
+  if (marketplaceEnvironments.length === 0) return null;
+
+  if (selectedEnvironmentId != null) {
+    const selected = marketplaceEnvironments.find(
+      (env) => env.environmentId === selectedEnvironmentId,
+    );
+    if (selected !== undefined) return selected.environmentId;
+  }
+
+  if (preferredEnvironmentId != null) {
+    const preferredPermitted = marketplaceEnvironments.find(
+      (env) => env.environmentId === preferredEnvironmentId && env.canUseMarketplace,
+    );
+    if (preferredPermitted !== undefined) return preferredPermitted.environmentId;
+  }
+
+  const firstPermitted = marketplaceEnvironments.find((env) => env.canUseMarketplace);
+  if (firstPermitted !== undefined) return firstPermitted.environmentId;
+
+  if (preferredEnvironmentId != null) {
+    const preferred = marketplaceEnvironments.find(
+      (env) => env.environmentId === preferredEnvironmentId,
+    );
+    if (preferred !== undefined) return preferred.environmentId;
+  }
+
+  return marketplaceEnvironments[0]?.environmentId ?? null;
+}
+
+export function selectLocalizedMarketplaceDescription(
+  input: {
+    readonly description?: string | undefined;
+    readonly descriptionZh?: string | undefined;
+  },
+  locale: string,
+): string {
+  const preferZh = locale.trim().toLowerCase().startsWith("zh");
+  const zh = input.descriptionZh?.trim() ?? "";
+  const en = input.description?.trim() ?? "";
+  if (preferZh) {
+    return zh.length > 0 ? zh : en;
+  }
+  return en.length > 0 ? en : zh;
+}
+
+export function marketplaceItemKey(
+  item: Pick<MarketplaceSkillSummary, "sourceId" | "slug" | "ref">,
+): string {
+  return `${item.sourceId}:${item.ref.kind}:${item.ref.locator}:${item.ref.requestedSkill ?? ""}:${item.slug}`;
+}
+
+export function mergeMarketplaceSearchPages(
+  existing: ReadonlyArray<MarketplaceSkillSummary>,
+  incoming: ReadonlyArray<MarketplaceSkillSummary>,
+): ReadonlyArray<MarketplaceSkillSummary> {
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map(marketplaceItemKey));
+  const appended: Array<MarketplaceSkillSummary> = [];
+  for (const item of incoming) {
+    const key = marketplaceItemKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    appended.push(item);
+  }
+  return appended.length > 0 ? [...existing, ...appended] : existing;
+}
+
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+export function toSafeMarketplaceExternalUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || CONTROL_CHAR_PATTERN.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return null;
+  }
+  return parsed.hostname.length > 0 ? parsed.toString() : null;
+}
+
+function hasCandidateChangedReason(value: unknown, depth: number, visited: Set<object>): boolean {
+  if (depth > 4 || typeof value !== "object" || value === null) return false;
+  if (visited.has(value)) return false;
+  visited.add(value);
+  if (
+    "reason" in value &&
+    (value as { readonly reason?: unknown }).reason === "candidate-changed"
+  ) {
+    return true;
+  }
+  if (
+    "cause" in value &&
+    hasCandidateChangedReason((value as { readonly cause?: unknown }).cause, depth + 1, visited)
+  ) {
+    return true;
+  }
+  if (
+    "error" in value &&
+    hasCandidateChangedReason((value as { readonly error?: unknown }).error, depth + 1, visited)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isMarketplaceCandidateChangedError(
+  error: unknown,
+  detail?: string | null,
+): boolean {
+  if (hasCandidateChangedReason(error, 0, new Set())) {
+    return true;
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : typeof error === "object" &&
+            error !== null &&
+            "message" in error &&
+            typeof (error as { readonly message?: unknown }).message === "string"
+          ? (error as { readonly message: string }).message
+          : "";
+  const combined = `${message} ${detail ?? ""}`.toLowerCase();
+  return (
+    combined.includes("candidate-changed") ||
+    combined.includes("reviewed content has changed") ||
+    combined.includes("preview expired") ||
+    combined.includes("expected skill digest does not match")
+  );
+}
+
+export function formatSkillSourceKindLabel(
+  kind: SkillSourceKind,
+  resolve: MessageResolver,
+): string {
+  switch (kind) {
+    case "local":
+      return resolve(msg("Local directory"));
+    case "skills":
+      return resolve(msg("Vercel skills"));
+    case "mtskills":
+      return resolve(msg("Meituan mtskills"));
+    case "skillhub":
+      return resolve(msg("Tencent SkillHub"));
+    case "clawhub":
+      return "ClawHub";
+    case "marketplace":
+      return resolve(msg("Marketplace catalog"));
+    case "git":
+      return resolve(msg("Git repository"));
+  }
+}
+
+export function formatMarketplaceSourceLabel(
+  source: {
+    readonly kind: MarketplaceSourceKind;
+    readonly label: string;
+    readonly builtIn?: boolean | undefined;
+  },
+  resolve: MessageResolver,
+): string {
+  if (source.kind === "skillhub") {
+    if (
+      source.builtIn !== false &&
+      (source.label === "Tencent SkillHub" || source.label === "skillhub" || source.label === "")
+    ) {
+      return resolve(msg("Tencent SkillHub"));
+    }
+    return source.label;
+  }
+  if (source.kind === "mtskills") {
+    if (
+      source.builtIn !== false ||
+      source.label === "Meituan Skills" ||
+      source.label === "Meituan mtskills" ||
+      source.label === "mtskills"
+    ) {
+      return resolve(msg("Meituan mtskills"));
+    }
+    return source.label;
+  }
+  if (source.kind === "skills") {
+    if (
+      source.builtIn !== false &&
+      (source.label === "skills.sh" || source.label === "skills" || source.label === "")
+    ) {
+      return "skills.sh";
+    }
+    return source.label;
+  }
+  if (source.kind === "clawhub") {
+    if (
+      source.builtIn !== false &&
+      (source.label === "ClawHub" || source.label === "clawhub" || source.label === "")
+    ) {
+      return "ClawHub";
+    }
+    return source.label;
+  }
+  return source.label;
+}
+
+export function shortMarketplaceDigest(digest: string | null | undefined): string {
+  if (!digest) return "-";
+  return digest.slice(0, 12);
+}
+
+export function formatMarketplaceByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.floor(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatMarketplaceVersionLabel(version: string | undefined): string | null {
+  if (!version) return null;
+  const trimmed = version.trim();
+  if (trimmed.length === 0) return null;
+  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+}
+
+export function formatMarketplaceEvaluationScore(score: number): string {
+  const formatted = Number.isInteger(score) ? String(score) : String(Number(score.toFixed(2)));
+  return score <= 5 ? `${formatted} / 5` : formatted;
 }

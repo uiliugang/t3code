@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -25,14 +26,19 @@ import { Menu } from "../../components/ui/Menu";
 import { Notice } from "../../components/ui/Notice";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useEnvironments } from "../../state/environments";
 import {
+  skillEnvironmentIdsKey,
+  skillMarketplaceEnvironmentIdsAtom,
+  skillMarketplacePermissionsAtom,
   useMergedSkillsRegistry,
   useSkillActions,
   useSkillSyncBridgeStatus,
 } from "../../state/skills";
 import { useMergedTagRegistry } from "../../state/tags";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
+import { MarketplaceDiscoverView } from "./MarketplaceDiscoverView";
 import { SkillDetailSheet } from "./SkillDetailSheet";
 import {
   buildMobileSkillItems,
@@ -41,11 +47,15 @@ import {
   createMobileSkillSelection,
   filterMobileSkillItems,
   formatMobileScopeSummary,
+  resolveMarketplaceTargetEnvironmentId,
   resolveSelectedMobileSkillItem,
+  type MobileMarketplaceEnvironmentOption,
   type MobileSkillBadgeKind,
   type MobileSkillEnvironmentSummary,
   type MobileSkillSelection,
 } from "./skillsMobile.logic";
+
+type SkillsTab = "installed" | "discover";
 
 export type SkillsRouteParams = {
   readonly environmentId?: EnvironmentId;
@@ -120,6 +130,11 @@ export function SkillsScreen(props: {
   const actions = useSkillActions();
 
   const initialEnvironmentId = props.initialEnvironmentId ?? null;
+  const [activeTab, setActiveTab] = useState<SkillsTab>("installed");
+  const [discoverEnvId, setDiscoverEnvId] = useState<EnvironmentId | null>(null);
+  const [discoverRefreshToken, setDiscoverRefreshToken] = useState(0);
+  const [settledDiscoverRefreshToken, setSettledDiscoverRefreshToken] = useState(0);
+  const [installNotice, setInstallNotice] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [environmentFilterState, setEnvironmentFilterState] = useState<{
     readonly source: EnvironmentId | null;
@@ -144,6 +159,27 @@ export function SkillsScreen(props: {
   const environmentLabels = new Map<EnvironmentId, string>(
     environments.map((env) => [env.environmentId, env.label] as const),
   );
+
+  const marketplaceEnvIds = useAtomValue(skillMarketplaceEnvironmentIdsAtom);
+  const marketplacePermissions = useAtomValue(
+    skillMarketplacePermissionsAtom(skillEnvironmentIdsKey(marketplaceEnvIds)),
+  );
+  const marketplaceEnvironments: ReadonlyArray<MobileMarketplaceEnvironmentOption> =
+    marketplaceEnvIds.map((envId, index) => ({
+      environmentId: envId,
+      label: environmentLabels.get(envId) ?? envId,
+      canUseMarketplace: marketplacePermissions[index] === true,
+    }));
+  const activeDiscoverEnvId = resolveMarketplaceTargetEnvironmentId({
+    marketplaceEnvironments,
+    selectedEnvironmentId: discoverEnvId,
+    preferredEnvironmentId: environmentFilter ?? initialEnvironmentId,
+  });
+  const canRefreshDiscover =
+    marketplaceEnvironments.find((env) => env.environmentId === activeDiscoverEnvId)
+      ?.canUseMarketplace === true;
+  const discoverRefreshing =
+    canRefreshDiscover && discoverRefreshToken !== settledDiscoverRefreshToken;
 
   const connectedSkillSyncEnvironments: ReadonlyArray<MobileSkillEnvironmentSummary> = environments
     .filter(
@@ -210,8 +246,9 @@ export function SkillsScreen(props: {
     setOnlyAttention(false);
   };
 
-  const handleOpenLegacyManage = () => {
-    const targetEnvironmentId = environmentFilter ?? props.initialEnvironmentId ?? undefined;
+  const handleOpenLegacyManage = (overrideEnvironmentId?: EnvironmentId) => {
+    const targetEnvironmentId =
+      overrideEnvironmentId ?? environmentFilter ?? props.initialEnvironmentId ?? undefined;
     if (props.onOpenLegacyManage) {
       props.onOpenLegacyManage(targetEnvironmentId);
       return;
@@ -232,6 +269,11 @@ export function SkillsScreen(props: {
       return;
     }
     navigation.dispatch(StackActions.push("SettingsSkills", legacyParams));
+  };
+
+  const handleRefreshDiscover = () => {
+    if (!canRefreshDiscover || discoverRefreshing) return;
+    setDiscoverRefreshToken((current) => current + 1);
   };
 
   const handleSync = async () => {
@@ -262,19 +304,33 @@ export function SkillsScreen(props: {
   return (
     <SettingsScreen
       title={gt`Skills`}
-      subtitle={bridgeStatus.running ? gt`Syncing…` : undefined}
+      subtitle={
+        activeTab === "installed" && bridgeStatus.running
+          ? gt`Syncing…`
+          : activeTab === "discover" && discoverRefreshing
+            ? gt`Refreshing…`
+            : undefined
+      }
       actions={[
-        {
-          accessibilityLabel: gt`Sync`,
-          icon: "arrow.triangle.2.circlepath",
-          loading: bridgeStatus.running || refreshing,
-          disabled: bridgeStatus.running || refreshing || effectiveEnvironments.length === 0,
-          onPress: () => void handleSync(),
-        },
+        activeTab === "discover"
+          ? {
+              accessibilityLabel: gt`Refresh marketplace`,
+              icon: "arrow.triangle.2.circlepath",
+              loading: discoverRefreshing,
+              disabled: discoverRefreshing || !canRefreshDiscover,
+              onPress: handleRefreshDiscover,
+            }
+          : {
+              accessibilityLabel: gt`Sync`,
+              icon: "arrow.triangle.2.circlepath",
+              loading: bridgeStatus.running || refreshing,
+              disabled: bridgeStatus.running || refreshing || effectiveEnvironments.length === 0,
+              onPress: () => void handleSync(),
+            },
         {
           accessibilityLabel: gt`Host management`,
           icon: "slider.horizontal.3",
-          onPress: handleOpenLegacyManage,
+          onPress: () => handleOpenLegacyManage(),
         },
       ]}
     >
@@ -287,243 +343,310 @@ export function SkillsScreen(props: {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 20) + 20 }}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing || bridgeStatus.running}
-            onRefresh={() => void handleSync()}
+            refreshing={
+              activeTab === "discover" ? discoverRefreshing : refreshing || bridgeStatus.running
+            }
+            onRefresh={activeTab === "discover" ? handleRefreshDiscover : () => void handleSync()}
           />
         }
       >
-        {legacyEnvironmentLabels.length > 0 ? (
-          <View className="gap-2">
-            <Notice
-              tone="warning"
-              icon="exclamationmark.triangle"
-              message={gt`Upgrade server on ${{ environments: legacyEnvironmentLabels.join(", ") }} to enable cross-environment skill sync.`}
-            />
-            <View className="self-start">
-              <Button
-                label={gt`Manage legacy skills`}
-                tone="secondary"
-                size="compact"
-                onPress={handleOpenLegacyManage}
-              />
-            </View>
-          </View>
-        ) : null}
+        <SegmentedControl<SkillsTab>
+          selected={activeTab}
+          onSelect={(next) => {
+            setActiveTab(next);
+            if (next !== "discover") {
+              setSettledDiscoverRefreshToken(discoverRefreshToken);
+            }
+          }}
+          options={[
+            { value: "installed", label: gt`My skills` },
+            { value: "discover", label: gt`Discover` },
+          ]}
+        />
 
-        {displayedError !== null ? <ErrorBanner message={displayedError} /> : null}
-
-        {effectiveEnvironments.length === 0 ? (
-          <View className="py-8">
-            <EmptyState
-              variant="plain"
-              icon="server.rack"
-              title={gt`No skill-sync environments connected`}
-              detail={gt`Connect an environment with skill sync enabled, or manage skills on a single host.`}
-              actionLabel={gt`Host management`}
-              onAction={handleOpenLegacyManage}
-            />
-          </View>
+        {activeTab === "discover" ? (
+          <MarketplaceDiscoverView
+            registry={registry}
+            tagRegistry={tagRegistry}
+            connectedEnvironments={effectiveEnvironments}
+            environmentLabels={environmentLabels}
+            initialEnvironmentId={environmentFilter ?? initialEnvironmentId}
+            selectedEnvironmentId={discoverEnvId}
+            onSelectEnvironment={(nextEnvId) => {
+              setDiscoverEnvId(nextEnvId);
+              setSettledDiscoverRefreshToken(discoverRefreshToken);
+            }}
+            refreshToken={discoverRefreshToken}
+            onRefreshSettled={(token) => setSettledDiscoverRefreshToken(token)}
+            onOpenLegacyManage={(envId) => handleOpenLegacyManage(envId)}
+            onInstalledSkill={({ result, summary, environmentLabel }) => {
+              clearFilters();
+              setSettledDiscoverRefreshToken(discoverRefreshToken);
+              setInstallNotice(
+                gt`Installed ${{ name: result.release.declaredName || summary.name }} on ${{ environment: environmentLabel }}.`,
+              );
+              setActiveTab("installed");
+              if (
+                effectiveEnvironments.length > 1 &&
+                result.definition.propagation.value.mode !== "local-only"
+              ) {
+                void actions.reconcileNow(undefined);
+              }
+            }}
+            onViewInstalledSkill={(skillKey) => {
+              clearFilters();
+              setSettledDiscoverRefreshToken(discoverRefreshToken);
+              setActiveTab("installed");
+              const matched = allItems.find((item) => item.key === skillKey);
+              if (matched !== undefined) {
+                setSelectedSkill(createMobileSkillSelection(matched));
+              }
+            }}
+          />
         ) : (
           <>
-            <View className="gap-3">
-              <View className="flex-row items-center gap-2 rounded-2xl border border-input-border bg-input px-3.5">
-                <SymbolView
-                  name="magnifyingglass"
-                  size={16}
-                  tintColorClassName="accent-icon-muted"
-                />
-                <AppTextInput
-                  accessibilityLabel={gt`Search skills`}
-                  placeholder={gt`Search skills`}
-                  value={search}
-                  onChangeText={setSearch}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  className="min-h-11 flex-1 border-0 bg-transparent px-0 py-2 text-sm"
-                />
-                {search.length > 0 ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={gt`Clear search`}
-                    hitSlop={8}
-                    onPress={() => setSearch("")}
-                    className="size-7 items-center justify-center active:opacity-60"
-                  >
-                    <SymbolView
-                      name="xmark.circle.fill"
-                      size={16}
-                      tintColorClassName="accent-icon-muted"
-                    />
-                  </Pressable>
-                ) : null}
-              </View>
+            {installNotice !== null ? (
+              <Notice message={installNotice} onDismiss={() => setInstallNotice(null)} />
+            ) : null}
 
-              <View className="flex-row flex-wrap items-center gap-2">
-                <Menu
-                  actions={[
-                    {
-                      id: "__all__",
-                      title: gt`All environments`,
-                      state: environmentFilter === null ? "on" : "off",
-                    },
-                    ...effectiveEnvironments.map((env) => ({
-                      id: env.environmentId,
-                      title: env.label,
-                      state:
-                        environmentFilter === env.environmentId
-                          ? ("on" as const)
-                          : ("off" as const),
-                    })),
-                  ]}
-                  onPressAction={({ nativeEvent }) => {
-                    const id = nativeEvent.event;
-                    setEnvironmentFilter(id === "__all__" ? null : (id as EnvironmentId));
-                  }}
-                >
-                  <Chip
-                    label={activeEnvironmentLabel}
-                    icon="desktopcomputer"
-                    trailingIcon="chevron.down"
-                    selected={environmentFilter !== null}
-                  />
-                </Menu>
-
-                {tagRegistry.tags.length > 0 ? (
-                  <Menu
-                    actions={[
-                      {
-                        id: "__all__",
-                        title: gt`All tags`,
-                        state: tagFilter === null ? "on" : "off",
-                      },
-                      ...tagRegistry.tags.map((tag) => ({
-                        id: tag.id,
-                        title: `#${tag.name}`,
-                        state: tagFilter === tag.id ? ("on" as const) : ("off" as const),
-                      })),
-                    ]}
-                    onPressAction={({ nativeEvent }) => {
-                      const id = nativeEvent.event;
-                      setTagFilter(id === "__all__" ? null : (id as TagId));
-                    }}
-                  >
-                    <Chip
-                      label={activeTagLabel}
-                      icon="tag"
-                      trailingIcon="chevron.down"
-                      selected={tagFilter !== null}
-                    />
-                  </Menu>
-                ) : null}
-
-                <Chip
-                  label={
-                    attentionCount > 0
-                      ? gt`Needs attention (${{ count: attentionCount }})`
-                      : gt`Needs attention`
-                  }
+            {legacyEnvironmentLabels.length > 0 ? (
+              <View className="gap-2">
+                <Notice
+                  tone="warning"
                   icon="exclamationmark.triangle"
-                  selected={onlyAttention}
-                  onPress={() => setOnlyAttention((current) => !current)}
+                  message={gt`Upgrade server on ${{ environments: legacyEnvironmentLabels.join(", ") }} to enable cross-environment skill sync.`}
                 />
+                <View className="self-start">
+                  <Button
+                    label={gt`Manage legacy skills`}
+                    tone="secondary"
+                    size="compact"
+                    onPress={() => handleOpenLegacyManage()}
+                  />
+                </View>
               </View>
-            </View>
+            ) : null}
 
-            <View className="flex-row items-center justify-between gap-2">
-              <Text className="text-xs text-foreground-muted">
-                {gt`${plural({ count }, { one: part`${{ count }} skill`, other: part`${{ count }} skills` })}`}
-              </Text>
-              {hasActiveFilters ? (
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={8}
-                  onPress={clearFilters}
-                  className="active:opacity-60"
-                >
-                  <Text className="text-xs font-t3-medium text-primary-text">
-                    {gt`Clear filters`}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
+            {displayedError !== null ? <ErrorBanner message={displayedError} /> : null}
 
-            {filteredItems.length === 0 ? (
+            {effectiveEnvironments.length === 0 ? (
               <View className="py-8">
                 <EmptyState
                   variant="plain"
-                  icon="doc.text"
-                  title={allItems.length > 0 ? gt`No matching skills` : gt`No synced skills yet`}
-                  detail={
-                    allItems.length > 0
-                      ? gt`Adjust your search or filters to see other skills.`
-                      : gt`Pull to refresh to sync across environments, or open host management to install skills.`
-                  }
-                  actionLabel={
-                    hasActiveFilters && allItems.length > 0 ? gt`Clear filters` : gt`Sync`
-                  }
-                  onAction={
-                    hasActiveFilters && allItems.length > 0 ? clearFilters : () => void handleSync()
-                  }
+                  icon="server.rack"
+                  title={gt`No skill-sync environments connected`}
+                  detail={gt`Connect an environment with skill sync enabled, or manage skills on a single host.`}
+                  actionLabel={gt`Host management`}
+                  onAction={() => handleOpenLegacyManage()}
                 />
               </View>
             ) : (
-              <View>
-                {filteredItems.map((item, index) => {
-                  const status = classifyMobileSkillStatus(item);
-                  const scopeSummary = formatMobileScopeSummary(item, {
-                    environmentLabels,
-                    tagRegistry,
-                    resolve: m,
-                  });
-                  return (
-                    <Pressable
-                      key={item.key}
-                      accessibilityRole="button"
-                      accessibilityLabel={item.definition.meta.value.name}
-                      onPress={() => setSelectedSkill(createMobileSkillSelection(item))}
-                      className={`flex-row items-center gap-3 py-3.5 active:opacity-70 ${index > 0 ? "border-t border-border-subtle" : ""}`}
+              <>
+                <View className="gap-3">
+                  <View className="flex-row items-center gap-2 rounded-2xl border border-input-border bg-input px-3.5">
+                    <SymbolView
+                      name="magnifyingglass"
+                      size={16}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                    <AppTextInput
+                      accessibilityLabel={gt`Search skills`}
+                      placeholder={gt`Search skills`}
+                      value={search}
+                      onChangeText={setSearch}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      className="min-h-11 flex-1 border-0 bg-transparent px-0 py-2 text-sm"
+                    />
+                    {search.length > 0 ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={gt`Clear search`}
+                        hitSlop={8}
+                        onPress={() => setSearch("")}
+                        className="size-7 items-center justify-center active:opacity-60"
+                      >
+                        <SymbolView
+                          name="xmark.circle.fill"
+                          size={16}
+                          tintColorClassName="accent-icon-muted"
+                        />
+                      </Pressable>
+                    ) : null}
+                  </View>
+
+                  <View className="flex-row flex-wrap items-center gap-2">
+                    <Menu
+                      actions={[
+                        {
+                          id: "__all__",
+                          title: gt`All environments`,
+                          state: environmentFilter === null ? "on" : "off",
+                        },
+                        ...effectiveEnvironments.map((env) => ({
+                          id: env.environmentId,
+                          title: env.label,
+                          state:
+                            environmentFilter === env.environmentId
+                              ? ("on" as const)
+                              : ("off" as const),
+                        })),
+                      ]}
+                      onPressAction={({ nativeEvent }) => {
+                        const id = nativeEvent.event;
+                        setEnvironmentFilter(id === "__all__" ? null : (id as EnvironmentId));
+                      }}
                     >
-                      <View className="min-w-0 flex-1 gap-1">
-                        <View className="flex-row items-center justify-between gap-2">
-                          <Text
-                            numberOfLines={1}
-                            className="min-w-0 flex-1 font-mono text-sm font-t3-bold text-foreground"
-                          >
-                            {item.definition.meta.value.name}
-                          </Text>
-                          {status.badge !== null ? <SkillRowBadge kind={status.badge} /> : null}
-                        </View>
-                        {item.definition.meta.value.description ? (
-                          <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                            {item.definition.meta.value.description}
-                          </Text>
-                        ) : null}
-                        <View className="flex-row items-center gap-2">
-                          <Text
-                            numberOfLines={1}
-                            className="min-w-0 shrink text-xs text-foreground-muted"
-                          >
-                            {scopeSummary}
-                          </Text>
-                          {status.hasCliExport ? (
-                            <View className="rounded-full bg-subtle px-2 py-0.5">
-                              <Text className="text-xs font-t3-medium text-foreground-muted">
-                                {gt`CLI`}
-                              </Text>
-                            </View>
-                          ) : null}
-                        </View>
-                      </View>
-                      <SymbolView
-                        name="chevron.right"
-                        size={13}
-                        tintColorClassName="accent-chevron"
-                        type="monochrome"
+                      <Chip
+                        label={activeEnvironmentLabel}
+                        icon="desktopcomputer"
+                        trailingIcon="chevron.down"
+                        selected={environmentFilter !== null}
                       />
+                    </Menu>
+
+                    {tagRegistry.tags.length > 0 ? (
+                      <Menu
+                        actions={[
+                          {
+                            id: "__all__",
+                            title: gt`All tags`,
+                            state: tagFilter === null ? "on" : "off",
+                          },
+                          ...tagRegistry.tags.map((tag) => ({
+                            id: tag.id,
+                            title: `#${tag.name}`,
+                            state: tagFilter === tag.id ? ("on" as const) : ("off" as const),
+                          })),
+                        ]}
+                        onPressAction={({ nativeEvent }) => {
+                          const id = nativeEvent.event;
+                          setTagFilter(id === "__all__" ? null : (id as TagId));
+                        }}
+                      >
+                        <Chip
+                          label={activeTagLabel}
+                          icon="tag"
+                          trailingIcon="chevron.down"
+                          selected={tagFilter !== null}
+                        />
+                      </Menu>
+                    ) : null}
+
+                    <Chip
+                      label={
+                        attentionCount > 0
+                          ? gt`Needs attention (${{ count: attentionCount }})`
+                          : gt`Needs attention`
+                      }
+                      icon="exclamationmark.triangle"
+                      selected={onlyAttention}
+                      onPress={() => setOnlyAttention((current) => !current)}
+                    />
+                  </View>
+                </View>
+
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="text-xs text-foreground-muted">
+                    {gt`${plural({ count }, { one: part`${{ count }} skill`, other: part`${{ count }} skills` })}`}
+                  </Text>
+                  {hasActiveFilters ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={8}
+                      onPress={clearFilters}
+                      className="active:opacity-60"
+                    >
+                      <Text className="text-xs font-t3-medium text-primary-text">
+                        {gt`Clear filters`}
+                      </Text>
                     </Pressable>
-                  );
-                })}
-              </View>
+                  ) : null}
+                </View>
+
+                {filteredItems.length === 0 ? (
+                  <View className="py-8">
+                    <EmptyState
+                      variant="plain"
+                      icon="doc.text"
+                      title={
+                        allItems.length > 0 ? gt`No matching skills` : gt`No synced skills yet`
+                      }
+                      detail={
+                        allItems.length > 0
+                          ? gt`Adjust your search or filters to see other skills.`
+                          : gt`Pull to refresh to sync across environments, or open host management to install skills.`
+                      }
+                      actionLabel={
+                        hasActiveFilters && allItems.length > 0 ? gt`Clear filters` : gt`Sync`
+                      }
+                      onAction={
+                        hasActiveFilters && allItems.length > 0
+                          ? clearFilters
+                          : () => void handleSync()
+                      }
+                    />
+                  </View>
+                ) : (
+                  <View>
+                    {filteredItems.map((item, index) => {
+                      const status = classifyMobileSkillStatus(item);
+                      const scopeSummary = formatMobileScopeSummary(item, {
+                        environmentLabels,
+                        tagRegistry,
+                        resolve: m,
+                      });
+                      return (
+                        <Pressable
+                          key={item.key}
+                          accessibilityRole="button"
+                          accessibilityLabel={item.definition.meta.value.name}
+                          onPress={() => setSelectedSkill(createMobileSkillSelection(item))}
+                          className={`flex-row items-center gap-3 py-3.5 active:opacity-70 ${index > 0 ? "border-t border-border-subtle" : ""}`}
+                        >
+                          <View className="min-w-0 flex-1 gap-1">
+                            <View className="flex-row items-center justify-between gap-2">
+                              <Text
+                                numberOfLines={1}
+                                className="min-w-0 flex-1 font-mono text-sm font-t3-bold text-foreground"
+                              >
+                                {item.definition.meta.value.name}
+                              </Text>
+                              {status.badge !== null ? <SkillRowBadge kind={status.badge} /> : null}
+                            </View>
+                            {item.definition.meta.value.description ? (
+                              <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                                {item.definition.meta.value.description}
+                              </Text>
+                            ) : null}
+                            <View className="flex-row items-center gap-2">
+                              <Text
+                                numberOfLines={1}
+                                className="min-w-0 shrink text-xs text-foreground-muted"
+                              >
+                                {scopeSummary}
+                              </Text>
+                              {status.hasCliExport ? (
+                                <View className="rounded-full bg-subtle px-2 py-0.5">
+                                  <Text className="text-xs font-t3-medium text-foreground-muted">
+                                    {gt`CLI`}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                          </View>
+                          <SymbolView
+                            name="chevron.right"
+                            size={13}
+                            tintColorClassName="accent-chevron"
+                            type="monochrome"
+                          />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+              </>
             )}
           </>
         )}
