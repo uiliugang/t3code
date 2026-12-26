@@ -30,6 +30,15 @@ export const skillSyncEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<Enviro
   ),
 ).pipe(Atom.withLabel("mobile-skill-sync-environment-ids"));
 
+/** Connected environments advertising the skills marketplace discovery APIs. */
+export const skillMarketplaceEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
+  get(connectedEnvironmentIdsAtom).filter(
+    (environmentId) =>
+      get(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+        .skillMarketplace === true,
+  ),
+).pipe(Atom.withLabel("mobile-skill-marketplace-environment-ids"));
+
 /** Connected environments whose loaded server config lacks `capabilities.skillSync`. */
 export const legacySkillEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
   get(connectedEnvironmentIdsAtom).filter((environmentId) => {
@@ -84,6 +93,7 @@ const readTrustedPeerEnvironmentIds = Effect.fn("mobile.skills.readTrustedPeerEn
 
 export const skillAtoms = createSkillAtoms(connectionAtomRuntime, {
   skillSyncEnvironmentIdsAtom,
+  marketplaceEnvironmentIdsAtom: skillMarketplaceEnvironmentIdsAtom,
   legacyEnvironmentIdsAtom: legacySkillEnvironmentIdsAtom,
   connectedEnvironmentIdsAtom,
   getEnvironmentCapabilities: (atomRegistry, environmentId) =>
@@ -124,6 +134,11 @@ export const skillReadPackageFilePermissionsAtom = environmentPermissionAtomList
   (environmentId) => skillAtoms.readPackageFile.permissionAtom(environmentId),
 );
 
+export const skillMarketplacePermissionsAtom = environmentPermissionAtomList(
+  "mobile-skill-marketplace-permissions",
+  (environmentId) => skillAtoms.marketplaceInstall.permissionAtom(environmentId),
+);
+
 export function useMergedSkillsRegistry(): MergedSkillsRegistry {
   return useAtomValue(mergedSkillsRegistryAtom);
 }
@@ -141,6 +156,18 @@ export function useSkillActions() {
   const readPackageFile = useAtomCommand(skillAtoms.readPackageFile, { reportFailure: false });
   const mutate = useAtomCommand(skillAtoms.mutate, { reportFailure: false });
   const inspect = useAtomCommand(skillAtoms.inspect, { reportFailure: false });
+  const marketplaceCatalog = useAtomCommand(skillAtoms.marketplaceCatalog, {
+    reportFailure: false,
+  });
+  const marketplaceSearch = useAtomCommand(skillAtoms.marketplaceSearch, {
+    reportFailure: false,
+  });
+  const marketplacePreview = useAtomCommand(skillAtoms.marketplacePreview, {
+    reportFailure: false,
+  });
+  const marketplaceInstall = useAtomCommand(skillAtoms.marketplaceInstall, {
+    reportFailure: false,
+  });
   const setBridgeOptIn = useAtomCommand(skillAtoms.setBridgeOptIn, { reportFailure: false });
   const reconcileNow = useAtomCommand(skillAtoms.reconcileNow, { reportFailure: false });
 
@@ -151,6 +178,10 @@ export function useSkillActions() {
     readPackageFile,
     mutate,
     inspect,
+    marketplaceCatalog,
+    marketplaceSearch,
+    marketplacePreview,
+    marketplaceInstall,
     setBridgeOptIn,
     reconcileNow,
   };
