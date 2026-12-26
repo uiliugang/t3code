@@ -4,6 +4,7 @@ import {
   ROUTINE_ATTRIBUTE,
   SLOW_ROUTINE_SPAN_NANOS,
 } from "@t3tools/shared/routineSpan";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -28,6 +29,11 @@ interface PendingSpan {
   readonly endTime: bigint;
   readonly exit: Exit.Exit<unknown, unknown>;
 }
+
+const isDoneOnlyExit = (exit: Exit.Exit<unknown, unknown>): boolean =>
+  Exit.isFailure(exit) &&
+  exit.cause.reasons.length > 0 &&
+  exit.cause.reasons.every((reason) => Cause.isFailReason(reason) && Cause.isDone(reason.error));
 
 export const makeBrowserTraceExporter = Effect.fnUntraced(function* (options: {
   readonly url: string;
@@ -256,11 +262,12 @@ export const makeBrowserTraceExporter = Effect.fnUntraced(function* (options: {
         },
         end(endTime, exit) {
           if (status._tag === "Ended") return;
-          const traceExit = Exit.isSuccess(exit) ? Exit.void : exit;
+          // Effect streaming RPC spans close their scope with `Cause.Done` on normal completion.
+          const traceExit = Exit.isSuccess(exit) || isDoneOnlyExit(exit) ? Exit.void : exit;
           status = { _tag: "Ended", startTime: input.startTime, endTime, exit: traceExit };
           if (closed || !span.sampled) return;
           const expendable =
-            Exit.isSuccess(exit) &&
+            Exit.isSuccess(traceExit) &&
             !hasEvents &&
             endTime - input.startTime < SLOW_ROUTINE_SPAN_NANOS &&
             span.attributes.get(ROUTINE_ATTRIBUTE) === true &&

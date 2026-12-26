@@ -650,6 +650,14 @@ export function isDroppableRoutineTraceRecord(record: TraceRecord): boolean {
   });
 }
 
+function isDoneOnlyExit(exit: Exit.Exit<unknown, unknown>): boolean {
+  return (
+    ExitRuntime.isFailure(exit) &&
+    exit.cause.reasons.length > 0 &&
+    exit.cause.reasons.every((reason) => Cause.isFailReason(reason) && Cause.isDone(reason.error))
+  );
+}
+
 class LocalFileSpan implements Tracer.Span {
   readonly _tag = "Span";
   readonly name: string;
@@ -694,8 +702,9 @@ class LocalFileSpan implements Tracer.Span {
   }
 
   end(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
-    // Cached lookup fibers retain parent spans. Traces need success status, not result payloads.
-    const traceExit = ExitRuntime.isSuccess(exit) ? ExitRuntime.void : exit;
+    // Cached lookup fibers retain parent spans. Traces need success status, not result payloads,
+    // and Effect streaming spans close their scope with `Cause.Done` on normal completion.
+    const traceExit = ExitRuntime.isSuccess(exit) || isDoneOnlyExit(exit) ? ExitRuntime.void : exit;
     this.status = {
       _tag: "Ended",
       startTime: this.status.startTime,
