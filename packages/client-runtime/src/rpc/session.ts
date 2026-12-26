@@ -37,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as References from "effect/References";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -659,8 +660,12 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
             let wireSettings: ServerConfig["settings"] | undefined;
             let wireUsageLimitSources: ReadonlyArray<UsageLimitSourceSnapshot> | undefined;
             let needsFullFallback = false;
-            const resolved = protocolClient[WS_METHODS.subscribeServerConfig](
-              withWireSubscriptionDefaults(requestInput),
+            const resolved = Stream.updateService(
+              protocolClient[WS_METHODS.subscribeServerConfig](
+                withWireSubscriptionDefaults(requestInput),
+              ),
+              References.TracerSpanAnnotations,
+              (annotations) => ({ ...annotations, "t3.trace.long_lived": true }),
             ).pipe(
               Stream.map((wireEvent): ServerConfigStreamEvent | null => {
                 if (wireEvent.type === "snapshotUnchanged") {

@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as References from "effect/References";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
+import * as RpcSchema from "effect/rpc/RpcSchema";
 
 import { rpcRequestDuration, rpcRequestsTotal, withMetrics } from "./Metrics.ts";
 
@@ -408,6 +409,15 @@ const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set([
   WS_METHODS.serverSignalProcess,
 ]);
 const ROUTINE_RPC_METHODS: ReadonlySet<string> = new Set([WS_METHODS.serverReportClientActivity]);
+const LONG_LIVED_SPAN_ATTRIBUTES = { "t3.trace.long_lived": true } as const;
+const FINITE_STREAM_RPC_METHODS: ReadonlySet<string> = new Set([
+  ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
+  WS_METHODS.serverNoiseHttp,
+  WS_METHODS.chatGptHandoffSubscribe,
+  WS_METHODS.cloudInstallRelayClient,
+  WS_METHODS.serverUpdateServerWithProgress,
+  WS_METHODS.gitRunStackedAction,
+]);
 
 /** Add after RpcScopeAuthorization to wrap authorization and record rejected calls. */
 export class RpcInstrumentation extends RpcMiddleware.Service<RpcInstrumentation>()(
@@ -437,6 +447,8 @@ export const makeRpcInstrumentationLayer = (client: {
     if (RPC_METHODS_WITH_TRACING_DISABLED.has(method)) {
       return measured.pipe(Effect.provideService(References.TracerEnabled, false));
     }
+    const isLongLivedStream =
+      RpcSchema.isStreamSchema(rpc.successSchema) && !FINITE_STREAM_RPC_METHODS.has(method);
     // The ambient span is the socket's `GET /ws` request, open for the whole connection. Parenting
     // every call to it grows one trace past the collector's per-trace limit, which then drops it.
     return Effect.currentParentSpan.pipe(
@@ -454,6 +466,7 @@ export const makeRpcInstrumentationLayer = (client: {
               "rpc.method": method,
               "rpc.aggregate": RPC_AGGREGATES[method as WsRpcMethod],
               ...(ROUTINE_RPC_METHODS.has(method) ? routineSpan : {}),
+              ...(isLongLivedStream ? LONG_LIVED_SPAN_ATTRIBUTES : {}),
             },
           }),
         ),
