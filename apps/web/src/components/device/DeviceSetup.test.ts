@@ -111,7 +111,7 @@ describe("device setup guidance", () => {
     expect(deviceHubReadiness(apksimOnly).ready).toBe(true);
     expect(platformSetupStatus(apksimOnly, "android")).toEqual({
       ready: true,
-      message: "apksim runs Android APKs locally with apksim.",
+      message: "Android APKs can run locally with apksim.",
     });
 
     const withLocalSdk = deviceState({

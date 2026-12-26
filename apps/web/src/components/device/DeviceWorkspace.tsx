@@ -1,10 +1,11 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { fileDisplayName } from "@t3tools/shared/path";
 
 import * as Schema from "effect/Schema";
 import type { DeviceHostSummary, DeviceSummary, EnvironmentId } from "@t3tools/contracts";
 import { Package, Play, Smartphone } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   captureDeviceScreenshot,
   DeviceScreenshotError,
@@ -24,12 +25,6 @@ const isDeviceScreenshotError = Schema.is(DeviceScreenshotError);
 
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 
-function apkBasename(apkPath: string): string {
-  const normalized = apkPath.replace(/[/\\]+$/u, "");
-  const separator = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
-  return separator >= 0 ? normalized.slice(separator + 1) : normalized;
-}
-
 export function DeviceWorkspace(props: {
   environmentId: EnvironmentId;
   device: DeviceSummary;
@@ -43,6 +38,7 @@ export function DeviceWorkspace(props: {
 }) {
   const m = useMessages();
   const gt = useGT();
+  const streamViewId = useId();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [axOverlay, setAxOverlay] = useState(false);
   const [screenshotPending, setScreenshotPending] = useState(false);
@@ -58,7 +54,13 @@ export function DeviceWorkspace(props: {
     access,
     visible: props.visible && runsHostCommands,
   });
-  const showApkLauncher = props.hostKind === "apksim" && controls.detail?.loadedApk === null;
+  const awaitingApk = props.hostKind === "apksim" && controls.detail?.loadedApk === null;
+  const pauseStreamForApk =
+    awaitingApk || (props.hostKind === "apksim" && controls.detail === null && !controls.error);
+  const streamId =
+    props.hostKind === "apksim"
+      ? `${streamViewId}:${controls.detail?.loadedApk ?? ""}`
+      : streamViewId;
   const saveScreenshot = () => {
     if (!access || capturing.current || !props.visible) return;
     capturing.current = true;
@@ -95,7 +97,7 @@ export function DeviceWorkspace(props: {
   return (
     <>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {screenshotError || (controls.error && !toolsOpen && !showApkLauncher) ? (
+        {screenshotError || (controls.error && !toolsOpen && !awaitingApk) ? (
           <p role="alert" className="px-3 py-2 text-xs text-destructive">
             {screenshotError ?? controls.error}
           </p>
@@ -108,7 +110,8 @@ export function DeviceWorkspace(props: {
             deviceDescription={`${props.hostLabel} · ${props.device.version}`}
             deviceId={props.device.id}
             hostId={props.device.hostId}
-            visible={props.visible}
+            viewId={streamId}
+            visible={props.visible && !pauseStreamForApk}
             serveSimOnly={props.hostKind === "simlock"}
             axOverlay={axOverlay}
             allowPhoneView
@@ -129,7 +132,7 @@ export function DeviceWorkspace(props: {
               />
             )}
           />
-          {showApkLauncher ? <ApksimApkLauncherOverlay controls={controls} /> : null}
+          {awaitingApk ? <ApksimApkLauncherOverlay controls={controls} /> : null}
         </div>
       </div>
       {toolsOpen ? (
@@ -166,7 +169,7 @@ function ApksimApkLauncherOverlay(props: { readonly controls: DeviceControls }) 
   };
 
   return (
-    <div className="scrollbar-gutter-both absolute inset-0 flex overflow-y-auto bg-background/95 py-8 pl-6 pr-20">
+    <div className="scrollbar-gutter-both absolute inset-0 flex overflow-y-auto bg-background py-8 pl-6 pr-20">
       <div className="m-auto flex w-full max-w-md flex-col gap-5">
         <div className="flex flex-col items-center gap-2 text-center">
           <div className="grid size-11 place-items-center rounded-xl border border-border/60 bg-muted/30">
@@ -190,7 +193,7 @@ function ApksimApkLauncherOverlay(props: { readonly controls: DeviceControls }) 
             </h3>
             <DiscoveryList>
               {workspaceApks.map((apkPath) => {
-                const name = apkBasename(apkPath);
+                const name = fileDisplayName(apkPath);
                 const launchingThis = launchingPath === apkPath && props.controls.pending;
                 return (
                   <div key={apkPath} className="flex items-center gap-3 px-3 py-2.5">
@@ -198,11 +201,19 @@ function ApksimApkLauncherOverlay(props: { readonly controls: DeviceControls }) 
                       <Package className="size-4 text-muted-foreground" />
                     </span>
                     <div className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-sm font-medium text-foreground">{name}</span>
+                      <span
+                        data-privacy="project"
+                        className="truncate text-sm font-medium text-foreground"
+                      >
+                        {name}
+                      </span>
                       <SharedTooltipTrigger
-                        label={apkPath}
+                        label={<span data-privacy="project">{apkPath}</span>}
                         render={
-                          <span className="truncate font-mono text-xs text-muted-foreground" />
+                          <span
+                            data-privacy="project"
+                            className="truncate font-mono text-xs text-muted-foreground"
+                          />
                         }
                       >
                         {apkPath}

@@ -58,6 +58,8 @@ export function DeviceControlsRail(props: {
   const inputDisabled = !handle?.inputConnected;
   const runsHostCommands =
     props.hostKind === "local" || props.hostKind === "ssh" || props.hostKind === "apksim";
+  const awaitingApksimApk =
+    props.hostKind === "apksim" && (controls.detail === null || controls.detail.loadedApk === null);
   const nextAppearance = settings?.appearance === "dark" ? "light" : "dark";
   const m = useMessages();
   return (
@@ -101,7 +103,7 @@ export function DeviceControlsRail(props: {
                       size="icon-sm"
                       variant="ghost"
                       aria-label={t("Rotate device")}
-                      disabled={controls.disabled}
+                      disabled={controls.disabled || awaitingApksimApk}
                     />
                   }
                 >
@@ -144,7 +146,7 @@ export function DeviceControlsRail(props: {
                   ? t("Switch device to dark mode")
                   : t("Switch device to light mode")
               }
-              disabled={controls.disabled || !settings?.appearance}
+              disabled={controls.disabled || awaitingApksimApk || !settings?.appearance}
               onClick={() => void controls.act({ type: "setAppearance", value: nextAppearance })}
             >
               {settings?.appearance === "dark" ? <SunIcon /> : <MoonIcon />}
@@ -157,7 +159,7 @@ export function DeviceControlsRail(props: {
                     variant="ghost"
                     aria-label={t("Device text size")}
                     title={t("Device text size")}
-                    disabled={controls.disabled || !settings?.textSize}
+                    disabled={controls.disabled || awaitingApksimApk || !settings?.textSize}
                   />
                 }
               >
@@ -229,6 +231,7 @@ export function DeviceControlsRail(props: {
           </MenuTrigger>
           <MenuPopup side={popupSide} align="end">
             <MenuItem
+              disabled={awaitingApksimApk}
               onPointerEnter={preloadThreadPreviewMiniPlayer}
               onFocus={preloadThreadPreviewMiniPlayer}
               onClick={props.onFloat}

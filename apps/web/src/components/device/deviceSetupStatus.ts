@@ -120,7 +120,7 @@ export function platformSetupStatus(
           : hasLocal
             ? t("The Android SDK and Emulator are available.")
             : apksimHost
-              ? resolve(msg`${{ host: apksimHost.label }} runs Android APKs locally with apksim.`)
+              ? resolve(msg("Android APKs can run locally with apksim."))
               : remoteHost
                 ? t("The Android SDK and Emulator are available on {host}.", {
                     host: remoteHost.label,

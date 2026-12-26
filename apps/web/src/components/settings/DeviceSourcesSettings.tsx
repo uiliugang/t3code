@@ -447,12 +447,16 @@ export function DeviceSourcesSettings(props: {
           ? gt`Lightweight Android APK simulator on each environment's machine.`
           : gt`Lightweight Android APK simulator on this environment's machine.`,
       environments: active.map((member) => {
-        const added = member.settings?.apksimEnabled !== false;
+        const added = member.state
+          ? member.state.supportsApksimHosts === true && member.settings?.apksimEnabled !== false
+          : member.settings?.apksimEnabled !== false;
         if (!added) {
           return { environmentId: member.environmentId, label: member.label, added: false };
         }
         const apksim = member.state?.hosts.find((host) => host.kind === "apksim");
-        const status = apksim ? hostStatus(member.state, apksim.id, m) : undefined;
+        const status = apksim
+          ? hostStatus(member.state, apksim.id, m)
+          : hostStatus(member.state, "", m);
         return {
           environmentId: member.environmentId,
           label: member.label,

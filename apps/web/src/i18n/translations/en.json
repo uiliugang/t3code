@@ -11298,7 +11298,7 @@
   "be003bcffbebd924": "Launch APK",
   "d42b8c628ac8a27d": "Unexpected Android fold response.",
   "c586847a4804bd0e": ["Fold command failed (", ["status"], ")."],
-  "aeeef4f1bcbe7925": [["host"], " runs Android APKs locally with apksim."],
+  "6e53cefea84a5b53": "Android APKs can run locally with apksim.",
   "1d693f240f41851d": "Quote",
   "f3722f25e8b86480": "Delete comment",
   "af7899e312a4e8a6": "Add a comment…",

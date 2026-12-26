@@ -8,6 +8,7 @@ import { ScopedSwitch } from "./ScopedSwitch";
 import { DeviceSourcesSettings } from "./DeviceSourcesSettings";
 import {
   type ApksimDeviceHostSummary,
+  AuthProvidersManageScope,
   AuthSettingsWriteScope,
   BrowserImportFailureReason,
   BROWSER_PROFILE_MAX_COUNT,
@@ -35,8 +36,10 @@ import {
   PREVIEW_ZOOM_LEVELS,
   findBrowserProfile,
   isBuiltInBrowserProfileId,
+  isManagedSettingPath,
   resolveBrowserProfiles,
   type BrowserImportSource,
+  type ManagedPolicySummary,
   type PreviewAppearancePreference,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
@@ -1014,7 +1017,8 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
       {state.supportsApksimHosts === true ? (
         <ApksimLocalSettings
           environmentId={environmentId}
-          editable={editable}
+          projectScope={scope.kind === "project" || scope.kind === "checkout"}
+          managedPolicy={environment?.serverConfig?.managedPolicy}
           deviceSupportEnabled={enabled}
           apksimEnabled={settings?.apksimEnabled ?? DEFAULT_SERVER_SETTINGS.apksimEnabled}
           apksimBinaryPath={settings?.apksimBinaryPath ?? DEFAULT_SERVER_SETTINGS.apksimBinaryPath}
@@ -1051,14 +1055,16 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
 
 function ApksimLocalSettings({
   environmentId,
-  editable,
+  projectScope,
+  managedPolicy,
   deviceSupportEnabled,
   apksimEnabled,
   apksimBinaryPath,
   apksimHost,
 }: {
   readonly environmentId: EnvironmentId | null;
-  readonly editable: boolean;
+  readonly projectScope: boolean;
+  readonly managedPolicy: ManagedPolicySummary | undefined;
   readonly deviceSupportEnabled: boolean;
   readonly apksimEnabled: boolean;
   readonly apksimBinaryPath: string;
@@ -1066,9 +1072,24 @@ function ApksimLocalSettings({
 }) {
   const gt = useGT();
   const searchableSetting = useSearchableSetting();
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const update = useAtomCommand(serverEnvironment.updateSettings);
   const [binaryPathDraft, setBinaryPathDraft] = useState<string | null>(null);
   const [savingBinaryPath, setSavingBinaryPath] = useState(false);
+
+  const apksimEnabledManaged =
+    managedPolicy !== undefined && isManagedSettingPath(managedPolicy, "apksimEnabled")
+      ? gt`Managed by ${{ organization: managedPolicy.organization }}.`
+      : undefined;
+  const apksimBinaryPathManaged =
+    managedPolicy !== undefined && isManagedSettingPath(managedPolicy, "apksimBinaryPath")
+      ? gt`Managed by ${{ organization: managedPolicy.organization }}.`
+      : undefined;
+  const canEditApksimEnabled =
+    !projectScope && canWriteSettings && apksimEnabledManaged === undefined;
+  const canEditBinaryPath =
+    !projectScope && canManageProviders && apksimBinaryPathManaged === undefined;
 
   const binaryPath = binaryPathDraft ?? apksimBinaryPath;
   const trimmedBinaryPath = binaryPath.trim();
@@ -1080,7 +1101,7 @@ function ApksimLocalSettings({
   const saveApksimEnabled = (next: boolean) => {
     if (
       !environmentId ||
-      !editable ||
+      !canEditApksimEnabled ||
       next === apksimEnabled ||
       !readEnvironmentScope(environmentId, AuthSettingsWriteScope)
     ) {
@@ -1092,9 +1113,10 @@ function ApksimLocalSettings({
   const saveBinaryPath = async () => {
     if (
       !environmentId ||
-      !editable ||
+      !canEditBinaryPath ||
       !binaryPathDirty ||
-      !readEnvironmentScope(environmentId, AuthSettingsWriteScope)
+      savingBinaryPath ||
+      !readEnvironmentScope(environmentId, AuthProvidersManageScope)
     ) {
       return;
     }
@@ -1108,29 +1130,26 @@ function ApksimLocalSettings({
   };
 
   const resetBinaryPath = async () => {
-    setBinaryPathDraft(null);
-    if (
-      !environmentId ||
-      !editable ||
-      apksimBinaryPath === DEFAULT_SERVER_SETTINGS.apksimBinaryPath ||
-      !readEnvironmentScope(environmentId, AuthSettingsWriteScope)
-    ) {
+    if (!environmentId || !canEditBinaryPath || savingBinaryPath) return;
+    if (apksimBinaryPath === DEFAULT_SERVER_SETTINGS.apksimBinaryPath) {
+      setBinaryPathDraft(null);
       return;
     }
+    if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
     setSavingBinaryPath(true);
-    await update({
+    const result = await update({
       environmentId,
       input: { patch: { apksimBinaryPath: DEFAULT_SERVER_SETTINGS.apksimBinaryPath } },
     });
     setSavingBinaryPath(false);
+    if (result._tag === "Success") setBinaryPathDraft(null);
   };
 
   return (
     <>
       <SettingsRow
         {...searchableSetting("apksim-enabled")}
-        serverScoped
-        settingKeys={["apksimEnabled"]}
+        managed={apksimEnabledManaged}
         description={gt`Run Android APKs locally with apksim without Android Studio or the Android Emulator.`}
         status={
           apksimDetected ? (
@@ -1152,7 +1171,9 @@ function ApksimLocalSettings({
           )
         }
         resetAction={
-          editable && apksimEnabled !== DEFAULT_SERVER_SETTINGS.apksimEnabled ? (
+          environmentId &&
+          canEditApksimEnabled &&
+          apksimEnabled !== DEFAULT_SERVER_SETTINGS.apksimEnabled ? (
             <SettingResetButton
               ariaLabel={gt`Reset apksim setting to default`}
               onClick={() => saveApksimEnabled(DEFAULT_SERVER_SETTINGS.apksimEnabled)}
@@ -1162,7 +1183,7 @@ function ApksimLocalSettings({
         control={
           <Switch
             checked={apksimEnabled}
-            disabled={!environmentId || !editable}
+            disabled={!environmentId || !canEditApksimEnabled}
             aria-label={gt`Use apksim for Android APKs`}
             onCheckedChange={(checked) => saveApksimEnabled(Boolean(checked))}
           />
@@ -1170,11 +1191,13 @@ function ApksimLocalSettings({
       />
       <SettingsRow
         {...searchableSetting("apksim-binary-path")}
-        serverScoped
-        settingKeys={["apksimBinaryPath"]}
+        managed={apksimBinaryPathManaged}
         description={gt`Optional custom path to the apksim executable. Leave empty to search PATH and Homebrew.`}
         resetAction={
-          editable && (apksimBinaryPath !== "" || binaryPathDraft !== null) ? (
+          environmentId &&
+          canEditBinaryPath &&
+          (apksimBinaryPath !== DEFAULT_SERVER_SETTINGS.apksimBinaryPath ||
+            binaryPathDraft !== null) ? (
             <SettingResetButton
               ariaLabel={gt`Reset apksim binary path to default`}
               disabled={savingBinaryPath}
@@ -1193,20 +1216,23 @@ function ApksimLocalSettings({
             <Input
               size="sm"
               font="mono"
+              data-privacy="project"
               className="min-w-0 flex-1 sm:w-56"
               aria-label={gt`apksim binary path`}
               placeholder="apksim"
               autoCapitalize="none"
               spellCheck={false}
               value={binaryPath}
-              disabled={!environmentId || !editable || savingBinaryPath}
+              disabled={!environmentId || !canEditBinaryPath || savingBinaryPath}
               onChange={(event) => setBinaryPathDraft(event.target.value)}
             />
             <Button
               type="submit"
               size="sm"
               variant="outline"
-              disabled={!environmentId || !editable || !binaryPathDirty || savingBinaryPath}
+              disabled={
+                !environmentId || !canEditBinaryPath || !binaryPathDirty || savingBinaryPath
+              }
             >
               {savingBinaryPath ? <Spinner size="xs" /> : null}
               <T>Save</T>

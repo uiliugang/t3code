@@ -5,6 +5,7 @@ import type {
   DeviceSummary,
   DeviceTextSize,
 } from "@t3tools/contracts";
+import { fileDisplayName } from "@t3tools/shared/path";
 import { ChevronDown, X } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { msg, useGT, useMessages } from "gt-react";
@@ -88,12 +89,6 @@ const LOCATION_PRESETS = [
   { label: msg({ context: "city name" })`Tokyo`, latitude: 35.6762, longitude: 139.6503 },
 ] as const;
 
-function apkBasename(apkPath: string): string {
-  const normalized = apkPath.replace(/[/\\]+$/u, "");
-  const separator = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
-  return separator >= 0 ? normalized.slice(separator + 1) : normalized;
-}
-
 export function DeviceToolsPanel(props: {
   readonly controls: DeviceControls;
   readonly hostKind?: DeviceHostSummary["kind"] | undefined;
@@ -113,6 +108,8 @@ export function DeviceToolsPanel(props: {
   const isIos = device.platform === "ios";
   const isApksim = props.hostKind === "apksim";
   const loadedApk = detail?.loadedApk ?? null;
+  const awaitingApksimApk = isApksim && (detail === null || detail.loadedApk === null);
+  const deviceActionDisabled = disabled || awaitingApksimApk;
 
   return (
     <div
@@ -155,10 +152,10 @@ export function DeviceToolsPanel(props: {
               <Row label={gt`Loaded APK`}>
                 {loadedApk ? (
                   <SharedTooltipTrigger
-                    label={loadedApk}
-                    render={<span className="truncate font-mono text-xs" />}
+                    label={<span data-privacy="project">{loadedApk}</span>}
+                    render={<span data-privacy="project" className="truncate font-mono text-xs" />}
                   >
-                    {apkBasename(loadedApk)}
+                    {fileDisplayName(loadedApk)}
                   </SharedTooltipTrigger>
                 ) : (
                   <span className="truncate font-mono text-xs">-</span>
@@ -180,7 +177,7 @@ export function DeviceToolsPanel(props: {
               <Button
                 size="xs"
                 variant="outline"
-                disabled={disabled}
+                disabled={deviceActionDisabled}
                 onClick={() => void act({ type: "terminateApp", appId: foregroundApp.id })}
               >
                 {t("Terminate")}
@@ -188,7 +185,7 @@ export function DeviceToolsPanel(props: {
               <Button
                 size="xs"
                 variant="outline"
-                disabled={disabled}
+                disabled={deviceActionDisabled}
                 onClick={() => void act({ type: "launchApp", appId: foregroundApp.id })}
               >
                 {t("Relaunch")}
@@ -198,13 +195,13 @@ export function DeviceToolsPanel(props: {
           <SubmitRow
             placeholder={t("https://… or myapp://")}
             action={t("Open")}
-            disabled={disabled}
+            disabled={deviceActionDisabled}
             onSubmit={(url) => act({ type: "openUrl", url })}
           />
           <SubmitRow
             placeholder={t(isIos ? "Bundle ID to launch" : "Package name to launch")}
             action={t("Launch")}
-            disabled={disabled}
+            disabled={deviceActionDisabled}
             onSubmit={(appId) => act({ type: "launchApp", appId })}
           />
         </Section>
@@ -214,7 +211,7 @@ export function DeviceToolsPanel(props: {
             <ToggleGroup
               aria-label={t("Appearance")}
               value={settings?.appearance ? [settings.appearance] : []}
-              disabled={disabled}
+              disabled={deviceActionDisabled}
               onValueChange={(value) => {
                 const next = value[0];
                 if (next === "light" || next === "dark")
@@ -230,7 +227,7 @@ export function DeviceToolsPanel(props: {
               ariaLabel={t("Text size")}
               value={settings?.textSize ?? null}
               options={TEXT_SIZES}
-              disabled={disabled}
+              disabled={deviceActionDisabled}
               onChange={(value) => act({ type: "setTextSize", value })}
             />
           </Row>
@@ -240,7 +237,7 @@ export function DeviceToolsPanel(props: {
                 <ToggleGroup
                   aria-label={t("Liquid Glass")}
                   value={settings?.liquidGlass ? [settings.liquidGlass] : []}
-                  disabled={disabled || settings?.liquidGlass === undefined}
+                  disabled={deviceActionDisabled || settings?.liquidGlass === undefined}
                   onValueChange={(value) => {
                     const next = value[0];
                     if (next === "clear" || next === "tinted") {
@@ -257,7 +254,7 @@ export function DeviceToolsPanel(props: {
                   ariaLabel={t("Color filter")}
                   value={settings?.colorFilter ?? null}
                   options={COLOR_FILTERS}
-                  disabled={disabled}
+                  disabled={deviceActionDisabled}
                   onChange={(value) => act({ type: "setColorFilter", value })}
                 />
               </Row>
@@ -269,7 +266,7 @@ export function DeviceToolsPanel(props: {
                 value={null}
                 placeholder={t("Rotate to…")}
                 options={ORIENTATIONS}
-                disabled={disabled}
+                disabled={deviceActionDisabled}
                 onChange={(value) => act({ type: "setOrientation", value })}
               />
             </Row>
@@ -277,7 +274,7 @@ export function DeviceToolsPanel(props: {
           <SwitchRow
             label={t("Reduce Motion")}
             checked={settings?.reduceMotion}
-            disabled={disabled}
+            disabled={deviceActionDisabled}
             onChange={(value) => act({ type: "setToggle", setting: "reduceMotion", value })}
           />
           {isIos ? (
@@ -285,13 +282,13 @@ export function DeviceToolsPanel(props: {
               <SwitchRow
                 label={t("Increase Contrast")}
                 checked={settings?.increaseContrast}
-                disabled={disabled}
+                disabled={deviceActionDisabled}
                 onChange={(value) => act({ type: "setToggle", setting: "increaseContrast", value })}
               />
               <SwitchRow
                 label={t("Reduce Transparency")}
                 checked={settings?.reduceTransparency}
-                disabled={disabled}
+                disabled={deviceActionDisabled}
                 onChange={(value) =>
                   act({ type: "setToggle", setting: "reduceTransparency", value })
                 }
@@ -299,13 +296,13 @@ export function DeviceToolsPanel(props: {
               <SwitchRow
                 label={t("Show Borders")}
                 checked={settings?.showBorders}
-                disabled={disabled}
+                disabled={deviceActionDisabled}
                 onChange={(value) => act({ type: "setToggle", setting: "showBorders", value })}
               />
               <SwitchRow
                 label={t("VoiceOver")}
                 checked={settings?.voiceOver}
-                disabled={disabled}
+                disabled={deviceActionDisabled}
                 onChange={(value) => act({ type: "setToggle", setting: "voiceOver", value })}
               />
             </>
@@ -313,7 +310,7 @@ export function DeviceToolsPanel(props: {
             <SwitchRow
               label={t("Network")}
               checked={settings?.networkEnabled}
-              disabled={disabled}
+              disabled={deviceActionDisabled}
               onChange={(value) => act({ type: "setToggle", setting: "networkEnabled", value })}
             />
           )}
@@ -323,7 +320,7 @@ export function DeviceToolsPanel(props: {
           <SwitchRow
             label={t("Overlay element frames")}
             checked={props.axOverlay}
-            disabled={props.access === null}
+            disabled={props.access === null || awaitingApksimApk}
             onChange={(value) => {
               props.onAxOverlayChange(value);
               return Promise.resolve();
@@ -332,7 +329,7 @@ export function DeviceToolsPanel(props: {
         </Section>
 
         <LocationSection
-          disabled={disabled}
+          disabled={deviceActionDisabled}
           canClear={isIos}
           onSet={(latitude, longitude) => act({ type: "setLocation", latitude, longitude })}
           onClear={() => act({ type: "clearLocation" })}
@@ -342,7 +339,7 @@ export function DeviceToolsPanel(props: {
           permissions={isIos ? IOS_PERMISSIONS : ANDROID_PERMISSIONS}
           canReset={isIos}
           defaultAppId={foregroundApp?.id ?? ""}
-          disabled={disabled}
+          disabled={deviceActionDisabled}
           onDecide={(appId, permission, decision) =>
             act({ type: "setPermission", appId, permission, decision })
           }
@@ -353,7 +350,7 @@ export function DeviceToolsPanel(props: {
             <SubmitRow
               placeholder={t("Alert text")}
               action={t("Send")}
-              disabled={disabled || !foregroundApp}
+              disabled={deviceActionDisabled || !foregroundApp}
               onSubmit={(payload) =>
                 foregroundApp
                   ? act({ type: "sendPush", appId: foregroundApp.id, payload })

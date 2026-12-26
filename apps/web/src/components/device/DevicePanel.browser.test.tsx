@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   shutdown: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   deviceAct: vi.fn<(body: unknown) => Promise<boolean>>(),
+  deviceStreamView: vi.fn<(props: { visible: boolean; viewId?: string }) => void>(),
   useDeviceControls: vi.fn<(options: unknown) => DeviceControls>(),
   openDevice: vi.fn(),
   closeSurface: vi.fn(),
@@ -122,8 +123,12 @@ vi.mock("~/components/preview/agentOpenedPreviews", () => ({
 vi.mock("~/components/device/DeviceHostUpdates", () => ({ DeviceHostUpdates: () => null }));
 vi.mock("~/components/device/DeviceStreamView", () => ({
   DeviceStreamView: ({
+    visible,
+    viewId,
     renderControls,
   }: {
+    visible: boolean;
+    viewId?: string;
     renderControls?: (view: {
       phone: boolean;
       streaming: boolean;
@@ -134,20 +139,26 @@ vi.mock("~/components/device/DeviceStreamView", () => ({
       keyboard: null;
       handle: null;
     }) => ReactNode;
-  }) => (
-    <div data-testid="device-stream">
-      {renderControls?.({
-        phone: false,
-        streaming: false,
-        phoneUnavailableReason: null,
-        showPhone: () => undefined,
-        showFlat: () => undefined,
-        resetView: () => undefined,
-        keyboard: null,
-        handle: null,
-      })}
-    </div>
-  ),
+  }) => {
+    mocks.deviceStreamView({
+      visible,
+      ...(viewId !== undefined ? { viewId } : {}),
+    });
+    return (
+      <div data-testid="device-stream" data-visible={String(visible)}>
+        {renderControls?.({
+          phone: false,
+          streaming: false,
+          phoneUnavailableReason: null,
+          showPhone: () => undefined,
+          showFlat: () => undefined,
+          resetView: () => undefined,
+          keyboard: null,
+          handle: null,
+        })}
+      </div>
+    );
+  },
 }));
 vi.mock("~/components/device/useDeviceControls", () => ({
   useDeviceControls: (options: unknown) => mocks.useDeviceControls(options),
@@ -310,7 +321,7 @@ describe("DevicePanel apksim APK launcher", () => {
     physical: false,
   } as const;
 
-  it("shows APK launcher overlay for an apksim device without a loaded APK and dispatches loadApk", async () => {
+  it("pauses streaming and disables irrelevant controls while loadedApk is null, then resumes after loadApk", async () => {
     setup();
     const workspaceApk = "/repo/app/build/outputs/apk/debug/app-debug.apk";
     currentState = {
@@ -339,17 +350,8 @@ describe("DevicePanel apksim APK launcher", () => {
         },
       ],
     };
-    mocks.useDeviceControls.mockImplementation(() =>
-      defaultControls({
-        hostId: APKSIM_DEVICE_HOST_ID,
-        deviceId: apksimDevice.id,
-        settings: {},
-        foregroundApp: null,
-        readAt: "2026-01-01T00:00:00.000Z",
-        loadedApk: null,
-        workspaceApks: [workspaceApk],
-      }),
-    );
+    let currentDetail: DeviceDetail | null = null;
+    mocks.useDeviceControls.mockImplementation(() => defaultControls(currentDetail));
 
     const apksimSurface: Extract<RightPanelSurface, { kind: "device" }> = {
       id: "device:apksim",
@@ -366,8 +368,54 @@ describe("DevicePanel apksim APK launcher", () => {
     expect(mocks.useDeviceControls).toHaveBeenCalledWith(
       expect.objectContaining({ visible: true }),
     );
+    expect(mocks.deviceStreamView).toHaveBeenLastCalledWith(
+      expect.objectContaining({ visible: false }),
+    );
+
+    currentDetail = {
+      hostId: APKSIM_DEVICE_HOST_ID,
+      deviceId: apksimDevice.id,
+      settings: {},
+      foregroundApp: null,
+      readAt: "2026-01-01T00:00:00.000Z",
+      loadedApk: null,
+      workspaceApks: [workspaceApk],
+    };
+    await screen.rerender(devicePanel(threadA, apksimSurface));
+
+    expect(mocks.deviceStreamView).toHaveBeenLastCalledWith(
+      expect.objectContaining({ visible: false }),
+    );
+    const initialViewId = mocks.deviceStreamView.mock.lastCall?.[0]?.viewId;
+
     await expect.element(screen.getByText("Launch an Android APK")).toBeVisible();
     await expect.element(screen.getByText("app-debug.apk")).toBeVisible();
+    expect(screen.getByText("app-debug.apk").element().getAttribute("data-privacy")).toBe(
+      "project",
+    );
+    expect(screen.getByText(workspaceApk).element().getAttribute("data-privacy")).toBe("project");
+
+    await expect.element(screen.getByRole("button", { name: "Rotate device" })).toBeDisabled();
+    await screen.getByRole("button", { name: "More device actions" }).click();
+    await expect
+      .element(screen.getByRole("menuitem", { name: "Float device over chat" }))
+      .toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+
+    await screen.getByRole("button", { name: "Device tools" }).click();
+    await expect
+      .element(screen.getByPlaceholder("Path to .apk, .apks, or .xapk").nth(1))
+      .toBeEnabled();
+    await expect.element(screen.getByPlaceholder("https://… or myapp://")).toBeDisabled();
+    await expect.element(screen.getByPlaceholder("Package name to launch")).toBeDisabled();
+    await expect.element(screen.getByRole("combobox", { name: "Text size" })).toBeDisabled();
+    await expect.element(screen.getByRole("combobox", { name: "Orientation" })).toBeDisabled();
+    await expect.element(screen.getByPlaceholder("Latitude")).toBeDisabled();
+    await expect.element(screen.getByPlaceholder("App ID")).toBeDisabled();
+    await expect
+      .element(screen.getByRole("switch", { name: "Overlay element frames" }))
+      .toBeDisabled();
+    await screen.getByRole("button", { name: "Close tools" }).click();
 
     await screen.getByRole("button", { name: "Launch app-debug.apk" }).click();
     await vi.waitFor(() =>
@@ -383,5 +431,27 @@ describe("DevicePanel apksim APK launcher", () => {
         apkPath: "/tmp/custom.apk",
       }),
     );
+
+    currentDetail = { ...currentDetail, loadedApk: "/tmp/custom.apk" };
+    await screen.rerender(devicePanel(threadA, apksimSurface));
+
+    await expect.element(screen.getByText("Launch an Android APK")).not.toBeInTheDocument();
+    expect(mocks.deviceStreamView).toHaveBeenLastCalledWith(
+      expect.objectContaining({ visible: true }),
+    );
+    const loadedViewId = mocks.deviceStreamView.mock.lastCall?.[0]?.viewId;
+    expect(loadedViewId).not.toBe(initialViewId);
+    expect(loadedViewId).toContain("/tmp/custom.apk");
+    await expect.element(screen.getByRole("button", { name: "Rotate device" })).toBeEnabled();
+
+    await screen.getByRole("button", { name: "Device tools" }).click();
+    await expect.element(screen.getByText("custom.apk")).toBeVisible();
+    expect(screen.getByText("custom.apk").element().getAttribute("data-privacy")).toBe("project");
+
+    currentDetail = { ...currentDetail, loadedApk: "/tmp/other.apk" };
+    await screen.rerender(devicePanel(threadA, apksimSurface));
+    const switchedViewId = mocks.deviceStreamView.mock.lastCall?.[0]?.viewId;
+    expect(switchedViewId).not.toBe(loadedViewId);
+    expect(switchedViewId).toContain("/tmp/other.apk");
   });
 });
