@@ -793,11 +793,41 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     const live = makeThread(ThreadId.make("thread:purge-live"), now);
     yield* writeThread(deleted, now);
     yield* writeThread(live, now);
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES
+        ('run:purge:completed', ${deleted.id}, 1, 'codex', 'completed', ${DateTime.formatIso(now)}, '{}'),
+        ('run:purge:rolled-back', ${deleted.id}, 2, 'codex', 'rolled_back', ${DateTime.formatIso(now)}, '{}')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_run_attempts
+        (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+      VALUES
+        ('attempt:purge:completed', ${deleted.id}, 'run:purge:completed', 1, 'node:1', 'codex', 'pt:1', 'completed', '{"status":"completed"}'),
+        ('attempt:purge:rolled-back', ${deleted.id}, 'run:purge:rolled-back', 1, 'node:2', 'codex', 'pt:1', 'completed', '{"status":"completed"}')
+    `;
     const liveProjection = yield* projections.getThreadProjection(live.id);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 1);
 
     yield* deleteThread(deleted, now);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+
+    const attempts = yield* sql<{
+      readonly attempt_id: string;
+      readonly status: string;
+      readonly payload_status: string | null;
+    }>`
+      SELECT attempt_id, status, json_extract(payload_json, '$.status') AS payload_status
+      FROM orchestration_v2_projection_run_attempts
+      WHERE thread_id = ${deleted.id}
+      ORDER BY attempt_id
+    `;
+    assert.deepEqual(attempts, [
+      { attempt_id: "attempt:purge:completed", status: "completed", payload_status: "completed" },
+      { attempt_id: "attempt:purge:rolled-back", status: "cancelled", payload_status: "cancelled" },
+    ]);
 
     assert.equal(yield* contentRowCount(deleted.id), 0);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
@@ -916,6 +946,20 @@ it.effect.each([false, true])(
       });
       const sql = yield* SqlClient.SqlClient;
       yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES
+          ('run:backfill:completed', ${deleted.id}, 1, 'codex', 'completed', ${DateTime.formatIso(now)}, '{}'),
+          ('run:backfill:rolled-back', ${deleted.id}, 2, 'codex', 'rolled_back', ${DateTime.formatIso(now)}, '{}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_run_attempts
+          (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES
+          ('attempt:backfill:completed', ${deleted.id}, 'run:backfill:completed', 1, 'node:1', 'codex', 'pt:1', 'completed', '{"status":"completed"}'),
+          ('attempt:backfill:rolled-back', ${deleted.id}, 'run:backfill:rolled-back', 1, 'node:2', 'codex', 'pt:1', 'completed', '{"status":"completed"}')
+      `;
+      yield* sql`
         INSERT INTO orchestration_v2_effect_outbox (
           effect_id, command_id, thread_id, effect_type, payload_json, status,
           available_at, created_at, updated_at
@@ -933,6 +977,17 @@ it.effect.each([false, true])(
 
       assert.isAbove((yield* prune()).purgedRowCount, 0);
       assert.equal(yield* contentRowCount(deleted.id), 0);
+      assert.deepEqual(
+        yield* sql<{ readonly attempt_id: string; readonly status: string }>`
+          SELECT attempt_id, status FROM orchestration_v2_projection_run_attempts
+          WHERE thread_id = ${deleted.id}
+          ORDER BY attempt_id
+        `,
+        [
+          { attempt_id: "attempt:backfill:completed", status: "completed" },
+          { attempt_id: "attempt:backfill:rolled-back", status: "cancelled" },
+        ],
+      );
       assert.deepEqual(yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox`, []);
       const stream = yield* EventStore.EventStoreV2.pipe(
         Effect.flatMap((store) => store.read({ threadId: deleted.id }).pipe(Stream.runCollect)),
