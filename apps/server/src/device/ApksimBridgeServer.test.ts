@@ -550,12 +550,15 @@ describe("ApksimBridgeServer", () => {
           },
         ],
         onCommand: (line) => {
+          if (line === "fold") {
+            return Effect.succeed("half, hinge 110 (pixel-10-pro-fold)");
+          }
           if (line === "fold open") {
             return Effect.fail(
               new ApksimControlError({
                 operation: "fold",
                 reason: "command_failed",
-                cause: "error: not a foldable device",
+                cause: "error: pixel-10-pro-fold does not fold",
               }),
             );
           }
@@ -607,6 +610,36 @@ describe("ApksimBridgeServer", () => {
         ],
       });
 
+      const initialFoldGet = yield* Effect.promise(() =>
+        httpRequest(bridge.origin, "/vendor/serve-emu/api/fold?device=apksim:phone", {
+          token: bridge.token,
+        }),
+      );
+      expect(initialFoldGet.status).toBe(200);
+      expect(initialFoldGet.json()).toMatchObject({
+        ok: true,
+        supported: true,
+        fold: { supported: true, posture: "half_opened", hingeAngle: 110 },
+      });
+
+      const malformedFoldPost = yield* Effect.promise(() =>
+        httpRequest(bridge.origin, "/vendor/serve-emu/api/fold?device=apksim:phone", {
+          method: "POST",
+          token: bridge.token,
+          rawBody: "{not-json",
+        }),
+      );
+      expect(malformedFoldPost.status).toBe(400);
+
+      const emptyFoldPost = yield* Effect.promise(() =>
+        httpRequest(bridge.origin, "/vendor/serve-emu/api/fold?device=apksim:phone", {
+          method: "POST",
+          token: bridge.token,
+          body: {},
+        }),
+      );
+      expect(emptyFoldPost.status).toBe(400);
+
       const nonFoldablePost = yield* Effect.promise(() =>
         httpRequest(bridge.origin, "/vendor/serve-emu/api/fold?device=apksim:phone", {
           method: "POST",
@@ -634,6 +667,7 @@ describe("ApksimBridgeServer", () => {
         supported: true,
         fold: { supported: true, posture: "half_opened", hingeAngle: 110 },
       });
+      expect(control.commands).toContain("fold");
       expect(control.commands).toContain("fold open");
       expect(control.commands).toContain("fold angle 110");
     }).pipe(Effect.scoped),
@@ -775,15 +809,44 @@ describe("ApksimBridgeServer", () => {
         });
         expect(inputOnlyBinaryCount).toBe(0);
 
-        // Client reset-video triggers requestKeyframe(); touch uses latest frame deviceWidth/Height (2400x1080).
+        // Late-joining viewer immediately receives the cached keyframe without hanging on a static screen.
+        const lateFirstPacket = Promise.withResolvers<ReturnType<typeof parseSemuPacket>>();
+        const lateWs = new NodeWS.WebSocket(
+          `${bridge.origin.replace(/^http/, "ws")}/vendor/serve-emu/ws?device=apksim:stream&frame-meta=1`,
+          { headers: { Authorization: `Bearer ${bridge.token}` } },
+        );
+        lateWs.once("message", (data, isBinary) => {
+          expect(isBinary).toBe(true);
+          const bytes = Buffer.isBuffer(data)
+            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+            : new Uint8Array(data as ArrayBuffer);
+          lateFirstPacket.resolve(parseSemuPacket(toArrayBuffer(bytes)));
+        });
+        const latePacket = yield* Effect.promise(() => lateFirstPacket.promise);
+        expect(latePacket).toEqual({ isKey: true, timestamp: 20_000, data: resizedKey });
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((done) => {
+              if (lateWs.readyState === NodeWS.WebSocket.CLOSED) {
+                done();
+                return;
+              }
+              lateWs.once("close", () => done());
+              lateWs.close();
+            }),
+        );
+
+        // Client reset-video triggers requestKeyframe(); touch clamps to [0, dims - 1] (2399x1079).
+        const keyframeBeforeReset = sub1.keyframeRequests;
         viewer1.ws.send(JSON.stringify({ type: "reset-video", ack: false }));
-        yield* Effect.promise(() => control.waitForKeyframeRequest(1));
-        expect(sub1.keyframeRequests).toBe(1);
+        yield* Effect.promise(() => control.waitForKeyframeRequest(keyframeBeforeReset + 1));
+        expect(sub1.keyframeRequests).toBe(keyframeBeforeReset + 1);
 
         inputOnly.ws.send(JSON.stringify({ type: "touch", action: "down", x: 0.5, y: 0.25 }));
         inputOnly.ws.send(JSON.stringify({ type: "touch", action: "move", x: 1.5, y: -0.2 }));
         inputOnly.ws.send(JSON.stringify({ type: "touch", action: "up", x: 0.5, y: 0.25 }));
-        inputOnly.ws.send(JSON.stringify({ type: "text", text: "hello\nworld\r\n" }));
+        inputOnly.ws.send(JSON.stringify({ type: "text", text: " " }));
+        inputOnly.ws.send(JSON.stringify({ type: "text", text: "hello  world" }));
         inputOnly.ws.send(JSON.stringify({ type: "key", keycode: 66 }));
         inputOnly.ws.send(JSON.stringify({ type: "key", keycode: 999 }));
         inputOnly.ws.send(JSON.stringify({ type: "back" }));
@@ -791,12 +854,13 @@ describe("ApksimBridgeServer", () => {
         inputOnly.ws.send(JSON.stringify({ type: "recents" }));
         inputOnly.ws.send(JSON.stringify({ type: "power" }));
 
-        yield* Effect.promise(() => control.waitForCommands(9));
+        yield* Effect.promise(() => control.waitForCommands(10));
         expect(control.commands).toEqual([
           "touch down 1200 270",
-          "touch move 2400 0",
+          "touch move 2399 0",
           "touch up 1200 270",
-          "type hello world",
+          `type64 ${Buffer.from(" ", "utf8").toString("base64")}`,
+          `type64 ${Buffer.from("hello  world", "utf8").toString("base64")}`,
           "key ENTER",
           "back",
           "home",
@@ -1092,6 +1156,21 @@ describe("ApksimBridgeServer", () => {
           },
         ],
         screenshotBytes: fakePng,
+        onCommand: (line) => {
+          if (line === "open myapp://orders/42" || line === "open https://example.com/app.apk") {
+            return Effect.succeed("opening in com.example.app.OrderActivity");
+          }
+          if (line === "open myapp://missing") {
+            return Effect.succeed("no activity in com.example.app handles myapp://missing");
+          }
+          if (line === "tap-text Continue") {
+            return Effect.succeed("tapped 110,50");
+          }
+          if (line === "tap-text Missing") {
+            return Effect.succeed("not found: Missing");
+          }
+          return Effect.succeed("ok");
+        },
       });
       device.control = control;
 
@@ -1099,11 +1178,21 @@ describe("ApksimBridgeServer", () => {
       expect(loadedApps.ok).toBe(true);
       expect(loadedApps.stdout).toContain("com.example.app");
 
-      // open deep link and --relaunch
+      // open deep link (including .apk URL), error reply handling, and --relaunch
       const openedUrl = yield* Effect.promise(() =>
-        runCmd("open", ["com.example.app", "myapp://orders/42"]),
+        runCmd("open", ["--session", "s1", "com.example.app", "myapp://orders/42"]),
       );
       expect(openedUrl.ok).toBe(true);
+
+      const openedApkUrl = yield* Effect.promise(() =>
+        runCmd("open", ["https://example.com/app.apk"]),
+      );
+      expect(openedApkUrl.ok).toBe(true);
+      expect(device.loadedApkPaths).toHaveLength(1);
+
+      const failedUrl = yield* Effect.promise(() => runCmd("open", ["myapp://missing"]));
+      expect(failedUrl.ok).toBe(false);
+      expect(failedUrl.stderr).toContain("no activity");
 
       const relaunched = yield* Effect.promise(() =>
         runCmd("open", ["com.example.app", "--relaunch"]),
@@ -1124,23 +1213,26 @@ describe("ApksimBridgeServer", () => {
         nodes: control.nodes,
       });
 
-      // press @e1, tap X Y, press label, press --settle
-      const pressedRef = yield* Effect.promise(() => runCmd("press", ["@e1"]));
+      // press @e1 (with global --session flag stripped), tap X Y, press label + --settle, and not-found error
+      const pressedRef = yield* Effect.promise(() => runCmd("press", ["--session", "s1", "@e1"]));
       expect(pressedRef.ok).toBe(true);
       const tappedCoords = yield* Effect.promise(() => runCmd("tap", ["120", "340"]));
       expect(tappedCoords.ok).toBe(true);
       const pressedLabel = yield* Effect.promise(() => runCmd("press", ["Continue", "--settle"]));
       expect(pressedLabel.ok).toBe(true);
       expect(pressedLabel.stdout).toContain('@e1 [button] "Submit"');
+      const missingLabel = yield* Effect.promise(() => runCmd("press", ["Missing"]));
+      expect(missingLabel.ok).toBe(false);
+      expect(missingLabel.stderr).toContain("not found: Missing");
 
-      // fill @e2 hello (and `--` delimiter for flag-like text)
-      const filled = yield* Effect.promise(() => runCmd("fill", ["@e2", "hello"]));
+      // fill @e2 hello (and `--` delimiter for flag-like text + multi-space preservation via type64)
+      const filled = yield* Effect.promise(() => runCmd("fill", ["@e2", "hello  world"]));
       expect(filled.ok).toBe(true);
       const filledFlagText = yield* Effect.promise(() => runCmd("fill", ["@e2", "--", "--help"]));
       expect(filledFlagText.ok).toBe(true);
 
       // type, swipe, gesture pan (with negative dy)
-      expect((yield* Effect.promise(() => runCmd("type", ["extra", "text"]))).ok).toBe(true);
+      expect((yield* Effect.promise(() => runCmd("type", [" "]))).ok).toBe(true);
       expect(
         (yield* Effect.promise(() => runCmd("swipe", ["500", "1200", "500", "400", "250"]))).ok,
       ).toBe(true);
@@ -1154,7 +1246,7 @@ describe("ApksimBridgeServer", () => {
         expect((yield* Effect.promise(() => runCmd(btn))).ok).toBe(true);
       }
 
-      // Settings commands
+      // Settings commands (including underscore locale normalization)
       expect((yield* Effect.promise(() => runCmd("settings", ["appearance", "dark"]))).ok).toBe(
         true,
       );
@@ -1169,22 +1261,26 @@ describe("ApksimBridgeServer", () => {
       expect((yield* Effect.promise(() => runCmd("settings", ["network", "offline"]))).ok).toBe(
         true,
       );
-      expect((yield* Effect.promise(() => runCmd("settings", ["locale", "fr-FR"]))).ok).toBe(true);
+      expect((yield* Effect.promise(() => runCmd("settings", ["locale", "fr_FR"]))).ok).toBe(true);
       expect(
         (yield* Effect.promise(() => runCmd("settings", ["orientation", "landscape"]))).ok,
       ).toBe(true);
 
       expect(control.commands).toEqual([
         "open myapp://orders/42",
-        "recreate",
+        "open https://example.com/app.apk",
+        "open myapp://missing",
+        "restart",
         "tap 110 50",
         "tap 120 340",
         "tap-text Continue",
+        "settle 5000 200 1000",
+        "tap-text Missing",
         "tap 210 130",
-        "type hello",
+        `type64 ${Buffer.from("hello  world", "utf8").toString("base64")}`,
         "tap 210 130",
-        "type --help",
-        "type extra text",
+        `type64 ${Buffer.from("--help", "utf8").toString("base64")}`,
+        `type64 ${Buffer.from(" ", "utf8").toString("base64")}`,
         "swipe 500 1200 500 400 250",
         "drag 400 900 400 600 200",
         "back",
@@ -1212,8 +1308,8 @@ describe("ApksimBridgeServer", () => {
       const logs = yield* Effect.promise(() => runCmd("logs", ["-n", "2"]));
       expect(logs).toMatchObject({ ok: true, stdout: "line-2\nline-3\n" });
 
-      // compat uses loaded APK by default and resolves explicit relative paths
-      const compatLoaded = yield* Effect.promise(() => runCmd("compat"));
+      // compat strips global flags, uses loaded APK by default, and resolves explicit relative paths
+      const compatLoaded = yield* Effect.promise(() => runCmd("compat", ["--session", "s1"]));
       expect(compatLoaded).toMatchObject({
         ok: true,
         stdout: "libfoo.so: missing libc++_shared.so\n",
