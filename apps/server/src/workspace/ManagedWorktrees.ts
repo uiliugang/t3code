@@ -239,73 +239,6 @@ const make = Effect.gen(function* () {
       (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
     );
   };
-  const cleanUntrackedCheckout = (checkoutRoot: string) =>
-    git
-      .execute({
-        operation: "ManagedWorktrees.cleanUntracked",
-        cwd: checkoutRoot,
-        args: ["clean", "-ffdx"],
-      })
-      .pipe(
-        Effect.catch((firstError) =>
-          Effect.gen(function* () {
-            const listed = yield* git
-              .execute({
-                operation: "ManagedWorktrees.listUntrackedForChmod",
-                cwd: checkoutRoot,
-                args: ["status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=normal"],
-                allowNonZeroExit: true,
-                maxOutputBytes: 16 * 1024 * 1024,
-              })
-              .pipe(Effect.option);
-            if (
-              Option.isNone(listed) ||
-              listed.value.exitCode !== 0 ||
-              listed.value.stdoutTruncated
-            ) {
-              return yield* firstError;
-            }
-            const resolvedRoot = path.resolve(checkoutRoot);
-            const entries = listed.value.stdout.split("\0");
-            const targets: string[] = [];
-            for (let index = 0; index < entries.length; index += 1) {
-              const entry = entries[index]!;
-              if (entry.length < 4) continue;
-              const status = entry.slice(0, 2);
-              if (
-                status[0] === "R" ||
-                status[0] === "C" ||
-                status[1] === "R" ||
-                status[1] === "C"
-              ) {
-                index += 1;
-                continue;
-              }
-              if (status !== "??" && status !== "!!") continue;
-              const target = path.resolve(resolvedRoot, entry.slice(3));
-              if (target !== resolvedRoot && contains(resolvedRoot, target)) {
-                targets.push(target);
-              }
-            }
-            if (targets.length === 0) {
-              return yield* firstError;
-            }
-            yield* Effect.tryPromise({
-              try: async () => {
-                for (const target of targets) {
-                  await makeTreeWritable(NodeFSP, target);
-                }
-              },
-              catch: () => firstError,
-            });
-            return yield* git.execute({
-              operation: "ManagedWorktrees.cleanUntracked",
-              cwd: checkoutRoot,
-              args: ["clean", "-ffdx"],
-            });
-          }),
-        ),
-      );
   const canonical = (target: string) =>
     fs.realPath(target).pipe(
       Effect.catchIf(
@@ -2008,8 +1941,6 @@ const make = Effect.gen(function* () {
                         return yield* new ManagedWorktreeError({
                           detail: "Worktrees containing submodules must be cleaned manually.",
                         });
-                      if (options?.keepWhen === "tracked-changes")
-                        yield* cleanUntrackedCheckout(resource.identity.checkoutRoot);
                       const commonDirKey = yield* canonical(resource.identity.commonDir);
                       const removeTree = removeLinkedWorktree({
                         stopWorktreeIndexRefresh: git.stopWorktreeIndexRefresh,
@@ -2018,6 +1949,7 @@ const make = Effect.gen(function* () {
                         repositoryGitDir: resource.identity.commonDir,
                         worktreePath: resource.identity.checkoutRoot,
                         force: false,
+                        allowUntracked: options?.keepWhen === "tracked-changes",
                         makeWritable: true,
                         execute: git.execute,
                         run: (args, cwd) =>
