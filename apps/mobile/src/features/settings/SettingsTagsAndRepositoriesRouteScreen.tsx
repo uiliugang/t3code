@@ -1,10 +1,21 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { derivePickerRepositories } from "@t3tools/client-runtime/state/repository-scope-picker";
+import { resolveRepositoryDisplayName } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  derivePickerRepositories,
+  deriveTagBoundRepositories,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { IsoDateTime, type ProjectIconColor, type TagEntity, type TagId } from "@t3tools/contracts";
+import {
+  IsoDateTime,
+  resolveTagDraftScopeDefault,
+  type ProjectIconColor,
+  type TagDraftScopeDefault,
+  type TagEntity,
+  type TagId,
+} from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -203,14 +214,40 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
     Dialog.alert(title, errorDisplayMessage(cause, m) ?? gt`Something went wrong.`);
   };
 
+  const repoDisplayNameByKey = useMemo(
+    () => new Map(repositories.map((repo) => [repo.repositoryKey, repo.displayName] as const)),
+    [repositories],
+  );
+
+  const describeDraftScopeDefault = (tag: TagEntity): string | null => {
+    const config = resolveTagDraftScopeDefault(tag);
+    switch (config.mode) {
+      case "auto":
+        return null;
+      case "ask":
+        return gt`Default: Always ask`;
+      case "scratch":
+        return gt`Default: No repository`;
+      case "repositories":
+        if (config.repositoryKeys.length === 1) {
+          const key = config.repositoryKeys[0]!;
+          const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
+          return gt`Default: ${{ repository: name }}`;
+        }
+        return gt`Default: ${{ count: config.repositoryKeys.length }} repositories`;
+    }
+  };
+
   const handleCreateTag = async (input: {
     readonly name: string;
     readonly color: ProjectIconColor;
+    readonly draftScopeDefault: TagDraftScopeDefault | null;
   }): Promise<boolean> => {
     const result = await createTag({
       name: input.name,
       color: input.color,
       sortOrder: tagRegistry.tags.length,
+      draftScopeDefault: input.draftScopeDefault,
     });
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
@@ -225,6 +262,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
       readonly name?: string;
       readonly color?: ProjectIconColor;
       readonly pinnedAt?: string | null;
+      readonly draftScopeDefault?: TagDraftScopeDefault | null;
     },
   ): Promise<boolean> => {
     const result = await updateTag({
@@ -234,6 +272,9 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
       ...(input.pinnedAt === undefined
         ? {}
         : { pinnedAt: input.pinnedAt === null ? null : IsoDateTime.make(input.pinnedAt) }),
+      ...(input.draftScopeDefault === undefined
+        ? {}
+        : { draftScopeDefault: input.draftScopeDefault }),
     });
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
@@ -313,6 +354,10 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
             tagRegistry.tags.map((tag, index) => {
               const boundCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
               const isPinned = tag.pinnedAt !== null;
+              const defaultSummary = describeDraftScopeDefault(tag);
+              const subtitle = defaultSummary
+                ? `${gt`${{ count: boundCount }} repositories`} · ${defaultSummary}`
+                : gt`${{ count: boundCount }} repositories`;
               return (
                 <View
                   key={tag.id}
@@ -346,8 +391,8 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
                         />
                       ) : null}
                     </View>
-                    <Text className="text-xs text-foreground-muted">
-                      {gt`${{ count: boundCount }} repositories`}
+                    <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                      {subtitle}
                     </Text>
                   </Pressable>
                   <Pressable
@@ -501,6 +546,13 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
           mode="edit"
           initialTag={editingTag}
           existingTags={tagRegistry.allTags}
+          boundRepositories={deriveTagBoundRepositories({
+            tagId: editingTag.id,
+            projects,
+            tagRegistry,
+            environmentLabelsById,
+          })}
+          environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
           onSubmit={(input) => handleUpdateTag(editingTag, input)}
         />

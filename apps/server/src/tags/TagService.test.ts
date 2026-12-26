@@ -866,4 +866,155 @@ describe("TagStore & TagService", () => {
         }),
       ),
   );
+
+  it.effect("persists, updates, preserves, syncs, and clears draftScopeDefault on tags", () =>
+    Effect.gen(function* () {
+      const tags = yield* TagService.TagService;
+      const created = yield* tags.create({
+        id: TagId.make("tag-default-scope"),
+        name: TagName.make("DCIM"),
+        color: ProjectIconColor.make("blue"),
+        draftScopeDefault: {
+          mode: "repositories",
+          repositoryKeys: [
+            TrimmedNonEmptyString.make("repo:fe"),
+            TrimmedNonEmptyString.make("repo:api"),
+            TrimmedNonEmptyString.make("repo:fe"),
+          ],
+        },
+      });
+      assert.deepEqual(created.draftScopeDefault, {
+        mode: "repositories",
+        repositoryKeys: [
+          TrimmedNonEmptyString.make("repo:api"),
+          TrimmedNonEmptyString.make("repo:fe"),
+        ],
+      });
+
+      // Renaming without specifying draftScopeDefault preserves the configured default.
+      const renamed = yield* tags.update({
+        id: created.id,
+        name: TagName.make("DCIM Core"),
+      });
+      assert.deepEqual(renamed.draftScopeDefault, created.draftScopeDefault);
+
+      // Updating to scratch and back to auto (normalized to null) persists cleanly.
+      const scratch = yield* tags.update({
+        id: created.id,
+        draftScopeDefault: { mode: "scratch" },
+      });
+      assert.deepEqual(scratch.draftScopeDefault, { mode: "scratch" });
+
+      const resetAuto = yield* tags.update({
+        id: created.id,
+        draftScopeDefault: { mode: "auto" },
+      });
+      assert.equal(resetAuto.draftScopeDefault, null);
+
+      // Rejects more than 16 default repositories.
+      const tooMany = yield* Effect.flip(
+        tags.update({
+          id: created.id,
+          draftScopeDefault: {
+            mode: "repositories",
+            repositoryKeys: Array.from({ length: 17 }, (_, i) =>
+              TrimmedNonEmptyString.make(`repo:${i}`),
+            ),
+          },
+        }),
+      );
+      assert.equal(tooMany.reason, "invalid");
+
+      // Upsert preserves an existing tag's draftScopeDefault when renaming/updating.
+      const withDefault = yield* tags.update({
+        id: created.id,
+        draftScopeDefault: { mode: "scratch" },
+      });
+      const upserted = yield* tags.upsert({
+        id: withDefault.id,
+        name: TagName.make("DCIM Upserted"),
+      });
+      assert.deepEqual(upserted.draftScopeDefault, { mode: "scratch" });
+
+      // Remote sync round-trips and normalizes draftScopeDefault, accepts legacy peers omitting
+      // the field, and rejects payloads exceeding 16 repositories.
+      const remoteSynced = yield* tags.applyRemoteSync({
+        tags: [
+          {
+            id: TagId.make("tag-remote-default"),
+            name: TagName.make("RemoteCombo"),
+            normalizedName: "remotecombo",
+            color: ProjectIconColor.make("emerald"),
+            sortOrder: 3,
+            pinnedAt: null,
+            draftScopeDefault: {
+              mode: "repositories",
+              repositoryKeys: [
+                TrimmedNonEmptyString.make("repo:z"),
+                TrimmedNonEmptyString.make("repo:a"),
+                TrimmedNonEmptyString.make("repo:z"),
+              ],
+            },
+            createdAt: IsoDateTime.make("2026-12-24T00:00:00.000Z"),
+            updatedAt: IsoDateTime.make("2026-12-24T00:05:00.000Z"),
+            updatedByEnvironmentId: EnvironmentId.make("env-peer-new"),
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+          {
+            id: TagId.make("tag-remote-legacy"),
+            name: TagName.make("LegacyPeer"),
+            normalizedName: "legacypeer",
+            color: ProjectIconColor.make("amber"),
+            sortOrder: 4,
+            pinnedAt: null,
+            createdAt: IsoDateTime.make("2026-12-24T00:00:00.000Z"),
+            updatedAt: IsoDateTime.make("2026-12-24T00:05:00.000Z"),
+            updatedByEnvironmentId: EnvironmentId.make("env-peer-old"),
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+        ],
+        repositoryTags: [],
+      });
+      const syncedRemote = remoteSynced.snapshot.tags.find((t) => t.id === "tag-remote-default");
+      const syncedLegacy = remoteSynced.snapshot.tags.find((t) => t.id === "tag-remote-legacy");
+      assert.deepEqual(syncedRemote?.draftScopeDefault, {
+        mode: "repositories",
+        repositoryKeys: [
+          TrimmedNonEmptyString.make("repo:a"),
+          TrimmedNonEmptyString.make("repo:z"),
+        ],
+      });
+      assert.equal(syncedLegacy?.draftScopeDefault ?? null, null);
+
+      const invalidRemote = yield* Effect.flip(
+        tags.applyRemoteSync({
+          tags: [
+            {
+              id: TagId.make("tag-remote-overflow"),
+              name: TagName.make("Overflow"),
+              normalizedName: "overflow",
+              color: ProjectIconColor.make("red"),
+              sortOrder: 5,
+              pinnedAt: null,
+              draftScopeDefault: {
+                mode: "repositories",
+                repositoryKeys: Array.from({ length: 17 }, (_, i) =>
+                  TrimmedNonEmptyString.make(`repo:${i}`),
+                ),
+              },
+              createdAt: IsoDateTime.make("2026-12-24T00:00:00.000Z"),
+              updatedAt: IsoDateTime.make("2026-12-24T00:05:00.000Z"),
+              updatedByEnvironmentId: EnvironmentId.make("env-peer-bad"),
+              deletedAt: null,
+              mergedIntoTagId: null,
+            },
+          ],
+          repositoryTags: [],
+        }),
+      );
+      assert.equal(invalidRemote.reason, "invalid");
+    }).pipe(Effect.provide(makeTagLayer("env-default-scope"))),
+  );
 });

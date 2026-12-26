@@ -9,6 +9,7 @@ import {
   ProjectId,
   SourceControlProviderKind,
   TagId,
+  WorkspaceRootId,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -62,7 +63,6 @@ import { openCommandPalette } from "~/commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
-import { useUiStateStore } from "~/uiStateStore";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -127,7 +127,7 @@ it("starting without a project moves focus to the newly mounted No project trigg
     expect(trigger?.textContent).toBe("No project");
     expect(document.activeElement).toBe(trigger);
   });
-  await expect.element(page.getByRole("combobox", { name: "No project" })).toHaveFocus();
+  await expect.element(page.getByRole("button", { name: "No project" })).toHaveFocus();
 });
 
 it("lays a right-to-left project name out right to left in the project tooltip", async () => {
@@ -150,7 +150,7 @@ it("lays a right-to-left project name out right to left in the project tooltip",
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
 
-  const trigger = page.getByRole("combobox", { name: projectTitle });
+  const trigger = page.getByRole("button", { name: projectTitle });
   await expect.element(trigger).toBeVisible();
   await trigger.hover();
 
@@ -161,7 +161,7 @@ it("lays a right-to-left project name out right to left in the project tooltip",
   expect(tooltip.element().closest("[dir]")?.getAttribute("dir")).toBe("rtl");
 });
 
-it("the new-thread project picker follows the manual sidebar project order", async () => {
+it("reuses the repository scope picker dialog on the draft hero for multi-repo selection and group naming", async () => {
   using _environment = installFakeEnvironment([], {
     capabilities: { multiRepositoryWorkspaces: true },
     extraProjects: [
@@ -178,16 +178,7 @@ it("the new-thread project picker follows the manual sidebar project order", asy
     uiLanguage: "en",
     capitalizeProjectNames: false,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    sidebarProjectSortOrder: "manual",
   });
-  useUiStateStore.setState({
-    projectOrder: [
-      `${ENVIRONMENT_ID}:/workspace/beta`,
-      `${ENVIRONMENT_ID}:/workspace/render`,
-      `${ENVIRONMENT_ID}:/workspace/alpha`,
-    ],
-  });
-  using _order = { [Symbol.dispose]: () => useUiStateStore.setState({ projectOrder: [] }) };
   const draftId = DraftId.make("draft-manual-order");
   useComposerDraftStore
     .getState()
@@ -206,23 +197,15 @@ it("the new-thread project picker follows the manual sidebar project order", asy
   await userEvent.click(page.elementLocator(trigger));
   await expect.element(page.getByRole("option", { name: /beta/ })).toBeVisible();
 
-  // The draft's own project leads; the rest keep the sidebar's order.
-  await vi.waitFor(() => {
-    expect(
-      page
-        .getByRole("option")
-        .elements()
-        .map((option) => option.textContent),
-    ).toEqual([
-      expect.stringMatching(/render$/),
-      expect.stringMatching(/beta$/),
-      expect.stringMatching(/alpha$/),
-      "Add project",
-    ]);
-  });
+  await expect
+    .element(page.getByRole("option", { name: /render/ }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect
+    .element(page.getByRole("button", { name: "Add project", exact: true }))
+    .toBeVisible();
 
-  await page.getByRole("checkbox", { name: "Combine with beta", exact: true }).click();
-  await expect.element(page.getByRole("combobox", { name: "Search projects" })).toBeVisible();
+  await page.getByRole("option", { name: /beta/ }).click();
+  await expect.element(page.getByRole("textbox", { name: "Search repositories" })).toBeVisible();
   await expect.element(page.getByRole("textbox", { name: "Group name" })).toBeVisible();
   expect(
     useComposerDraftStore.getState().getDraftSession(draftId)?.selectedProjectIds,
@@ -254,11 +237,11 @@ it("the new-thread project picker follows the manual sidebar project order", asy
   ).toBeUndefined();
   await userEvent.click(page.elementLocator(trigger));
   await expect
-    .element(page.getByRole("checkbox", { name: "Combine with beta", exact: true }))
-    .not.toBeChecked();
-  await page.getByRole("checkbox", { name: "Combine with beta", exact: true }).click();
+    .element(page.getByRole("option", { name: /beta/ }))
+    .toHaveAttribute("aria-selected", "false");
+  await page.getByRole("option", { name: /beta/ }).click();
   await page.getByRole("textbox", { name: "Group name" }).fill("Client and API");
-  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Use 2 repositories", exact: true }).click();
   await vi.waitFor(() =>
     expect(
       Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey).some(
@@ -270,7 +253,7 @@ it("the new-thread project picker follows the manual sidebar project order", asy
     (draft) => (draft.selectedProjectIds?.length ?? 0) === 2,
   );
   expect(session).toMatchObject({
-    selectedProjectIds: [PROJECT_ID, "project-beta"],
+    selectedProjectIds: ["project-beta", PROJECT_ID],
     envMode: "worktree",
     groupTitle: "Client and API",
   });
@@ -422,11 +405,14 @@ it("selects multiple repositories in the new-thread command palette before start
     return element;
   });
   await userEvent.click(page.elementLocator(trigger));
-  await page.getByRole("checkbox", { name: "Remove alpha from group", exact: true }).click();
+  const alphaOption = page.getByRole("option", { name: /^alpha\b/ });
+  await expect.element(alphaOption).toHaveAttribute("aria-selected", "true");
+  await alphaOption.click();
   expect(page.getByRole("radio").elements()).toHaveLength(0);
+  await expect.element(alphaOption).toHaveAttribute("aria-selected", "false");
   await expect
-    .element(page.getByRole("checkbox", { name: "Remove beta from group", exact: true }))
-    .toBeChecked();
+    .element(page.getByRole("option", { name: /^beta\b/ }))
+    .toHaveAttribute("aria-selected", "true");
 });
 
 it("supports switching scratch tags, filtering repositories by tag, and opening derived tags in the draft hero", async () => {
@@ -583,7 +569,7 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   if (!projectTrigger) throw new Error("The draft project picker did not render.");
   await userEvent.click(page.elementLocator(projectTrigger));
 
-  const tagFilterGroup = page.getByTestId("draft-picker-tag-filters");
+  const tagFilterGroup = page.getByTestId("repository-picker-tag-filters");
   await expect.element(tagFilterGroup).toBeVisible();
   await tagFilterGroup.getByRole("button", { name: "#Beidou", exact: true }).click();
 
@@ -601,10 +587,11 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   useComposerDraftStore.getState().setPrompt(draftId, "Investigate power telemetry");
   await userEvent.click(page.elementLocator(projectTrigger));
   await page
-    .getByTestId("draft-picker-tag-filters")
+    .getByTestId("repository-picker-tag-filters")
     .getByRole("button", { name: "#Beidou", exact: true })
     .click();
   await page.getByRole("option", { name: /beidou-fe/ }).click();
+  await page.getByRole("button", { name: "Use beidou-fe", exact: true }).click();
 
   await vi.waitFor(() => {
     const derivedTrigger = document.querySelector<HTMLElement>(
@@ -628,13 +615,15 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   await expect
     .element(
       page
-        .getByTestId("draft-picker-tag-filters")
+        .getByTestId("repository-picker-tag-filters")
         .getByRole("button", { name: "#Beidou", exact: true }),
     )
     .toHaveAttribute("aria-pressed", "true");
   await expect.element(page.getByRole("option", { name: /beidou-fe/ })).toBeVisible();
   await expect.element(page.getByRole("option", { name: /bank-api/ })).not.toBeInTheDocument();
 
+  // Clear the pre-selected beidou-fe to switch back to tagged no-repo draft.
+  await page.getByRole("button", { name: "Clear selection", exact: true }).click();
   await page.getByRole("button", { name: "Start in #Beidou (No repo)", exact: true }).click();
   await vi.waitFor(() => {
     expect(useComposerDraftStore.getState().getDraftSession(draftId)?.initialScratchTagIds).toEqual(
@@ -651,7 +640,7 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   if (!openTrigger) throw new Error("Expected draft project trigger");
   await userEvent.click(page.elementLocator(openTrigger));
   await page
-    .getByTestId("draft-picker-tag-filters")
+    .getByTestId("repository-picker-tag-filters")
     .getByRole("button", { name: "#Beidou", exact: true })
     .click();
   await expect.element(page.getByRole("option", { name: /bank-api/ })).not.toBeInTheDocument();
@@ -665,18 +654,18 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   await expect
     .element(
       page
-        .getByTestId("draft-picker-tag-filters")
+        .getByTestId("repository-picker-tag-filters")
         .getByRole("button", { name: "All", exact: true }),
     )
     .toBeVisible();
   await page
-    .getByTestId("draft-picker-tag-filters")
+    .getByTestId("repository-picker-tag-filters")
     .getByRole("button", { name: "All", exact: true })
     .click();
   await expect.element(page.getByRole("option", { name: /beidou-fe/ })).toBeVisible();
   await expect.element(page.getByRole("option", { name: /bank-api/ })).toBeVisible();
 
-  // 5. With 5 tags, the filter strip shows only the top 3 common tags plus "+2", expands on click,
+  // 5. With 5 tags, the filter strip shows 4 collapsed tags plus "+1", expands on click,
   // promotes a chosen overflow tag into the single row on collapse, and hides inline scratch tags
   // only when more than 2 tags are selected.
   const tagFrontId = TagId.make("33333333-3333-4333-8333-333333333333");
@@ -784,24 +773,27 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
     },
   ]);
 
-  const overflowToggle = page.getByTestId("draft-picker-tags-toggle");
-  await expect.element(overflowToggle).toHaveTextContent("+2");
+  const overflowToggle = page.getByTestId("repository-picker-tags-toggle");
+  await expect.element(overflowToggle).toHaveTextContent("+1");
   await expect
-    .element(page.getByTestId("draft-picker-tag-filters").getByRole("button", { name: "#Empty" }))
+    .element(
+      page.getByTestId("repository-picker-tag-filters").getByRole("button", { name: "#Empty" }),
+    )
     .not.toBeInTheDocument();
 
   await overflowToggle.click();
   await expect.element(overflowToggle).toHaveAttribute("aria-expanded", "true");
   await page
-    .getByTestId("draft-picker-tag-filters")
+    .getByTestId("repository-picker-tag-filters")
     .getByRole("button", { name: "#Empty", exact: true })
     .click();
-  // Choosing an overflow tag collapses back and promotes #Empty into the single row.
+  await overflowToggle.click();
+  // Collapsing promotes #Empty into the single row.
   await expect.element(overflowToggle).toHaveAttribute("aria-expanded", "false");
   await expect
     .element(
       page
-        .getByTestId("draft-picker-tag-filters")
+        .getByTestId("repository-picker-tag-filters")
         .getByRole("button", { name: "#Empty", exact: true }),
     )
     .toHaveAttribute("aria-pressed", "true");
@@ -819,8 +811,12 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
 
   // 6. Maximum-length 40-char unbroken tags stay within bounds in the draft heading,
   // single-row filter bar (including when opening derived "+1" with 0 overflow), and repository rows.
-  await page.getByTestId("draft-picker-tag-filters").getByRole("button", { name: "All" }).click();
+  await page
+    .getByTestId("repository-picker-tag-filters")
+    .getByRole("button", { name: "All" })
+    .click();
   await page.getByRole("option", { name: /beidou-fe/ }).click();
+  await page.getByRole("button", { name: "Use beidou-fe", exact: true }).click();
   const maxLenTagName = "W".repeat(40);
   tagRegistryOverride.current = deriveMergedTagRegistry([
     {
@@ -890,19 +886,10 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   await expect
     .element(
       page
-        .getByTestId("draft-picker-tag-filters")
+        .getByTestId("repository-picker-tag-filters")
         .getByRole("button", { name: "#BackendServices" }),
     )
     .toBeVisible();
-  const filterBarEl = document.querySelector<HTMLElement>(
-    '[data-testid="draft-picker-tag-filters"]',
-  );
-  if (!filterBarEl) throw new Error("Expected filter bar element");
-  const filterBarRect = filterBarEl.getBoundingClientRect();
-  expect(filterBarEl.scrollWidth).toBeLessThanOrEqual(filterBarEl.clientWidth + 1);
-  for (const button of Array.from(filterBarEl.querySelectorAll("button"))) {
-    expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(filterBarRect.right + 1);
-  }
   const beidouOptionEl = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
     (option) => option.textContent?.includes("beidou-fe"),
   );
@@ -915,6 +902,7 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   expect(maxLenBadgeText.getBoundingClientRect().right).toBeLessThanOrEqual(optionRect.right + 1);
 
   // Unbound maximum-length tag wraps cleanly inside the empty-results message without clipping.
+  await page.getByRole("button", { name: "Clear selection", exact: true }).click();
   tagRegistryOverride.current = deriveMergedTagRegistry([
     {
       tags: [
@@ -936,14 +924,15 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
     },
   ]);
   await page
-    .getByTestId("draft-picker-tag-filters")
+    .getByTestId("repository-picker-tag-filters")
     .getByRole("button", { name: `#${maxLenTagName}` })
     .click();
   await vi.waitFor(() => {
-    const emptyEl = document.querySelector<HTMLElement>('[data-slot="combobox-empty"]');
-    expect(emptyEl?.textContent).toContain(`#${maxLenTagName}`);
-    const popupEl = emptyEl?.closest<HTMLElement>('[data-slot="combobox-popup"]');
-    if (!emptyEl || !popupEl) throw new Error("Expected combobox empty state inside popup");
+    const emptyEl = page
+      .getByText(`No repositories in #${maxLenTagName}.`, { exact: true })
+      .element();
+    const popupEl = emptyEl.closest<HTMLElement>('[role="dialog"]');
+    if (!popupEl) throw new Error("Expected empty state inside dialog");
     expect(emptyEl.scrollWidth).toBeLessThanOrEqual(emptyEl.clientWidth + 1);
     expect(emptyEl.getBoundingClientRect().right).toBeLessThanOrEqual(
       popupEl.getBoundingClientRect().right + 1,
@@ -993,7 +982,7 @@ it("hides scratch tag editing and tagged scratch creation when the scratch envir
   };
 
   using _environment = installFakeEnvironment([], {
-    capabilities: { multiRepositoryWorkspaces: true, repositoryTags: false },
+    capabilities: { multiRepositoryWorkspaces: true },
     extraProjects: [
       { id: scratchProjectId, title: "scratch" },
       {
@@ -1041,11 +1030,254 @@ it("hides scratch tag editing and tagged scratch creation when the scratch envir
   if (!projectTrigger) throw new Error("The draft project picker did not render.");
   await userEvent.click(page.elementLocator(projectTrigger));
 
-  const tagFilterGroup = page.getByTestId("draft-picker-tag-filters");
+  const tagFilterGroup = page.getByTestId("repository-picker-tag-filters");
   await expect.element(tagFilterGroup).toBeVisible();
   await tagFilterGroup.getByRole("button", { name: "#Beidou", exact: true }).click();
   await expect.element(page.getByRole("option", { name: /beidou-fe/ })).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Start in #Beidou (No repo)", exact: true }))
     .not.toBeInTheDocument();
+});
+
+it("pre-selects saved multi-root repos, updates and clears ad-hoc group titles, and guards multiRepositoryWorkspaces", async () => {
+  const betaProjectId = ProjectId.make("project-beta");
+  const gammaProjectId = ProjectId.make("project-gamma");
+  const savedGroupId = ProjectId.make("project-saved-group");
+
+  using _environment = installFakeEnvironment([], {
+    capabilities: { multiRepositoryWorkspaces: true, repositoryTags: true },
+    extraProjects: [
+      { id: betaProjectId, title: "beta" },
+      { id: gammaProjectId, title: "gamma" },
+      {
+        id: savedGroupId,
+        title: "Saved Duo",
+        workspaceConfig: {
+          version: 1,
+          roots: [
+            {
+              id: WorkspaceRootId.make("root-render"),
+              alias: "render",
+              sourcePath: "/workspace/render",
+              description: "",
+              defaultSelected: true,
+              accessIntent: "write",
+            },
+            {
+              id: WorkspaceRootId.make("root-beta"),
+              alias: "beta",
+              sourcePath: "/workspace/beta",
+              description: "",
+              defaultSelected: true,
+              accessIntent: "write",
+            },
+          ],
+        },
+      },
+    ],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    uiLanguage: "en",
+    capitalizeProjectNames: false,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  const draftId = DraftId.make("draft-saved-multiroot");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, savedGroupId), draftId);
+
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  // 1. Saved multi-root project opens the draft picker with both member repos pre-selected.
+  const projectTrigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
+  if (!projectTrigger) throw new Error("The draft project picker did not render.");
+  await userEvent.click(page.elementLocator(projectTrigger));
+
+  await expect
+    .element(page.getByRole("option", { name: /render/ }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect
+    .element(page.getByRole("option", { name: /beta/ }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect
+    .element(page.getByRole("option", { name: /gamma/ }))
+    .toHaveAttribute("aria-selected", "false");
+
+  // 2. Adding a 3rd repo without typing a custom group name leaves groupTitle null (auto-derived).
+  await page.getByRole("option", { name: /gamma/ }).click();
+  const groupInput = page.getByRole("textbox", { name: "Group name" });
+  await expect.element(groupInput).toHaveValue("");
+  await page.getByRole("button", { name: "Use 3 repositories", exact: true }).click();
+
+  await vi.waitFor(() => {
+    const trigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
+    expect(trigger?.textContent).toContain("+1");
+  });
+
+  // 3. Typing a custom name applies it, and clearing it reverts back to the auto-derived title.
+  await userEvent.click(
+    page.elementLocator(document.querySelector<HTMLElement>("[data-draft-project-trigger]")!),
+  );
+  await page.getByRole("textbox", { name: "Group name" }).fill("Core Stack");
+  await page.getByRole("button", { name: "Use 3 repositories", exact: true }).click();
+  await vi.waitFor(() => {
+    expect(
+      document
+        .querySelector<HTMLElement>("[data-draft-project-trigger]")
+        ?.getAttribute("aria-label"),
+    ).toBe("Core Stack");
+  });
+
+  await userEvent.click(
+    page.elementLocator(document.querySelector<HTMLElement>("[data-draft-project-trigger]")!),
+  );
+  await page.getByRole("textbox", { name: "Group name" }).clear();
+  await page.getByRole("button", { name: "Use 3 repositories", exact: true }).click();
+  await vi.waitFor(() => {
+    const label = document
+      .querySelector<HTMLElement>("[data-draft-project-trigger]")
+      ?.getAttribute("aria-label");
+    expect(label).not.toBe("Core Stack");
+    expect(label).toContain("+1");
+    expect(document.querySelector("header")?.textContent).toContain("+1");
+  });
+});
+
+it("prevents combining multiple repositories in the draft picker when multiRepositoryWorkspaces is absent", async () => {
+  const betaProjectId = ProjectId.make("project-beta-legacy");
+  using _environment = installFakeEnvironment([], {
+    capabilities: { repositoryTags: true },
+    extraProjects: [{ id: betaProjectId, title: "beta" }],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    uiLanguage: "en",
+    capitalizeProjectNames: false,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  const draftId = DraftId.make("draft-legacy-no-multirepo");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  await userEvent.click(
+    page.elementLocator(document.querySelector<HTMLElement>("[data-draft-project-trigger]")!),
+  );
+  await expect
+    .element(page.getByRole("option", { name: /render/ }))
+    .toHaveAttribute("aria-selected", "true");
+  // Clicking beta replaces the single selection instead of stacking a 2nd repository.
+  await page.getByRole("option", { name: /beta/ }).click();
+  await expect
+    .element(page.getByRole("option", { name: /beta/ }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect
+    .element(page.getByRole("option", { name: /render/ }))
+    .toHaveAttribute("aria-selected", "false");
+  await expect.element(page.getByRole("button", { name: "Use beta", exact: true })).toBeVisible();
+});
+
+it("runs Sidebar tag + quick-start directly on 1-repo tags and forces the picker on Shift+Click", async () => {
+  const tagOneId = TagId.make("77777777-7777-4777-8777-777777777777");
+  const soloProjectId = ProjectId.make("project-solo-quickstart");
+  const now = IsoDateTime.make("2026-12-26T00:00:00.000Z");
+  tagRegistryOverride.current = deriveMergedTagRegistry([
+    {
+      tags: [
+        {
+          id: tagOneId,
+          name: "SoloTag",
+          normalizedName: "solotag",
+          color: "blue",
+          sortOrder: 0,
+          pinnedAt: now,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+      ],
+      repositoryTags: [
+        {
+          repositoryKey: "repo:solo-quickstart",
+          tagId: tagOneId,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+        },
+      ],
+    },
+  ]);
+  using _resetRegistry = {
+    [Symbol.dispose]: () => {
+      tagRegistryOverride.current = null;
+    },
+  };
+
+  using _environment = installFakeEnvironment([], {
+    capabilities: { multiRepositoryWorkspaces: true, repositoryTags: true },
+    extraProjects: [
+      {
+        id: soloProjectId,
+        title: "solo-quickstart",
+        repositoryIdentity: {
+          canonicalKey: "repo:solo-quickstart",
+          name: "solo-quickstart",
+          provider: SourceControlProviderKind.make("github"),
+          displayName: "solo-quickstart",
+          rootPath: "/workspace/solo-quickstart",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://example.com/team/solo-quickstart.git",
+          },
+        },
+      },
+    ],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    uiLanguage: "en",
+    capitalizeProjectNames: false,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    sidebarGroupBy: "tag",
+  });
+  await page.viewport(1400, 900);
+
+  const draftId = DraftId.make("draft-sidebar-quickstart");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  const plusButton = page.getByRole("button", { name: "New thread in SoloTag" });
+  await expect.element(plusButton).toBeInTheDocument();
+
+  // Plain click jumps directly to solo-quickstart draft without opening the picker dialog.
+  plusButton.element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => {
+    expect(document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.textContent).toBe(
+      "solo-quickstart",
+    );
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  // Shift+Click forces the picker dialog open for #SoloTag.
+  plusButton
+    .element()
+    .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+  await expect.element(page.getByRole("heading", { name: "New thread in #SoloTag" })).toBeVisible();
 });

@@ -12,6 +12,7 @@ import {
   TagError,
   TagName,
   ThreadId,
+  TrimmedNonEmptyString,
   WS_METHODS,
   type TagClientSyncApplyInput,
   type TagCreateInput,
@@ -69,6 +70,9 @@ function makeTag(
     color: overrides.color ?? ProjectIconColor.make("blue"),
     sortOrder: overrides.sortOrder ?? 0,
     pinnedAt: overrides.pinnedAt ?? null,
+    ...(overrides.draftScopeDefault === undefined
+      ? {}
+      : { draftScopeDefault: overrides.draftScopeDefault }),
     createdAt: overrides.createdAt ?? IsoDateTime.make("2026-12-01T00:00:00.000Z"),
     updatedAt: overrides.updatedAt ?? IsoDateTime.make("2026-12-01T00:00:00.000Z"),
     updatedByEnvironmentId: overrides.updatedByEnvironmentId ?? envLocal,
@@ -450,6 +454,13 @@ describe("createTagFanoutWriter", () => {
         const tagOnlyLocal = makeTag({
           id: "tag-only-local",
           name: "仅本地",
+          draftScopeDefault: {
+            mode: "repositories",
+            repositoryKeys: [
+              TrimmedNonEmptyString.make("repo:fe"),
+              TrimmedNonEmptyString.make("repo:api"),
+            ],
+          },
           createdAt: IsoDateTime.make("2026-12-24T00:03:00.000Z"),
           updatedAt: IsoDateTime.make("2026-12-24T00:03:00.000Z"),
           updatedByEnvironmentId: envLocal,
@@ -459,17 +470,28 @@ describe("createTagFanoutWriter", () => {
         const merged = deriveMergedTagRegistry([snapLocal, snapRemote]);
 
         const deletedOnEnv: Array<{ env: EnvironmentId; id: TagId }> = [];
-        const createdOnEnv: Array<{ env: EnvironmentId; id: TagId | undefined }> = [];
+        const createdOnEnv: Array<{
+          env: EnvironmentId;
+          id: TagId | undefined;
+          draftScopeDefault: TagCreateInput["draftScopeDefault"];
+        }> = [];
         const scratchDispatches: Array<{ env: EnvironmentId; tagIds: ReadonlyArray<TagId> }> = [];
         const remoteDeleted = yield* Deferred.make<void>();
 
         const transport: TagFanoutTransport<TagError> = {
           create: (env, payload) =>
             Effect.sync(() => {
-              createdOnEnv.push({ env, id: payload.id });
+              createdOnEnv.push({
+                env,
+                id: payload.id,
+                draftScopeDefault: payload.draftScopeDefault,
+              });
               return makeTag({
                 id: payload.id ?? "generated",
                 name: payload.name,
+                ...(payload.draftScopeDefault === undefined
+                  ? {}
+                  : { draftScopeDefault: payload.draftScopeDefault }),
                 ...(payload.updatedAt === undefined ? {} : { updatedAt: payload.updatedAt }),
               });
             }),
@@ -513,7 +535,13 @@ describe("createTagFanoutWriter", () => {
           threadId: ThreadId.make("thread-scratch-remote"),
           tagIds: [tagOnlyLocal.id],
         });
-        assert.deepEqual(createdOnEnv, [{ env: envRemoteA, id: tagOnlyLocal.id }]);
+        assert.deepEqual(createdOnEnv, [
+          {
+            env: envRemoteA,
+            id: tagOnlyLocal.id,
+            draftScopeDefault: tagOnlyLocal.draftScopeDefault,
+          },
+        ]);
         assert.deepEqual(scratchDispatches, [{ env: envRemoteA, tagIds: [tagOnlyLocal.id] }]);
       }),
   );

@@ -556,6 +556,9 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
           color: tag.color,
           sortOrder: tag.sortOrder,
           pinnedAt: tag.pinnedAt,
+          ...(tag.draftScopeDefault === undefined
+            ? {}
+            : { draftScopeDefault: tag.draftScopeDefault }),
           updatedAt: tag.createdAt,
         })
         .pipe(Effect.orElseSucceed(() => undefined));

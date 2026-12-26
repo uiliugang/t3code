@@ -1,10 +1,7 @@
-import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import {
-  AuthOrchestrationOperateScope,
   resolveCanonicalTagIds,
-  resolveEnvironmentMachineKind,
   type EnvironmentId,
   type ProjectId,
   type ScopedProjectRef,
@@ -12,21 +9,19 @@ import {
   type TagId,
 } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { projectHasReadyProvider } from "@t3tools/client-runtime/state/new-thread-project";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import {
   buildProjectRepositoryLookup,
+  derivePickerRepositories,
   isMultiRootProject,
   resolveProjectRepositoryKeys,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   compareTags,
   getTagsForRepositoryKeys,
-  partitionFilterTags,
-  resolveActiveCanonicalTagFilter,
   resolveActiveCanonicalTagIds,
 } from "@t3tools/client-runtime/state/tags";
-import { CheckIcon, ChevronDownIcon, ChevronUpIcon, FolderPlusIcon, TagIcon } from "lucide-react";
+import { CheckIcon, TagIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 import { T, useGT } from "gt-react";
@@ -38,82 +33,57 @@ import { projectIconSwatchClassName } from "~/projectIconColors";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useMergedTagRegistry } from "~/state/tags";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
-import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { moveDraftToProject } from "~/lib/moveDraftToProject";
-import { readNewThreadProject } from "~/lib/newThreadProject";
-import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
 import { useScratchProject } from "~/hooks/useScratchProject";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "~/hooks/useSettings";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { seedDraftModelSelection } from "~/lib/seedDraftModelSelection";
 import {
   deriveLogicalProjectKeyFromSettings,
-  groupIconFallbacks,
   isPickableProjectMember,
   pickableProjectGroups,
   resolveProjectDisplayTitle,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import {
-  buildSidebarProjectPickerEntries,
-  projectGroupsSpanEnvironments,
-  resolveDraftPickerCheckout,
-  selectCombinableGroupMember,
-  type SidebarProjectPickerEntry,
-} from "~/sidebarProjectGrouping";
-import { useProjects } from "~/state/entities";
+  deriveAdhocGroupTitle,
+  resolveDraftProjectSelection,
+} from "@t3tools/client-runtime/operations/create-workspace";
 import {
-  useEnvironmentProviders,
-  useEnvironments,
-  usePrimaryEnvironmentId,
-} from "~/state/environments";
-import { useEnvironmentsWithScope } from "~/state/session";
+  readProject,
+  readProjects,
+  useProjects,
+  useQuietThreadShells,
+  useServerConfigs,
+} from "~/state/entities";
+import { useEnvironments } from "~/state/environments";
 import { useUiStateStore } from "~/uiStateStore";
+import { filterNonBotProjects } from "~/lib/bot";
 import {
   resolveActiveExcludedEnvironmentIds,
   resolveSidebarEnvironmentId,
   useSidebarPreferences,
 } from "../sidebar/sidebarPreferences";
-import { resolveDraftProjectSelection } from "@t3tools/client-runtime/operations/create-workspace";
-import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
-import { ProjectFavicon } from "../ProjectFavicon";
-import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
 import { ProjectLabel } from "../ProjectLabel";
 import { useSortedProjectGroups } from "../CommandPaletteLookups";
-import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import {
-  Combobox,
-  ComboboxEmpty,
-  ComboboxItem,
-  ComboboxPopup,
-  ComboboxSearchInput,
-  ComboboxTrigger,
-} from "../ui/combobox";
+  RepositoryScopePicker,
+  type RepositoryScopePickerSelection,
+} from "../RepositoryScopePicker";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Button, InlineButton } from "../ui/button";
-import { Checkbox } from "../ui/checkbox";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Input } from "../ui/input";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { TriageDraftHero } from "./TriageDraftHero";
 
-const ADD_PROJECT_VALUE = "add-project";
-
 const EMPTY_STRING_LIST: readonly string[] = [];
 const EMPTY_TAG_LIST: readonly TagEntity[] = [];
-const EMPTY_PICKER_ENTRY_MAP: ReadonlyMap<string, SidebarProjectPickerEntry> = new Map();
-const EMPTY_ENTRY_TAGS_MAP: ReadonlyMap<string, readonly TagEntity[]> = new Map();
 const MAX_VISIBLE_INLINE_TAGS = 2;
-const MAX_VISIBLE_FILTER_TAGS = 3;
-
-function identityKey(value: string) {
-  return value;
-}
 
 interface DraftHeroHeadlineProps {
   readonly draftId: DraftId | null;
@@ -130,17 +100,13 @@ export function DraftHeroHeadline({
   const gt = useGT();
   const [beforeProject = "", afterProject = ""] = t("{project} to start").split("{project}");
   const projects = useProjects();
+  const quietThreads = useQuietThreadShells();
+  const serverConfigs = useServerConfigs();
   const tagRegistry = useMergedTagRegistry();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const { environments } = useEnvironments();
-  const providersByEnvironment = useEnvironmentProviders();
   const [sidebarPreferences] = useSidebarPreferences();
   const sidebarExcludedEnvironmentIds = useUiStateStore((s) => s.sidebarExcludedEnvironmentIds);
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const permittedEnvironments = useEnvironmentsWithScope(
-    environments,
-    AuthOrchestrationOperateScope,
-  );
   const setLogicalProjectDraftThreadId = useComposerDraftStore(
     (store) => store.setLogicalProjectDraftThreadId,
   );
@@ -157,103 +123,38 @@ export function DraftHeroHeadline({
   const { scratchEnvironmentId, scratchWorkspaceRootFor, openScratchProject } = useScratchProject();
   const openProjectDraft = useNewThreadHandler();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [popupMounted, setPopupMounted] = useState(false);
-  const hasPopupContent = pickerOpen || popupMounted;
-  const [pickerQuery, setPickerQuery] = useState("");
-  const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(null);
-  const [filterTagsExpanded, setFilterTagsExpanded] = useState(false);
+  const [pickerState, setPickerState] = useState<{
+    readonly open: boolean;
+    readonly initialActiveTagFilter: TagId | null;
+    readonly initialTagsExpanded: boolean;
+  }>({ open: false, initialActiveTagFilter: null, initialTagsExpanded: false });
   const [tagPopoverOpen, setTagPopoverOpen] = useState(false);
-  const [pendingSelection, setPendingSelection] = useState<{
-    environmentId: EnvironmentId;
-    projectIds: readonly ProjectId[];
-  } | null>(null);
-  const [pendingGroupTitle, setPendingGroupTitle] = useState<string | null>(null);
-  const baseFilter = ComboboxPrimitive.useFilter();
-  const combobox = useVirtualizedCombobox();
-  const suppressNextChangeRef = useRef(false);
-  const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
-  const closePicker = () => {
-    setPickerOpen(false);
-    setPickerQuery("");
-    setActiveTagFilter(null);
-    setFilterTagsExpanded(false);
-    setPendingSelection(null);
-    setPendingGroupTitle(null);
-    combobox.clearHighlight();
-  };
-  const openPickerWithTag = (tagId: TagId | null, expandTags = false) => {
-    suppressNextChangeRef.current = false;
-    setActiveTagFilter(tagId);
-    setFilterTagsExpanded(expandTags);
-    setPickerQuery("");
-    setPopupMounted(true);
-    setPickerOpen(true);
-  };
+
+  const closePicker = () =>
+    setPickerState({ open: false, initialActiveTagFilter: null, initialTagsExpanded: false });
+  const openPickerWithTag = (tagId: TagId | null, expandTags = false) =>
+    setPickerState({
+      open: true,
+      initialActiveTagFilter: tagId,
+      initialTagsExpanded: expandTags,
+    });
 
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
-  const multiRepoEnvironmentIds = new Set<EnvironmentId>(
-    environments
-      .filter(
-        (environment) =>
-          environment.connection.phase === "connected" &&
-          environment.serverConfig?.environment.capabilities.multiRepositoryWorkspaces === true &&
-          permittedEnvironments.has(environment.environmentId),
-      )
-      .map((environment) => environment.environmentId),
-  );
   const projectGroups = useSortedProjectGroups(environmentLabelById);
   const pickableGroups = pickableProjectGroups(projectGroups);
-  const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
-  const environmentById = new Map(
-    environments.map((environment) => [environment.environmentId, environment] as const),
-  );
-  const environmentMachineById = new Map(
-    environments.map(
-      (environment) =>
-        [
-          environment.environmentId,
-          resolveEnvironmentMachineKind(environment.serverConfig),
-        ] as const,
-    ),
-  );
-  const projectPickerEntries = hasPopupContent
-    ? buildSidebarProjectPickerEntries({
-        groups: pickableGroups,
-        preferredProjectRef: activeProjectRef,
-        ...(pendingSelection ? { selectionEnvironmentId: pendingSelection.environmentId } : {}),
-      })
-    : [];
-  const activeSidebarEnvironmentId = hasPopupContent
+  const activeSidebarEnvironmentId = pickerState.open
     ? resolveSidebarEnvironmentId(sidebarPreferences.environmentId, environments)
     : null;
   const excludedSidebarEnvironmentIds =
-    hasPopupContent && activeSidebarEnvironmentId === null
+    pickerState.open && activeSidebarEnvironmentId === null
       ? resolveActiveExcludedEnvironmentIds(
           sidebarExcludedEnvironmentIds,
           environments.map((environment) => environment.environmentId),
         )
       : new Set<EnvironmentId>();
-  const hasReadyProviderForPicker = ({
-    environmentId,
-    id,
-  }: {
-    readonly environmentId: EnvironmentId;
-    readonly id: ProjectId;
-  }) => {
-    const environment = environmentById.get(environmentId);
-    const providers = providersByEnvironment.get(environmentId);
-    return projectHasReadyProvider(
-      environment?.connection.phase === "connected" && permittedEnvironments.has(environmentId),
-      providers && { ...environment?.serverConfig, providers },
-      id,
-    );
-  };
-  const projectEntryByKey: ReadonlyMap<string, SidebarProjectPickerEntry> = hasPopupContent
-    ? new Map(projectPickerEntries.map((entry) => [entry.group.projectKey, entry] as const))
-    : EMPTY_PICKER_ENTRY_MAP;
+
   const activeProjectGroup =
     activeProjectRef === null
       ? null
@@ -262,22 +163,17 @@ export function DraftHeroHeadline({
             (projectRef) => scopedProjectKey(projectRef) === scopedProjectKey(activeProjectRef),
           ),
         ) ?? null);
-  const activeProjectKey = activeProjectGroup?.projectKey ?? "";
   const isAdhocGroupDraft = (draftSession?.selectedProjectIds?.length ?? 0) >= 2;
   const derivedAdhocGroupTitle = (() => {
-    if (!isAdhocGroupDraft || !draftSession?.selectedProjectIds) return null;
-    const targetEnvId = draftSession.environmentId ?? activeProjectRef?.environmentId ?? null;
+    if (!isAdhocGroupDraft) return null;
+    const targetEnvId = draftSession?.environmentId ?? activeProjectRef?.environmentId ?? null;
     if (targetEnvId === null) return null;
-    const titles = draftSession.selectedProjectIds.flatMap((id) => {
-      const candidate = projects.find(
-        (project) => project.environmentId === targetEnvId && project.id === id,
-      );
-      return candidate ? [candidate.title] : [];
-    });
-    if (titles.length < 2) return null;
-    return titles.length === 2
-      ? `${titles[0]!} + ${titles[1]!}`
-      : `${titles[0]!} + ${titles[1]!} +${titles.length - 2}`;
+    return deriveAdhocGroupTitle(
+      draftSession?.selectedProjectIds,
+      (id) =>
+        projects.find((project) => project.environmentId === targetEnvId && project.id === id)
+          ?.title,
+    );
   })();
   const effectiveProjectTitle =
     (isAdhocGroupDraft ? (draftSession?.groupTitle ?? derivedAdhocGroupTitle) : undefined) ??
@@ -289,13 +185,7 @@ export function DraftHeroHeadline({
     ),
   );
   const shouldShowProjectMenu = canChooseProject;
-  const menuEntries = hasPopupContent
-    ? projectPickerEntries.filter(
-        ({ targetProject }) =>
-          !isScratchProject(targetProject, scratchWorkspaceRootFor(targetProject.environmentId)) &&
-          !isMultiRootProject(targetProject),
-      )
-    : [];
+
   const activeProject =
     activeProjectRef === null
       ? null
@@ -317,25 +207,15 @@ export function DraftHeroHeadline({
     activeProject !== null &&
     isScratchProject(activeProject, scratchWorkspaceRootFor(activeProject.environmentId));
 
-  const selectedProjectIdsForDraft: readonly ProjectId[] =
-    pendingSelection?.projectIds ??
-    (isAdhocGroupDraft
-      ? (draftSession?.selectedProjectIds ?? [])
-      : activeProject && !isScratchDraft
-        ? [activeProject.id]
-        : []);
-  const selectedEnvironmentId: EnvironmentId | null =
-    pendingSelection?.environmentId ??
-    (isAdhocGroupDraft
-      ? (draftSession?.environmentId ?? activeProject?.environmentId ?? null)
-      : activeProject && !isScratchDraft
-        ? activeProject.environmentId
-        : null);
-
-  const resolvedActiveTagFilter = resolveActiveCanonicalTagFilter(activeTagFilter, tagRegistry);
-  const activeFilterTag =
-    resolvedActiveTagFilter !== null
-      ? (tagRegistry.activeTagsById.get(resolvedActiveTagFilter) ?? null)
+  const selectedProjectIdsForDraft: readonly ProjectId[] = isAdhocGroupDraft
+    ? (draftSession?.selectedProjectIds ?? [])
+    : activeProject && !isScratchDraft
+      ? [activeProject.id]
+      : [];
+  const selectedEnvironmentId: EnvironmentId | null = isAdhocGroupDraft
+    ? (draftSession?.environmentId ?? activeProject?.environmentId ?? null)
+    : activeProject && !isScratchDraft
+      ? activeProject.environmentId
       : null;
 
   const activeScratchEnvironment =
@@ -346,82 +226,9 @@ export function DraftHeroHeadline({
       : undefined;
   const activeScratchSupportsTags =
     activeScratchEnvironment?.serverConfig?.environment.capabilities.repositoryTags === true;
-  const scratchTargetEnvironment =
-    scratchTargetEnvironmentId !== null
-      ? environments.find((environment) => environment.environmentId === scratchTargetEnvironmentId)
-      : undefined;
-  const scratchTargetSupportsTags =
-    scratchTargetEnvironment?.serverConfig?.environment.capabilities.repositoryTags === true;
-  const canStartTaggedScratch = isScratchDraft
-    ? activeScratchSupportsTags
-    : scratchTargetSupportsTags;
 
   const projectRepositoryLookup =
-    hasPopupContent || (!isScratchDraft && tagRegistry.tags.length > 0)
-      ? buildProjectRepositoryLookup(projects)
-      : null;
-
-  const selectedMember = (entry: (typeof menuEntries)[number]) =>
-    entry.group.memberProjects.find(
-      (member) =>
-        member.environmentId === selectedEnvironmentId &&
-        selectedProjectIdsForDraft.includes(member.id),
-    );
-
-  const resolvedCheckoutByKey = hasPopupContent
-    ? new Map(
-        menuEntries.map(
-          (entry) =>
-            [
-              entry.group.projectKey,
-              resolveDraftPickerCheckout({
-                entry,
-                selectedMember: selectedMember(entry),
-                lockToTarget:
-                  pendingSelection !== null ||
-                  (!isAdhocGroupDraft && entry.group.projectKey === activeProjectKey),
-                activeSidebarEnvironmentId,
-                excludedSidebarEnvironmentIds,
-                hasReadyProvider: hasReadyProviderForPicker,
-              }),
-            ] as const,
-        ),
-      )
-    : null;
-
-  const entryTagsByKey: ReadonlyMap<string, readonly TagEntity[]> =
-    hasPopupContent && projectRepositoryLookup !== null && resolvedCheckoutByKey !== null
-      ? new Map(
-          menuEntries.map((entry) => {
-            const checkout =
-              resolvedCheckoutByKey.get(entry.group.projectKey) ?? entry.targetProject;
-            const repoKeys = resolveProjectRepositoryKeys(checkout, projectRepositoryLookup);
-            return [
-              entry.group.projectKey,
-              getTagsForRepositoryKeys(tagRegistry, repoKeys),
-            ] as const;
-          }),
-        )
-      : EMPTY_ENTRY_TAGS_MAP;
-
-  const partitionedFilterTags = (() => {
-    if (!hasPopupContent || tagRegistry.tags.length === 0) {
-      return { visible: EMPTY_TAG_LIST, overflow: EMPTY_TAG_LIST };
-    }
-    const usageCountByTagId = new Map<TagId, number>();
-    for (const tags of entryTagsByKey.values()) {
-      for (const tag of tags) {
-        usageCountByTagId.set(tag.id, (usageCountByTagId.get(tag.id) ?? 0) + 1);
-      }
-    }
-    return partitionFilterTags({
-      tags: tagRegistry.tags,
-      usageCountByTagId,
-      activeTagId: resolvedActiveTagFilter,
-      maxVisible: MAX_VISIBLE_FILTER_TAGS,
-    });
-  })();
-  const isFilterTagsExpanded = filterTagsExpanded && partitionedFilterTags.overflow.length > 0;
+    !isScratchDraft && tagRegistry.tags.length > 0 ? buildProjectRepositoryLookup(projects) : null;
 
   const scratchTagIds = isScratchDraft
     ? resolveActiveCanonicalTagIds(draftSession?.initialScratchTagIds ?? [], tagRegistry)
@@ -473,79 +280,53 @@ export function DraftHeroHeadline({
     );
   })();
 
-  const combinableMember = (entry: (typeof menuEntries)[number]) =>
-    selectCombinableGroupMember({
-      resolvedCheckout: resolvedCheckoutByKey?.get(entry.group.projectKey) ?? entry.targetProject,
-      selectedEnvironmentId,
-      multiRepoEnvironmentIds,
+  const initialSelectedPickerKeys: ReadonlyArray<string> = (() => {
+    if (!pickerState.open || isScratchDraft || selectedEnvironmentId === null) {
+      return EMPTY_STRING_LIST;
+    }
+    const nonBotProjects = filterNonBotProjects(projects, quietThreads, serverConfigs);
+    const pickerEntries = derivePickerRepositories({
+      projects: nonBotProjects,
+      tagRegistry,
+      environmentLabelsById: environmentLabelById,
+      environmentScope: "all",
+      showAllRepositories: true,
     });
-  const canCombineEntry = (entry: (typeof menuEntries)[number]) =>
-    combinableMember(entry) !== undefined;
-
-  // The active project always leads buildSidebarProjectPickerEntries, so seeding it while closed
-  // lets Base UI resolve selectedIndex = 0 before open without building every picker entry.
-  const baseKeys: readonly string[] = hasPopupContent
-    ? [...menuEntries.map(({ group }) => group.projectKey), ADD_PROJECT_VALUE]
-    : activeProjectKey.length > 0
-      ? [activeProjectKey]
-      : EMPTY_STRING_LIST;
-
-  // Pinning from a row keeps rows in place while the picker is open.
-  const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);
-  const pickerSearch = hasPopupContent ? pickerQuery.trim().normalize("NFC") : "";
-  const pickerTagSearch = pickerSearch.startsWith("#") ? pickerSearch.slice(1) : pickerSearch;
-  const filteredKeys =
-    !hasPopupContent || (pickerSearch.length === 0 && resolvedActiveTagFilter === null)
-      ? orderedKeys
-      : orderedKeys.filter((key) => {
-          if (key === ADD_PROJECT_VALUE) return false;
-          const entry = projectEntryByKey.get(key);
-          if (entry === undefined) return false;
-          const entryTags = entryTagsByKey.get(key) ?? EMPTY_TAG_LIST;
-          if (
-            resolvedActiveTagFilter !== null &&
-            !entryTags.some((tag) => tag.id === resolvedActiveTagFilter)
-          ) {
-            return false;
-          }
-          if (pickerSearch.length === 0) return true;
-          if (baseFilter.contains(entry.group.displayName.normalize("NFC"), pickerSearch)) {
-            return true;
-          }
-          return entryTags.some(
-            (tag) =>
-              baseFilter.contains(`#${tag.name}`.normalize("NFC"), pickerSearch) ||
-              (pickerTagSearch.length > 0 &&
-                baseFilter.contains(tag.name.normalize("NFC"), pickerTagSearch)),
-          );
-        });
-  const labelForKey = (key: string) =>
-    key === ADD_PROJECT_VALUE
-      ? t("Add project")
-      : (projectEntryByKey.get(key)?.group.displayName ?? key);
-  const selectedKey = isAdhocGroupDraft
-    ? null
-    : activeProjectKey.length > 0 && orderedKeys.includes(activeProjectKey)
-      ? activeProjectKey
-      : null;
-  const initialSelectedIndex =
-    hasPopupContent && selectedKey !== null ? filteredKeys.indexOf(selectedKey) : -1;
-  const pinShortcutLabel = hasPopupContent
-    ? shortcutLabelForCommand(keybindings, "thread.pin")
-    : null;
-  const listExtraData = {
-    showProjectEnvironments,
-    primaryEnvironmentId,
-    environmentMachineById,
-    pinShortcutLabel,
-    pickableGroups,
-    isAdhocGroupDraft,
-    selectedEnvironmentId,
-    selectedProjectIdsForDraft,
-    multiRepoEnvironmentIds,
-    entryTagsByKey,
-    resolvedActiveTagFilter,
-  };
+    if (!isAdhocGroupDraft && activeProject && isMultiRootProject(activeProject)) {
+      const savedRootPaths = new Set(
+        (activeProject.workspaceConfig?.roots ?? [])
+          .filter((root) => root.defaultSelected !== false)
+          .map((root) => normalizeProjectPathForComparison(root.sourcePath)),
+      );
+      if (savedRootPaths.size === 0) return EMPTY_STRING_LIST;
+      const matchedKeys: string[] = [];
+      for (const entry of pickerEntries) {
+        if (
+          entry.members.some(
+            (member) =>
+              member.environmentId === selectedEnvironmentId &&
+              savedRootPaths.has(normalizeProjectPathForComparison(member.workspaceRoot)),
+          )
+        ) {
+          matchedKeys.push(entry.key);
+        }
+      }
+      return matchedKeys;
+    }
+    if (selectedProjectIdsForDraft.length === 0) return EMPTY_STRING_LIST;
+    const selectedSet = new Set(selectedProjectIdsForDraft);
+    const matchedKeys: string[] = [];
+    for (const entry of pickerEntries) {
+      if (
+        entry.members.some(
+          (member) => member.environmentId === selectedEnvironmentId && selectedSet.has(member.id),
+        )
+      ) {
+        matchedKeys.push(entry.key);
+      }
+    }
+    return matchedKeys;
+  })();
 
   const pendingScratchRef = useRef<symbol | null>(null);
   const draftTargetKey = () => {
@@ -569,9 +350,11 @@ export function DraftHeroHeadline({
         resolvedTagIds !== null ? { initialScratchTagIds: resolvedTagIds } : undefined,
       );
     }
-    if (resolvedTagIds !== null) {
-      setDraftThreadContext(draftId, { initialScratchTagIds: resolvedTagIds });
-    }
+    setDraftThreadContext(draftId, {
+      selectedProjectIds: null,
+      groupTitle: null,
+      initialScratchTagIds: resolvedTagIds,
+    });
   };
 
   const toggleScratchTag = (tagId: TagId) => {
@@ -595,11 +378,14 @@ export function DraftHeroHeadline({
     setTagPopoverOpen(false);
   };
 
-  const applySelectedProjects = (nextProjects: readonly (typeof projects)[number][]) => {
+  const applySelectedProjects = (
+    nextProjects: readonly (typeof projects)[number][],
+    customGroupTitle?: string | null,
+  ) => {
     if (!draftId || nextProjects.length === 0) return;
     pendingScratchRef.current = null;
     const targetEnvironmentId = nextProjects[0]!.environmentId;
-    const envProjects = projects.filter(
+    const envProjects = readProjects().filter(
       (candidate) => candidate.environmentId === targetEnvironmentId,
     );
     const resolved = resolveDraftProjectSelection(nextProjects, envProjects);
@@ -633,12 +419,13 @@ export function DraftHeroHeadline({
       seedDraftModelSelection(draftId, resolved.projectRef);
       return;
     }
+    const resolvedTitle = customGroupTitle?.trim() || null;
     if (!composerDraftHasUserContent(getComposerDraft(draftId))) {
       void openProjectDraft(resolved.primaryProjectRef, {
         logicalProjectKey: resolved.logicalProjectKey,
         envMode: "worktree",
         selectedProjectIds: resolved.selectedProjectIds,
-        groupTitle: pendingGroupTitle?.trim() || draftSession?.groupTitle?.trim() || resolved.title,
+        groupTitle: resolvedTitle,
         initialScratchTagIds: null,
       });
       return;
@@ -650,79 +437,87 @@ export function DraftHeroHeadline({
       {
         envMode: "worktree",
         selectedProjectIds: resolved.selectedProjectIds,
-        groupTitle: pendingGroupTitle?.trim() || draftSession?.groupTitle?.trim() || resolved.title,
+        groupTitle: resolvedTitle,
         initialScratchTagIds: null,
       },
     );
     seedDraftModelSelection(draftId, resolved.primaryProjectRef);
   };
 
-  const stageSelectedProjects = (nextProjects: readonly (typeof projects)[number][]) => {
-    if (nextProjects.length === 0) return;
-    if (!resolveDraftProjectSelection(nextProjects, projects)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: t("Choose up to 16 repositories from one environment."),
-        }),
+  const handlePickerConfirm = (selection: RepositoryScopePickerSelection) => {
+    if (selection.selectedProjectIds && selection.selectedProjectIds.length >= 2) {
+      const envProjects = readProjects().filter(
+        (candidate) => candidate.environmentId === selection.projectRef.environmentId,
+      );
+      const chosenProjects = selection.selectedProjectIds.flatMap((id) => {
+        const found = envProjects.find((candidate) => candidate.id === id);
+        return found ? [found] : [];
+      });
+      applySelectedProjects(chosenProjects, selection.groupTitle ?? null);
+      return;
+    }
+
+    const targetProject =
+      readProject(selection.projectRef) ??
+      projects.find(
+        (candidate) =>
+          candidate.environmentId === selection.projectRef.environmentId &&
+          candidate.id === selection.projectRef.projectId,
+      ) ??
+      null;
+    if (targetProject === null) {
+      void openProjectDraft(
+        selection.projectRef,
+        selection.initialScratchTagIds !== null
+          ? { initialScratchTagIds: selection.initialScratchTagIds }
+          : undefined,
       );
       return;
     }
-    setPendingSelection({
-      environmentId: nextProjects[0]!.environmentId,
-      projectIds: nextProjects.map((project) => project.id),
-    });
-    setPendingGroupTitle((title) => title ?? draftSession?.groupTitle ?? null);
-  };
 
-  const toggleProjectEntry = (entry: (typeof menuEntries)[number]) => {
-    const selected = selectedMember(entry);
-    const member = selected ?? combinableMember(entry);
-    if (!member) return;
-    const targetEnvId = member.environmentId;
-
-    const envProjectsById = new Map(
-      projects
-        .filter((candidate) => candidate.environmentId === targetEnvId)
-        .map((candidate) => [candidate.id, candidate] as const),
+    const targetIsScratch = isScratchProject(
+      targetProject,
+      scratchWorkspaceRootFor(targetProject.environmentId),
     );
-    const currentSelected = selectedProjectIdsForDraft.flatMap((id) => {
-      const found = envProjectsById.get(id);
-      return found ? [found] : [];
-    });
-    if (selected) {
-      if (currentSelected.length <= 1) return;
-      stageSelectedProjects(currentSelected.filter((candidate) => candidate.id !== member.id));
+    if (targetIsScratch) {
+      if (
+        isScratchDraft &&
+        activeProject !== null &&
+        scopedProjectKey(scopeProjectRef(activeProject.environmentId, activeProject.id)) ===
+          scopedProjectKey(selection.projectRef)
+      ) {
+        if (draftId) {
+          setDraftThreadContext(draftId, {
+            initialScratchTagIds: selection.initialScratchTagIds ?? null,
+          });
+        }
+        return;
+      }
+      void selectProject(targetProject, selection.initialScratchTagIds ?? null);
       return;
     }
-    stageSelectedProjects([...currentSelected, member]);
-  };
 
-  const selectedProjectsResolved =
-    selectedEnvironmentId === null
-      ? []
-      : selectedProjectIdsForDraft.flatMap((id) => {
-          const found = projects.find(
-            (candidate) => candidate.environmentId === selectedEnvironmentId && candidate.id === id,
-          );
-          return found ? [found] : [];
-        });
-  const pendingResolved = pendingSelection
-    ? resolveDraftProjectSelection(selectedProjectsResolved, projects)
-    : null;
-  const groupTitle =
-    pendingGroupTitle ??
-    (pendingResolved?.kind === "adhoc-group"
-      ? pendingResolved.title
-      : pendingResolved?.project.title) ??
-    draftSession?.groupTitle ??
-    "";
+    if (
+      !isAdhocGroupDraft &&
+      activeProjectRef !== null &&
+      scopedProjectKey(activeProjectRef) === scopedProjectKey(selection.projectRef)
+    ) {
+      return;
+    }
+    void selectProject(targetProject, null);
+  };
 
   const startScratch = async (initialScratchTagIds?: readonly TagId[] | null): Promise<boolean> => {
     if (scratchTargetEnvironmentId === null) {
       return false;
     }
-    const nextScratchTagIds = canStartTaggedScratch ? initialScratchTagIds : undefined;
+    const scratchTargetEnv = environments.find(
+      (environment) => environment.environmentId === scratchTargetEnvironmentId,
+    );
+    const canTagScratch = isScratchDraft
+      ? activeScratchSupportsTags
+      : scratchTargetEnv?.serverConfig?.environment.capabilities.repositoryTags === true;
+    const nextScratchTagIds = canTagScratch ? initialScratchTagIds : undefined;
     if (isScratchDraft) {
       if (draftId && nextScratchTagIds !== undefined) {
         setDraftThreadContext(draftId, { initialScratchTagIds: nextScratchTagIds });
@@ -743,72 +538,18 @@ export function DraftHeroHeadline({
   };
 
   const projectSelector = shouldShowProjectMenu ? (
-    <Combobox
-      items={orderedKeys}
-      filteredItems={filteredKeys}
-      autoHighlight
-      virtualized
-      itemToStringLabel={labelForKey}
-      open={pickerOpen}
-      onItemHighlighted={(key, eventDetails) => {
-        combobox.onItemHighlighted(pickerOpen, key, eventDetails);
-      }}
-      onOpenChange={(open, eventDetails) => {
-        if (eventDetails.isCanceled) return;
-        if (!open) {
-          closePicker();
-          return;
-        }
-        suppressNextChangeRef.current = false;
-        setPopupMounted(true);
-        setPickerOpen(true);
-        setPickerQuery("");
-      }}
-      onOpenChangeComplete={(open) => {
-        if (!open) setPopupMounted(false);
-      }}
-      value={selectedKey}
-      onValueChange={(key, eventDetails) => {
-        if (suppressNextChangeRef.current) {
-          suppressNextChangeRef.current = false;
-          return;
-        }
-        if (!key) return;
-        if (key === ADD_PROJECT_VALUE) {
-          closePicker();
-          openAddProject();
-          return;
-        }
-        const entry = projectEntryByKey.get(key);
-        if (!entry) return;
-        const isToggleEvent =
-          eventDetails.event instanceof MouseEvent &&
-          (eventDetails.event.shiftKey || eventDetails.event.metaKey || eventDetails.event.ctrlKey);
-        if (isToggleEvent && canCombineEntry(entry)) {
-          eventDetails.cancel();
-          toggleProjectEntry(entry);
-          return;
-        }
-        closePicker();
-        if (!isAdhocGroupDraft && key === activeProjectKey) {
-          return;
-        }
-        void selectProject(
-          resolvedCheckoutByKey?.get(key) ?? readNewThreadProject(entry.targetProject),
-        );
-      }}
-    >
+    <>
       <Tooltip>
         <TooltipTrigger
           render={
-            <ComboboxTrigger
-              render={<InlineButton tone="picker" />}
-              // A combobox is named only by attributes, never by the project name inside it.
+            <InlineButton
+              tone="picker"
               aria-label={
                 isScratchDraft ? t("No project") : (displayProjectTitle ?? t("Choose a project"))
               }
               data-draft-project-trigger=""
               className="pointer-events-auto min-w-0 max-w-full align-baseline"
+              onClick={() => openPickerWithTag(null, false)}
             />
           }
         >
@@ -824,312 +565,26 @@ export function DraftHeroHeadline({
           </TooltipPopup>
         ) : null}
       </Tooltip>
-      <ComboboxPopup
-        align="center"
-        className="w-80 overflow-hidden"
-        render={<TooltipScrollDismissArea holdPositionOnExit />}
-      >
-        <ComboboxSearchInput
-          aria-label={t("Search projects")}
-          placeholder={
-            tagRegistry.tags.length > 0
-              ? gt`Search repositories or #tags…`
-              : t("Search projects...")
-          }
-          value={pickerQuery}
-          onChange={(event) => setPickerQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) {
-              return;
-            }
-            const highlighted = combobox.getHighlightedKey();
-            const entry = highlighted ? projectEntryByKey.get(highlighted) : undefined;
-            const group = entry?.group;
-            if (group && canPinProjectGroup(group) && isProjectPinShortcut(event, keybindings)) {
-              event.preventDefault();
-              event.stopPropagation();
-              toggleProjectGroupPin(group);
-              return;
-            }
-            if (
-              entry &&
-              canCombineEntry(entry) &&
-              event.shiftKey &&
-              !event.ctrlKey &&
-              !event.altKey &&
-              !event.metaKey &&
-              event.key === "Enter"
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              toggleProjectEntry(entry);
-            }
-          }}
-        />
-        {tagRegistry.tags.length > 0 || resolvedActiveTagFilter !== null ? (
-          <div
-            className={cn(
-              "flex items-center gap-1 border-b border-border/60 px-2 py-1.5",
-              isFilterTagsExpanded ? "max-h-28 flex-wrap overflow-y-auto" : "flex-nowrap",
-            )}
-            role="group"
-            aria-label={gt`Filter by tag`}
-            data-testid="draft-picker-tag-filters"
-          >
-            <Button
-              size="xs-pill"
-              variant={resolvedActiveTagFilter === null ? "secondary" : "ghost"}
-              aria-pressed={resolvedActiveTagFilter === null}
-              className="shrink-0"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                setActiveTagFilter(null);
-                setFilterTagsExpanded(false);
-              }}
-            >
-              <T>All</T>
-            </Button>
-            {(isFilterTagsExpanded
-              ? [...partitionedFilterTags.visible, ...partitionedFilterTags.overflow]
-              : partitionedFilterTags.visible
-            ).map((tag) => {
-              const isSelected = resolvedActiveTagFilter === tag.id;
-              return (
-                <Button
-                  key={tag.id}
-                  size="xs-pill"
-                  variant={isSelected ? "secondary" : "ghost"}
-                  aria-pressed={isSelected}
-                  className={cn(
-                    "max-w-full overflow-hidden",
-                    !isFilterTagsExpanded && "min-w-0 shrink",
-                  )}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    setActiveTagFilter(isSelected ? null : tag.id);
-                    setFilterTagsExpanded(false);
-                  }}
-                >
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "size-1.5 shrink-0 rounded-full",
-                      projectIconSwatchClassName(tag.color),
-                    )}
-                  />
-                  <span className="truncate">#{tag.name}</span>
-                </Button>
-              );
-            })}
-            {partitionedFilterTags.overflow.length > 0 ? (
-              <Button
-                size="xs-pill"
-                variant="ghost-muted"
-                data-testid="draft-picker-tags-toggle"
-                aria-expanded={isFilterTagsExpanded}
-                aria-label={isFilterTagsExpanded ? gt`Show less` : gt`More tags`}
-                className={cn("shrink-0", !isFilterTagsExpanded && "ml-auto")}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setFilterTagsExpanded((expanded) => !expanded)}
-              >
-                {isFilterTagsExpanded ? (
-                  <>
-                    <ChevronUpIcon aria-hidden className="size-3" />
-                    <T>Show less</T>
-                  </>
-                ) : (
-                  <>
-                    <span>+{partitionedFilterTags.overflow.length}</span>
-                    <ChevronDownIcon aria-hidden className="size-3" />
-                  </>
-                )}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-        <ComboboxEmpty>
-          <span className="block wrap-anywhere">
-            {activeFilterTag !== null && pickerSearch.length === 0
-              ? gt`No repositories in #${{ name: activeFilterTag.name }}.`
-              : t("No matching projects.")}
-          </span>
-        </ComboboxEmpty>
-        <VirtualizedComboboxList
-          items={filteredKeys}
-          controller={combobox}
-          extraData={listExtraData}
-          initialSelectedIndex={initialSelectedIndex}
-          searchQuery={`${pickerQuery}\0${resolvedActiveTagFilter ?? ""}`}
-          renderItem={(key, index) => {
-            const label = labelForKey(key);
-            const entry = projectEntryByKey.get(key);
-            const entryTags = entryTagsByKey.get(key) ?? EMPTY_TAG_LIST;
-            const selected = entry !== undefined && selectedMember(entry) !== undefined;
-            const combinable = entry ? canCombineEntry(entry) : false;
-            return (
-              <ComboboxItem
-                key={key}
-                index={index}
-                aria-posinset={index + 1}
-                aria-setsize={filteredKeys.length}
-                hideIndicator
-                selectedFill={!isAdhocGroupDraft}
-                value={key}
-              >
-                {key === ADD_PROJECT_VALUE ? (
-                  <FolderPlusIcon className="size-4 shrink-0" />
-                ) : entry ? (
-                  <ProjectFavicon
-                    project={entry.group}
-                    fallbackProjects={groupIconFallbacks(entry.group.memberProjects, entry.group)}
-                    className="size-4 shrink-0"
-                    defer
-                  />
-                ) : null}
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <SharedTooltipTrigger
-                    render={<span className="min-w-0 text-sm" />}
-                    label={label}
-                    side="top"
-                  >
-                    <ProjectLabel name={label} project={entry?.group} />
-                  </SharedTooltipTrigger>
-                  {entryTags.length > 0 ? (
-                    <span className="mt-0.5 flex min-w-0 max-w-full flex-wrap items-center gap-1">
-                      {entryTags.map((tag) => (
-                        <span
-                          key={tag.id}
-                          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-2xs leading-none text-muted-foreground"
-                        >
-                          <span
-                            aria-hidden
-                            className={cn(
-                              "size-1.5 shrink-0 rounded-full",
-                              projectIconSwatchClassName(tag.color),
-                            )}
-                          />
-                          <span className="truncate">#{tag.name}</span>
-                        </span>
-                      ))}
-                    </span>
-                  ) : null}
-                </span>
-                {entry && canPinProjectGroup(entry.group) ? (
-                  <ProjectPinButton
-                    name={entry.group.displayName}
-                    pinned={entry.group.pinned}
-                    shortcutLabel={pinShortcutLabel}
-                    onToggle={() => toggleProjectGroupPin(entry.group)}
-                  />
-                ) : null}
-                {entry && multiRepoEnvironmentIds.size > 0 ? (
-                  <span className="flex shrink-0">
-                    <Checkbox
-                      checked={selected}
-                      tabIndex={-1}
-                      aria-label={
-                        selected
-                          ? t("Remove {name} from group", { name: entry.group.displayName })
-                          : t("Combine with {name}", { name: entry.group.displayName })
-                      }
-                      disabled={!combinable || (selected && selectedProjectIdsForDraft.length <= 1)}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        suppressNextChangeRef.current = true;
-                      }}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        suppressNextChangeRef.current = false;
-                      }}
-                      onCheckedChange={() => toggleProjectEntry(entry)}
-                    />
-                  </span>
-                ) : null}
-                {entry && showProjectEnvironments ? (
-                  <ProjectEnvironmentBadge
-                    group={entry.group}
-                    primaryEnvironmentId={primaryEnvironmentId}
-                    machineByEnvironmentId={environmentMachineById}
-                  />
-                ) : null}
-              </ComboboxItem>
-            );
-          }}
-        />
-        {activeFilterTag !== null &&
-        scratchTargetEnvironmentId !== null &&
-        canStartTaggedScratch &&
-        !pendingSelection &&
-        !isAdhocGroupDraft &&
-        draftId ? (
-          <div className="border-t border-border/70 px-2 py-1.5">
-            <Button
-              size="xs"
-              variant="ghost"
-              className="w-full justify-start"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                const tagId = activeFilterTag.id;
-                closePicker();
-                void startScratch([tagId]);
-              }}
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  projectIconSwatchClassName(activeFilterTag.color),
-                )}
-              />
-              <span className="min-w-0 truncate">
-                {gt`Start in #${{ name: activeFilterTag.name }} (No repo)`}
-              </span>
-            </Button>
-          </div>
-        ) : null}
-        {(pendingSelection || isAdhocGroupDraft) && draftId ? (
-          <div className="space-y-2 border-t border-border/70 px-3 py-2.5">
-            {selectedProjectIdsForDraft.length > 1 ? (
-              <Input
-                size="sm"
-                aria-label={t("Group name")}
-                placeholder={t("Group name")}
-                value={groupTitle}
-                maxLength={200}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    applySelectedProjects(selectedProjectsResolved);
-                    closePicker();
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    closePicker();
-                  }
-                }}
-                onChange={(event) => {
-                  setPendingGroupTitle(event.target.value);
-                }}
-              />
-            ) : null}
-            <div className="flex justify-end">
-              <Button
-                size="sm"
-                onClick={() => {
-                  if (pendingSelection || pendingGroupTitle !== null)
-                    applySelectedProjects(selectedProjectsResolved);
-                  closePicker();
-                }}
-              >
-                {t("Done")}
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </ComboboxPopup>
-    </Combobox>
+      <RepositoryScopePicker
+        mode="draft"
+        open={pickerState.open}
+        onOpenChange={(open) => {
+          if (!open) closePicker();
+        }}
+        initialActiveTagFilter={pickerState.initialActiveTagFilter}
+        initialTagsExpanded={pickerState.initialTagsExpanded}
+        initialSelectedKeys={initialSelectedPickerKeys}
+        initialGroupTitle={isAdhocGroupDraft ? (draftSession?.groupTitle ?? null) : null}
+        showGroupNameInput
+        initialEnvironmentScope={selectedEnvironmentId ?? activeSidebarEnvironmentId}
+        excludedEnvironmentIds={excludedSidebarEnvironmentIds}
+        onAddProject={() => {
+          closePicker();
+          openAddProject();
+        }}
+        onConfirm={handlePickerConfirm}
+      />
+    </>
   ) : (
     <button
       type="button"
@@ -1364,7 +819,7 @@ export function DraftHeroHeadline({
           {projectSelector}
           {scratchTagSelector !== null ? (
             <>
-              <span aria-hidden className="select-none text-muted-foreground/50">
+              <span aria-hidden className="text-muted-foreground/40">
                 ·
               </span>
               {scratchTagSelector}
@@ -1375,7 +830,7 @@ export function DraftHeroHeadline({
         <div className="mt-2 flex min-h-6 w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm">
           {derivedTagTriggers}
           {derivedTagTriggers !== null && orStartWithoutProject !== null ? (
-            <span aria-hidden className="select-none text-muted-foreground/50">
+            <span aria-hidden className="text-muted-foreground/40">
               ·
             </span>
           ) : null}

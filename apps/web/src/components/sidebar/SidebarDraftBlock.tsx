@@ -1,3 +1,4 @@
+import { deriveAdhocGroupTitle } from "@t3tools/client-runtime/operations/create-workspace";
 import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import type { ContextMenuSource } from "@t3tools/contracts";
@@ -431,7 +432,13 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
               props.projectIconFallbacksByKey?.get(projectKey) ?? EMPTY_PROJECTS
             }
             projectDisplayName={
-              (isAdhocGroup ? session.groupTitle : undefined) ??
+              (isAdhocGroup
+                ? (session.groupTitle ??
+                  deriveAdhocGroupTitle(
+                    session.selectedProjectIds,
+                    (id) => props.projectByKey.get(`${session.environmentId}:${id}`)?.title,
+                  ))
+                : undefined) ??
               props.projectDisplayNameByKey.get(projectKey) ??
               null
             }

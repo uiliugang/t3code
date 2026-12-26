@@ -51,7 +51,11 @@ export interface SidebarTagGroupHeaderProps {
   readonly dot: SidebarGroupDot | null;
   readonly isDropActive?: boolean;
   readonly onToggle: (groupKey: string) => void;
-  readonly onNewThread?: (tagId: TagId | null, repositoryKey: string | null) => void;
+  readonly onNewThread?: (
+    tagId: TagId | null,
+    repositoryKey: string | null,
+    options?: { readonly forcePicker?: boolean },
+  ) => void;
   readonly onContextMenu?: (
     target: {
       readonly kind: SidebarGroupKind;
@@ -217,7 +221,11 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
               aria-label={gt`New thread in ${{ name: label }}`}
               onClick={(event) => {
                 event.stopPropagation();
-                onNewThread(tagId, repositoryKey);
+                if (event.shiftKey) {
+                  onNewThread(tagId, repositoryKey, { forcePicker: true });
+                } else {
+                  onNewThread(tagId, repositoryKey);
+                }
               }}
             >
               <PlusIcon className="size-3.5" />

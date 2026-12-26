@@ -7,6 +7,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  ThreadId,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -24,6 +25,8 @@ import type { ComposerDraft } from "../../state/use-composer-drafts";
 const mocks = vi.hoisted(() => ({
   restoreModelOptions: vi.fn((value: unknown) => value),
   projects: vi.fn(),
+  threads: vi.fn(),
+  serverConfigs: vi.fn(),
   status: vi.fn(),
   refs: vi.fn(),
   readFile: vi.fn(),
@@ -52,9 +55,9 @@ vi.mock("../../state/atom-registry", () => ({
 }));
 vi.mock("../../state/entities", () => ({
   useProjects: mocks.projects,
-  useThreadShells: () => [],
+  useThreadShells: () => mocks.threads(),
   useEnvironmentServerConfig: () => mocks.serverConfig() ?? null,
-  useServerConfigs: () => new Map(),
+  useServerConfigs: () => mocks.serverConfigs(),
 }));
 vi.mock("../../state/vcs", () => ({
   vcsEnvironment: { status: mocks.status, listRefs: mocks.refs },
@@ -160,6 +163,8 @@ function setup() {
   mocks.registry.mockReturnValue(registry);
   const projects = [project("one", "a"), project("one", "b"), project("two", "b")];
   mocks.projects.mockReturnValue(projects);
+  mocks.threads.mockReturnValue([]);
+  mocks.serverConfigs.mockReturnValue(new Map());
   mocks.presentation.mockReturnValue({
     isReady: true,
     presentation: { connection: { phase: "connected", error: null } },
@@ -284,7 +289,7 @@ function setup() {
         ),
       );
       // The draft screen applies a project whenever it shows without a draft.
-      if (active && current.draftKey === null) {
+      if (active && routeDraftId === undefined && current.draftKey === null) {
         await act(async () => current.setProject(projects[0]!));
       }
     },
@@ -666,5 +671,97 @@ it("invalidates an in-flight switchEnvironment on setProject and aborts draft op
     expect(screen.current.selectedProject).toEqual(regularC);
   } finally {
     op.finish();
+  }
+});
+
+it("resolves a route-bound scratch draft even when Bot is the sole resident of the scratch container", async () => {
+  const scratch: EnvironmentProject = { ...project("one", "scratch-1"), isScratch: true };
+  const standaloneBot = {
+    ...project("one", "bot-only"),
+    workspaceRoot: "/tmp/.t3/bot",
+  };
+  const regular = project("one", "repo");
+  const botThreads = [
+    {
+      environmentId: scratch.environmentId,
+      id: ThreadId.make("bot:thread-1"),
+      projectId: scratch.id,
+      archivedAt: null,
+    },
+    {
+      environmentId: standaloneBot.environmentId,
+      id: ThreadId.make("bot:thread-2"),
+      projectId: standaloneBot.id,
+      archivedAt: null,
+    },
+  ];
+  const configs = new Map([
+    [
+      scratch.environmentId,
+      {
+        settings: { ...DEFAULT_SERVER_SETTINGS, botThreadId: ThreadId.make("bot:thread-1") },
+        scratchWorkspaceRoot: scratch.workspaceRoot,
+      },
+    ],
+  ]);
+
+  {
+    using screen = setup();
+    mocks.projects.mockReturnValue([regular, scratch, standaloneBot]);
+    mocks.threads.mockReturnValue(botThreads);
+    mocks.serverConfigs.mockReturnValue(configs);
+
+    const scratchDraftId = mocks.createDraft({
+      environmentId: scratch.environmentId,
+      projectId: scratch.id,
+    });
+    await screen.render(true, undefined, scratchDraftId);
+    expect(screen.current.unopenableRouteDraft).toBeNull();
+    expect(screen.current.selectedProject).toEqual(scratch);
+    expect(screen.current.isScratchDraft).toBe(true);
+  }
+
+  {
+    using screen = setup();
+    mocks.projects.mockReturnValue([regular, scratch, standaloneBot]);
+    mocks.threads.mockReturnValue(botThreads);
+    mocks.serverConfigs.mockReturnValue(configs);
+
+    const botDraftId = mocks.createDraft({
+      environmentId: standaloneBot.environmentId,
+      projectId: standaloneBot.id,
+    });
+    await screen.render(true, undefined, botDraftId);
+    expect(screen.current.unopenableRouteDraft).toEqual({
+      draftId: botDraftId,
+      kind: "pickProject",
+    });
+  }
+
+  {
+    using screen = setup();
+    const unhydratedScratch: EnvironmentProject = {
+      ...project("one", "scratch-offline"),
+      title: "No project",
+      workspaceRoot: "/tmp/.t3/scratch",
+    };
+    mocks.projects.mockReturnValue([regular, unhydratedScratch, standaloneBot]);
+    mocks.threads.mockReturnValue([
+      {
+        environmentId: unhydratedScratch.environmentId,
+        id: ThreadId.make("bot:thread-offline"),
+        projectId: unhydratedScratch.id,
+        archivedAt: null,
+      },
+    ]);
+    mocks.serverConfigs.mockReturnValue(new Map());
+
+    const offlineScratchDraftId = mocks.createDraft({
+      environmentId: unhydratedScratch.environmentId,
+      projectId: unhydratedScratch.id,
+    });
+    await screen.render(true, undefined, offlineScratchDraftId);
+    expect(screen.current.unopenableRouteDraft).toBeNull();
+    expect(screen.current.selectedProject).toEqual(unhydratedScratch);
   }
 });

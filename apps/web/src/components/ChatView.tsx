@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useUiTranslation } from "../hooks/useUiTranslation";
 
+import { deriveAdhocGroupTitle } from "@t3tools/client-runtime/operations/create-workspace";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, plural, part as gtPart, useGT, useMessages } from "gt-react";
@@ -4824,7 +4825,19 @@ export default function ChatView(props: ChatViewProps) {
                     }
                     activeProject={isActiveBot ? null : (activeProject ?? null)}
                     activeProjectNameOverride={
-                      isAdhocGroupDraft ? draftThread?.groupTitle : undefined
+                      isAdhocGroupDraft
+                        ? (draftThread?.groupTitle ??
+                          deriveAdhocGroupTitle(
+                            draftThread?.selectedProjectIds,
+                            (id) =>
+                              readProjects().find(
+                                (project) =>
+                                  project.environmentId === activeThread.environmentId &&
+                                  project.id === id,
+                              )?.title,
+                          ) ??
+                          undefined)
+                        : undefined
                     }
                     activeProjectIsGroupOverride={isAdhocGroupDraft}
                     parentThreadLink={headerParentThreadLink}

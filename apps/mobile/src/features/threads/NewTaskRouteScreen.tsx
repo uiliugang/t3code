@@ -29,6 +29,7 @@ import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-
 import {
   buildProjectRepositoryLookup,
   isMultiRootProject,
+  matchRepositoryOrTagSearch,
   resolveNewThreadTagIntent,
   resolveProjectRepositoryKeys,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
@@ -393,24 +394,47 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       : unfilteredListScopes.filter((scope) =>
           (scopeTagsByKey.get(scope.key) ?? []).some((tag) => tag.id === effectiveTagFilter),
         );
-  const trimmedSearch = searchText.trim().toLowerCase();
-  const tagSearchQuery = trimmedSearch.startsWith("#") ? trimmedSearch.slice(1) : trimmedSearch;
+  const trimmedSearch = searchText.trim();
   const visibleScopes =
     trimmedSearch.length === 0
       ? listScopes
       : (() => {
-          const baseMatches = new Set(
-            filterProjectScopes(listScopes, searchText).map((scope) => scope.key),
-          );
-          return listScopes.filter((scope) => {
-            if (baseMatches.has(scope.key)) return true;
+          const isTagOnlySearch = trimmedSearch.startsWith("#");
+          const baseMatches = isTagOnlySearch
+            ? new Set<string>()
+            : new Set(filterProjectScopes(listScopes, searchText).map((scope) => scope.key));
+          const repoMatched: typeof listScopes = [];
+          const tagOnlyMatched: typeof listScopes = [];
+          for (const scope of listScopes) {
             const scopeTags = scopeTagsByKey.get(scope.key) ?? [];
-            return scopeTags.some(
-              (tag) =>
-                `#${tag.name}`.toLowerCase().includes(trimmedSearch) ||
-                (tagSearchQuery.length > 0 && tag.name.toLowerCase().includes(tagSearchQuery)),
-            );
-          });
+            const tagNames = scopeTags.flatMap((tag) => [tag.name, tag.normalizedName]);
+            if (isTagOnlySearch) {
+              if (
+                matchRepositoryOrTagSearch({
+                  query: trimmedSearch,
+                  repositoryTexts: [],
+                  tagNames,
+                }) !== null
+              ) {
+                repoMatched.push(scope);
+              }
+              continue;
+            }
+            if (baseMatches.has(scope.key)) {
+              repoMatched.push(scope);
+              continue;
+            }
+            if (
+              matchRepositoryOrTagSearch({
+                query: trimmedSearch,
+                repositoryTexts: [],
+                tagNames,
+              }) !== null
+            ) {
+              tagOnlyMatched.push(scope);
+            }
+          }
+          return [...repoMatched, ...tagOnlyMatched];
         })();
   const resumedDestinationKeyRef = useRef<string | null>(null);
   const reservedDestinationProject = incomingShare?.destination

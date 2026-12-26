@@ -222,6 +222,20 @@ function deriveAutoGroupTitle(roots: readonly Pick<ProjectWorkspaceRoot, "alias"
   return `${head}${suffix}`;
 }
 
+export function deriveAdhocGroupTitle(
+  selectedProjectIds: readonly ProjectId[] | null | undefined,
+  resolveProjectTitle: (projectId: ProjectId) => string | null | undefined,
+): string | null {
+  if (!selectedProjectIds || selectedProjectIds.length < 2) return null;
+  const aliases: Array<{ readonly alias: string }> = [];
+  for (const id of selectedProjectIds) {
+    const title = resolveProjectTitle(id)?.trim();
+    if (title) aliases.push({ alias: title });
+  }
+  if (aliases.length < 2) return null;
+  return deriveAutoGroupTitle(aliases);
+}
+
 export function deriveAdhocGroupLogicalKey(
   environmentId: EnvironmentId,
   roots: readonly Pick<ProjectWorkspaceRoot, "sourcePath">[],
