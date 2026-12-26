@@ -706,6 +706,8 @@ export const makeSharedStdioRoute = Effect.fn("McpGateway.makeSharedStdioRoute")
   // used it. One that never listened may only be quiet, so its server waits longer, and for a newer
   // client.
   const restWhenAbandoned = Effect.fn("McpGateway.restWhenAbandoned")(function* (id: string) {
+    if (!clients.has(id)) return;
+    yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
     let idle = 0;
     for (let client = clients.get(id); client; client = clients.get(id)) {
       const { route, uses } = client;
