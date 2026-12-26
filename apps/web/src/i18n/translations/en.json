@@ -12673,6 +12673,27 @@
   "336454176dc64618": "Draft",
   "724d858915fac684": "Review",
   "0437621fc311ddec": "Checks",
+  "10c71b830b432399": "Focus",
+  "7fbaa7be6a057182": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " to review"],
+        "other": [["count"], " to review"]
+      }
+    ]
+  ],
+  "afdce33d6b82769d": ["Focus ", ["repository"]],
+  "7f05240b4ad4da2d": "Relevant to you",
+  "afc3969c9af141ca": [
+    "Latest",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "981bf38a0194ba8d": "Open issue",
   "f685b6f885e3b148": "Back to chat",
   "628f5a2b4d213790": ["Review (", ["count"], ")"],
@@ -12705,6 +12726,9 @@
   "abfc2d0b78393de8": "Couldn't search the host",
   "c697fb7652f28276": "No matching issues or change requests",
   "5bbcf39f010d35cd": [["reaction"], ", ", ["count"]],
+  "3e856c7815b1b0d0": "Filter by repository",
+  "b9f013faa0494d8b": "Expand all",
+  "62b21aa03339236f": "Collapse all",
   "c2debe4f557551bb": "The conversation could not be updated",
   "0a1e46afca4b6be6": "Unresolve",
   "fa70d2a49fb3a393": "Resolve",
@@ -12743,6 +12767,7 @@
   "c4da46c1c7f9360f": "Review required",
   "8bab2d861adc005b": "Ready to merge",
   "6b283ade3bc91978": "Checks passing",
+  "c1ddf63af776f8ce": "Authored",
   "e11c623ba869d152": "No merge method is available for this repository.",
   "4a136718f03dfa56": "Close",
   "38164fb184cc3c21": ["Close #", ["number"]],
@@ -13040,6 +13065,9 @@
   "c91dc386a8716928": "The host refused the new title.",
   "4414a8cc89aee2a4": "Filter by state",
   "f2fd6e03515d9abc": "Filter by involvement",
+  "cc9ec44bfc79dea6": "Group pull requests",
+  "fb7c965bab9e01e1": "By repository",
+  "222987ddb84639e7": "By involvement",
   "a29603c0eaad2794": "Search pull requests, or label:bug",
   "15ee8bc75c1646fe": "Select a pull request first",
   "534ca1f3a56c84db": "Open settings",

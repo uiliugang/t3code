@@ -20,6 +20,7 @@ const preferences = {
   author: "me",
   labels: ["bug", "priority"],
   sort: "updated",
+  groupBy: "involvement",
 } as const satisfies PullRequestListPreferences;
 
 describe("saved PR views", () => {
@@ -44,5 +45,15 @@ describe("saved PR views", () => {
       selectedEnvironmentId: "other",
       selectedProjectId: "other",
     });
+  });
+
+  it("omits the default repository groupBy and preserves involvement in preferences and saved views", () => {
+    expect(
+      pullRequestListPreferences({ involvement: "all", state: "open", groupBy: "repository" }),
+    ).toEqual({ involvement: "all", state: "open" });
+    expect(
+      pullRequestListPreferences({ involvement: "all", state: "open", groupBy: "involvement" }),
+    ).toEqual({ involvement: "all", state: "open", groupBy: "involvement" });
+    expect(pullRequestSavedViewPatch(preferences).groupBy).toBe("involvement");
   });
 });

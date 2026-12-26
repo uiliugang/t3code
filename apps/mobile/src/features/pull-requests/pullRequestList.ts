@@ -23,6 +23,7 @@ import type { MessageResolver } from "../../i18n/messages";
 export const PR_LIST_PAGE_SIZE = 30;
 export {
   DEFAULT_PR_LIST_CONTROLS,
+  DEFAULT_PULL_REQUEST_GROUP_BY,
   distinctIgnoringCase,
   filterPullRequestList,
   includesIgnoringCase,
@@ -34,9 +35,11 @@ export {
   pullRequestListKey,
   pullRequestListRowsAreEqual,
   pullRequestProjectChoices,
+  resolvePullRequestGroupBy,
   toggledPullRequestLabels,
   withoutScratchProjectScope,
   type PullRequestListControls,
+  type PullRequestListGroupBy,
 } from "@t3tools/client-runtime/pull-request-list";
 
 export type EnvironmentPullRequestListEntry = PullRequestListEntry & {

@@ -1,4 +1,19 @@
+import {
+  areAllRepositoriesCollapsed,
+  DEFAULT_PULL_REQUEST_GROUP_BY,
+  groupPullRequestsByRepositorySchemeB,
+  mergeRepositoryFacetsForScopedView,
+  normalizeCollapsedRepositories,
+  pullRequestEntryRole,
+  resolvePullRequestGroupBy,
+  toggleAllRepositoriesCollapsed,
+  toggleCollapsedRepository,
+  type PullRequestEntryRole,
+  type PullRequestListGroupBy,
+  type PullRequestRepositoryFacet,
+} from "@t3tools/client-runtime/pull-request-grouping";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
+import * as Schema from "effect/Schema";
 import {
   heldPullRequestListEntriesAtom,
   meituanCodeListSignInIssue,
@@ -47,11 +62,14 @@ import {
   mergePullRequestDiffStats,
   pullRequestDiffStatKey,
   pullRequestEntryKey,
+  pullRequestEnvironmentSetKey,
   pullRequestListAnsweredEmpty,
   rankPullRequestMatches,
+  readPullRequestDiffStat,
   pullRequestStatsRefreshBatches,
   pullRequestStatsRequestBatches,
   retainVisiblePullRequestStatsBatches,
+  sortFlatPullRequests,
   type EnvironmentPullRequestEntry,
   type MergedPullRequestList,
   type PullRequestDiffStats,
@@ -92,6 +110,7 @@ import {
 } from "./pullRequestListOptions";
 import { PullRequestsColumn } from "./PullRequestsColumn";
 import { PullRequestListGroups } from "./PullRequestListGroups";
+import { PullRequestRepoQuickBar } from "./PullRequestRepoQuickBar";
 import { pullRequestPanelReference } from "./usePullRequestDetail";
 import { usePullRequestIntentPrefetch } from "./usePullRequestIntentPrefetch";
 import {
@@ -118,6 +137,7 @@ import { PanelLayoutControls, RightPanelMaximizeControl } from "../chat/PanelLay
 import { Button } from "../ui/button";
 import { SidebarInset, useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
+import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useActiveCopyReferenceReader } from "~/hooks/useActiveCopyReferenceTarget";
 import { copyActiveReference } from "~/lib/copyThreadReference";
@@ -184,6 +204,9 @@ const EMPTY_PREVIEW_SESSIONS = {};
 const EMPTY_PREVIEW_DESKTOP_STATE = {};
 const EMPTY_TERMINAL_LABELS = new Map<string, string>();
 const EMPTY_PENDING_SURFACES = new Set<string>();
+const COLLAPSED_REPOS_STORAGE_KEY = "t3.pullRequests.collapsedRepos";
+const CollapsedReposSchema = Schema.Array(Schema.String);
+const EMPTY_COLLAPSED_REPOS: ReadonlyArray<string> = [];
 const heldRowReaders = new WeakMap<
   EnvironmentPullRequestEntry,
   Map<string, ReturnType<typeof heldPullRequestListEntriesAtom<EnvironmentPullRequestEntry>>>
@@ -226,6 +249,11 @@ export function PullRequestsPage() {
   const resolve = useMessages();
   const search = useSearch({ from: "/_chat/pull-requests" });
   const sort = search.sort ?? "ready";
+  const groupBy = resolvePullRequestGroupBy(search.groupBy);
+  const [collapsedRepoList, setCollapsedRepoList] = useLocalStorage<
+    ReadonlyArray<string>,
+    ReadonlyArray<string>
+  >(COLLAPSED_REPOS_STORAGE_KEY, EMPTY_COLLAPSED_REPOS, CollapsedReposSchema);
   const statsPolicy: PullRequestStatsPolicy =
     sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const navigate = useNavigate({ from: "/pull-requests" });
@@ -236,6 +264,7 @@ export function PullRequestsPage() {
   );
   const {
     capableEnvironments,
+    capableProjects,
     scopedEnvironmentId,
     environmentKey,
     capabilityKnown,
@@ -307,6 +336,9 @@ export function PullRequestsPage() {
           involvement: next.involvement ?? previous.involvement,
           state: next.state ?? previous.state,
           ...(next.sort && next.sort !== "ready" ? { sort: next.sort } : {}),
+          ...(next.groupBy && next.groupBy !== DEFAULT_PULL_REQUEST_GROUP_BY
+            ? { groupBy: next.groupBy }
+            : {}),
           ...(next.repository ? { repository: next.repository } : {}),
           ...(next.number ? { number: next.number } : {}),
           ...(next.projectId ? { projectId: next.projectId } : {}),
@@ -1177,12 +1209,208 @@ export function PullRequestsPage() {
     involvement: search.involvement,
   });
   const showProvider = hostEntries.length > 1;
+  // Tracks an environmentId auto-set by focusRepository across TanStack Router's async transition.
+  const [autoScopedEnv, setAutoScopedEnv] = useState<{
+    readonly target: EnvironmentId | null;
+    readonly arrived: boolean;
+  } | null>(null);
+  if (autoScopedEnv !== null) {
+    if (!autoScopedEnv.arrived && scopedEnvironmentId === autoScopedEnv.target) {
+      setAutoScopedEnv(
+        autoScopedEnv.target === null ? null : { target: autoScopedEnv.target, arrived: true },
+      );
+    } else if (autoScopedEnv.arrived && scopedEnvironmentId !== autoScopedEnv.target) {
+      setAutoScopedEnv(null);
+    }
+  }
+  const isAutoScopedEnvironment = autoScopedEnv !== null;
+  const [unscopedFacetsState, setUnscopedFacetsState] = useState<{
+    readonly scope: string;
+    readonly signature: string;
+    readonly facets: ReadonlyArray<PullRequestRepositoryFacet>;
+  }>(() => ({ scope: "", signature: "", facets: [] }));
+  const roleByEntryKey = new Map<string, PullRequestEntryRole>();
+  const rawFlatEntries: EnvironmentPullRequestEntry[] = [];
+  for (const group of displayGroups) {
+    const role: PullRequestEntryRole =
+      group.key === "authored" ? "authored" : group.key === "reviewRequested" ? "reviewing" : null;
+    for (const entry of group.entries) {
+      rawFlatEntries.push(entry);
+      if (role !== null) roleByEntryKey.set(pullRequestEntryKey(entry), role);
+    }
+  }
+  const flatEntries =
+    scopedProjectId !== undefined
+      ? sortFlatPullRequests(
+          rawFlatEntries,
+          sort,
+          typedParsed.text,
+          (entry) =>
+            entry.additions + entry.deletions > 0 ||
+            readPullRequestDiffStat(statsByRow, entry) !== undefined,
+          search.involvement,
+        )
+      : rawFlatEntries;
+  const roleOf = (entry: EnvironmentPullRequestEntry): PullRequestEntryRole =>
+    roleByEntryKey.get(pullRequestEntryKey(entry)) ?? pullRequestEntryRole(entry, viewers);
+  const repoGrouping = groupPullRequestsByRepositorySchemeB({
+    entries: flatEntries,
+    involvement: search.involvement,
+    scopedToSingleProject: scopedProjectId !== undefined,
+    roleOf,
+  });
+  const facetEnvironmentKey = isAutoScopedEnvironment
+    ? pullRequestEnvironmentSetKey(capableEnvironments.map((e) => e.environmentId))
+    : environmentKey;
+  const repoFacetScopeKey = `${facetEnvironmentKey}:${search.state}:${search.involvement}:${search.host ?? ""}:${search.draft ?? ""}:${search.review ?? ""}:${search.checks ?? ""}:${search.author ?? ""}:${search.labels?.join("\u0000") ?? ""}:${typedQuery}`;
+  const repoFacetsSignature = repoGrouping.facets
+    .map(
+      (facet) =>
+        `${facet.key}:${facet.projectId}:${facet.environmentId ?? ""}:${facet.count}:${facet.reviewRequestedCount}:${facet.latestTimestamp}:${facet.displayName}`,
+    )
+    .join("|");
+  const sameRepoFacetScope = unscopedFacetsState.scope === repoFacetScopeKey;
+  const canRecordUnscopedFacets =
+    scopedProjectId === undefined && answered !== null && !showingCarried;
+  if (!sameRepoFacetScope) {
+    setUnscopedFacetsState({
+      scope: repoFacetScopeKey,
+      signature: canRecordUnscopedFacets ? repoFacetsSignature : "",
+      facets: canRecordUnscopedFacets ? repoGrouping.facets : [],
+    });
+  } else if (canRecordUnscopedFacets && unscopedFacetsState.signature !== repoFacetsSignature) {
+    setUnscopedFacetsState({
+      scope: repoFacetScopeKey,
+      signature: repoFacetsSignature,
+      facets: repoGrouping.facets,
+    });
+  }
+  const unscopedFacets = sameRepoFacetScope ? unscopedFacetsState.facets : [];
+  const activeProject =
+    scopedProjectId === undefined
+      ? undefined
+      : {
+          projectId: scopedProjectId,
+          ...(scopedProject?.environmentId === undefined
+            ? {}
+            : { environmentId: scopedProject.environmentId }),
+          title:
+            scopedProject?.repositoryIdentity?.displayName ??
+            scopedProject?.title ??
+            scopedProjectId,
+        };
+  const currentScopedSettled = answered !== null && !showingCarried && !activeQuery.isPending;
+  const quickFilterFacets =
+    scopedProjectId !== undefined
+      ? mergeRepositoryFacetsForScopedView(
+          unscopedFacets,
+          repoGrouping.facets,
+          activeProject,
+          currentScopedSettled,
+        )
+      : unscopedFacets.length > 0 && showingCarried
+        ? unscopedFacets
+        : repoGrouping.facets;
+  const collapsedRepos = new Set(normalizeCollapsedRepositories(collapsedRepoList));
+  const collapsibleRepoKeys = repoGrouping.sections.flatMap((section) =>
+    section.kind === "repository" ? [section.key] : [],
+  );
+  const allReposCollapsed = areAllRepositoriesCollapsed(collapsedRepos, collapsibleRepoKeys);
+  const toggleRepoCollapse = (repoKey: string) => {
+    setCollapsedRepoList((current) =>
+      normalizeCollapsedRepositories([
+        ...toggleCollapsedRepository(new Set(normalizeCollapsedRepositories(current)), repoKey),
+      ]),
+    );
+  };
+  const toggleAllReposCollapsed = () => {
+    setCollapsedRepoList((current) =>
+      normalizeCollapsedRepositories([
+        ...toggleAllRepositoriesCollapsed(
+          new Set(normalizeCollapsedRepositories(current)),
+          collapsibleRepoKeys,
+        ),
+      ]),
+    );
+  };
+  const clearAutoScopedEnvironment = () => {
+    setAutoScopedEnv(scopedEnvironmentId === null ? null : { target: null, arrived: false });
+  };
+  const focusRepository = (target: {
+    readonly projectId: ProjectId;
+    readonly environmentId?: string | undefined;
+  }) => {
+    const sameProject =
+      scopedProjectId === target.projectId &&
+      (target.environmentId === undefined ||
+        (scopedProject !== undefined && scopedProject.environmentId === target.environmentId));
+    if (sameProject) {
+      if (isAutoScopedEnvironment) {
+        clearAutoScopedEnvironment();
+        updateListScope({ projectId: undefined, environmentId: undefined });
+      } else {
+        updateListScope({ projectId: undefined });
+      }
+      return;
+    }
+    const sharesProjectId =
+      capableProjects.filter((project) => project.id === target.projectId).length > 1;
+    if (sharesProjectId && target.environmentId !== undefined) {
+      const targetEnvironmentId = target.environmentId as EnvironmentId;
+      if (scopedEnvironmentId === null || isAutoScopedEnvironment) {
+        setAutoScopedEnv({
+          target: targetEnvironmentId,
+          arrived: scopedEnvironmentId === targetEnvironmentId,
+        });
+      }
+      updateListScope({ projectId: target.projectId, environmentId: targetEnvironmentId });
+      return;
+    }
+    if (isAutoScopedEnvironment) {
+      clearAutoScopedEnvironment();
+      updateListScope({ projectId: target.projectId, environmentId: undefined });
+      return;
+    }
+    updateListScope({ projectId: target.projectId });
+  };
+  const clearRepositoryScope = () => {
+    if (isAutoScopedEnvironment) {
+      clearAutoScopedEnvironment();
+      updateListScope({ projectId: undefined, environmentId: undefined });
+      return;
+    }
+    updateListScope({ projectId: undefined });
+  };
+  const projectByKey = new Map(
+    projects.map((project) => [pullRequestProjectKey(project), project] as const),
+  );
+  const searchActive = typedQuery.length > 0;
+  const visibleSweepGroups =
+    groupBy === "repository"
+      ? repoGrouping.sections.map((section) => ({
+          key: section.key,
+          entries:
+            section.kind === "repository" && !searchActive && collapsedRepos.has(section.key)
+              ? []
+              : section.entries,
+        }))
+      : displayGroups;
+  const effectiveCloseSweepRows =
+    groupBy === "repository"
+      ? new Map(
+          visibleSweepGroups.flatMap((section) =>
+            section.entries.map(
+              (entry) => [pullRequestEntryKey(entry), { entry, groupKey: section.key }] as const,
+            ),
+          ),
+        )
+      : closeSweepRows;
   const [closeSweepKeys, setCloseSweepKeys] = useState<ReadonlySet<string>>(() => new Set());
   const closeSensorRef = useRef<SidebarPointerSensor | null>(null);
   // A sweep spans many renders; each step reads the rows on screen at that moment.
   const readCloseSweep = useStableCallback(() => ({
-    displayGroups,
-    closeSweepRows,
+    sweepGroups: visibleSweepGroups,
+    closeSweepRows: effectiveCloseSweepRows,
     closingKeys,
     closeBatch,
     hostActionsOf,
@@ -1191,17 +1419,17 @@ export function PullRequestsPage() {
   useEffect(
     () => () => closeSensorRef.current?.cancel(),
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The pointer sensor lives outside React; a new list under a sweep in progress must end it.
-    [filterKey, search.q, sort],
+    [filterKey, search.q, sort, groupBy],
   );
   const startCloseSweep = useStableCallback(
     (entry: EnvironmentPullRequestEntry, event: PointerEvent) => {
       closeSensorRef.current?.cancel();
       const originKey = pullRequestEntryKey(entry);
-      const group = readCloseSweep().displayGroups.find((candidate) =>
+      const group = readCloseSweep().sweepGroups.find((candidate) =>
         candidate.entries.some((row) => pullRequestEntryKey(row) === originKey),
       );
       if (!group || readCloseSweep().closingKeys.has(originKey)) return;
-      const orderedKeys = readCloseSweep().displayGroups.flatMap((candidate) =>
+      const orderedKeys = readCloseSweep().sweepGroups.flatMap((candidate) =>
         candidate.entries.map(pullRequestEntryKey),
       );
       const canClose = (key: string) => {
@@ -1525,7 +1753,15 @@ export function PullRequestsPage() {
         />
       ) : (
         <PullRequestListGroups
+          groupBy={groupBy}
           groups={displayGroups}
+          repositorySections={repoGrouping.sections}
+          roleOf={roleOf}
+          collapsedRepos={collapsedRepos}
+          searchActive={searchActive}
+          projectByKey={projectByKey}
+          onToggleRepoCollapse={toggleRepoCollapse}
+          onFocusRepository={focusRepository}
           environmentLabels={capableEnvironments.length > 1 ? environmentLabels : null}
           query={typedParsed.text}
           selected={selected}
@@ -1589,6 +1825,10 @@ export function PullRequestsPage() {
   );
   const hostMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
     { value: "", label: t("All"), Icon: Plug2Icon },
+    ...(search.host !== undefined &&
+    !hostEntries.some((entry) => entry.host.toLowerCase() === search.host?.toLowerCase())
+      ? [{ value: search.host, label: search.host, Icon: Plug2Icon }]
+      : []),
     ...hostEntries.map((entry) => {
       const summary = "configured" in entry ? entry : undefined;
       return {
@@ -1653,22 +1893,52 @@ export function PullRequestsPage() {
       onHost={(host) => updateListScope({ host })}
       server={scopedEnvironmentId ?? undefined}
       serverOptions={serverMenuOptions}
-      onServer={(server) => updateListScope({ environmentId: server, projectId: undefined })}
+      onServer={(server) => {
+        setAutoScopedEnv(null);
+        updateListScope({ environmentId: server, projectId: undefined });
+      }}
       projects={scopedProjects}
       projectId={scopedProjectId}
       projectEnvironmentId={scopedProject?.environmentId}
       unavailable={unavailableProjects}
-      onProject={(projectId, environmentId) =>
-        updateListScope(environmentId === undefined ? { projectId } : { projectId, environmentId })
-      }
+      onProject={(projectId, environmentId) => {
+        if (projectId === undefined && environmentId === undefined && isAutoScopedEnvironment) {
+          clearAutoScopedEnvironment();
+          updateListScope({ projectId: undefined, environmentId: undefined });
+          return;
+        }
+        setAutoScopedEnv(null);
+        updateListScope(environmentId === undefined ? { projectId } : { projectId, environmentId });
+      }}
     />
   );
+  const showRepoQuickBar =
+    pullRequestsSupported &&
+    groupBy === "repository" &&
+    (quickFilterFacets.length > 1 || scopedProjectId !== undefined);
+  const repoQuickBar = showRepoQuickBar ? (
+    <PullRequestRepoQuickBar
+      facets={quickFilterFacets}
+      scopedProjectId={scopedProjectId}
+      scopedEnvironmentId={scopedProject?.environmentId}
+      scopedProject={scopedProject}
+      scopedProjectTitle={scopedProject?.repositoryIdentity?.displayName ?? scopedProject?.title}
+      collapsibleRepoCount={searchActive ? 0 : collapsibleRepoKeys.length}
+      allReposCollapsed={allReposCollapsed}
+      onSelectRepository={focusRepository}
+      onClearRepositoryScope={clearRepositoryScope}
+      onToggleAllCollapsed={toggleAllReposCollapsed}
+    />
+  ) : null;
   const showRightPanelControls =
     pullRequestsSupported && (rightPanelAvailable || rightPanelPresent);
   const columnProps = {
     refreshing,
     onRefresh: () => void refreshFromHost(),
     searchValue: search.q ?? "",
+    totalCount: shownCount,
+    groupBy,
+    onGroupBy: (next: PullRequestListGroupBy) => updateListScope({ groupBy: next }),
     involvement: search.involvement,
     state: search.state,
     host: search.host,
@@ -1683,9 +1953,13 @@ export function PullRequestsPage() {
       <SavedViewsMenu
         kind={PULL_REQUEST_SAVED_VIEWS}
         preferences={search}
-        onApply={(preferences) => updateListScope(pullRequestSavedViewPatch(preferences))}
+        onApply={(preferences) => {
+          setAutoScopedEnv(null);
+          updateListScope(pullRequestSavedViewPatch(preferences));
+        }}
       />
     ),
+    repoQuickBar,
     rightPanelControl: !showRightPanelControls ? null : (
       <span
         aria-hidden

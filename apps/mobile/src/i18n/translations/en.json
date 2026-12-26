@@ -336,6 +336,8 @@
   "0917c826a5fdee5a": "on pace",
   "09238d48a640c193": "The issue was sent to the existing thread.",
   "093d5b4900e8179d": "Oldest updated",
+  "fb7c965bab9e01e1": "By repository",
+  "222987ddb84639e7": "By involvement",
   "0951cf56cf62050c": "Switch branch, create branch, or move to a worktree",
   "096cc0de15e75327": "Install",
   "099eef32a2cf82a1": "Image template",
@@ -2633,7 +2635,6 @@
   "9cd256a649ccf009": "Usage access",
   "7328ef5a5167c6e2": "Advanced",
   "85a695899f0fee37": "For Claude threads over 200,000 tokens. “Before cache expires” is in beta.",
-  "488894c9b68517b1": "Automatic updates",
   "0636e5ba7d87a000": "While no agent is working",
   "47df001126c2c3d8": "Status checks",
   "7fd508716da071e1": "Compact idle threads",
@@ -8640,6 +8641,23 @@
   "acd51e3666266cfb": "Choose model",
   "ad0ab5d36745a22b": [["name"], ": installed ", ["installed"], "; required ", ["required"], "."],
   "ad14937d0c6903d6": "Edit",
+  "f639acb56a96a80c": "All repos",
+  "b9f013faa0494d8b": "Expand all",
+  "62b21aa03339236f": "Collapse all",
+  "7f05240b4ad4da2d": "Relevant to you",
+  "01ae2533bad86ff9": "Authored",
+  "aa33f1bf18961089": "Review requested",
+  "37305383d6d62f7a": "Others",
+  "7fbaa7be6a057182": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " to review"],
+        "other": [["count"], " to review"]
+      }
+    ]
+  ],
   "ad271893f311ae30": "This archive contains more than 2,048 entries.",
   "ad363313c369fced": "Bluetooth",
   "ad38faa02e661207": "Turn stopped; the agent is still shutting down",
@@ -9149,6 +9167,7 @@
   "b6bcd5a674924f68": "Pull requests",
   "b6ce3d3b43671157": "Account",
   "b6d5f10b268ac6b6": "All labels",
+  "7bc860e0e3025f5d": "Group by",
   "b6d8055f0ebe5dbc": "Client Storage",
   "b6dc56b0523de27f": "Issuer",
   "b7015c38581f686e": "Could not revoke client access",
@@ -10996,6 +11015,7 @@
   "dccf14facc5fd5a5": ["Update this environment's ", ["product"], " server to use side chats."],
   "dcd6d2153897f9d9": "User message",
   "dcd869ab1f995672": "More filters",
+  "cc9ec44bfc79dea6": "Group pull requests",
   "dcfb78b72269e855": ["Continued for ", ["duration"]],
   "dd07bcf545851ad4": "Could not send feedback to OpenAI",
   "dd12e4956281f080": "Link a pull request",
@@ -12956,7 +12976,6 @@
   "368eb73a01ecd1b4": "Sync",
   "548aaf47a2ff1ba1": "This skill is set to local-only and stays isolated on its origin environment.",
   "bdd9d29335cb297f": "No skill-sync capable environments are currently connected.",
-  "bc180ba81f137d59": "Update available",
   "f01cc711fdfa5553": "Could not sync skills across environments.",
   "8f761dd2e82d6d3d": "Syncing…",
   "c330e8c99a941676": "Host management",
@@ -12970,7 +12989,6 @@
   "7dfbbb07f64b689c": "Connect an environment with skill sync enabled, or manage skills on a single host.",
   "56b74515b80d312a": "Search skills",
   "5f014d7bc67f460f": ["Needs attention (", ["count"], ")"],
-  "969c6dfdfacd5f51": "Needs attention",
   "de7f446026fe37da": [
     [
       "count",

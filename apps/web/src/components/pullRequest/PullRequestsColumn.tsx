@@ -1,7 +1,8 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
+import type { PullRequestListGroupBy } from "@t3tools/client-runtime/pull-request-grouping";
 import type { PullRequestInvolvement, PullRequestListState } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
-import { Plug2Icon, SearchIcon } from "lucide-react";
+import { FolderGit2Icon, Plug2Icon, SearchIcon, UsersIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { isElectron } from "~/env";
@@ -9,6 +10,7 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   WorkspaceBreadcrumb,
   WorkspaceBreadcrumbItem,
@@ -84,6 +86,9 @@ export function PullRequestsColumn({
   refreshing,
   onRefresh,
   searchValue,
+  totalCount,
+  groupBy,
+  onGroupBy,
   involvement,
   state,
   host,
@@ -95,6 +100,7 @@ export function PullRequestsColumn({
   sortMenu,
   filtersMenu,
   savedViewsMenu,
+  repoQuickBar,
   rightPanelControl,
   titlebarControls,
   rightPanelOpen,
@@ -105,6 +111,9 @@ export function PullRequestsColumn({
   refreshing: boolean;
   onRefresh: () => void;
   searchValue: string;
+  totalCount: number;
+  groupBy: PullRequestListGroupBy;
+  onGroupBy: (groupBy: PullRequestListGroupBy) => void;
   involvement: PullRequestInvolvement;
   state: PullRequestListState;
   host: string | undefined;
@@ -116,6 +125,7 @@ export function PullRequestsColumn({
   sortMenu: ReactNode;
   filtersMenu: ReactNode;
   savedViewsMenu: ReactNode;
+  repoQuickBar?: ReactNode;
   rightPanelControl: ReactNode;
   titlebarControls: ReactNode;
   rightPanelOpen: boolean;
@@ -212,7 +222,7 @@ export function PullRequestsColumn({
                 options={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
                 onChange={onInvolvement}
               />
-              {hostMenuOptions.length > 2 ? (
+              {hostMenuOptions.length > 2 || host !== undefined ? (
                 <PullRequestCompactFilterMenu
                   label={t("Filter by host")}
                   value={host ?? ""}
@@ -224,8 +234,13 @@ export function PullRequestsColumn({
           </WorkspaceBreadcrumb>
         ) : (
           <WorkspaceBreadcrumb ariaLabel={t("Pull requests breadcrumb")}>
-            <WorkspaceBreadcrumbItem current>
+            <WorkspaceBreadcrumbItem current className="gap-2">
               <h1 className="truncate">{t("Pull requests")}</h1>
+              {totalCount > 0 ? (
+                <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">
+                  {totalCount}
+                </span>
+              ) : null}
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
         )}
@@ -243,7 +258,54 @@ export function PullRequestsColumn({
             />
             <PullRequestRefreshControl compact refreshing={refreshing} onRefresh={onRefresh} />
           </div>
-        ) : null}
+        ) : (
+          <div
+            role="group"
+            aria-label={gt`Group pull requests`}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-xl bg-muted/80 p-1 [-webkit-app-region:no-drag]"
+          >
+            <SharedTooltipTrigger
+              side="bottom"
+              label={gt`By repository`}
+              render={
+                <button
+                  type="button"
+                  aria-pressed={groupBy === "repository"}
+                  onClick={() => onGroupBy("repository")}
+                  className={cn(
+                    "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    groupBy === "repository"
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              <FolderGit2Icon aria-hidden className="size-3.5 shrink-0" />
+              <span className="sr-only @sm/pr-list:not-sr-only">{gt`By repository`}</span>
+            </SharedTooltipTrigger>
+            <SharedTooltipTrigger
+              side="bottom"
+              label={gt`By involvement`}
+              render={
+                <button
+                  type="button"
+                  aria-pressed={groupBy === "involvement"}
+                  onClick={() => onGroupBy("involvement")}
+                  className={cn(
+                    "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    groupBy === "involvement"
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              <UsersIcon aria-hidden className="size-3.5 shrink-0" />
+              <span className="sr-only @sm/pr-list:not-sr-only">{gt`By involvement`}</span>
+            </SharedTooltipTrigger>
+          </div>
+        )}
         {rightPanelControl}
       </WorkspacePageHeader>
 
@@ -269,17 +331,18 @@ export function PullRequestsColumn({
                 {sortMenu}
                 {filtersMenu}
                 {savedViewsMenu}
-                <PullRequestCompactFilterMenu
-                  label={t("Filter by provider")}
-                  outlined
-                  iconOnly={host !== undefined || isMobile}
-                  triggerIcon={<Plug2Icon aria-hidden className="size-4" />}
-                  triggerLabel={t("All")}
-                  value={host ?? ""}
-                  options={hostMenuOptions}
-                  onChange={(next) => onHost(next === "" ? undefined : next)}
-                  {...(hostMenuOptions.length <= 2 ? { className: "max-sm:hidden" } : {})}
-                />
+                {hostMenuOptions.length > 2 || host !== undefined ? (
+                  <PullRequestCompactFilterMenu
+                    label={t("Filter by provider")}
+                    outlined
+                    iconOnly={host !== undefined || isMobile}
+                    triggerIcon={<Plug2Icon aria-hidden className="size-4" />}
+                    triggerLabel={t("All")}
+                    value={host ?? ""}
+                    options={hostMenuOptions}
+                    onChange={(next) => onHost(next === "" ? undefined : next)}
+                  />
+                ) : null}
               </div>
               {!condensed ? (
                 <div className="hidden shrink-0 sm:flex">
@@ -288,6 +351,7 @@ export function PullRequestsColumn({
               ) : null}
             </div>
             <div ref={markerRef} aria-hidden className="-mt-3 h-px w-full" />
+            {repoQuickBar}
           </div>
 
           {listBody}

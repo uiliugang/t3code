@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 import type { PullRequestSavedView } from "../../persistence/mobile-preferences";
-import { pullRequestSavedViewPreferences } from "./pullRequestSavedViews";
+import { pullRequestSavedViewPreferences, pullRequestViewMatches } from "./pullRequestSavedViews";
 
 const view = {
   id: "review",
@@ -17,6 +17,7 @@ const view = {
       excludedLabels: ["hold", "later"],
     },
     sort: "created",
+    groupBy: "involvement",
     projectId: "project",
     projectEnvironmentId: "remote",
   },
@@ -35,4 +36,24 @@ it("applies a view's environment and controls while keeping other environments' 
       controls: { local, remote: view.controls },
     },
   });
+});
+
+it("distinguishes saved views by grouping mode with repository as the default", () => {
+  const base = {
+    environmentId: null,
+    query: "",
+    controls: { state: "open", involvement: "all", filters: {}, sort: "updated" },
+  } as const;
+  expect(
+    pullRequestViewMatches(base, {
+      ...base,
+      controls: { ...base.controls, groupBy: "repository" },
+    }),
+  ).toBe(true);
+  expect(
+    pullRequestViewMatches(base, {
+      ...base,
+      controls: { ...base.controls, groupBy: "involvement" },
+    }),
+  ).toBe(false);
 });
