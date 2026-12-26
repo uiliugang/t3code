@@ -1707,7 +1707,11 @@ it.live(
         assert.isNotEmpty(inspectArgs);
         assert.isTrue(
           inspectArgs.every(
-            (args) => !args.includes("--ignored") && args.includes("--untracked-files=normal"),
+            (args) =>
+              args.includes("--no-optional-locks") &&
+              args.includes("--no-renames") &&
+              !args.includes("--ignored") &&
+              args.includes("--untracked-files=normal"),
           ),
         );
         assert.notInclude(operations, "ManagedWorktrees.branch");

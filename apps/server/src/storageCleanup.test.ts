@@ -566,7 +566,20 @@ const cleanupFixture = (
             if (input.operation === "StorageCleanup.branchChanged" && input.args[0] === "rev-parse")
               branchChangedChecks++;
             if (input.operation === "StorageCleanup.localChanges") localChangesChecks++;
-            if (input.args[0] === "status") statusCommands++;
+            const subcommand = (() => {
+              for (let i = 0; i < input.args.length; i++) {
+                const arg = input.args[i]!;
+                if (arg === "--no-optional-locks") continue;
+                if (arg === "-c" || arg === "-C" || arg === "--git-dir" || arg === "--work-tree") {
+                  i++;
+                  continue;
+                }
+                if (arg.startsWith("--git-dir=") || arg.startsWith("--work-tree=")) continue;
+                return arg;
+              }
+              return undefined;
+            })();
+            if (subcommand === "status") statusCommands++;
             // Inject the edit after cleanup's inspections, just before removal checks status.
             if (editBeforeRemoval && input.args.includes("--porcelain"))
               yield* fs.writeFileString(`${worktree}/tracked.txt`, "late edit\n");

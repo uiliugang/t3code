@@ -219,6 +219,7 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
       operation: "StorageCleanup.localChanges",
       cwd,
       args: [
+        "--no-optional-locks",
         "status",
         "--porcelain=v1",
         "-z",
