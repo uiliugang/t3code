@@ -159,16 +159,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
             data-privacy={isScratch || isTag ? undefined : "project"}
             dir={textDirection(label)}
           >
-            {isTag ? (
-              <>
-                <span aria-hidden className="me-px font-medium text-sidebar-muted-foreground/60">
-                  #
-                </span>
-                {label}
-              </>
-            ) : (
-              label
-            )}
+            {label}
           </span>
           <span className="inline-flex shrink-0 items-center gap-1.5">
             <span
@@ -223,9 +214,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
               type="button"
               size="icon-micro"
               variant="ghost-muted"
-              aria-label={
-                isTag ? gt`New thread in #${{ name: label }}` : gt`New thread in ${{ name: label }}`
-              }
+              aria-label={gt`New thread in ${{ name: label }}`}
               onClick={(event) => {
                 event.stopPropagation();
                 onNewThread(tagId, repositoryKey);

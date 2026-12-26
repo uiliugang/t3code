@@ -195,7 +195,8 @@ describe("Sidebar tag grouping integration", () => {
       </div>,
     );
 
-    await expect.element(page.getByText("#PinnedEmpty")).toBeVisible();
+    await expect.element(page.getByText("PinnedEmpty", { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId("sidebar-tag-group-header")).not.toHaveTextContent("#");
     await expect.element(page.getByTestId("sidebar-tag-group-count")).toHaveTextContent("0");
     await expect
       .element(page.getByTestId("sidebar-tag-group-dot"))
@@ -210,7 +211,7 @@ describe("Sidebar tag grouping integration", () => {
     expect(chevronHit).toBe(toggleButton);
 
     await userEvent.hover(toggleButton);
-    await userEvent.click(page.getByRole("button", { name: "New thread in #PinnedEmpty" }));
+    await userEvent.click(page.getByRole("button", { name: "New thread in PinnedEmpty" }));
     expect(onNewThread).toHaveBeenCalledWith(TAG_C, null);
     expect(onToggle).not.toHaveBeenCalled();
 
