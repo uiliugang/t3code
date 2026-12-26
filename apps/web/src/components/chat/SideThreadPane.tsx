@@ -46,7 +46,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useClosedViewStore } from "../../closedViewStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
-import { canSwapThreadSurfaceWithMainView } from "../../hooks/useOpenSurfaceInMainView";
+import { useCanSwapThreadSurfaceWithMainView } from "../../hooks/useOpenSurfaceInMainView";
 import { useClientSettings } from "../../hooks/useSettings";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
@@ -243,16 +243,17 @@ export default function SideThreadPane(props: {
       });
     };
   }, [parentRef, poppedOut, threadEnvironmentId, threadId]);
+  const [deleting, setDeleting] = useState(false);
   const shell = useQuietThreadShell(threadRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
     useEnvironmentShellStatus(threadEnvironmentId),
   );
   // The shell can leave an idle subagent out, so its own detail says whether it still exists.
   const unlistedDetail = useEnvironmentThread(
-    shell === null ? threadEnvironmentId : null,
-    shell === null ? threadId : null,
+    !deleting && shell === null ? threadEnvironmentId : null,
+    !deleting && shell === null ? threadId : null,
   );
-  useOpenThreadFamily(threadRef, bootstrapComplete && shell === null);
+  useOpenThreadFamily(threadRef, bootstrapComplete && !deleting && shell === null);
   const renderState = resolveThreadRouteRenderState({
     bootstrapComplete,
     serverThreadExists: shell !== null,
@@ -313,7 +314,7 @@ export default function SideThreadPane(props: {
     reportFailure: false,
   });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
-  const [deleting, setDeleting] = useState(false);
+  const canSwapWithMainView = useCanSwapThreadSurfaceWithMainView(parentRef, surface);
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack, { reportFailure: false });
   const continueSideChat = useAtomCommand(threadEnvironment.continueSideChat, {
     reportFailure: false,
@@ -433,20 +434,22 @@ export default function SideThreadPane(props: {
       environmentId: threadEnvironmentId,
       input: { threadId },
     });
-    setDeleting(false);
     if (result._tag === "Success") {
       releaseComposerDraftUploads(threadRef);
       useComposerDraftStore.getState().clearDraftThread(threadRef);
-      useRightPanelStore.getState().closeSurface(parentRef, surface.id);
+      useRightPanelStore.getState().removeSurface(parentRef, surface.id);
       useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
-    } else if (!isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      const description = thrownErrorMessage(error, m);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete the side chat`,
-        ...(description ? { description } : {}),
-      });
+    } else {
+      setDeleting(false);
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        const description = thrownErrorMessage(error, m);
+        toastManager.add({
+          type: "error",
+          title: gt`Could not delete the side chat`,
+          ...(description ? { description } : {}),
+        });
+      }
     }
   };
 
@@ -726,14 +729,11 @@ export default function SideThreadPane(props: {
               : undefined
           }
           onSwapWithMainView={
-            thread !== null &&
-            thread.deletedAt == null &&
-            !poppedOut &&
-            canSwapThreadSurfaceWithMainView(parentRef, surface)
+            thread !== null && thread.deletedAt == null && !poppedOut && canSwapWithMainView
               ? props.onSwapWithMainView
               : undefined
           }
-          onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
+          onOpenInMainView={thread !== null && !poppedOut ? props.onOpenInMainView : undefined}
           onClose={props.onClose}
           leading={
             <ThreadRelationshipIcon
@@ -757,7 +757,7 @@ export default function SideThreadPane(props: {
         <SubagentPaneHeader
           title={subagentTitle}
           onBackToSubagents={props.onBackToSubagents}
-          onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
+          onOpenInMainView={thread !== null && !poppedOut ? props.onOpenInMainView : undefined}
           onClose={props.onClose}
           leading={
             <ThreadRelationshipIcon

@@ -1,6 +1,7 @@
 import { isHostPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { useProjects, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { joinHostPath } from "../files/filePath";
+import { FileLinkOpenerContext } from "../files/fileLinkOpener";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useGT } from "gt-react";
 import {
@@ -453,10 +454,26 @@ export function RightPanelSurfaceContent(props: {
         if (externalFileSourceRef) {
           useRightPanelStore
             .getState()
-            .openFile(externalFileSourceRef, targetPath, undefined, "kept", externalFileSourceRef);
+            .openFile(threadRef, targetPath, undefined, "kept", externalFileSourceRef);
           return;
         }
         files.onOpenFile(targetPath);
+      };
+      const openPanelFileLink = (
+        targetRef: ScopedThreadRef,
+        linkPath: string,
+        line: number | undefined,
+        sourceThreadRef?: ScopedThreadRef,
+      ) => {
+        const resolvedSourceRef = sourceThreadRef ?? externalFileSourceRef ?? undefined;
+        const resolvedTargetRef = externalFileSourceRef ? threadRef : targetRef;
+        if (resolvedSourceRef) {
+          useRightPanelStore
+            .getState()
+            .openFile(resolvedTargetRef, linkPath, line, "kept", resolvedSourceRef);
+          return;
+        }
+        useRightPanelStore.getState().openFile(resolvedTargetRef, linkPath, line);
       };
       if (!attachment && (fileProjectName === null || !fileWorkspaceRoot)) return null;
       return (
@@ -486,48 +503,50 @@ export function RightPanelSurfaceContent(props: {
             </div>
           ) : null}
           <div className="flex min-h-0 flex-1 flex-col">
-            <FilePreviewPanel
-              key={`${fileEnvironmentId}:${attachment ? `attachment:${attachment.id}` : cwd}`}
-              environmentId={fileEnvironmentId}
-              cwd={cwd ?? ""}
-              projectName={fileProjectName ?? ""}
-              threadRef={fileThreadRef}
-              composerDraftTarget={externalFileSourceRef ?? props.composerDraftTarget}
-              keybindings={props.keybindings}
-              availableEditors={fileAvailableEditors}
-              openInShortcutEnabled={visible}
-              relativePath={relativePath}
-              {...(attachment ? { attachment } : {})}
-              revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
-              revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
-              onOpenFile={openPath}
-              onNavigateFolder={(nextPath, folderTrail, keepSource) =>
-                useRightPanelStore
-                  .getState()
-                  .navigateFolder(
-                    threadRef,
-                    surface.id,
-                    repository && !isHostPath(nextPath)
-                      ? joinHostPath(repository.checkoutRoot, nextPath)
-                      : nextPath,
-                    folderTrail,
-                    keepSource,
+            <FileLinkOpenerContext value={openPanelFileLink}>
+              <FilePreviewPanel
+                key={`${fileEnvironmentId}:${attachment ? `attachment:${attachment.id}` : cwd}`}
+                environmentId={fileEnvironmentId}
+                cwd={cwd ?? ""}
+                projectName={fileProjectName ?? ""}
+                threadRef={fileThreadRef}
+                composerDraftTarget={externalFileSourceRef ?? props.composerDraftTarget}
+                keybindings={props.keybindings}
+                availableEditors={fileAvailableEditors}
+                openInShortcutEnabled={visible}
+                relativePath={relativePath}
+                {...(attachment ? { attachment } : {})}
+                revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
+                revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
+                onOpenFile={openPath}
+                onNavigateFolder={(nextPath, folderTrail, keepSource) =>
+                  useRightPanelStore
+                    .getState()
+                    .navigateFolder(
+                      threadRef,
+                      surface.id,
+                      repository && !isHostPath(nextPath)
+                        ? joinHostPath(repository.checkoutRoot, nextPath)
+                        : nextPath,
+                      folderTrail,
+                      keepSource,
+                    )
+                }
+                folderTrail={surface.folderTrail}
+                onPendingChange={(filePath, pending) =>
+                  files.onPendingChange(
+                    repository && !isHostPath(filePath)
+                      ? joinHostPath(repository.checkoutRoot, filePath)
+                      : filePath,
+                    pending,
                   )
-              }
-              folderTrail={surface.folderTrail}
-              onPendingChange={(filePath, pending) =>
-                files.onPendingChange(
-                  repository && !isHostPath(filePath)
-                    ? joinHostPath(repository.checkoutRoot, filePath)
-                    : filePath,
-                  pending,
-                )
-              }
-              selectedFilePending={
-                surface.kind === "file" && files.pendingSurfaceIds.has(surface.id)
-              }
-              workspaceMutationId={externalFileSourceRef ? null : props.workspaceMutationId}
-            />
+                }
+                selectedFilePending={
+                  surface.kind === "file" && files.pendingSurfaceIds.has(surface.id)
+                }
+                workspaceMutationId={externalFileSourceRef ? null : props.workspaceMutationId}
+              />
+            </FileLinkOpenerContext>
           </div>
         </div>
       );

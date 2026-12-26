@@ -178,6 +178,43 @@ function resolveIssueSurfaceReference(
   };
 }
 
+function resolveCopyWorkspaceRoot(input: {
+  readonly activeSurface: RightPanelSurface | null;
+  readonly diffRepositoryCheckoutRoot: string | undefined;
+  readonly diffTargetShell: {
+    readonly worktreePath?: string | null | undefined;
+    readonly projectWorkspaceRoot?: string | null | undefined;
+  } | null;
+  readonly fileTargetRef: ScopedThreadRef | null;
+  readonly fileTargetShell: {
+    readonly worktreePath?: string | null | undefined;
+    readonly projectWorkspaceRoot?: string | null | undefined;
+  } | null;
+  readonly hostWorkspaceRoot: string | null | undefined;
+}): string | null | undefined {
+  const {
+    activeSurface,
+    diffRepositoryCheckoutRoot,
+    diffTargetShell,
+    fileTargetRef,
+    fileTargetShell,
+    hostWorkspaceRoot,
+  } = input;
+  if (activeSurface?.kind === "diff") {
+    if (diffRepositoryCheckoutRoot) return diffRepositoryCheckoutRoot;
+    const isExternalDiff = activeSurface.sourceThreadRef !== undefined;
+    return (
+      diffTargetShell?.worktreePath ??
+      diffTargetShell?.projectWorkspaceRoot ??
+      (isExternalDiff ? null : hostWorkspaceRoot)
+    );
+  }
+  if (activeSurface?.kind === "file" && fileTargetRef !== null) {
+    return fileTargetShell?.worktreePath ?? fileTargetShell?.projectWorkspaceRoot ?? null;
+  }
+  return hostWorkspaceRoot;
+}
+
 /**
  * Synchronously reads the active `thread.copyReference` target on demand without subscribing
  * the caller to right-panel, preview, diff, or query updates.
@@ -227,6 +264,11 @@ export function readActiveCopyReferenceTarget(
   const diffTargetShell = diffTargetRef
     ? registry.get(environmentThreadShells.threadShellAtom(diffTargetRef))
     : null;
+  const fileTargetRef =
+    activeSurface?.kind === "file" ? (activeSurface.sourceThreadRef ?? null) : null;
+  const fileTargetShell = fileTargetRef
+    ? registry.get(environmentThreadShells.threadShellAtom(fileTargetRef))
+    : null;
   const diffRepository = diffTargetRef
     ? resolveThreadWorkspaceRepository(
         diffTargetShell?.workspace,
@@ -236,12 +278,14 @@ export function readActiveCopyReferenceTarget(
   const diffSelection = diffTargetRef
     ? selectThreadDiffPanelSelection(diffState, diffTargetRef, diffRepository?.id)
     : null;
-  const copyWorkspaceRoot =
-    activeSurface?.kind === "diff" && diffRepository?.checkoutRoot
-      ? diffRepository.checkoutRoot
-      : activeSurface?.kind === "diff" && diffTargetShell
-        ? (diffTargetShell.worktreePath ?? diffTargetShell.projectWorkspaceRoot ?? workspaceRoot)
-        : workspaceRoot;
+  const copyWorkspaceRoot = resolveCopyWorkspaceRoot({
+    activeSurface,
+    diffRepositoryCheckoutRoot: diffRepository?.checkoutRoot,
+    diffTargetShell,
+    fileTargetRef,
+    fileTargetShell,
+    hostWorkspaceRoot: workspaceRoot,
+  });
 
   const sideThreadEnvironmentId =
     activeSurface?.kind === "thread" ? (activeSurface.environmentId ?? panelEnvironmentId) : null;
@@ -252,7 +296,9 @@ export function readActiveCopyReferenceTarget(
             scopeThreadRef(sideThreadEnvironmentId, activeSurface.threadId),
           ),
         )?.title ?? null)
-      : null;
+      : activeSurface?.kind === "diff" && activeSurface.sourceThreadRef !== undefined
+        ? (diffTargetShell?.title ?? null)
+        : null;
 
   const issueServerConfigs =
     activeSurface?.kind === "issue" || activeSurface?.kind === "requirement-issue"
@@ -393,18 +439,23 @@ export function useActiveCopyReferenceTarget(
     diffTargetRef ? state.selectedRepositoryByThreadKey[scopedThreadKey(diffTargetRef)] : undefined,
   );
   const diffThreadShell = useQuietThreadShell(diffTargetRef);
+  const fileTargetRef =
+    activeSurface?.kind === "file" ? (activeSurface.sourceThreadRef ?? null) : null;
+  const fileThreadShell = useQuietThreadShell(fileTargetRef);
   const diffRepository = diffTargetRef
     ? resolveThreadWorkspaceRepository(diffThreadShell?.workspace, selectedRepositoryId)
     : undefined;
   const diffSelection = useDiffPanelStore((state) =>
     diffTargetRef ? selectThreadDiffPanelSelection(state, diffTargetRef, diffRepository?.id) : null,
   );
-  const copyWorkspaceRoot =
-    activeSurface?.kind === "diff" && diffRepository?.checkoutRoot
-      ? diffRepository.checkoutRoot
-      : activeSurface?.kind === "diff" && diffThreadShell
-        ? (diffThreadShell.worktreePath ?? diffThreadShell.projectWorkspaceRoot ?? workspaceRoot)
-        : workspaceRoot;
+  const copyWorkspaceRoot = resolveCopyWorkspaceRoot({
+    activeSurface,
+    diffRepositoryCheckoutRoot: diffRepository?.checkoutRoot,
+    diffTargetShell: diffThreadShell,
+    fileTargetRef,
+    fileTargetShell: fileThreadShell,
+    hostWorkspaceRoot: workspaceRoot,
+  });
   const panelEnvironmentId = resolveCopyReferencePanelEnvironmentId(
     panelRef,
     fallbackEnvironmentId,
@@ -466,7 +517,10 @@ export function useActiveCopyReferenceTarget(
       issueUrl: openPanelIssueUrl,
       workspaceRoot: copyWorkspaceRoot,
       diffSelection,
-      sideThreadTitle: sideThreadShell?.title ?? null,
+      sideThreadTitle:
+        activeSurface?.kind === "diff" && activeSurface.sourceThreadRef !== undefined
+          ? (diffThreadShell?.title ?? null)
+          : (sideThreadShell?.title ?? null),
       panelEnvironmentId,
       thread,
       hostedAppUrl: configuredHostedAppUrl(),

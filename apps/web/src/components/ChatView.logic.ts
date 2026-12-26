@@ -2101,8 +2101,8 @@ export function canRunEmbeddedShellCommandInHost(input: {
     return false;
   }
   if (
-    input.hostWorkspaceRoot &&
-    input.threadWorkspaceRoot &&
+    !input.hostWorkspaceRoot ||
+    !input.threadWorkspaceRoot ||
     input.hostWorkspaceRoot !== input.threadWorkspaceRoot
   ) {
     return false;

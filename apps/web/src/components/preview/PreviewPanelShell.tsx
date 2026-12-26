@@ -332,7 +332,7 @@ function ClosedRightPanelThreadDropZoneTarget(props: {
       aria-hidden
       className="group pointer-events-auto absolute top-11 right-0 bottom-0 z-50 flex w-32 p-3"
     >
-      <div className="relative flex size-full flex-col items-center justify-center gap-2 overflow-hidden rounded-xl border border-dashed border-border bg-background/95 px-3 text-center text-muted-foreground shadow-sm transition-colors group-data-[thread-context-over=true]:border-solid group-data-[thread-context-over=true]:border-primary group-data-[thread-context-over=true]:text-primary">
+      <div className="relative flex size-full flex-col items-center justify-center gap-2 overflow-hidden rounded-xl border border-dashed border-border bg-background px-3 text-center text-muted-foreground shadow-sm transition-colors group-data-[thread-context-over=true]:border-solid group-data-[thread-context-over=true]:border-primary group-data-[thread-context-over=true]:text-primary">
         <span
           aria-hidden
           className="pointer-events-none absolute inset-0 bg-primary/10 opacity-0 transition-opacity group-data-[thread-context-over=true]:opacity-100"

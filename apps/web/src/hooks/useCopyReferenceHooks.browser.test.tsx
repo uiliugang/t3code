@@ -899,3 +899,61 @@ it("validates the panel pull request URL through the project host for read and h
     .element(fallbackScreen.getByLabelText("pull request url"))
     .toHaveTextContent(expected);
 });
+
+it("keeps guest file and diff copy targets isolated from host workspace roots and host thread links", async () => {
+  resetStores();
+  const environmentId = EnvironmentId.make("env-1");
+  const hostRef: ScopedThreadRef = {
+    environmentId,
+    threadId: ThreadId.make("host-thread"),
+  };
+  const guestRef: ScopedThreadRef = {
+    environmentId,
+    threadId: ThreadId.make("guest-thread"),
+  };
+  const missingShellAtom = Atom.make(null as never);
+  using _quietShell = patchProperty(
+    environmentThreadShells,
+    "quietThreadShellAtom",
+    () => missingShellAtom,
+  );
+  using _threadShell = patchProperty(
+    environmentThreadShells,
+    "threadShellAtom",
+    () => missingShellAtom,
+  );
+
+  // Guest file with unloaded shell must keep the relative path instead of joining host's Windows root.
+  useRightPanelStore.getState().openFile(hostRef, "src/guest.ts", undefined, "kept", guestRef);
+  const input = {
+    panelRef: hostRef,
+    workspaceRoot: "C:/workspace/host",
+    thread: { threadRef: hostRef, title: "Host thread" },
+  };
+  expect(
+    readActiveCopyReferenceTarget(input, {
+      registry: fakeRegistry([[missingShellAtom, null]]),
+    }),
+  ).toMatchObject({ kind: "file", value: "src/guest.ts" });
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <CopyTargetOutput {...input} />
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(screen.getByLabelText("copy target")).toHaveTextContent("file:src/guest.ts");
+
+  // Guest diff with no file/commit selected copies the guest thread reference rather than the host thread.
+  await act(async () => {
+    useRightPanelStore.getState().openThreadDiff(hostRef, guestRef);
+  });
+  const guestDiffTarget = readActiveCopyReferenceTarget(input, {
+    registry: fakeRegistry([[missingShellAtom, null]]),
+  });
+  expect(guestDiffTarget?.kind).toBe("thread");
+  expect(guestDiffTarget?.value).toContain("guest-thread");
+  expect(guestDiffTarget?.value).not.toContain("host-thread");
+  await expect
+    .element(screen.getByLabelText("copy target"))
+    .toHaveTextContent(`thread:${guestDiffTarget!.value}`);
+});

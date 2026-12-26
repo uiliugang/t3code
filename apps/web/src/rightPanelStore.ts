@@ -397,6 +397,8 @@ interface RightPanelStoreState {
   /** Agent-driven activation. Not a user action, so it does not move keyboard focus. */
   revealSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
+  /** Removes a surface without recording it in the recently-closed reopen history (e.g. move/swap to main view). */
+  removeSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfaces: (ref: ScopedThreadRef, surfaceIds: readonly string[]) => void;
   closeOtherSurfaces: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfacesToRight: (ref: ScopedThreadRef, surfaceId: string) => void;
@@ -1215,9 +1217,20 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       const { tabMode, sourceThreadRef: rawSourceThreadRef, ...rest } = surface;
                       const decodedSourceThreadRef =
                         decodePersistedSourceThreadRef(rawSourceThreadRef);
+                      const rebuiltId =
+                        rest.attachment === undefined &&
+                        typeof rest.id === "string" &&
+                        rest.id.startsWith("file:") &&
+                        typeof rest.relativePath === "string"
+                          ? fileSurfaceId(rest.relativePath, decodedSourceThreadRef)
+                          : rest.id;
+                      if (typeof rest.id === "string" && rebuiltId !== rest.id) {
+                        renamedSurfaceIds.set(rest.id, rebuiltId);
+                      }
                       return [
                         {
                           ...rest,
+                          id: rebuiltId,
                           revealLine,
                           revealRequestId,
                           ...(decodedSourceThreadRef === undefined
@@ -1225,8 +1238,8 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                             : { sourceThreadRef: decodedSourceThreadRef }),
                           ...(tabMode === "preview" &&
                           rest.attachment === undefined &&
-                          typeof rest.id === "string" &&
-                          rest.id.startsWith("file:")
+                          typeof rebuiltId === "string" &&
+                          rebuiltId.startsWith("file:")
                             ? { tabMode: "preview" as const }
                             : {}),
                         },
@@ -2115,6 +2128,14 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           automaticUpdate(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
         ),
       closeSurface: (ref, surfaceId) => get().closeSurfaces(ref, [surfaceId]),
+      removeSurface: (ref, surfaceId) => {
+        const removing = new Set([surfaceId]);
+        set((state) =>
+          automaticUpdate(state, scopedThreadKey(rightPanelHostRef(ref)), (current) =>
+            withoutSurfaces(current, removing),
+          ),
+        );
+      },
       closeSurfaces: (ref, surfaceIds) => {
         const closing = new Set(surfaceIds);
         set((state) =>

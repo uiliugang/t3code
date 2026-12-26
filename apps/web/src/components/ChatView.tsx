@@ -89,7 +89,7 @@ import {
   deriveProactiveSubagentsKey,
   hasActiveFamilySubagents,
 } from "./chat/threadSubagentsPanel.logic";
-import { subagentRequest } from "@t3tools/client-runtime/state/threads";
+import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
@@ -230,7 +230,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { isElectron } from "../env";
 import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
 import { composerRequiresModifier, formatAssistantCitationForComposer } from "../composer-logic";
@@ -362,7 +362,7 @@ import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../s
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
-import { environmentThreadDetails, threadEnvironment } from "../state/threads";
+import { environmentThreadDetails, threadEnvironment, threadFamilies } from "../state/threads";
 import {
   findUserInvocableProviderSkill,
   resolveProviderSkillsForCwd,
@@ -741,6 +741,18 @@ function createPromptHistoryReader(input: {
 }
 
 const selectShellTitle = (shell: EnvironmentThreadShell | null) => shell?.title ?? null;
+const selectShellProjectId = (shell: EnvironmentThreadShell | null) => shell?.projectId ?? null;
+const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
+  shell?.worktreePath ?? null;
+const selectShellWorkspaceRoot = (shell: EnvironmentThreadShell | null) =>
+  (shell?.workspace ? resolveWorkspaceCwd(shell.workspace) : undefined) ??
+  shell?.worktreePath ??
+  shell?.projectWorkspaceRoot ??
+  null;
+const UNMOUNTED_THREAD_FAMILY_ATOM = Atom.make(false);
+const NO_THREAD_FAMILY_ATOM = Atom.make(AsyncResult.initial());
+const selectThreadFamilySettled = (result: Parameters<typeof threadFamilyRead>[0]) =>
+  threadFamilyRead(result) === "settled";
 
 export default function ChatView(props: ChatViewProps) {
   const m = useMessages();
@@ -772,7 +784,13 @@ export default function ChatView(props: ChatViewProps) {
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
   // only the main window's chat follows the app's route and takes app-wide actions.
   const poppedOut = !embedded && view !== window;
-  const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
+  const panelHostRef = parentPanel?.hostRef ?? null;
+  const panelHostProjectId = useQuietThreadShellSelector(panelHostRef, selectShellProjectId);
+  const panelHostWorktreePath = useQuietThreadShellSelector(panelHostRef, selectShellWorktreePath);
+  const panelHostWorkspaceRoot = useQuietThreadShellSelector(
+    panelHostRef,
+    selectShellWorkspaceRoot,
+  );
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const unarchiveThreadMutation = useOrchestrationCommand(threadEnvironment.unarchive, {
@@ -2803,9 +2821,21 @@ export default function ChatView(props: ChatViewProps) {
     }
     if (next.size > 0) subagentRequests = next;
   }
+  const subagentsFamilyMounted = useAtomValue(
+    subagentsOwnerRef === null
+      ? UNMOUNTED_THREAD_FAMILY_ATOM
+      : threadFamilies.isMountedAtom(subagentsOwnerRef.environmentId, subagentsOwnerRef.threadId),
+  );
+  const subagentsFamilySettled = useAtomValue(
+    subagentsOwnerRef === null || !subagentsFamilyMounted
+      ? NO_THREAD_FAMILY_ATOM
+      : threadFamilies.familyAtom(subagentsOwnerRef.environmentId, subagentsOwnerRef.threadId),
+    selectThreadFamilySettled,
+  );
   const hasFailedSubagents = hasFailedFamilySubagents({
     projectedSubagents,
     childSubagentShells,
+    childShellsComplete: subagentsFamilyMounted && subagentsFamilySettled,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
   });
   const subagentsTabStatus = [...(subagentRequests?.values() ?? [])].includes("approval")
@@ -3818,14 +3848,19 @@ export default function ChatView(props: ChatViewProps) {
       if (activeThread) setThreadError(activeThread.id, message);
     },
   });
+  const resolvedPanelHostWorkspaceRoot =
+    panelHostWorkspaceRoot ??
+    (panelHostProjectId === activeThread?.projectId
+      ? (activeProject?.workspaceRoot ?? null)
+      : null);
   // An embedded thread's commands run in its host's terminal, so environment, project, checkout, and write access must all match.
   const canRunShellCommandInHost =
     !embedded ||
     canRunEmbeddedShellCommandInHost({
       hostEnvironmentId: parentPanel?.hostRef.environmentId,
-      hostProjectId: panelHostShell?.projectId,
-      hostWorktreePath: panelHostShell?.worktreePath,
-      hostWorkspaceRoot: panelHostShell?.projectWorkspaceRoot,
+      hostProjectId: panelHostProjectId,
+      hostWorktreePath: panelHostWorktreePath,
+      hostWorkspaceRoot: resolvedPanelHostWorkspaceRoot,
       threadEnvironmentId: environmentId,
       threadProjectId: activeThread?.projectId,
       threadWorktreePath: activeThread?.worktreePath,

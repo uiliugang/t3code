@@ -295,6 +295,17 @@ export function resolveActiveReferenceCopyTarget(
             failureTitle: resolve(msg("Failed to copy commit SHA")),
           };
         }
+        if (activeSurface.sourceThreadRef !== undefined) {
+          return threadCopyTarget(
+            threadChipCopyTarget(
+              activeSurface.sourceThreadRef,
+              input.sideThreadTitle ?? "",
+              input.hostedAppUrl,
+              resolve,
+            ),
+            resolve,
+          );
+        }
         break;
       }
       case "thread": {

@@ -40,6 +40,7 @@ export interface TerminalSessionState {
   /** Null when the server predates shared terminal geometry. */
   readonly grid: TerminalGrid | null;
   readonly status: TerminalSessionSnapshot["status"] | "closed";
+  readonly exitCode: number | null;
   readonly error: string | null;
   readonly hasRunningSubprocess: boolean;
   readonly updatedAt: string | null;
@@ -56,6 +57,7 @@ export interface TerminalBufferState {
   readonly output: TerminalOutputState;
   readonly grid: TerminalGrid | null;
   readonly status: TerminalSessionSnapshot["status"] | "closed";
+  readonly exitCode: number | null;
   readonly error: string | null;
   readonly updatedAt: string | null;
   readonly version: number;
@@ -90,6 +92,7 @@ export const EMPTY_TERMINAL_BUFFER_STATE = Object.freeze<TerminalBufferState>({
   output: EMPTY_TERMINAL_OUTPUT_STATE,
   grid: null,
   status: "closed",
+  exitCode: null,
   error: null,
   updatedAt: null,
   version: 0,
@@ -106,6 +109,7 @@ export const EMPTY_TERMINAL_SESSION_STATE = Object.freeze<TerminalSessionState>(
   output: EMPTY_TERMINAL_OUTPUT_STATE,
   grid: null,
   status: "closed",
+  exitCode: null,
   error: null,
   hasRunningSubprocess: false,
   updatedAt: null,
@@ -145,6 +149,7 @@ function terminalBufferStateFromSnapshot(
     output: resetOutput(current.output, snapshot, maxBufferBytes),
     grid: nextGrid(current.grid, snapshot),
     status: snapshot.status,
+    exitCode: snapshot.exitCode,
     error: snapshot.error ?? null,
     updatedAt: snapshot.updatedAt,
     version: current.version + 1,
@@ -182,6 +187,7 @@ export function combineTerminalSessionState(
     output: buffer.output,
     grid: buffer.grid,
     status: buffer.version > 0 ? buffer.status : (summary?.status ?? buffer.status),
+    exitCode: buffer.version > 0 ? buffer.exitCode : (summary?.exitCode ?? buffer.exitCode),
     error: buffer.error,
     hasRunningSubprocess: summary?.hasRunningSubprocess ?? false,
     updatedAt: latestTimestamp(summary?.updatedAt ?? null, buffer.updatedAt),
@@ -222,6 +228,7 @@ export function applyTerminalAttachStreamEvent(
               : current.output,
           grid: nextGrid(current.grid, event.snapshot),
           status: event.snapshot.status,
+          exitCode: event.snapshot.exitCode,
           error: event.snapshot.error ?? null,
           updatedAt: event.snapshot.updatedAt,
           version: current.version + 1,
@@ -258,6 +265,7 @@ export function applyTerminalAttachStreamEvent(
         ...current,
         output: appendOutput(current.output, event.data, maxBufferBytes),
         status: current.status === "closed" ? "running" : current.status,
+        exitCode: current.status === "closed" ? null : current.exitCode,
         error: null,
         version: current.version + 1,
         lastSequence: nextSequence(current.lastSequence, event.sequence),
@@ -276,6 +284,7 @@ export function applyTerminalAttachStreamEvent(
       return {
         ...current,
         status: "exited",
+        exitCode: event.exitCode,
         error: null,
         version: current.version + 1,
       };
@@ -283,6 +292,7 @@ export function applyTerminalAttachStreamEvent(
       return {
         ...current,
         status: "closed",
+        exitCode: null,
         error: null,
         version: current.version + 1,
         sessionGeneration: null,
