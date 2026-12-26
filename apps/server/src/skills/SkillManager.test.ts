@@ -5524,4 +5524,57 @@ if (selected === "*" || !selected) {
         expect(fetchedKinds).toEqual(["marketplace", "marketplace"]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "unmanages freshly marketplace-installed skills without legacy active/<id> directory",
+    () =>
+      Effect.gen(function* () {
+        const { fs, directory, stateDir, manager } = yield* harness;
+        const realPackages = yield* SkillPackages.SkillPackages.pipe(
+          Effect.provide(
+            SkillPackages.layer.pipe(
+              Layer.provide(
+                ServerConfig.layerTest(directory, directory).pipe(
+                  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+                ),
+              ),
+            ),
+          ),
+        );
+        const upstreamDir = `${directory}/fresh-marketplace-skill`;
+        yield* fs.makeDirectory(upstreamDir, { recursive: true });
+        yield* fs.writeFileString(
+          `${upstreamDir}/SKILL.md`,
+          "---\nname: fresh-mkt\ndescription: Fresh marketplace skill\n---\nHello.\n",
+        );
+        const inspected = yield* realPackages.inspect(upstreamDir);
+
+        yield* manager.installFromVerifiedDirectory({
+          directory: upstreamDir,
+          expectedDigest: inspected.digest,
+          source: {
+            kind: "skillhub",
+            sourceId: "tencent-skillhub",
+            locator: "fresh-mkt",
+            requestedSkill: "fresh-mkt",
+            registry: "https://api.skillhub.cn",
+          },
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          policy: "notify",
+        });
+
+        expect(yield* fs.exists(`${stateDir}/skills/active/fresh-mkt`)).toBe(false);
+
+        yield* manager.mutate({ type: "unmanage", id: "fresh-mkt", restore: false });
+        yield* manager.drain;
+
+        expect((yield* manager.snapshot).skills.some((s) => s.id === "fresh-mkt")).toBe(false);
+        expect(
+          (yield* manager.listSyncedState).installations.find(
+            (inst) => inst.skillId === "fresh-mkt",
+          )?.status,
+        ).toBe("metadata-only");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

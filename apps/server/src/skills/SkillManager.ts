@@ -2632,7 +2632,9 @@ const make = Effect.gen(function* () {
       .getDefinition(SkillSyncStore.legacySkillIdToSkillId(skill.id))
       .pipe(Effect.orElseSucceed(() => null));
     const source: SkillSource =
-      matchedSource.kind === "git" && definition?.meta.value.source.kind === "marketplace"
+      matchedSource.kind === "git" &&
+      definition?.meta.value.source.kind === "marketplace" &&
+      definition.meta.value.source.sourceId === skill.sourceId
         ? { ...matchedSource, kind: "marketplace" }
         : matchedSource;
     yield* replace({
@@ -2745,8 +2747,15 @@ const make = Effect.gen(function* () {
     if (yield* host.busy)
       return yield* new SkillManagerError({ operation: "unmanage", reason: "busy" });
     restore = skill.pendingUnmanage?.restore ?? restore;
+    const managedActiveDir =
+      skill.activeDigest || (yield* fs.exists(activePath(skill.id)))
+        ? yield* resolveManagedActiveDirectory(skill, "unmanage")
+        : null;
     const digest =
-      skill.pendingUnmanage?.digest ?? (yield* packages.inspect(activePath(skill.id))).digest;
+      skill.pendingUnmanage?.digest ??
+      (managedActiveDir
+        ? (yield* packages.inspect(managedActiveDir)).digest
+        : (skill.versions[0]?.digest ?? ""));
     skill = { ...skill, pendingUnmanage: { restore, digest } };
     yield* replace(skill);
     for (const target of skill.bindings) {
@@ -2761,13 +2770,14 @@ const make = Effect.gen(function* () {
     }
     for (const target of skill.bindings) {
       const file = linkPath(skill, target);
+      const existing = yield* readLink(file);
       if (restore && skill.backups?.some((entry) => entry.original === file)) continue;
-      if ((yield* filePresent(file)) && (yield* readLink(file)) !== activePath(skill.id)) continue;
-      if (skill.activeDigest) {
+      if ((yield* filePresent(file)) && existing !== activePath(skill.id)) continue;
+      if (skill.activeDigest && managedActiveDir) {
         const temporary = `${file}.t3-preserve-${skill.id}`;
         yield* fs.remove(temporary, { recursive: true, force: true });
-        yield* fs.copy(yield* fs.realPath(activePath(skill.id)), temporary);
-        if ((yield* readLink(file)) === activePath(skill.id)) yield* fs.remove(file);
+        yield* fs.copy(yield* fs.realPath(managedActiveDir), temporary);
+        if (existing === activePath(skill.id)) yield* fs.remove(file);
         yield* fs.rename(temporary, file);
       }
     }
