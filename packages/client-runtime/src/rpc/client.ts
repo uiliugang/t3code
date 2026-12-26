@@ -249,6 +249,8 @@ export function sessionHasRpcMethod(session: RpcSession, tag: EnvironmentUnaryRp
   return typeof session.client[tag] === "function";
 }
 
+const ROUTINE_RPC_METHODS: ReadonlySet<string> = new Set([WS_METHODS.serverReportClientActivity]);
+
 export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes: routineSpan })(
   function* <TTag extends EnvironmentUnaryRpcTag>(
     session: RpcSession,
@@ -270,7 +272,10 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
       environmentLabel: supervisor.target.label,
       method: tag,
     });
-    return yield* method(input).pipe(Effect.ensuring(completeObservation));
+    const call = ROUTINE_RPC_METHODS.has(tag)
+      ? Effect.annotateSpans(method(input), routineSpan)
+      : method(input);
+    return yield* call.pipe(Effect.ensuring(completeObservation));
   },
 );
 
