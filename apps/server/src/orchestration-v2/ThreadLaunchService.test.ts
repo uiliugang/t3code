@@ -30,10 +30,12 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { toPersistenceSqlError } from "../persistence/Errors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -70,10 +72,12 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
@@ -105,6 +109,9 @@ interface LaunchFixtureOptions {
   readonly prepareWorkspace?: WorkspaceProvisioner.WorkspaceProvisioner["Service"]["prepare"];
   readonly realWorkspaceProvisioner?: boolean;
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly wrapThreadManagement?: (
+    real: ThreadManagement.ThreadManagementService["Service"],
+  ) => ThreadManagement.ThreadManagementService["Service"];
 }
 
 const makeLaunchFixture = (options: LaunchFixtureOptions) => {
@@ -189,9 +196,16 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     Layer.provide(NodeCrypto.layer),
     Layer.provide(layerDb),
   );
-  const layerThreadManagement = Layer.fresh(ThreadManagement.layer).pipe(
+  const layerBaseThreadManagement = Layer.fresh(ThreadManagement.layer).pipe(
     Layer.provide(Layer.mergeAll(layerOrchestrator, layerServerSettings, layerReceipts)),
   );
+  const layerThreadManagement =
+    options.wrapThreadManagement === undefined
+      ? layerBaseThreadManagement
+      : Layer.effect(
+          ThreadManagement.ThreadManagementService,
+          Effect.map(ThreadManagement.ThreadManagementService, options.wrapThreadManagement),
+        ).pipe(Layer.provide(layerBaseThreadManagement));
   const layerWorkspacePaths = WorkspacePaths.layer.pipe(
     Layer.provideMerge(T3ProjectFileLoader.layer),
     Layer.provideMerge(layerServerSettings),
@@ -1960,5 +1974,191 @@ it.live(
           ),
         ),
       ),
+    ),
+);
+
+it("failureDetail unwraps orchestration dispatch wrappers to expose the underlying cause", () => {
+  const commandId = CommandId.make("mcp:launch:test:release");
+  const threadId = ThreadId.make("mcp:launch:test");
+  const busyMessage =
+    "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.";
+
+  const withStringCause = new ThreadLaunch.ThreadLaunchError({
+    operation: "release-run",
+    commandId,
+    projectId,
+    threadId,
+    cause: new Orchestrator.OrchestratorDispatchError({
+      commandId,
+      commandType: "prepared-run.release",
+      cause: new RuntimePolicy.RuntimePolicyResolveError({
+        projectId,
+        providerInstanceId: modelSelection.instanceId,
+        cause: busyMessage,
+      }),
+    }),
+  });
+  assert.equal(
+    ThreadLaunch.failureDetail(withStringCause),
+    `Workspace preparation failed during release run: ${busyMessage}`,
+  );
+
+  const withErrorCause = new ThreadLaunch.ThreadLaunchError({
+    operation: "release-run",
+    commandId,
+    projectId,
+    threadId,
+    cause: new Orchestrator.OrchestratorDispatchError({
+      commandId,
+      commandType: "prepared-run.release",
+      cause: new RuntimePolicy.RuntimePolicyResolveError({
+        projectId,
+        providerInstanceId: modelSelection.instanceId,
+        cause: new Error(busyMessage),
+      }),
+    }),
+  });
+  assert.equal(
+    ThreadLaunch.failureDetail(withErrorCause),
+    `Workspace preparation failed during release run: ${busyMessage}`,
+  );
+
+  const withoutCause = new ThreadLaunch.ThreadLaunchError({
+    operation: "release-run",
+    commandId,
+    projectId,
+    threadId,
+    cause: new Orchestrator.OrchestratorDispatchError({
+      commandId,
+      commandType: "prepared-run.release",
+    }),
+  });
+  assert.equal(
+    ThreadLaunch.failureDetail(withoutCause),
+    `Workspace preparation failed during release run: Failed to dispatch orchestration command prepared-run.release (${commandId}).`,
+  );
+
+  const sqlCause = Object.assign(new Error("private-sql-param"), { errcode: 5 });
+  const withSqlError = new ThreadLaunch.ThreadLaunchError({
+    operation: "release-run",
+    commandId,
+    projectId,
+    threadId,
+    cause: new Orchestrator.OrchestratorDispatchError({
+      commandId,
+      commandType: "prepared-run.release",
+      cause: toPersistenceSqlError("OrchestrationEventStore.append:query")(
+        new SqlError({ reason: classifySqliteError(sqlCause) }),
+      ),
+    }),
+  });
+  const sqlDetail = ThreadLaunch.failureDetail(withSqlError);
+  assert.include(sqlDetail, "SQLITE_BUSY");
+  assert.notInclude(sqlDetail, "private-sql-param");
+
+  const withWorkspaceError = new ThreadLaunch.ThreadLaunchError({
+    operation: "provision-worktree",
+    commandId,
+    projectId,
+    threadId,
+    cause: new WorkspaceProvisioner.WorkspacePreparationError({
+      threadId,
+      detail: "repo-a: Base branch must be main.",
+      cause: new Error("low-level git stderr"),
+    }),
+  });
+  assert.equal(
+    ThreadLaunch.failureDetail(withWorkspaceError),
+    "Workspace preparation failed during provision worktree: repo-a: Base branch must be main.",
+  );
+
+  const directDispatchError = new Orchestrator.OrchestratorDispatchError({
+    commandId,
+    commandType: "prepared-run.release",
+    cause: new RuntimePolicy.RuntimePolicyResolveError({
+      projectId,
+      providerInstanceId: modelSelection.instanceId,
+      cause: busyMessage,
+    }),
+  });
+  assert.equal(
+    ThreadLaunch.failureDetail(directDispatchError),
+    `Workspace preparation failed: ${busyMessage}`,
+  );
+});
+
+it.live(
+  "persists the unwrapped RuntimePolicyResolveError message when prepared-run.release fails",
+  () =>
+    withGitRepo("launch-release-cause-", ({ repo }) =>
+      Effect.gen(function* () {
+        const busyMessage =
+          "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.";
+        const workspace = workspaceFixture({ projectId });
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          prepareWorkspace: () =>
+            Effect.succeed({
+              workspace,
+              completion: Effect.void,
+              cancel: Effect.void,
+            }),
+          wrapThreadManagement: (real) =>
+            ThreadManagement.ThreadManagementService.of({
+              ...real,
+              dispatch: (command) =>
+                command.type === "prepared-run.release"
+                  ? Effect.fail(
+                      new Orchestrator.OrchestratorDispatchError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        cause: new RuntimePolicy.RuntimePolicyResolveError({
+                          projectId,
+                          providerInstanceId: modelSelection.instanceId,
+                          cause: new Error(busyMessage),
+                        }),
+                      }),
+                    )
+                  : real.dispatch(command),
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          yield* seedWorkspaceGroupProject(repo, workspace, "project:release-cause");
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const launched = yield* launches.launch(
+            launchInput({
+              command: "launch:release-cause",
+              thread: "thread:release-cause",
+              message: "Start",
+              workspace: { type: "root" },
+            }),
+          );
+          const settled = yield* preparationSettled(launched.threadId);
+          assert.equal(settled.runs[0]?.status, "failed");
+          const errorItem = settled.turnItems.find((item) => item.type === "error");
+          assert.isDefined(errorItem);
+          if (errorItem?.type === "error") {
+            assert.equal(
+              errorItem.failure.message,
+              `Workspace preparation failed during release run: ${busyMessage}`,
+            );
+            assert.notInclude(
+              errorItem.failure.message,
+              "Failed to dispatch orchestration command",
+            );
+          }
+          const prepItem = settled.turnItems.find(
+            (item) => item.type === "command_execution" && item.input === "Preparing workspace",
+          );
+          assert.isDefined(prepItem);
+          if (prepItem?.type === "command_execution") {
+            assert.equal(
+              prepItem.output,
+              `Workspace preparation failed during release run: ${busyMessage}`,
+            );
+          }
+        }).pipe(Effect.provide(fixture.layer));
+      }),
     ),
 );

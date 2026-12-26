@@ -55,6 +55,8 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import * as DateTime from "effect/DateTime";
+import { isMainOrMasterBranch } from "@t3tools/shared/git";
+import { worktreeMainBranchOnly } from "../../../git/worktreeBranchPolicy.ts";
 import {
   exhaustedProviderQuota,
   exhaustedQuotaReason,
@@ -177,9 +179,31 @@ const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(funct
 const NON_REPOSITORY_FATAL =
   /^fatal: (?:not a git repository|gitfile does not point to a valid repository)/im;
 
-/** Branches from the checkout's current branch, as the composer does; a checkout with no commit or a detached HEAD stays shared. */
+const resolveRemoteDefaultBranch = Effect.fn("mcp.resolveRemoteDefaultBranch")(function* (
+  workspaceRoot: string,
+) {
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  return yield* git.resolvePrimaryRemoteName(workspaceRoot).pipe(
+    Effect.flatMap((remoteName) =>
+      git.resolveDefaultBranchName(workspaceRoot, remoteName).pipe(
+        Effect.map((branchName) =>
+          branchName === null
+            ? null
+            : {
+                ref: GitRefName.make(`${remoteName}/${branchName}`),
+                branchName,
+              },
+        ),
+      ),
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+});
+
+/** Resolves the default worktree base (remote default, local main/master when restricted, then current branch); unborn or detached HEAD stays shared. */
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
+  options?: { readonly mainBranchOnly?: boolean },
 ): Effect.fn.Return<
   OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
   OrchestratorMcpFailure,
@@ -218,7 +242,26 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   if (head?.exitCode === 1) return undefined;
   const branch = head?.exitCode === 0 ? head.stdout.trim() : "";
   if (branch.length === 0) return yield* unreadable;
-  return { type: "worktree" as const, baseRef: branch };
+  const mainBranchOnly = options?.mainBranchOnly === true;
+  const remoteDefault = yield* resolveRemoteDefaultBranch(workspaceRoot);
+  if (
+    remoteDefault !== null &&
+    (!mainBranchOnly || isMainOrMasterBranch(remoteDefault.branchName))
+  ) {
+    return { type: "worktree" as const, baseRef: remoteDefault.ref };
+  }
+  if (mainBranchOnly && !isMainOrMasterBranch(branch)) {
+    const localBranches = yield* git
+      .listLocalBranchNames(workspaceRoot)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const mainBranch =
+      localBranches.find((name) => name === "main") ??
+      localBranches.find((name) => name === "master");
+    if (mainBranch !== undefined) {
+      return { type: "worktree" as const, baseRef: GitRefName.make(mainBranch) };
+    }
+  }
+  return { type: "worktree" as const, baseRef: GitRefName.make(branch) };
 });
 
 const access = Effect.gen(function* () {
@@ -716,6 +759,19 @@ const launchesThread = McpToolAccess.startsThreads(
                 }),
               ),
             );
+      const projectSettings =
+        replaying || project === undefined
+          ? undefined
+          : yield* ServerSettings.ServerSettingsService.pipe(
+              Effect.flatMap((settings) => settings.getSettings),
+              Effect.mapError(unavailable),
+              Effect.map(
+                (settings) => resolveProjectSettings(settings, projectId, project).settings,
+              ),
+            );
+      const mainBranchOnly =
+        projectSettings !== undefined &&
+        worktreeMainBranchOnly(projectSettings, input.delegatedFrom !== undefined);
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       if (project !== undefined && input.workspaceStrategy?.type === "existing_worktree") {
         workspaceStrategy = {
@@ -749,25 +805,21 @@ const launchesThread = McpToolAccess.startsThreads(
             baseRef: GitRefName.make("HEAD"),
           };
         } else if (project !== undefined) {
-          const git = yield* GitVcsDriver.GitVcsDriver;
-          const remoteDefault = yield* git.resolvePrimaryRemoteName(project.workspaceRoot).pipe(
-            Effect.flatMap((remoteName) =>
-              git
-                .resolveDefaultBranchName(project.workspaceRoot, remoteName)
-                .pipe(
-                  Effect.map((branch) =>
-                    branch === null ? null : GitRefName.make(`${remoteName}/${branch}`),
-                  ),
-                ),
-            ),
-            Effect.orElseSucceed(() => null),
-          );
+          const remoteDefault = yield* resolveRemoteDefaultBranch(project.workspaceRoot);
           let baseRef: typeof GitRefName.Type;
-          if (remoteDefault !== null) {
-            baseRef = remoteDefault;
+          if (
+            remoteDefault !== null &&
+            (!mainBranchOnly || isMainOrMasterBranch(remoteDefault.branchName))
+          ) {
+            baseRef = remoteDefault.ref;
           } else {
-            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
-            baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
+            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot, {
+              mainBranchOnly,
+            });
+            baseRef =
+              fallback?.type === "worktree"
+                ? fallback.baseRef
+                : (remoteDefault?.ref ?? GitRefName.make("HEAD"));
           }
           workspaceStrategy = {
             ...input.workspaceStrategy,
@@ -777,16 +829,6 @@ const launchesThread = McpToolAccess.startsThreads(
       } else {
         workspaceStrategy = input.workspaceStrategy;
       }
-      const projectSettings =
-        replaying || project === undefined
-          ? undefined
-          : yield* ServerSettings.ServerSettingsService.pipe(
-              Effect.flatMap((settings) => settings.getSettings),
-              Effect.mapError(unavailable),
-              Effect.map(
-                (settings) => resolveProjectSettings(settings, projectId, project).settings,
-              ),
-            );
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;
@@ -867,7 +909,9 @@ const launchesThread = McpToolAccess.startsThreads(
         projectSettings !== undefined &&
         (projectSettings.defaultThreadEnvMode ??
           (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
-          ? yield* defaultWorktreeStrategy(project.workspaceRoot)
+          ? (project.workspaceConfig?.roots.length ?? 0) >= 2
+            ? { type: "worktree" as const, baseRef: GitRefName.make("HEAD") }
+            : yield* defaultWorktreeStrategy(project.workspaceRoot, { mainBranchOnly })
           : workspaceStrategy;
       // An omitted startFromOrigin follows the new-worktree setting, as the composer and
       // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
