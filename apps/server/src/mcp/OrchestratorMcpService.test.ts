@@ -69,9 +69,11 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -2744,6 +2746,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     { name: "capped", timeoutMs: 3_600_000, budgetMs: 45_000 },
   ])("returns task and thread handles at the $name wait budget", (scenario) =>
     Effect.gen(function* () {
+      const collector = makeSpanCollector();
       const subscribed = yield* Deferred.make<void>();
       const returned = yield* Deferred.make<void>();
       const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
@@ -2781,6 +2784,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         if (scenario.timeoutMs === undefined) {
           yield* service.waitForThread(scope, { threadId: parentThreadId });
           assert.deepEqual(yield* Ref.get(threadWaitBudgets), [scenario.budgetMs]);
+          assert.deepEqual(
+            collector.ended
+              .filter((span) => span.name === "OrchestratorMcpService.waitForThread")
+              .map((span) => span.attributes.get("t3.trace.long_poll")),
+            [true],
+          );
         } else {
           const overCap = yield* service
             .waitForThread(scope, { threadId: parentThreadId, timeoutMs: scenario.timeoutMs })
@@ -2811,8 +2820,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             scenario.budgetMs,
             scenario.budgetMs,
           ]);
+          assert.deepEqual(
+            collector.ended
+              .filter((span) => span.name === "OrchestratorMcpService.waitForThread")
+              .map((span) => span.attributes.get("t3.trace.long_poll")),
+            [undefined, undefined, true, true],
+          );
         }
       }).pipe(
+        Effect.provideService(Tracer.Tracer, collector.tracer),
         Effect.provide(
           layerOrchestratorMcp({
             providers: [

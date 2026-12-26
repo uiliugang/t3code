@@ -470,8 +470,22 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const httpSpan = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan));
+    const parentMarkLongPoll = yield* NoisePeerLongPoll;
+    const markLongPoll = (value = true) => {
+      if (
+        value &&
+        request.method === "POST" &&
+        httpSpan !== undefined &&
+        (httpSpan.name === "POST" || httpSpan.attributes.get("http.request.method") === "POST")
+      ) {
+        httpSpan.attribute("t3.trace.long_poll", true);
+      }
+      parentMarkLongPoll?.(value);
+    };
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+      Effect.provideService(NoisePeerLongPoll, markLongPoll),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -1342,7 +1356,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
               payload !== null &&
               "mode" in payload &&
               payload.mode === "wait");
-          return Effect.useSpan(
+          const invoke = Effect.useSpan(
             `mcp.tool.${name}`,
             {
               attributes: {
@@ -1359,6 +1373,17 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                     return options.handle(payload);
                   })
                 : options.handle(payload),
+          );
+          if (!isLongPoll) return invoke;
+          return Effect.option(Effect.currentSpan).pipe(
+            Effect.tap((parentSpan) =>
+              Effect.sync(() => {
+                if (Option.isSome(parentSpan) && parentSpan.value.name.startsWith("tools/call ")) {
+                  parentSpan.value.attribute("t3.trace.long_poll", true);
+                }
+              }),
+            ),
+            Effect.andThen(invoke),
           );
         },
       });
