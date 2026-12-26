@@ -21,6 +21,7 @@ export type BotSearch = Omit<RequirementsSearch, "view"> & {
   env?: EnvironmentId | undefined;
   view?: BotSupervisionView | undefined;
   lane?: ThreadId | undefined;
+  item?: string | undefined;
   ledgerTab?: "ledger" | "issues" | undefined;
   includeHistory?: boolean | undefined;
 };
@@ -35,6 +36,7 @@ export const Route = createFileRoute("/_chat/bot")({
   validateSearch: (raw: Record<string, unknown>): BotSearch => {
     const env = typeof raw.env === "string" ? raw.env.trim() : "";
     const lane = typeof raw.lane === "string" ? raw.lane.trim() : "";
+    const item = typeof raw.item === "string" ? raw.item.trim() : "";
     const view = parseView(raw.view);
     const ledgerTab = parseLedgerTab(raw.ledgerTab);
     const includeHistory = raw.includeHistory === true;
@@ -48,6 +50,7 @@ export const Route = createFileRoute("/_chat/bot")({
       ...(env.length > 0 ? { env: EnvironmentId.make(env) } : {}),
       ...(view !== undefined ? { view } : {}),
       ...(lane.length > 0 ? { lane: ThreadId.make(lane) } : {}),
+      ...(item.length > 0 ? { item } : {}),
       ...(ledgerTab !== undefined ? { ledgerTab } : {}),
       ...(includeHistory ? { includeHistory: true } : {}),
     };

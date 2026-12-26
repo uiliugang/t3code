@@ -15,7 +15,7 @@ import { mSource, msg, part, plural, type M, type Msg } from "gt-i18n";
 import type { EnvironmentThreadShell } from "./state/models.ts";
 
 /** The Bot surface's views, shared by the route, page, and mobile screen. */
-export const BOT_SUPERVISION_VIEWS = ["router", "lanes", "watchdog", "ledger"] as const;
+export const BOT_SUPERVISION_VIEWS = ["router", "review", "lanes", "watchdog", "ledger"] as const;
 export type BotSupervisionView = (typeof BOT_SUPERVISION_VIEWS)[number];
 
 /** One label per inbox kind, so web and mobile never drift. */

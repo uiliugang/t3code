@@ -895,7 +895,7 @@ it("clears a stale legacy environment preference when changing the environment f
   );
 });
 
-it("routes the footer Bot shortcut to a selected Bot-enabled environment instead of an excluded primary environment", async () => {
+it("routes the sidebar Bot entry and requirements shortcut to a selected Bot-enabled environment instead of an excluded primary environment", async () => {
   using stack = new DisposableStack();
   chromeMock.renderFooter = true;
   stack.defer(() => {
@@ -992,10 +992,15 @@ it("routes the footer Bot shortcut to a selected Bot-enabled environment instead
   await router.load();
 
   await using screen = await render(<RouterProvider router={router} />);
-  const botButton = screen.getByRole("button", { name: "StudioBot" });
+  const botButton = screen.getByRole("button", { name: /^StudioBot\b/ });
   await expect.element(botButton).toBeVisible();
   await botButton.click();
   await vi.waitFor(() => expect(navigatedLocation).toBe("/bot?env=remote"));
+
+  const requirementsButton = screen.getByRole("button", { name: "Requirements & deliveries" });
+  await expect.element(requirementsButton).toBeVisible();
+  await requirementsButton.click();
+  await vi.waitFor(() => expect(navigatedLocation).toBe("/bot?env=remote&view=ledger"));
 });
 
 it("clears both project and environment scopes from the archived empty state without restoring the project scope", async () => {

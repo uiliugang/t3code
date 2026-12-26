@@ -121,4 +121,25 @@ describe("resolveRequirementsDestination", () => {
     expect(result.to).toBe("/bot");
     expect(result.search).toMatchObject({ env: "bot", view: "ledger" });
   });
+
+  it("prefers visible Bot-enabled environments over an excluded primary environment", () => {
+    const result = resolveRequirementsDestination({
+      connectedEnvironmentIds: [
+        asEnvironmentId("local"),
+        asEnvironmentId("mid"),
+        asEnvironmentId("remote"),
+      ],
+      serverConfigs: new Map([
+        [asEnvironmentId("local"), config(true)],
+        [asEnvironmentId("mid"), config(false)],
+        [asEnvironmentId("remote"), config(true)],
+      ]),
+      preferredEnvironmentId: asEnvironmentId("mid"),
+      visibleEnvironmentIds: [asEnvironmentId("mid"), asEnvironmentId("remote")],
+      search: {},
+    });
+
+    expect(result.to).toBe("/bot");
+    expect(result.search).toMatchObject({ env: "remote", view: "ledger" });
+  });
 });
