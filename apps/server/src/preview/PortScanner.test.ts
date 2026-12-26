@@ -2007,9 +2007,10 @@ effectIt.effect(
 );
 
 effectIt.effect(
-  "honors agent recovery backoff while sessions stay open and shares empty hasAgentServerForThreads results",
+  "honors agent recovery backoff while sessions stay open and shares empty hasAgentServerForThreads results even with listening agent CLIs",
   () => {
     const activeThread = ThreadId.make("active-session-thread");
+    const agentCliPid = 4300;
     let lsofRuns = 0;
     const layer = layerScanner().pipe(
       Layer.provide(
@@ -2018,8 +2019,13 @@ effectIt.effect(
           Layer.succeed(ProcessRunner.ProcessRunner, {
             run: (input) =>
               Effect.sync(() => {
-                if (input.command === "lsof") lsofRuns += 1;
-                return processOutput("");
+                if (input.command === "lsof") {
+                  lsofRuns += 1;
+                  return processOutput(`p${agentCliPid}\ncclaude\nn127.0.0.1:43207\n`);
+                }
+                return processOutput(
+                  `  ${agentCliPid} ${process.pid} ${agentCliPid} claude ${PortScanner.AGENT_THREAD_ENV}=${activeThread} T3CODE_RESOURCE_OWNER=scanner-state\n`,
+                );
               }),
           }),
           Layer.succeed(HostProcess.Platform, "darwin"),
