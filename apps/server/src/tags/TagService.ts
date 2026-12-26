@@ -1,7 +1,9 @@
 import {
   type EnvironmentId,
   IsoDateTime,
+  MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
   mergeTagRegistries,
+  normalizeTagDraftScopeDefault,
   normalizeTagName,
   type ProjectIconColor,
   type RepositoryTagBinding,
@@ -10,6 +12,7 @@ import {
   resolveCanonicalTagIds,
   type TagCreateInput,
   type TagDeleteInput,
+  type TagDraftScopeDefault,
   type TagEntity,
   TagError,
   TagId,
@@ -198,9 +201,31 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const validateDraftScopeDefault = (
+    value: TagDraftScopeDefault | null | undefined,
+  ): Effect.Effect<TagDraftScopeDefault | null, TagError> => {
+    const normalized = normalizeTagDraftScopeDefault(value);
+    if (
+      normalized?.mode === "repositories" &&
+      normalized.repositoryKeys.length > MAX_TAG_DRAFT_SCOPE_REPOSITORIES
+    ) {
+      return Effect.fail(
+        new TagError({
+          reason: "invalid",
+          message: `Default repositories cannot exceed ${MAX_TAG_DRAFT_SCOPE_REPOSITORIES} repositories.`,
+        }),
+      );
+    }
+    return Effect.succeed(normalized);
+  };
+
   const create: TagService["Service"]["create"] = (input) =>
     writeLock.withPermit(
       Effect.gen(function* () {
+        const nextDraftScopeDefault =
+          input.draftScopeDefault === undefined
+            ? undefined
+            : yield* validateDraftScopeDefault(input.draftScopeDefault);
         const [current, descriptor, timestamp] = yield* Effect.all([
           store.snapshot,
           environment.getDescriptor,
@@ -255,6 +280,10 @@ const make = Effect.gen(function* () {
             color: input.color,
             sortOrder: input.sortOrder ?? existingById.sortOrder,
             pinnedAt: input.pinnedAt !== undefined ? input.pinnedAt : existingById.pinnedAt,
+            draftScopeDefault:
+              nextDraftScopeDefault !== undefined
+                ? nextDraftScopeDefault
+                : (existingById.draftScopeDefault ?? null),
             updatedAt: timestamp,
             updatedByEnvironmentId: descriptor.environmentId,
             deletedAt: null,
@@ -286,6 +315,7 @@ const make = Effect.gen(function* () {
           color: input.color,
           sortOrder: Math.trunc(nextSortOrder),
           pinnedAt: input.pinnedAt ?? null,
+          draftScopeDefault: nextDraftScopeDefault ?? null,
           createdAt: timestamp,
           updatedAt: timestamp,
           updatedByEnvironmentId: descriptor.environmentId,
@@ -300,6 +330,10 @@ const make = Effect.gen(function* () {
   const update: TagService["Service"]["update"] = (input) =>
     writeLock.withPermit(
       Effect.gen(function* () {
+        const nextDraftScopeDefault =
+          input.draftScopeDefault === undefined
+            ? undefined
+            : yield* validateDraftScopeDefault(input.draftScopeDefault);
         const [current, descriptor, timestamp] = yield* Effect.all([
           store.snapshot,
           environment.getDescriptor,
@@ -341,6 +375,10 @@ const make = Effect.gen(function* () {
           sortOrder:
             input.sortOrder === undefined ? existing.sortOrder : Math.trunc(input.sortOrder),
           pinnedAt: input.pinnedAt === undefined ? existing.pinnedAt : input.pinnedAt,
+          draftScopeDefault:
+            nextDraftScopeDefault === undefined
+              ? (existing.draftScopeDefault ?? null)
+              : nextDraftScopeDefault,
           updatedAt: timestamp,
           updatedByEnvironmentId: descriptor.environmentId,
         };
@@ -433,6 +471,7 @@ const make = Effect.gen(function* () {
                 : input.pinned
                   ? (existing.pinnedAt ?? timestamp)
                   : null,
+            draftScopeDefault: existing.draftScopeDefault ?? null,
             updatedAt: timestamp,
             updatedByEnvironmentId: descriptor.environmentId,
           };
@@ -472,6 +511,7 @@ const make = Effect.gen(function* () {
           color,
           sortOrder: Math.trunc(nextSortOrder),
           pinnedAt: input.pinned ? timestamp : null,
+          draftScopeDefault: null,
           createdAt: timestamp,
           updatedAt: timestamp,
           updatedByEnvironmentId: descriptor.environmentId,
@@ -516,6 +556,7 @@ const make = Effect.gen(function* () {
         const deleted: TagEntity = {
           ...target,
           pinnedAt: null,
+          draftScopeDefault: null,
           updatedAt: timestamp,
           updatedByEnvironmentId: descriptor.environmentId,
           deletedAt: timestamp,
@@ -532,6 +573,7 @@ const make = Effect.gen(function* () {
         const deletedAliases: Array<TagEntity> = mergedAliases.map((alias) => ({
           ...alias,
           pinnedAt: null,
+          draftScopeDefault: null,
           updatedAt: timestamp,
           updatedByEnvironmentId: descriptor.environmentId,
           deletedAt: timestamp,
@@ -678,12 +720,22 @@ const make = Effect.gen(function* () {
   ) =>
     writeLock.withPermit(
       Effect.gen(function* () {
+        const validatedRemoteTags = yield* Effect.forEach(remote.tags, (tag) =>
+          tag.draftScopeDefault === undefined
+            ? Effect.succeed(tag)
+            : validateDraftScopeDefault(tag.draftScopeDefault).pipe(
+                Effect.map((draftScopeDefault) => ({ ...tag, draftScopeDefault })),
+              ),
+        );
         const [local, descriptor] = yield* Effect.all([store.snapshot, environment.getDescriptor]);
         const effectiveSourceEnvironmentId =
           sourcePeerEnvironmentId === descriptor.environmentId
             ? undefined
             : sourcePeerEnvironmentId;
-        const { merged, changed } = mergeTagRegistries(local, remote);
+        const { merged, changed } = mergeTagRegistries(local, {
+          tags: validatedRemoteTags,
+          repositoryTags: remote.repositoryTags,
+        });
         if (!hasChanges(changed)) {
           return { changed, snapshot: local };
         }

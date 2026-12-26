@@ -1105,6 +1105,7 @@ const make = Effect.gen(function* () {
         ),
       );
     const pending = task.status === "pending";
+    yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
     const waited = yield* forwarding
       .waitForThread(
         scope,

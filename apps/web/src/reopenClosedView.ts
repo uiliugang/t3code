@@ -128,11 +128,25 @@ function reopenPanelTab(
     case "file":
       if (surface.attachment) panels.openAttachment(ref, surface.attachment);
       else {
-        panels.openFile(ref, surface.relativePath, surface.revealLine ?? undefined);
+        if (surface.sourceThreadRef) {
+          panels.openFile(
+            ref,
+            surface.relativePath,
+            surface.revealLine ?? undefined,
+            "kept",
+            surface.sourceThreadRef,
+          );
+        } else {
+          panels.openFile(ref, surface.relativePath, surface.revealLine ?? undefined);
+        }
         if (typeof surface.folderTrail === "string") {
           panels.navigateFolder(ref, surface.id, surface.relativePath, surface.folderTrail);
         }
       }
+      break;
+    case "diff":
+      if (surface.sourceThreadRef) panels.openThreadDiff(ref, surface.sourceThreadRef);
+      else panels.open(ref, "diff");
       break;
     case "files": {
       const rootAlreadyExists = selectThreadRightPanelState(
@@ -164,7 +178,7 @@ function reopenPanelTab(
       panels.openWorkItem(ref, surface);
       break;
     case "thread":
-      panels.openThread(ref, surface.threadId);
+      panels.openThread(ref, surface.threadId, surface.environmentId);
       break;
     case "linked-thread":
       panels.openLinkedThread(ref, surface);

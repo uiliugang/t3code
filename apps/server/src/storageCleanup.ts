@@ -1012,22 +1012,31 @@ const make = Effect.gen(function* () {
     projects: ReadonlyArray<{ readonly workspaceRoot: string }>,
     realPathCache?: Map<string, string>,
   ) {
-    const contains = (projectPath: string) =>
-      worktreePaths.some(
-        (worktreePath) =>
-          pathKey(projectPath) === pathKey(worktreePath) || inside(worktreePath, projectPath),
+    const foldCase = path.sep === "\\";
+    const compareKey = (resolved: string) => (foldCase ? resolved.toLowerCase() : resolved);
+    const normalizedWorktrees = [
+      ...new Set(worktreePaths.map((worktreePath) => compareKey(pathKey(worktreePath)))),
+    ].map((root) => [root, root.endsWith(path.sep) ? root : `${root}${path.sep}`] as const);
+    if (normalizedWorktrees.length === 0) return false;
+    const contains = (targetKey: string) =>
+      normalizedWorktrees.some(
+        ([root, prefix]) => targetKey === root || targetKey.startsWith(prefix),
       );
     for (const project of projects) {
-      const projectPath = path.resolve(project.workspaceRoot);
-      if (contains(projectPath)) return true;
+      const projectPath = pathKey(project.workspaceRoot);
+      const projectCompareKey = compareKey(projectPath);
+      if (contains(projectCompareKey)) return true;
       // Touching a WSL share from Windows goes through WSL, and opens its install prompt once WSL is removed.
       if (isWslSharePath(project.workspaceRoot)) continue;
       let realPath = realPathCache?.get(projectPath);
       if (realPath === undefined) {
-        realPath = yield* fs.realPath(projectPath).pipe(Effect.orElseSucceed(() => projectPath));
+        realPath = pathKey(
+          yield* fs.realPath(projectPath).pipe(Effect.orElseSucceed(() => projectPath)),
+        );
         realPathCache?.set(projectPath, realPath);
       }
-      if (contains(realPath)) return true;
+      const realCompareKey = compareKey(realPath);
+      if (realCompareKey !== projectCompareKey && contains(realCompareKey)) return true;
     }
     return false;
   });
@@ -3287,6 +3296,7 @@ const make = Effect.gen(function* () {
               projectIds: [...new Set(automaticCandidates.map((member) => member.projectId))],
               threadIds: new Set(automaticCandidates.map((member) => member.id)),
               skipBlockedInspection: true,
+              skipSubmoduleInspection: true,
               resolveKeepWhen: (projectId) =>
                 resolveWorktreeCleanup(serverSettings, projectId).worktreeKeepWhen,
               onResourceHead: (checkoutPath, commitSha) => {
@@ -5149,7 +5159,12 @@ const make = Effect.gen(function* () {
             }
             const listed = yield* pullRequests
               .list(
-                { state: "merged", projectId: project.id, limit: trigger === "manual" ? 500 : 99 },
+                {
+                  state: "merged",
+                  projectId: project.id,
+                  limit: trigger === "manual" ? 500 : 99,
+                  brief: true,
+                },
                 cwd,
               )
               .pipe(Effect.option);

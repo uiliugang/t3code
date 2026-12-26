@@ -4,7 +4,7 @@ import { ensureClientSettingsHydrated, getClientSettings } from "~/hooks/useSett
 
 import { requestConfirmDialog } from "~/confirmDialog";
 
-const pendingConfirmations = new Map<Window, number>();
+const pendingConfirmations = new Set<Window>();
 
 /** Whether a terminal-close action is waiting on settings or user confirmation. */
 export function isTerminalCloseConfirmPending(view: Window): boolean {
@@ -15,9 +15,10 @@ export async function confirmTerminalClose(
   labels: readonly [string, ...string[]],
   view: Window,
 ): Promise<boolean> {
-  const m = await getMessages();
-  pendingConfirmations.set(view, (pendingConfirmations.get(view) ?? 0) + 1);
+  if (pendingConfirmations.has(view)) return false;
+  pendingConfirmations.add(view);
   try {
+    const m = await getMessages();
     let shouldConfirm = true;
     try {
       await ensureClientSettingsHydrated();
@@ -55,8 +56,6 @@ export async function confirmTerminalClose(
   } catch {
     return false;
   } finally {
-    const remaining = pendingConfirmations.get(view)! - 1;
-    if (remaining === 0) pendingConfirmations.delete(view);
-    else pendingConfirmations.set(view, remaining);
+    pendingConfirmations.delete(view);
   }
 }

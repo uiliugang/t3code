@@ -264,6 +264,57 @@ describe("reopenClosedView", () => {
         .activeSurfaceId,
     ).toBe("browser:new-tab");
   });
+
+  it("reopens a closed peer diff and peer file tab preserving sourceThreadRef", async () => {
+    const peerRef: ScopedThreadRef = {
+      environmentId: "remote" as ScopedThreadRef["environmentId"],
+      threadId: "thread-peer" as ScopedThreadRef["threadId"],
+    };
+    const panels = useRightPanelStore.getState();
+    panels.openThreadDiff(threadRef, peerRef);
+    panels.openFile(threadRef, "src/peer.ts", 12, "kept", peerRef);
+    const openSurfaces = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      threadRef,
+    ).surfaces;
+    const openDiffSurface = openSurfaces.find((surface) => surface.kind === "diff");
+    const openFileSurface = openSurfaces.find((surface) => surface.kind === "file");
+    expect(openDiffSurface).toBeDefined();
+    expect(openFileSurface).toBeDefined();
+
+    panels.closeSurface(threadRef, openDiffSurface!.id);
+    panels.closeSurface(threadRef, openFileSurface!.id);
+
+    const [closedFile, closedDiff] = useClosedViewStore.getState().entries;
+    expect(closedDiff?.kind).toBe("panel-tab");
+    expect(closedFile?.kind).toBe("panel-tab");
+
+    expect(
+      await reopenClosedView(closedDiff!, { openPreview: vi.fn(), workspaceAvailable: true }),
+    ).toBe(true);
+    expect(
+      await reopenClosedView(closedFile!, { openPreview: vi.fn(), workspaceAvailable: true }),
+    ).toBe(true);
+
+    const restored = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      threadRef,
+    );
+    expect(restored.surfaces).toContainEqual({
+      kind: "diff",
+      id: openDiffSurface!.id,
+      sourceThreadRef: peerRef,
+    });
+    expect(restored.surfaces).toContainEqual(
+      expect.objectContaining({
+        kind: "file",
+        id: openFileSurface!.id,
+        relativePath: "src/peer.ts",
+        revealLine: 12,
+        sourceThreadRef: peerRef,
+      }),
+    );
+  });
 });
 
 describe("planNextReopen", () => {

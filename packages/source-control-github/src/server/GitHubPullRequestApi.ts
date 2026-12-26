@@ -636,6 +636,8 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly query?: string | undefined;
       readonly cursor?: ProviderListCursor | undefined;
       readonly filters?: PullRequestListFilters | undefined;
+      /** Rows without mergeability, labels and review requests, which GitHub is slow to answer. */
+      readonly brief?: boolean | undefined;
       /** Whether search covers the repository, asked only when search finds nothing in it. */
       readonly searchCovers?: Effect.Effect<boolean, GitHubPullRequestApiError> | undefined;
       readonly skipSearch?: boolean | undefined;
@@ -2404,6 +2406,14 @@ export const make = Effect.gen(function* () {
         pageInfo: { hasNextPage: page.endCursor !== null, endCursor: page.endCursor },
       });
       const stacks = input.host.toLowerCase() === "github.com";
+      const brief = input.brief === true;
+      // PullRequestList filters review requests and labels client-side, so brief must stay off
+      // whenever those fields are needed to match rows.
+      const listBrief =
+        brief &&
+        input.involvement !== "reviewing" &&
+        (input.filters?.labels?.length ?? 0) === 0 &&
+        (input.filters?.excludedLabels?.length ?? 0) === 0;
       // Search cannot exclude numbers, so the rows already delivered at the boundary come back
       // first; read past them so they do not use up the limit.
       const seenAt = new Set(input.cursor?.seenAt ?? []);
@@ -2427,7 +2437,7 @@ export const make = Effect.gen(function* () {
                     first: pageRows(rows),
                     after,
                     stats: true,
-                    brief: false,
+                    brief,
                   })
                   .pipe(Effect.map((result) => toPage(toPullRequestRows(result.search))))
               : client
@@ -2438,7 +2448,7 @@ export const make = Effect.gen(function* () {
                     first: pageRows(after === null ? Math.min(rows, requestedRows) : rows),
                     after,
                     stats: true,
-                    brief: false,
+                    brief: listBrief,
                   })
                   .pipe(
                     Effect.map((result) =>

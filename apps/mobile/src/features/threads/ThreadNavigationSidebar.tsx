@@ -68,10 +68,15 @@ import {
 import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { createNewTaskDraft } from "../../state/use-composer-drafts";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { RepositoryScopePickerSheet } from "../tags/RepositoryScopePickerSheet";
+import { deriveTagBoundRepositories } from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  RepositoryScopePickerSheet,
+  type PickerSubmissionResult,
+} from "../tags/RepositoryScopePickerSheet";
 import { TagEditorSheet } from "../tags/TagEditorSheet";
+import { useTagQuickStart, type TagPickerLaunchState } from "../tags/useTagQuickStart";
 import * as Dialog from "../../components/ui/Dialog";
-import { IsoDateTime, type TagEntity, type TagId } from "@t3tools/contracts";
+import { IsoDateTime, type TagEntity } from "@t3tools/contracts";
 import { uuidv4 } from "../../lib/uuid";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
@@ -107,6 +112,7 @@ import {
   ThreadListWorkingShelfHeader,
 } from "./thread-list-items";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
+import { useOpenThreadBesideMain } from "./thread-inspector-navigation";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
@@ -387,8 +393,46 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const tagRegistry = useMergedTagRegistry();
   const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
   const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
-  const [pickerTagFilter, setPickerTagFilter] = useState<TagId | null | undefined>(undefined);
+  const [pickerLaunch, setPickerLaunch] = useState<TagPickerLaunchState | null>(null);
   const [editingTag, setEditingTag] = useState<TagEntity | null>(null);
+  const pickerEnvironments = environments.map((env) => ({
+    environmentId: env.environmentId,
+    label: env.label,
+    connected: env.connectionState === "connected",
+    machineKind: listEnvironments.machineByEnvironmentId.get(env.environmentId) ?? "server",
+  }));
+  const handlePickerResolved = (result: PickerSubmissionResult) => {
+    const draftId =
+      result.initialScratchTagIds !== null && result.initialScratchTagIds.length > 0
+        ? createNewTaskDraft(
+            {
+              environmentId: result.project.environmentId,
+              projectId: result.project.id,
+            },
+            { initialScratchTagIds: result.initialScratchTagIds },
+          )
+        : undefined;
+    selectDetail({
+      name: "Thread",
+      params: {
+        draft: {
+          requestId: uuidv4(),
+          environmentId: String(result.project.environmentId),
+          projectId: String(result.project.id),
+          title: result.project.title,
+          ...(draftId === undefined ? {} : { draftId }),
+        },
+      },
+    });
+  };
+  const startTagQuickThread = useTagQuickStart({
+    projects,
+    tagRegistry,
+    environments: pickerEnvironments,
+    selectedEnvironmentId: options.selectedEnvironmentId,
+    onOpenPicker: setPickerLaunch,
+    onResolved: handlePickerResolved,
+  });
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -562,6 +606,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     onOpenThreadPullRequests(thread, pr);
     openSwipeableRef.current?.close();
   };
+  const openThreadBesideMain = useOpenThreadBesideMain();
+  const handleOpenInSidePanel = (thread: EnvironmentThreadShell) => {
+    openSwipeableRef.current?.close();
+    openThreadBesideMain?.open({
+      environmentId: String(thread.environmentId),
+      threadId: String(thread.id),
+    });
+  };
   const handleScrollBeginDrag = () => {
     openSwipeableRef.current?.close();
   };
@@ -582,6 +634,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozeMenuLocale,
     activeNewTask,
     selectedThreadKey: selectedThreadKey ?? "",
+    canOpenInSidePanel: openThreadBesideMain !== null,
     selectionMode,
     selectedThreadKeys,
     preferredFolderProjectKey,
@@ -746,6 +799,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             }
             fullSwipeWidth={props.width - 20}
             onSelectThread={handleSelectThread}
+            onOpenInSidePanel={
+              openThreadBesideMain?.canOpen({
+                environmentId: String(thread.environmentId),
+                threadId: String(thread.id),
+              })
+                ? handleOpenInSidePanel
+                : undefined
+            }
             onOpenThreadPullRequests={handleOpenThreadPullRequests}
             onDeleteThread={confirmDeleteThread}
             onArchiveThread={archiveThread}
@@ -784,7 +845,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           item,
           onToggle: toggleTagGroup,
           onToggleShowAll: toggleTagGroupShowAll,
-          onNewThreadForTag: (tagId) => setPickerTagFilter(tagId),
+          onNewThreadForTag: (tagId) => startTagQuickThread(tagId),
+          onChooseRepositoriesForTag: (tagId) => startTagQuickThread(tagId, { forcePicker: true }),
           onTogglePinTag: (tag) => {
             void updateTag({
               id: tag.id,
@@ -946,43 +1008,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
 
   const tagOverlays = (
     <>
-      {pickerTagFilter !== undefined ? (
+      {pickerLaunch !== null ? (
         <RepositoryScopePickerSheet
           projects={projects}
           tagRegistry={tagRegistry}
-          environments={environments.map((env) => ({
-            environmentId: env.environmentId,
-            label: env.label,
-            connected: env.connectionState === "connected",
-            machineKind: listEnvironments.machineByEnvironmentId.get(env.environmentId) ?? "server",
-          }))}
-          initialTagFilter={pickerTagFilter}
+          environments={pickerEnvironments}
+          initialTagFilter={pickerLaunch.initialTagFilter}
+          initialSelectedKeys={pickerLaunch.initialSelectedKeys}
           initialEnvironmentId={options.selectedEnvironmentId}
-          onClose={() => setPickerTagFilter(undefined)}
-          onResolved={(result) => {
-            const draftId =
-              result.initialScratchTagIds !== null && result.initialScratchTagIds.length > 0
-                ? createNewTaskDraft(
-                    {
-                      environmentId: result.project.environmentId,
-                      projectId: result.project.id,
-                    },
-                    { initialScratchTagIds: result.initialScratchTagIds },
-                  )
-                : undefined;
-            selectDetail({
-              name: "Thread",
-              params: {
-                draft: {
-                  requestId: uuidv4(),
-                  environmentId: String(result.project.environmentId),
-                  projectId: String(result.project.id),
-                  title: result.project.title,
-                  ...(draftId === undefined ? {} : { draftId }),
-                },
-              },
-            });
-          }}
+          onClose={() => setPickerLaunch(null)}
+          onResolved={handlePickerResolved}
         />
       ) : null}
       {editingTag !== null ? (
@@ -990,12 +1025,21 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           mode="edit"
           initialTag={editingTag}
           existingTags={tagRegistry.allTags}
+          boundRepositories={deriveTagBoundRepositories({
+            tagId: editingTag.id,
+            projects,
+            tagRegistry,
+            environmentLabelsById,
+            preferredEnvironmentId: options.selectedEnvironmentId,
+          })}
+          environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
-          onSubmit={async ({ name, color }) => {
+          onSubmit={async ({ name, color, draftScopeDefault }) => {
             const res = await updateTag({
               id: editingTag.id,
               name,
               color,
+              draftScopeDefault,
             });
             return res._tag === "Success";
           }}

@@ -17,6 +17,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as PeerNameLookup from "../peer/PeerNameLookup.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 
 const isFailure = Schema.is(OrchestratorMcpFailure);
@@ -469,6 +470,7 @@ it.effect("a turn that ended without its result is waited past until a later tur
         readPage({}),
       ],
     });
+    const { ended, tracer } = makeSpanCollector();
     const result = yield* Effect.provide(
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
         links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
@@ -476,11 +478,26 @@ it.effect("a turn that ended without its result is waited past until a later tur
         }),
       ),
       there.layer,
-    ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+    ).pipe(
+      Effect.withTracer(tracer),
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
     assert.deepStrictEqual(result.output, { head: "abc" });
     const waits = there.calls.filter((call) => call.tool === "t3_thread_wait");
     assert.isTrue(waits.slice(1).every((call) => call.arguments.untilOutput === true));
     assert.isTrue(waits.every((call) => Number(call.arguments.timeoutMs) <= 45_000));
+    assert.deepStrictEqual(
+      ended
+        .filter((span) => span.name === "WorkflowAgentLinks.result")
+        .map((span) => span.attributes.get("t3.trace.long_lived")),
+      [true],
+    );
+    assert.deepStrictEqual(
+      ended
+        .filter((span) => span.name === "WorkflowAgentLinks.owed")
+        .map((span) => span.attributes.get("t3.trace.long_lived")),
+      [true],
+    );
   }),
 );
 

@@ -113,7 +113,7 @@ import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./T
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
 import { GitOverviewSheet } from "./git/GitOverviewSheet";
-import { ThreadAgentsSheet, useThreadHasSubagents } from "./ThreadAgentsSheet";
+import { ThreadAgentsSheet, useThreadSubagentsMenuState } from "./ThreadAgentsSheet";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
@@ -1093,6 +1093,32 @@ function ThreadRouteContent(
         )}
       </InspectorSheetContext.Consumer>
     ) : null;
+  const openPreviewAsMain = (target: ThreadInspectorTarget) => {
+    if (target.type !== "thread") return;
+    selectDetail({
+      name: "Thread",
+      params: {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+      },
+    });
+  };
+  const swapPreviewWithMain = (target: ThreadInspectorTarget) => {
+    if (target.type !== "thread" || environmentIdRaw === null || threadId === null) return;
+    if (target.environmentId === environmentIdRaw && target.threadId === threadId) return;
+    selectDetail({
+      name: "Thread",
+      params: {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        inspector: {
+          type: "thread",
+          environmentId: environmentIdRaw,
+          threadId,
+        },
+      },
+    });
+  };
   const renderPreviewInspector = () =>
     previewTarget ? (
       <ThreadInspectorPreviewWhileVisible
@@ -1100,6 +1126,15 @@ function ThreadRouteContent(
         onBack={previewTarget.fromAgents ? handleOpenAgentsInspector : undefined}
         renderThread={(screen) => <ThreadRouteScreen {...screen} />}
         onClose={toggleAuxiliaryPane}
+        onSwapWithMain={
+          previewTarget.type === "thread" &&
+          environmentIdRaw !== null &&
+          threadId !== null &&
+          (previewTarget.environmentId !== environmentIdRaw || previewTarget.threadId !== threadId)
+            ? swapPreviewWithMain
+            : undefined
+        }
+        onOpenAsMain={previewTarget.type === "thread" ? openPreviewAsMain : undefined}
         onOpen={(inspector) => {
           if (
             inspector.type === "thread" &&
@@ -1648,15 +1683,24 @@ function ThreadRouteContent(
     setActivity((current) =>
       current?.kind === kind ? null : { thread: routeThreadIdentity, kind },
     );
-  const hasSubagents = useThreadHasSubagents(
+  const { hasSubagents, attention: subagentsAttention } = useThreadSubagentsMenuState(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const subagentsSubtitle =
+    subagentsAttention === "approval"
+      ? gt`Needs approval`
+      : subagentsAttention === "user_input"
+        ? gt`Needs input`
+        : subagentsAttention === "error"
+          ? gt({ context: "agent status" })`Failed`
+          : undefined;
   const activityItems: AppBarMenuItem[] = [];
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",
       title: gt`Agents`,
       icon: "person.2",
+      ...(subagentsSubtitle !== undefined ? { subtitle: subagentsSubtitle } : {}),
       onPress: handleOpenAgentsInspector,
     });
   }

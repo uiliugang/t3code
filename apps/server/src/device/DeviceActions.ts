@@ -305,6 +305,7 @@ const runIos = Effect.fn("DeviceActions.runIos")(function* (
     }
     case "shake":
     case "setOrientation":
+    case "loadApk":
       return yield* new DeviceActionUnavailableError({
         operation: input.type,
         platform: "ios",
@@ -459,6 +460,7 @@ const runAndroid = Effect.fn("DeviceActions.runAndroid")(function* (
     case "setColorFilter":
     case "shake":
     case "sendPush":
+    case "loadApk":
       return yield* new DeviceActionUnavailableError({
         operation: input.type,
         platform: "android",

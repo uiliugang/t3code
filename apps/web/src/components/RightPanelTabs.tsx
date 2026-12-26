@@ -10,12 +10,15 @@ import type { MessageResolver } from "../i18n/messages";
 import { issueReferenceCompatible } from "@t3tools/client-runtime/issue-links";
 import { changeRequestWebTarget } from "@t3tools/client-runtime/change-request-links";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { sidePaneRoleOf, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import {
-  threadRuntimeIsActive,
+  type EnvironmentProject,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { Atom } from "effect/reactivity";
 import { useProjects, useServerConfigs } from "~/state/entities";
+import { environmentPresentations } from "~/state/presentation";
+import { environmentProjects } from "~/state/projects";
 import { environmentThreadShells } from "~/state/threads";
 import type {
   ContextMenuItem,
@@ -25,6 +28,7 @@ import type {
   ProjectId,
   PullRequestState,
   ResolvedKeybindingsConfig,
+  ServerConfig,
   ThreadId,
 } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
@@ -57,6 +61,7 @@ import {
   FileDiff,
   Files,
   Globe2,
+  MessageSquare,
   MessagesSquare,
   Plus,
   TerminalSquare,
@@ -117,6 +122,7 @@ import type { PreviewPanelInlineSize } from "~/hooks/usePreviewPanelInlineSize";
 import {
   pullRequestEnvironment,
   pullRequestObservationReference,
+  sharedPullRequestSummaryAtom,
   useHasSavedPullRequestSummary,
   useSharedPullRequestSummary,
 } from "~/state/pullRequests";
@@ -124,6 +130,7 @@ import { useEnvironmentQuery } from "~/state/query";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";
+import type { ThreadContextDropRef } from "./chat/threadContextDrop.logic";
 import { FaviconImage } from "./preview/PreviewFaviconIcon";
 import { previewBridge } from "./preview/previewBridge";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -136,9 +143,21 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { textDirection } from "~/textDirection";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import {
+  findNextAttentionSurfaceId,
+  resolvePullRequestTabStatus,
+  resolveSubagentsTabStatus,
+  resolveTerminalTabStatus,
+  resolveThreadTabStatus,
+  type RightPanelTabStatus,
+  type RightPanelTabStatusKind,
+  type SubagentsTabStatusInput,
+  type TerminalTabStatusSessions,
+} from "./rightPanelTabStatus";
 
 export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean;
+  focusNextAttentionTab: () => boolean;
 }
 
 export interface RightPanelTabsProps {
@@ -163,20 +182,37 @@ export interface RightPanelTabsProps {
   /** Maps server-local session ids to desktop runtime ids; session ids cannot address desktop operations. */
   previewRuntimeTabId?: ((tabId: string) => string) | undefined;
   terminalLabelsById: ReadonlyMap<string, string>;
+  terminalSessionsById?: TerminalTabStatusSessions | undefined;
   onActivate: (surface: RightPanelSurface) => void;
-  onKeepFile?: (relativePath: string) => void;
+  onKeepFile?: (relativePath: string, surfaceId?: string) => void;
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseSelectedSurfaces: (surfaces: readonly RightPanelSurface[]) => void;
+  /** Swaps a thread tab with the thread currently shown in the main view. */
+  onSwapWithMainView?:
+    | ((surface: Extract<RightPanelSurface, { kind: "thread" }>) => void)
+    | undefined;
+  /** Checks whether a thread tab is currently eligible to swap with the main view. */
+  canSwapWithMainView?:
+    | ((surface: Extract<RightPanelSurface, { kind: "thread" }>) => boolean)
+    | undefined;
   /** Moves a subagent, side chat or linked thread tab to the main screen. */
   onOpenInMainView?: (
     surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>,
   ) => void;
+  onMoveTerminalToDrawer?:
+    | ((surface: Extract<RightPanelSurface, { kind: "terminal" }>) => void)
+    | undefined;
   onCloseOtherSurfaces: (surface: RightPanelSurface) => void;
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
   onCloseAllSurfaces: () => void;
   onMoveSurfaces?: (surfaceIds: readonly string[], targetId: string) => void;
-  onCopyFilePath: (relativePath: string) => void;
+  /** Opens threads dropped from the sidebar onto an open inline panel as peer tabs. */
+  onDropThreads?: ((refs: ReadonlyArray<ThreadContextDropRef>) => void) | undefined;
+  onCopyFilePath: (
+    relativePath: string,
+    sourceThreadRef?: Extract<RightPanelSurface, { kind: "file" }>["sourceThreadRef"],
+  ) => void;
   onDuplicateBrowser?: (surface: RightPanelSurface) => void;
   onAddBrowser: () => void;
   /** Keep separate from the DOM click handler so a MouseEvent cannot become a profile id. */
@@ -199,7 +235,7 @@ export interface RightPanelTabsProps {
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
   subagentsAvailable?: boolean;
-  subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+  subagentsStatus?: SubagentsTabStatusInput | undefined;
   sideChatAvailable?: boolean;
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
@@ -262,7 +298,9 @@ const SURFACE_UNAVAILABLE_HINTS = {
 } as const;
 
 type TabContextMenuAction =
+  | "swap-with-main-view"
   | "open-in-main-view"
+  | "move-to-drawer"
   | "keep-open"
   | "rename"
   | "copy-path"
@@ -674,6 +712,7 @@ function surfaceTitle(
     case "files":
       return resolve(msg("Files"));
     case "file":
+      if (surface.relativePath === ".") return resolve(msg("Files"));
       return surface.relativePath.slice(
         Math.max(surface.relativePath.lastIndexOf("/"), surface.relativePath.lastIndexOf("\\")) + 1,
       );
@@ -756,7 +795,6 @@ function SurfaceIcon({
   theme,
   environmentId,
   pullRequestStatusSeed,
-  subagentsStatus,
 }: {
   surface: RightPanelSurface;
   previewUrl: string | null;
@@ -764,7 +802,6 @@ function SurfaceIcon({
   theme: "light" | "dark";
   environmentId: EnvironmentId | null;
   pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
-  subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
 }) {
   switch (surface.kind) {
     case "preview":
@@ -795,27 +832,19 @@ function SurfaceIcon({
     case "pull-requests":
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
     case "subagents":
-      return (
-        <>
-          <Bot className="size-3 shrink-0" />
-          {subagentsStatus ? (
-            <span
-              className={cn(
-                "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
-                subagentsStatus === "running" ? "bg-muted-foreground" : "bg-info",
-              )}
-              aria-hidden
-            />
-          ) : null}
-        </>
-      );
+      return <Bot className="size-3 shrink-0" />;
     case "issue":
     case "requirement-issue":
       return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
     case "work-item":
       return <ClipboardList className="size-3 shrink-0" />;
     case "thread":
-      return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
+      return (
+        <SideChatTabIcon
+          environmentId={surface.environmentId ?? environmentId}
+          threadId={surface.threadId}
+        />
+      );
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
@@ -831,35 +860,145 @@ function SurfaceIcon({
   }
 }
 
-const SIDE_CHAT_STATE_LABELS = {
-  "needs approval": msg("needs approval"),
-  "needs input": msg("needs input"),
-  running: msg({ context: "side chat status" })`running`,
-} as const;
-
-/** What a side chat tab's dot shows and its title's accessible name says. */
-function sideChatTabState(shell: EnvironmentThreadShell | null) {
-  if (shell === null) return null;
-  if (shell.hasPendingApprovals || shell.pendingSubagentRequest === "approval") {
-    return "needs approval";
+function tabStatusDotClassName(kind: RightPanelTabStatusKind): string {
+  switch (kind) {
+    case "error":
+      return "bg-destructive";
+    case "approval":
+    case "user_input":
+      return "bg-info";
+    case "running":
+      return "bg-muted-foreground";
   }
-  if (shell.hasPendingUserInput || shell.pendingSubagentRequest === "user_input") {
-    return "needs input";
-  }
-  return threadRuntimeIsActive(shell.runtime) ? "running" : null;
 }
 
-const NO_THREAD_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
-const selectIsSubagentTab = (shell: EnvironmentThreadShell | null) =>
-  shell !== null && shell.lineage.sideChat !== true;
-const selectSideChatTabTitle = (shell: EnvironmentThreadShell | null) =>
-  shell === null
-    ? null
-    : shell.lineage.sideChat === true
-      ? shell.title
-      : formatSubagentDisplayTitle(shell.title);
+const EMPTY_TAB_STATUS_MAP: ReadonlyMap<string, RightPanelTabStatus> = new Map();
+const EMPTY_TAB_STATUS_MAP_ATOM = Atom.make(EMPTY_TAB_STATUS_MAP);
 
-// Static dots: a side chat or subagent tab can stay open for a whole run.
+function sameTabStatusMap(
+  left: ReadonlyMap<string, RightPanelTabStatus>,
+  right: ReadonlyMap<string, RightPanelTabStatus>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    const other = right.get(key);
+    if (
+      other === undefined ||
+      other.kind !== value.kind ||
+      other.attention !== value.attention ||
+      other.label !== value.label
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const threadTabStatusesFamily = Atom.family((key: string) => {
+  const entries = JSON.parse(key) as ReadonlyArray<readonly [string, EnvironmentId, ThreadId]>;
+  return Atom.make((get) => {
+    let statuses: Map<string, RightPanelTabStatus> | null = null;
+    for (const [surfaceId, environmentId, threadId] of entries) {
+      const shell = get(
+        environmentThreadShells.quietThreadShellAtom(scopeThreadRef(environmentId, threadId)),
+      );
+      const status = resolveThreadTabStatus(shell);
+      if (status !== null) {
+        statuses ??= new Map();
+        statuses.set(surfaceId, status);
+      }
+    }
+    return statuses ?? EMPTY_TAB_STATUS_MAP;
+  }).pipe(Atom.withEquality(sameTabStatusMap));
+});
+
+type PullRequestSurfaceLookupInput = {
+  readonly environmentId?: string | undefined;
+  readonly projectId: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly host?: string | undefined;
+  readonly url?: string | undefined;
+  readonly target?: Extract<RightPanelSurface, { kind: "pull-request" }>["target"];
+};
+
+function resolvePullRequestSurfaceContext(
+  surface: PullRequestSurfaceLookupInput,
+  environmentId: EnvironmentId | null,
+  projects: ReadonlyArray<EnvironmentProject>,
+  configs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "environment">>,
+) {
+  const resolvedEnvironmentId =
+    (surface.environmentId as EnvironmentId | undefined) ?? environmentId;
+  const project = projects.find(
+    (entry) => entry.environmentId === resolvedEnvironmentId && entry.id === surface.projectId,
+  );
+  const capabilities =
+    resolvedEnvironmentId === null
+      ? undefined
+      : configs.get(resolvedEnvironmentId)?.environment.capabilities;
+  const target = surface.target ?? changeRequestWebTarget(surface, surface.url);
+  const reference = resolvePullRequestReferenceHost(
+    {
+      projectId: surface.projectId as ProjectId,
+      ...(capabilities !== undefined && surface.host ? { host: surface.host } : {}),
+      ...(target === undefined ? {} : { target }),
+      repository: surface.repository,
+      number: surface.number,
+    },
+    capabilities === undefined ? undefined : project?.repositoryIdentity,
+  );
+  return { resolvedEnvironmentId, project, capabilities, reference };
+}
+
+type PullRequestStatusTargetEntry = readonly [
+  string,
+  EnvironmentId | null,
+  PullRequestSurfaceLookupInput,
+];
+
+const prTabStatusesFamily = Atom.family((key: string) => {
+  const entries = JSON.parse(key) as ReadonlyArray<PullRequestStatusTargetEntry>;
+  return Atom.make((get) => {
+    const projects = get(environmentProjects.projectsAtom);
+    const configs = get(environmentPresentations.serverConfigsAtom);
+    let statuses: Map<string, RightPanelTabStatus> | null = null;
+    for (const [surfaceId, fallbackEnvironmentId, surface] of entries) {
+      const { resolvedEnvironmentId, capabilities, reference } = resolvePullRequestSurfaceContext(
+        surface,
+        fallbackEnvironmentId,
+        projects,
+        configs,
+      );
+      const summary = get(
+        sharedPullRequestSummaryAtom(
+          resolvedEnvironmentId,
+          capabilities === undefined ? null : reference,
+          true,
+        ),
+      );
+      const status = resolvePullRequestTabStatus(summary);
+      if (status !== null) {
+        statuses ??= new Map();
+        statuses.set(surfaceId, status);
+      }
+    }
+    return statuses ?? EMPTY_TAB_STATUS_MAP;
+  }).pipe(Atom.withEquality(sameTabStatusMap));
+});
+
+const NO_THREAD_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
+const selectThreadTabRole = (shell: EnvironmentThreadShell | null) =>
+  shell === null ? null : sidePaneRoleOf(shell.source ?? shell);
+const selectSideChatTabTitle = (shell: EnvironmentThreadShell | null) => {
+  if (shell === null) return null;
+  const kind = sideThreadKindOf(shell.source ?? shell);
+  return kind === "subagent" || kind === "provider-subagent"
+    ? formatSubagentDisplayTitle(shell.title)
+    : shell.title;
+};
+
 function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId: ThreadId }) {
   const shellAtom =
     props.environmentId === null
@@ -867,23 +1006,14 @@ function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId:
       : environmentThreadShells.quietThreadShellAtom(
           scopeThreadRef(props.environmentId, props.threadId),
         );
-  const state = useAtomValue(shellAtom, sideChatTabState);
-  const isSubagent = useAtomValue(shellAtom, selectIsSubagentTab);
-  const Icon = isSubagent ? Bot : MessagesSquare;
-  return (
-    <>
-      <Icon className="size-3 shrink-0" />
-      {state === null ? null : (
-        <span
-          className={cn(
-            "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
-            state === "running" ? "bg-muted-foreground" : "bg-info",
-          )}
-          aria-hidden
-        />
-      )}
-    </>
-  );
+  const role = useAtomValue(shellAtom, selectThreadTabRole);
+  const Icon =
+    role === "subagent" || role === "provider-subagent"
+      ? Bot
+      : role === "side-chat"
+        ? MessagesSquare
+        : MessageSquare;
+  return <Icon className="size-3 shrink-0" />;
 }
 
 /** The issue's own state mark, from the detail its panel already reads; a plain dot until then. */
@@ -946,28 +1076,10 @@ function PullRequestSurfaceIcon({
   seed: PullRequestTabStatusSeed | undefined;
 }) {
   const m = useMessages();
-  const resolvedEnvironmentId =
-    (surface.environmentId as EnvironmentId | undefined) ?? environmentId;
   const projects = useProjects();
-  const project = projects.find(
-    (entry) => entry.environmentId === resolvedEnvironmentId && entry.id === surface.projectId,
-  );
   const configs = useServerConfigs();
-  const capabilities =
-    resolvedEnvironmentId === null
-      ? undefined
-      : configs.get(resolvedEnvironmentId)?.environment.capabilities;
-  const target = surface.target ?? changeRequestWebTarget(surface, surface.url);
-  const reference = resolvePullRequestReferenceHost(
-    {
-      projectId: surface.projectId as ProjectId,
-      ...(capabilities !== undefined && surface.host ? { host: surface.host } : {}),
-      ...(target === undefined ? {} : { target }),
-      repository: surface.repository,
-      number: surface.number,
-    },
-    capabilities === undefined ? undefined : project?.repositoryIdentity,
-  );
+  const { resolvedEnvironmentId, project, capabilities, reference } =
+    resolvePullRequestSurfaceContext(surface, environmentId, projects, configs);
   const observationReference = pullRequestObservationReference(
     reference,
     project?.repositoryIdentity,
@@ -1073,7 +1185,7 @@ function SortableTabList(props: {
 }
 
 interface RightPanelTabHandlers {
-  onKeepFile: (relativePath: string) => void;
+  onKeepFile: (relativePath: string, surfaceId?: string) => void;
   onActivate: (surface: RightPanelSurface, extendSelection: boolean) => void;
   onClose: (surface: RightPanelSurface) => void;
   onAuxClick: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
@@ -1105,7 +1217,7 @@ function RightPanelTab(
     theme: "light" | "dark";
     environmentId: EnvironmentId | null;
     pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
-    subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+    status: RightPanelTabStatus | null;
     renaming: boolean;
     canRename: boolean;
     ownsDesktopTitleBar: boolean;
@@ -1145,28 +1257,27 @@ function RightPanelTab(
       strip.style.removeProperty("--selected-tab-drag-transform");
     };
   }, [groupTranslation, tabListRef]);
+  const threadEnvironmentId =
+    surface.kind === "thread" ? (surface.environmentId ?? props.environmentId) : null;
   const sideChatShellAtom =
-    surface.kind === "thread" && props.environmentId !== null
+    surface.kind === "thread" && threadEnvironmentId !== null
       ? environmentThreadShells.quietThreadShellAtom(
-          scopeThreadRef(props.environmentId, surface.threadId),
+          scopeThreadRef(threadEnvironmentId, surface.threadId),
         )
-      : NO_THREAD_SHELL;
+      : surface.kind === "diff" && surface.sourceThreadRef !== undefined
+        ? environmentThreadShells.quietThreadShellAtom(surface.sourceThreadRef)
+        : NO_THREAD_SHELL;
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
-  const title = sideChatTitle ?? props.title;
-  const sideChatState = useAtomValue(sideChatShellAtom, sideChatTabState);
-  const subagentsTabState =
-    surface.kind !== "subagents" ||
-    props.subagentsStatus === null ||
-    props.subagentsStatus === undefined
-      ? null
-      : props.subagentsStatus === "approval"
-        ? "needs approval"
-        : props.subagentsStatus === "user_input"
-          ? "needs input"
-          : "running";
-  const tabActivityState = sideChatState ?? subagentsTabState;
+  const title =
+    surface.kind === "diff" && surface.sourceThreadRef !== undefined
+      ? sideChatTitle
+        ? `${props.title} · ${sideChatTitle}`
+        : props.title
+      : (sideChatTitle ?? props.title);
+  const tabStatusLabel = props.status === null ? null : messages(props.status.label);
   const privacySensitiveTabTitle =
     surface.kind === "thread" ||
+    (surface.kind === "diff" && surface.sourceThreadRef !== undefined) ||
     surface.kind === "linked-thread" ||
     surface.kind === "workflow-run" ||
     surface.kind === "pull-request" ||
@@ -1185,8 +1296,17 @@ function RightPanelTab(
           theme={props.theme}
           environmentId={props.environmentId}
           pullRequestStatusSeed={props.pullRequestStatusSeed}
-          subagentsStatus={props.subagentsStatus}
         />
+        {props.status !== null ? (
+          <span
+            className={cn(
+              "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
+              tabStatusDotClassName(props.status.kind),
+            )}
+            data-tab-status={props.status.kind}
+            aria-hidden
+          />
+        ) : null}
         {props.pending ? (
           <span
             className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current"
@@ -1247,7 +1367,8 @@ function RightPanelTab(
               type="button"
               onDoubleClick={(event) => {
                 if (!event.shiftKey && isPreviewFileSurface(surface)) {
-                  onKeepFile(surface.relativePath);
+                  if (surface.sourceThreadRef) onKeepFile(surface.relativePath, surface.id);
+                  else onKeepFile(surface.relativePath);
                 }
                 if (!event.shiftKey && surface.kind === "device" && props.canRename) {
                   onStartRename(surface.id);
@@ -1256,9 +1377,9 @@ function RightPanelTab(
               className="cursor-pointer flex min-w-0 items-center before:absolute before:inset-0 before:-z-10 before:rounded-md"
               aria-pressed={props.active || props.selected}
               aria-label={
-                tabActivityState === null
+                tabStatusLabel === null
                   ? undefined
-                  : gt`${{ title }}, ${{ state: messages(SIDE_CHAT_STATE_LABELS[tabActivityState]) }}`
+                  : gt`${{ title }} · ${{ state: tabStatusLabel }}`
               }
               onPointerEnter={
                 props.active ? undefined : () => preloadRightPanelSurface(surface.kind)
@@ -1282,6 +1403,17 @@ function RightPanelTab(
                 environmentId={props.environmentId}
                 title={title}
               />
+            ) : tabStatusLabel !== null ? (
+              <span className="inline-flex items-center gap-1">
+                <span
+                  data-privacy={privacySensitiveTabTitle ? "title" : undefined}
+                  dir={sideChatTitle === null ? undefined : textDirection(title)}
+                >
+                  {title}
+                </span>
+                <span aria-hidden>·</span>
+                <span>{tabStatusLabel}</span>
+              </span>
             ) : sideChatTitle !== null ? (
               <div
                 data-privacy={privacySensitiveTabTitle ? "title" : undefined}
@@ -1300,9 +1432,7 @@ function RightPanelTab(
     </>
   );
   const tabAccessibleLabel =
-    tabActivityState === null
-      ? title
-      : gt`${{ title }}, ${{ state: messages(SIDE_CHAT_STATE_LABELS[tabActivityState]) }}`;
+    tabStatusLabel === null ? title : gt`${{ title }} · ${{ state: tabStatusLabel }}`;
   return (
     <div
       role="tab"
@@ -1310,6 +1440,7 @@ function RightPanelTab(
       aria-label={tabAccessibleLabel}
       data-active-tab={props.active}
       data-selected-tab={props.selected || undefined}
+      data-tab-attention={props.status?.attention ? "true" : undefined}
       onClick={(event) => {
         if (event.target === event.currentTarget) onActivate(surface, event.shiftKey);
       }}
@@ -1325,7 +1456,9 @@ function RightPanelTab(
         props.ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
         props.active
           ? "bg-accent text-foreground"
-          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+          : props.status?.attention
+            ? "text-foreground/90 hover:bg-accent/60 hover:text-foreground"
+            : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
         props.selected &&
           "bg-primary/15 text-foreground ring-1 ring-inset ring-primary/50 hover:bg-primary/20",
         props.selected &&
@@ -1342,9 +1475,42 @@ function RightPanelTab(
 }
 
 export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+  const threadStatusTargets: Array<readonly [string, EnvironmentId, ThreadId]> = [];
+  const prStatusTargets: Array<PullRequestStatusTargetEntry> = [];
+  for (const surface of props.surfaces) {
+    if (surface.kind === "thread") {
+      const targetEnvironmentId = surface.environmentId ?? props.environmentId;
+      if (targetEnvironmentId !== null) {
+        threadStatusTargets.push([surface.id, targetEnvironmentId, surface.threadId]);
+      }
+    } else if (surface.kind === "pull-request") {
+      prStatusTargets.push([
+        surface.id,
+        props.environmentId,
+        {
+          environmentId: surface.environmentId,
+          projectId: surface.projectId,
+          repository: surface.repository,
+          number: surface.number,
+          host: surface.host,
+          url: surface.url,
+          target: surface.target,
+        },
+      ]);
+    }
+  }
+  const threadTargetsKey =
+    threadStatusTargets.length === 0 ? "" : JSON.stringify(threadStatusTargets);
+  const prTargetsKey = prStatusTargets.length === 0 ? "" : JSON.stringify(prStatusTargets);
   const t = useUiTranslation();
   const gt = useGT();
   const messages = useMessages();
+  const threadTabStatuses = useAtomValue(
+    threadTargetsKey === "" ? EMPTY_TAB_STATUS_MAP_ATOM : threadTabStatusesFamily(threadTargetsKey),
+  );
+  const prTabStatuses = useAtomValue(
+    prTargetsKey === "" ? EMPTY_TAB_STATUS_MAP_ATOM : prTabStatusesFamily(prTargetsKey),
+  );
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const browserProfiles = useBrowserDefaults().profiles;
@@ -1363,6 +1529,32 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     canScrollLeft: false,
     canScrollRight: false,
   });
+  const tabStatusBySurfaceId = new Map<string, RightPanelTabStatus>();
+  const attentionSurfaceIds = new Set<string>();
+  let inactiveAttentionCount = 0;
+  let hasInactiveAttentionError = false;
+  for (const surface of props.surfaces) {
+    let status: RightPanelTabStatus | null = null;
+    if (surface.kind === "thread") {
+      status = threadTabStatuses.get(surface.id) ?? null;
+    } else if (surface.kind === "subagents") {
+      status = resolveSubagentsTabStatus(props.subagentsStatus);
+    } else if (surface.kind === "pull-request") {
+      status = prTabStatuses.get(surface.id) ?? null;
+    } else if (surface.kind === "terminal") {
+      status = resolveTerminalTabStatus(surface, props.terminalSessionsById);
+    }
+    if (status !== null) {
+      tabStatusBySurfaceId.set(surface.id, status);
+      if (status.attention) {
+        attentionSurfaceIds.add(surface.id);
+        if (surface.id !== props.activeSurfaceId) {
+          inactiveAttentionCount += 1;
+          if (status.kind === "error") hasInactiveAttentionError = true;
+        }
+      }
+    }
+  }
   const anchorIndex = selection
     ? props.surfaces.findIndex((surface) => surface.id === selection.anchorId)
     : -1;
@@ -1382,12 +1574,27 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     : [];
   const selectedIds = selectedSurfaces.map((surface) => surface.id);
   const clearSelection = useStableCallback(() => setSelection(null));
+  const focusNextAttentionTab = () => {
+    if (props.open === false) return false;
+    const nextSurfaceId = findNextAttentionSurfaceId(
+      props.surfaces,
+      props.activeSurfaceId,
+      attentionSurfaceIds,
+    );
+    if (nextSurfaceId === null) return false;
+    const nextSurface = props.surfaces.find((surface) => surface.id === nextSurfaceId);
+    if (!nextSurface) return false;
+    setSelection(null);
+    props.onActivate(nextSurface);
+    return true;
+  };
   useImperativeHandle(ref, () => ({
     closeSelectedTabs: () => {
       if (!hasSelection) return false;
       props.onCloseSelectedSurfaces(selectedSurfaces);
       return true;
     },
+    focusNextAttentionTab,
   }));
 
   const updateTabScrollState = (viewport: HTMLDivElement, availableWidth: number) => {
@@ -1512,6 +1719,17 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const addSurfaceShortcutLabel = shortcutLabelForCommand(props.keybindings, "rightPanel.new", {
     context: { rightPanelOpen: true, terminalFocus: false },
   });
+  const nextAttentionShortcutLabel = shortcutLabelForCommand(
+    props.keybindings,
+    "rightPanel.nextAttention",
+    {
+      context: { rightPanelOpen: true, terminalFocus: false },
+    },
+  );
+  const attentionJumpLabel = gt`Jump to next tab needing attention`;
+  const attentionJumpTooltip = nextAttentionShortcutLabel
+    ? gt`Jump to next tab needing attention (${{ shortcut: nextAttentionShortcutLabel }})`
+    : attentionJumpLabel;
   // The panel's own window: a thread pop-out's panel must not take the main window's keys.
   const view = useOwnerWindow();
   const addSurfaceMenuBlocked = () =>
@@ -1571,8 +1789,19 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     if (surfaceIndex < 0) return;
 
     const items: ContextMenuItem<TabContextMenuAction>[] = [];
+    if (surface.kind === "thread" && props.onSwapWithMainView) {
+      const canSwap = props.canSwapWithMainView ? props.canSwapWithMainView(surface) : true;
+      items.push({
+        id: "swap-with-main-view",
+        label: gt`Swap with main view`,
+        ...(canSwap ? {} : { disabled: true }),
+      });
+    }
     if ((surface.kind === "thread" || surface.kind === "linked-thread") && props.onOpenInMainView) {
       items.push({ id: "open-in-main-view", label: gt`Open in main view` });
+    }
+    if (surface.kind === "terminal" && props.onMoveTerminalToDrawer) {
+      items.push({ id: "move-to-drawer", label: gt`Move to bottom drawer` });
     }
     if (isPreviewFileSurface(surface) && props.onKeepFile) {
       items.push({ id: "keep-open", label: gt`Keep open` });
@@ -1629,14 +1858,25 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       contextMenuSourceOf(event),
     );
     switch (action) {
+      case "swap-with-main-view":
+        if (surface.kind === "thread") {
+          props.onSwapWithMainView?.(surface);
+        }
+        break;
       case "open-in-main-view":
         if (surface.kind === "thread" || surface.kind === "linked-thread") {
           props.onOpenInMainView?.(surface);
         }
         break;
+      case "move-to-drawer":
+        if (surface.kind === "terminal") {
+          props.onMoveTerminalToDrawer?.(surface);
+        }
+        break;
       case "keep-open":
         if (isPreviewFileSurface(surface)) {
-          props.onKeepFile?.(surface.relativePath);
+          if (surface.sourceThreadRef) props.onKeepFile?.(surface.relativePath, surface.id);
+          else props.onKeepFile?.(surface.relativePath);
         }
         break;
       case "rename":
@@ -1644,7 +1884,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         break;
       case "copy-path":
         if (surface.kind === "file" && surface.attachment === undefined) {
-          props.onCopyFilePath(surface.relativePath);
+          if (surface.sourceThreadRef) {
+            props.onCopyFilePath(surface.relativePath, surface.sourceThreadRef);
+          } else {
+            props.onCopyFilePath(surface.relativePath);
+          }
         }
         break;
       case "duplicate":
@@ -1787,6 +2031,15 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       {...(props.widthStorageKey !== undefined ? { widthStorageKey: props.widthStorageKey } : {})}
       {...(props.defaultWidth !== undefined ? { defaultWidth: props.defaultWidth } : {})}
       {...(props.inlineSize ? { inlineSize: props.inlineSize } : {})}
+      {...(props.onDropThreads && props.environmentId !== null
+        ? {
+            threadDropTarget: {
+              environmentId: props.environmentId,
+              targetKey: props.selectionScope ?? props.environmentId,
+              onDrop: props.onDropThreads,
+            },
+          }
+        : {})}
       onMouseDown={preventThumbButtonFocus}
       onMouseUp={(event) =>
         takeThumbButtonNavigation(
@@ -1874,7 +2127,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         theme={resolvedTheme}
                         environmentId={props.environmentId}
                         pullRequestStatusSeed={props.pullRequestStatusSeeds?.[surface.id]}
-                        subagentsStatus={props.subagentsStatus}
+                        status={tabStatusBySurfaceId.get(surface.id) ?? null}
                         renaming={renamingDevice === surface.id}
                         canRename={props.onRenameDevice !== undefined}
                         ownsDesktopTitleBar={ownsDesktopTitleBar}
@@ -2024,6 +2277,33 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             </div>
           ) : null}
         </div>
+        {props.open !== false && inactiveAttentionCount > 0 ? (
+          <SharedTooltipTrigger
+            render={
+              <span className="inline-flex shrink-0 [-webkit-app-region:no-drag]">
+                <Button
+                  aria-label={attentionJumpLabel}
+                  data-right-panel-next-attention
+                  onClick={focusNextAttentionTab}
+                  size="xs"
+                  variant="ghost"
+                >
+                  <span
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      hasInactiveAttentionError ? "bg-destructive" : "bg-info",
+                    )}
+                    data-attention-tone={hasInactiveAttentionError ? "error" : "info"}
+                    aria-hidden
+                  />
+                  <span className="tabular-nums">{inactiveAttentionCount}</span>
+                </Button>
+              </span>
+            }
+            label={attentionJumpTooltip}
+            side="bottom"
+          />
+        ) : null}
         {props.layoutControls}
         {ownsDesktopTitleBar && !props.layoutControls ? (
           <span aria-hidden className="hidden w-24 shrink-0 wco:block" />

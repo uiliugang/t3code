@@ -40,6 +40,14 @@ export function useHasMeituanIntegrationEnvironment() {
   );
 }
 
+/** Any environment whose server enables the apksim experimental simulator. */
+function useHasApksimEnvironment() {
+  const { environments } = useEnvironments();
+  return environments.some(
+    (environment) => environment.serverConfig?.settings.apksimEnabled === true,
+  );
+}
+
 export function useAvailableSettingsSearchItems() {
   const { environments } = useEnvironments();
   // Explicit booleans keep flags out of the filter cache so environment updates do not rebuild the list.
@@ -80,6 +88,7 @@ export function useAvailableSettingsSearchItems() {
   const hasSecretProvidersEnvironment = useHasSecretProvidersEnvironment();
   const hasBotEnvironment = useHasBotEnvironment();
   const hasMeituanIntegrationEnvironment = useHasMeituanIntegrationEnvironment();
+  const hasApksimEnvironment = useHasApksimEnvironment();
   const hasThreadAutoSettlement =
     getThreadAutoSettlementSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -111,5 +120,6 @@ export function useAvailableSettingsSearchItems() {
     hasSecretProvidersEnvironment,
     hasBotEnvironment,
     hasMeituanIntegrationEnvironment,
+    hasApksimEnvironment,
   });
 }

@@ -261,6 +261,7 @@ export const make = Effect.gen(function* () {
       turnId: string,
       quiet: Duration.Duration,
     ) {
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
       let left = Duration.toMillis(quiet);
       // The newest turn already seen to end without the result, so quiet is not restarted by it.
       let counted = turnId;
@@ -289,6 +290,7 @@ export const make = Effect.gen(function* () {
         left = Duration.toMillis(quiet);
       }
     });
+    yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
     while (true) {
       const waited = yield* call(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
         threadId: turn.threadId,

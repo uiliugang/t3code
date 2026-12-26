@@ -311,7 +311,10 @@ const make = Effect.gen(function* () {
     }),
     result: Effect.fn("WorkflowAgentThreads.result")(function* (turn, options) {
       const environment = elsewhere(turn.environment);
-      if (environment !== undefined) return yield* linked.result(turn, environment, options);
+      if (environment !== undefined) {
+        yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
+        return yield* linked.result(turn, environment, options);
+      }
       const threadId = ThreadId.make(turn.threadId);
       const shell = yield* threads
         .getThreadShell(threadId)
@@ -321,6 +324,7 @@ const make = Effect.gen(function* () {
           reason: `Thread ${turn.threadId} no longer exists.`,
         });
       }
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
       // The newest turn already seen to end without the result, so quiet is not restarted by it.
       let quietSince = -1;
       while (true) {

@@ -930,6 +930,33 @@ export function sortPullRequestGroups<Entry extends PullRequestListEntry>(
   );
 }
 
+export function sortFlatPullRequests<Entry extends PullRequestListEntry>(
+  entries: ReadonlyArray<Entry>,
+  sort: PullRequestListSort,
+  searchText: string,
+  hasMeasuredSize: (entry: Entry) => boolean = (entry) => entry.additions + entry.deletions > 0,
+  involvement: PullRequestInvolvement = "all",
+): ReadonlyArray<Entry> {
+  if (
+    searchText.trim().length > 0 &&
+    (sort === "updated" || sort === "ready" || sort === "blocked")
+  ) {
+    return rankPullRequestMatches(entries, searchText);
+  }
+  if (sort === "updated") {
+    return entries.toSorted(comparePullRequestsByRecency);
+  }
+  return (
+    sortPullRequestGroups(
+      [{ key: "others", label: "", entries }],
+      sort,
+      searchText,
+      hasMeasuredSize,
+      involvement,
+    )[0]?.entries ?? entries
+  );
+}
+
 export function withDiffStat<
   Entry extends PullRequestListEntry & { readonly environmentId: string },
 >(

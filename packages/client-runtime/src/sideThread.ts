@@ -6,6 +6,8 @@ import type { OrchestrationV2AppThread, SideThreadOpenTarget } from "@t3tools/co
  */
 export type SideThreadKind = "side-chat" | "subagent" | "provider-subagent" | "linked";
 
+export type SidePaneRole = "side-chat" | "subagent" | "provider-subagent" | "peer-thread";
+
 /**
  * Which side thread `thread` is, or null for a thread that opens like any other. A row that does
  * not carry how the thread was created cannot tell a provider's own subagent from the app's.
@@ -23,6 +25,21 @@ export function sideThreadKindOf(
   }
   if (thread.lineage.relationshipToParent !== "subagent") return null;
   return thread.creationSource === "provider" ? "provider-subagent" : "subagent";
+}
+
+/**
+ * What role `thread` plays in a side pane, or null before the thread is loaded. Ordinary threads
+ * (including forks) open as `"peer-thread"`.
+ */
+export function sidePaneRoleOf(
+  thread:
+    | (Pick<OrchestrationV2AppThread, "lineage"> &
+        Partial<Pick<OrchestrationV2AppThread, "creationSource">>)
+    | null
+    | undefined,
+): SidePaneRole | null {
+  if (!thread) return null;
+  return sideThreadKindOf(thread) ?? "peer-thread";
 }
 
 export type SideThreadComposer =

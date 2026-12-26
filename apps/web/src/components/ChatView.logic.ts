@@ -2070,3 +2070,42 @@ export function isThreadEnvironmentLocked(input: {
 }): boolean {
   return input.messageCount > 0 || input.hasRuntime || input.activeProviderThreadId !== null;
 }
+
+/**
+ * Embedded threads reuse the host thread's terminal drawer for chat code blocks, so running shell
+ * commands is only safe when environment, project, checkout path, and terminal write access all match.
+ */
+export function canRunEmbeddedShellCommandInHost(input: {
+  readonly hostEnvironmentId: string | null | undefined;
+  readonly hostProjectId: string | null | undefined;
+  readonly hostWorktreePath: string | null | undefined;
+  readonly hostWorkspaceRoot: string | null | undefined;
+  readonly threadEnvironmentId: string;
+  readonly threadProjectId: string | null | undefined;
+  readonly threadWorktreePath: string | null | undefined;
+  readonly threadWorkspaceRoot: string | null | undefined;
+  readonly canOperateThreadTerminal: boolean;
+}): boolean {
+  if (!input.canOperateThreadTerminal) return false;
+  if (!input.hostEnvironmentId || input.hostEnvironmentId !== input.threadEnvironmentId) {
+    return false;
+  }
+  if (
+    !input.hostProjectId ||
+    !input.threadProjectId ||
+    input.hostProjectId !== input.threadProjectId
+  ) {
+    return false;
+  }
+  if ((input.hostWorktreePath ?? null) !== (input.threadWorktreePath ?? null)) {
+    return false;
+  }
+  if (
+    !input.hostWorkspaceRoot ||
+    !input.threadWorkspaceRoot ||
+    input.hostWorkspaceRoot !== input.threadWorkspaceRoot
+  ) {
+    return false;
+  }
+  return true;
+}

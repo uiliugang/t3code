@@ -1416,6 +1416,7 @@ describe("DesktopBrowserHost", () => {
             Layer.succeed(ZenCookieAutoSync.ZenCookieAutoSync, {
               configure,
               syncBeforeNavigate,
+              invalidateCookies: () => Effect.void,
               syncNow: () =>
                 Effect.succeed({
                   imported: 0,
@@ -1479,6 +1480,127 @@ describe("DesktopBrowserHost", () => {
           "https://console.catpaw.sankuai.com/": "sso=zen-fresh",
         },
       });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("refreshes opt-in cookie sync before CDP Page.navigate and Page.reload commands", () =>
+    Effect.gen(function* () {
+      const order: Array<string> = [];
+      const syncBeforeNavigate = vi.fn(() =>
+        Effect.sync(() => {
+          order.push("syncBeforeNavigate");
+        }),
+      );
+      const host = yield* DesktopBrowserHost.make.pipe(
+        Effect.provideService(ZenCookieAutoSync.ZenCookieAutoSync, {
+          configure: () => Effect.void,
+          syncBeforeNavigate,
+          invalidateCookies: () => Effect.void,
+          syncNow: () =>
+            Effect.succeed({
+              imported: 0,
+              totalSynced: 0,
+              skipped: 0,
+              syncedAt: "2026-12-11T00:00:00.000Z",
+            }),
+          getStatus: Effect.succeed({
+            enabled: true,
+            syncing: false,
+            lastSyncedAt: null,
+            lastImported: 0,
+            totalSynced: 0,
+            lastError: null,
+          }),
+        }),
+      );
+      const debuggee = makeDebuggee();
+      const rawSend = debuggee.tab.debugger.sendCommand;
+      debuggee.tab.debugger.sendCommand = vi.fn(async (method, params, sessionId) => {
+        if (method === "Page.navigate") order.push("Page.navigate");
+        return rawSend(method, params, sessionId);
+      });
+      const rawReload = debuggee.tab.webContents.reload;
+      debuggee.tab.webContents.reload = vi.fn(() => {
+        order.push("Page.reload");
+        rawReload();
+      });
+      host.attach(key, debuggee.tab);
+      yield* Effect.yieldNow;
+
+      const raw = (message: Record<string, unknown>) =>
+        host.handleCommandLine(encodeJson({ type: "cdp", ...key, message: encodeJson(message) }));
+      yield* raw({ id: 1, method: "Target.setAutoAttach", params: {} });
+      yield* raw({ id: 2, method: "Target.attachToTarget", params: { targetId: "GUEST" } });
+      yield* settle;
+
+      yield* raw({
+        id: 3,
+        method: "Page.navigate",
+        params: { url: "https://github.com/" },
+        sessionId: "t3-preview-page",
+      });
+      yield* settle;
+
+      yield* raw({
+        id: 4,
+        method: "Page.reload",
+        params: {},
+        sessionId: "t3-preview-page",
+      });
+      yield* settle;
+
+      expect(order).toEqual([
+        "syncBeforeNavigate",
+        "Page.navigate",
+        "syncBeforeNavigate",
+        "Page.reload",
+      ]);
+
+      // If the guest closes while cookie sync is awaiting, Page.reload aborts before touching it.
+      const cdpReplies = yield* Queue.unbounded<{
+        readonly id?: number;
+        readonly error?: { readonly message?: string };
+      }>();
+      yield* host.events.pipe(
+        Stream.runForEach((line) => {
+          const event = decodeEvent(new TextDecoder().decode(line));
+          if (event.type !== "cdp") return Effect.void;
+          return Queue.offer(
+            cdpReplies,
+            JSON.parse(event.message) as {
+              readonly id?: number;
+              readonly error?: { readonly message?: string };
+            },
+          );
+        }),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      let destroyed = false;
+      debuggee.tab.webContents.isDestroyed = () => destroyed;
+      syncBeforeNavigate.mockImplementationOnce(() =>
+        Effect.sync(() => {
+          destroyed = true;
+          order.push("syncThenDestroy");
+        }),
+      );
+      yield* raw({
+        id: 5,
+        method: "Page.reload",
+        params: {},
+        sessionId: "t3-preview-page",
+      });
+      yield* settle;
+      expect(order).toEqual([
+        "syncBeforeNavigate",
+        "Page.navigate",
+        "syncBeforeNavigate",
+        "Page.reload",
+        "syncThenDestroy",
+      ]);
+      const reply = yield* Queue.take(cdpReplies);
+      expect(reply.id).toBe(5);
+      expect(reply.error?.message).toContain("preview changed");
     }).pipe(Effect.scoped),
   );
 

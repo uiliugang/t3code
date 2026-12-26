@@ -10,10 +10,13 @@ import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
 import {
   DEFAULT_PR_LIST_CONTROLS,
+  DEFAULT_PULL_REQUEST_GROUP_BY,
   distinctIgnoringCase,
   includesIgnoringCase,
+  resolvePullRequestGroupBy,
   toggledPullRequestLabels,
   type PullRequestListControls,
+  type PullRequestListGroupBy,
 } from "./pullRequestList";
 import type { MessageResolver } from "../../i18n/messages";
 
@@ -46,6 +49,10 @@ const SORTS = {
   updated: msg("Recently updated"),
   created: msg("Newest created"),
   oldest: msg("Oldest updated"),
+};
+const GROUP_BY = {
+  repository: msg("By repository"),
+  involvement: msg("By involvement"),
 };
 const resolveOptions = <Key extends string>(
   options: Readonly<Record<Key, string | Msg>>,
@@ -146,6 +153,9 @@ export function usePullRequestListFilters(props: {
       case "sort":
         props.onChange({ ...value, sort: next as PullRequestListControls["sort"] });
         break;
+      case "groupBy":
+        props.onChange({ ...value, groupBy: next as PullRequestListGroupBy });
+        break;
       case "project": {
         const project = projects.find(
           (project) => JSON.stringify([project.environmentId, project.id]) === next,
@@ -209,9 +219,11 @@ export function usePullRequestListFilters(props: {
         break;
     }
   };
+  const groupBy = resolvePullRequestGroupBy(value.groupBy);
   const refinementCount =
     Number(value.state !== "open") +
     Number(value.involvement !== "all") +
+    Number(Platform.OS === "android" && groupBy !== DEFAULT_PULL_REQUEST_GROUP_BY) +
     Number(Boolean(author)) +
     Number(selectedLabels.length > 0) +
     Number(Boolean(value.filters.draft)) +
@@ -267,6 +279,7 @@ export function usePullRequestListFilters(props: {
           },
         ]),
   ];
+  const groupByActions = choices("groupBy", resolveOptions(GROUP_BY, m), groupBy);
   const sortAction = {
     id: "sort",
     title: gt({ context: "noun, sort order menu" })`Sort`,
@@ -281,6 +294,7 @@ export function usePullRequestListFilters(props: {
         count === 0 &&
         !props.hidesAuthor &&
         value.sort === "updated" &&
+        groupBy === DEFAULT_PULL_REQUEST_GROUP_BY &&
         (!withEnvironment || props.environmentId === null),
     },
   });
@@ -343,11 +357,21 @@ export function usePullRequestListFilters(props: {
       author ?? "",
     ),
   ];
-  const customized = count > 0 || value.sort !== "updated" || props.environmentId !== null;
+  const customized =
+    count > 0 ||
+    value.sort !== "updated" ||
+    groupBy !== DEFAULT_PULL_REQUEST_GROUP_BY ||
+    props.environmentId !== null;
   const headerMenu: PullRequestFilterMenu | null =
     Platform.OS === "android"
       ? {
           actions: [
+            {
+              id: "groupBy",
+              title:
+                groupBy !== DEFAULT_PULL_REQUEST_GROUP_BY ? m(GROUP_BY[groupBy]) : gt`Group by`,
+              subactions: groupByActions,
+            },
             { id: "state", title: t("State"), subactions: stateActions },
             { id: "involvement", title: t("Involvement"), subactions: involvementActions },
             { id: "labels", title: t("Labels"), subactions: labelActions },
@@ -391,6 +415,8 @@ export function usePullRequestListFilters(props: {
     environmentActions,
     state: value.state,
     stateActions,
+    groupBy,
+    groupByActions,
     involvement: value.involvement,
     involvementActions,
     selectedLabelCount: selectedLabels.length,
@@ -463,6 +489,14 @@ export function PullRequestListFilters(props: {
               onSelect={select}
             />
           ) : null}
+          <ListFilterMenu
+            label={m(GROUP_BY[props.filters.groupBy])}
+            selectionIcon={props.filters.groupBy === "repository" ? "folder" : "person.2"}
+            active={props.filters.groupBy !== DEFAULT_PULL_REQUEST_GROUP_BY}
+            accessibilityLabel={gt`Group pull requests`}
+            actions={props.filters.groupByActions}
+            onSelect={select}
+          />
           <ListFilterMenu
             label={m(STATES[props.filters.state])}
             active={props.filters.state !== "open"}

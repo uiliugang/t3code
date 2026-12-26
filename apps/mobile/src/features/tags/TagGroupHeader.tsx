@@ -36,6 +36,7 @@ export interface TagGroupHeaderProps {
   readonly pane?: "screen" | "sidebar";
   readonly onToggle: (groupKey: string) => void;
   readonly onNewThreadForTag?: ((tagId: TagId) => void) | undefined;
+  readonly onChooseRepositoriesForTag?: ((tagId: TagId) => void) | undefined;
   readonly onTogglePinTag?: ((tag: TagEntity) => void) | undefined;
   readonly onEditTag?: ((tag: TagEntity) => void) | undefined;
   readonly onDeleteTag?: ((tag: TagEntity) => void) | undefined;
@@ -59,6 +60,13 @@ export const TagGroupHeader = memo(function TagGroupHeader(props: TagGroupHeader
   const menuActions = useMemo<MenuAction[]>(() => {
     if (tag === null) return [];
     const actions: MenuAction[] = [];
+    if (props.onChooseRepositoriesForTag) {
+      actions.push({
+        id: "choose-repositories",
+        title: gt`Choose repositories…`,
+        image: "folder.badge.plus",
+      });
+    }
     if (props.onTogglePinTag) {
       actions.push({
         id: "pin-toggle",
@@ -82,7 +90,15 @@ export const TagGroupHeader = memo(function TagGroupHeader(props: TagGroupHeader
       });
     }
     return actions;
-  }, [gt, props.onDeleteTag, props.onEditTag, props.onTogglePinTag, props.pinned, tag]);
+  }, [
+    gt,
+    props.onChooseRepositoriesForTag,
+    props.onDeleteTag,
+    props.onEditTag,
+    props.onTogglePinTag,
+    props.pinned,
+    tag,
+  ]);
 
   const handleMenuAction = ({
     nativeEvent,
@@ -90,7 +106,8 @@ export const TagGroupHeader = memo(function TagGroupHeader(props: TagGroupHeader
     readonly nativeEvent: { readonly event: string };
   }) => {
     if (tag === null) return;
-    if (nativeEvent.event === "pin-toggle") props.onTogglePinTag?.(tag);
+    if (nativeEvent.event === "choose-repositories") props.onChooseRepositoriesForTag?.(tag.id);
+    else if (nativeEvent.event === "pin-toggle") props.onTogglePinTag?.(tag);
     else if (nativeEvent.event === "edit") props.onEditTag?.(tag);
     else if (nativeEvent.event === "delete") props.onDeleteTag?.(tag);
   };

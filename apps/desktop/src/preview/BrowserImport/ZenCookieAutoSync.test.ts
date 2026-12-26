@@ -2,12 +2,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { ManagedPolicyDocument, ZenCookieAutoSyncMapping } from "@t3tools/contracts";
-import type { CookiesSetDetails, Session } from "electron";
+import type { Cookie, CookiesSetDetails, Session } from "electron";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import { TestClock } from "effect/testing";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- fs.watch observes WAL writes directly; Effect FileSystem has no watch API.
+import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
+import { vi } from "vite-plus/test";
 
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as ZenCookieAutoSync from "./ZenCookieAutoSync.ts";
@@ -28,7 +34,12 @@ const deny = (): ManagedPolicyDocument => ({
 
 const writeDatabase = (
   file: string,
-  cookies: ReadonlyArray<{ name: string; value: string; originAttributes?: string }>,
+  cookies: ReadonlyArray<{
+    name: string;
+    value: string;
+    originAttributes?: string;
+    expiry?: number;
+  }>,
 ) =>
   Effect.sync(() => {
     const database = new NodeSqlite.DatabaseSync(file);
@@ -47,7 +58,7 @@ const writeDatabase = (
         cookie.name,
         cookie.value,
         "/",
-        1_800_000_000,
+        cookie.expiry ?? 1_800_000_000,
         1,
         0,
         1,
@@ -72,17 +83,51 @@ const insertCookies = (
     database.close();
   });
 
-const cookieSession = (options?: { readonly rejectCookieName?: string }) => {
+const cookieSession = (options?: {
+  readonly rejectCookieName?: string;
+  readonly nowMs?: () => number;
+}) => {
   const written: Array<CookiesSetDetails> = [];
+  const stored = new Map<string, Cookie>();
   let flushes = 0;
   const flushWaiters: Array<() => void> = [];
+  const storeKey = (domain: string, hostOnly: boolean, path: string, name: string) =>
+    `${domain.toLowerCase()}\u0000${hostOnly ? "1" : "0"}\u0000${path}\u0000${name}`;
   const session = {
     cookies: {
+      get: () => Promise.resolve([...stored.values()]),
       set: (details: CookiesSetDetails) => {
         if (options?.rejectCookieName !== undefined && details.name === options.rejectCookieName) {
           return Promise.reject(new Error(`Rejected cookie ${details.name}`));
         }
         written.push(details);
+        const hostOnly = details.domain === undefined;
+        const domain = details.domain ?? new URL(details.url).hostname;
+        const path = details.path ?? "/";
+        const name = details.name ?? "";
+        const key = storeKey(domain, hostOnly, path, name);
+        if (
+          options?.nowMs !== undefined &&
+          details.expirationDate !== undefined &&
+          details.expirationDate * 1000 <= options.nowMs()
+        ) {
+          stored.delete(key);
+        } else {
+          stored.set(key, {
+            domain,
+            hostOnly,
+            path,
+            name,
+            value: details.value ?? "",
+            secure: Boolean(details.secure),
+            httpOnly: Boolean(details.httpOnly),
+            sameSite: details.sameSite ?? "lax",
+            session: details.expirationDate === undefined,
+            ...(details.expirationDate === undefined
+              ? {}
+              : { expirationDate: details.expirationDate }),
+          });
+        }
         return Promise.resolve();
       },
       flushStore: () => {
@@ -95,6 +140,20 @@ const cookieSession = (options?: { readonly rejectCookieName?: string }) => {
   return {
     session,
     written,
+    stored,
+    deleteCookie: (name: string) => {
+      for (const [key, cookie] of stored) {
+        if (cookie.name === name) stored.delete(key);
+      }
+    },
+    overwriteCookie: (name: string, value: string) => {
+      for (const [key, cookie] of stored) {
+        if (cookie.name === name) stored.set(key, { ...cookie, value });
+      }
+    },
+    clearCookies: () => {
+      stored.clear();
+    },
     flushes: () => flushes,
     /** Resolves the next time a completed import is flushed; no polling or sleep. */
     nextFlush: () => new Promise<void>((resolve) => flushWaiters.push(resolve)),
@@ -105,6 +164,8 @@ const withService = <A, E>(
   input: {
     readonly home: string;
     readonly session: Session;
+    readonly getSession?: ZenCookieAutoSync.ZenCookieAutoSyncOptions["getSession"];
+    readonly getPartition?: ZenCookieAutoSync.ZenCookieAutoSyncOptions["getPartition"];
     readonly policy: ManagedPolicyDocument;
     readonly policyLayer?: Layer.Layer<DesktopManagedPolicy.DesktopManagedPolicy>;
     readonly debounceMs?: number;
@@ -124,12 +185,15 @@ const withService = <A, E>(
       ZenCookieAutoSync.layerWithOptions({
         ...(input.debounceMs === undefined ? {} : { debounceMs: input.debounceMs }),
         ...(input.nowMs === undefined ? {} : { nowMs: input.nowMs }),
+        ...(input.getPartition === undefined ? {} : { getPartition: input.getPartition }),
         ...(input.onBackgroundSyncComplete === undefined
           ? {}
           : { onBackgroundSyncComplete: input.onBackgroundSyncComplete }),
-        getSession: () => {
+        getSession: (scope, persistent, namespace) => {
           input.onGetSession?.();
-          return Effect.succeed(input.session);
+          return input.getSession
+            ? input.getSession(scope, persistent, namespace)
+            : Effect.succeed(input.session);
         },
       }).pipe(
         Layer.provide(input.policyLayer ?? DesktopManagedPolicy.layerTest(input.policy)),
@@ -704,10 +768,13 @@ describe("ZenCookieAutoSync", () => {
               });
 
               yield* service.syncBeforeNavigate("env1");
+              assert.equal(sessionCalls, 1);
+              // Explicit Sync now inspects the live target session so deleted or overwritten
+              // cookies can be repaired even when Zen's database did not change.
               const forced = yield* service.syncNow();
               assert.equal(forced.imported, 0);
               assert.equal(profilesIniReads, 1);
-              assert.equal(sessionCalls, 1);
+              assert.equal(sessionCalls, 2);
               assert.lengthOf(copiedDatabases, 3);
             }),
         );
@@ -858,6 +925,336 @@ describe("ZenCookieAutoSync", () => {
               assert.equal(profilesIniReads, 3);
               assert.lengthOf(copiedDatabases, 1);
             }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "restores cookies deleted or overwritten in the target session on syncNow without rewriting unchanged or expired ones",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-reconcile-" });
+        const root = `${home}/Library/Application Support/zen`;
+        const profile = `${root}/Profiles/zen.default`;
+        yield* fileSystem.makeDirectory(profile, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${root}/profiles.ini`,
+          "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+        const now = 1_750_000_000_000;
+        yield* writeDatabase(`${profile}/cookies.sqlite`, [
+          { name: "one", value: "v1" },
+          { name: "two", value: "v2" },
+          { name: "three", value: "v3" },
+          { name: "expired", value: "old", expiry: 1_000_000_000 },
+        ]);
+
+        const fake = cookieSession({ nowMs: () => now });
+        yield* withService(
+          { home, session: fake.session, policy: allow(), nowMs: () => now },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.lengthOf(fake.written, 4);
+
+              // Simulate the site deleting one cookie and overwriting another inside Electron.
+              fake.deleteCookie("one");
+              fake.overwriteCookie("two", "stale");
+
+              const repaired = yield* service.syncNow();
+              assert.equal(repaired.imported, 2);
+              assert.equal(repaired.skipped, 0);
+              assert.deepEqual(
+                fake.written.slice(4).map((cookie) => [cookie.name, cookie.value]),
+                [
+                  ["one", "v1"],
+                  ["two", "v2"],
+                ],
+              );
+
+              // A second Sync now finds the target session intact and skips the already-expired row.
+              const clean = yield* service.syncNow();
+              assert.equal(clean.imported, 0);
+              assert.lengthOf(fake.written, 6);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "invalidates cached cookies only for cleared partitions or sessions so the next navigation re-imports them",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenTwoProfileFixture();
+        const defaultSession = cookieSession();
+        const workSession = cookieSession();
+        const partitionForScope = (scope?: string) =>
+          scope === "env1" ? "persist:default" : "persist:work";
+        const workMapping: ZenCookieAutoSyncMapping = {
+          ...mapping,
+          sourceProfileDirectory: "Profiles/zen.work",
+          targetProfileId: "work",
+        };
+        yield* withService(
+          {
+            home: fixture.home,
+            session: defaultSession.session,
+            getSession: (scope) =>
+              Effect.succeed(scope === "env1" ? defaultSession.session : workSession.session),
+            getPartition: (scope) => Effect.succeed(partitionForScope(scope)),
+            policy: allow(),
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping, workMapping],
+              });
+              assert.lengthOf(defaultSession.written, 2);
+              assert.lengthOf(workSession.written, 1);
+
+              // Clearing the default partition drops only its cache.
+              defaultSession.clearCookies();
+              yield* service.invalidateCookies({ partitions: ["persist:default"] });
+              assert.equal((yield* service.getStatus).totalSynced, 1);
+
+              yield* service.syncBeforeNavigate();
+              assert.lengthOf(defaultSession.written, 4);
+              assert.lengthOf(workSession.written, 1);
+
+              // Clearing the work session via CDP invalidates only the work mapping.
+              workSession.clearCookies();
+              yield* service.invalidateCookies({ session: workSession.session });
+              assert.equal((yield* service.getStatus).totalSynced, 2);
+
+              yield* service.syncBeforeNavigate();
+              assert.lengthOf(defaultSession.written, 4);
+              assert.lengthOf(workSession.written, 2);
+
+              // Editing mappings preserves the surviving mapping's session reference so later
+              // session-based invalidation still matches it.
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+              defaultSession.clearCookies();
+              yield* service.invalidateCookies({ session: defaultSession.session });
+              assert.equal((yield* service.getStatus).totalSynced, 0);
+
+              yield* service.syncBeforeNavigate();
+              assert.lengthOf(defaultSession.written, 6);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("serializes syncBeforeNavigate behind an in-flight configure", () =>
+    Effect.gen(function* () {
+      const fixture = yield* zenFixture();
+      const fake = cookieSession();
+      const sessionEntered = yield* Deferred.make<void>();
+      const releaseSession = yield* Deferred.make<void>();
+      let gateSession = true;
+      yield* withService(
+        {
+          home: fixture.home,
+          session: fake.session,
+          getSession: () =>
+            Effect.gen(function* () {
+              if (gateSession) {
+                gateSession = false;
+                yield* Deferred.succeed(sessionEntered, undefined);
+                yield* Deferred.await(releaseSession);
+              }
+              return fake.session;
+            }),
+          policy: allow(),
+        },
+        (service) =>
+          Effect.gen(function* () {
+            const configuring = yield* service
+              .configure({ environmentId: "env1", enabled: true, mappings: [mapping] })
+              .pipe(Effect.forkChild);
+            yield* Deferred.await(sessionEntered);
+
+            // A navigation during startup configure waits for initialSync instead of returning early.
+            const navigating = yield* service.syncBeforeNavigate("env1").pipe(Effect.forkChild);
+            yield* Effect.yieldNow;
+            assert.isUndefined(navigating.pollUnsafe());
+
+            yield* Deferred.succeed(releaseSession, undefined);
+            yield* Fiber.join(configuring);
+            yield* Fiber.join(navigating);
+            assert.lengthOf(fake.written, 2);
+            assert.isFalse((yield* service.getStatus).syncing);
+          }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("resets status.syncing when syncBeforeNavigate hits its 2s timeout", () =>
+    Effect.gen(function* () {
+      const fixture = yield* zenFixture();
+      const fake = cookieSession();
+      const sessionBlocked = yield* Deferred.make<void>();
+      let blockSession = false;
+      yield* withService(
+        {
+          home: fixture.home,
+          session: fake.session,
+          getSession: () =>
+            blockSession
+              ? Deferred.succeed(sessionBlocked, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.succeed(fake.session),
+          policy: allow(),
+        },
+        (service) =>
+          Effect.gen(function* () {
+            yield* service.configure({ environmentId: "env1", enabled: true, mappings: [mapping] });
+            yield* insertCookies(fixture.database, [{ name: "three", value: "v3" }]);
+            blockSession = true;
+
+            const navigating = yield* service.syncBeforeNavigate("env1").pipe(Effect.forkChild);
+            yield* Deferred.await(sessionBlocked);
+            assert.isTrue((yield* service.getStatus).syncing);
+
+            yield* TestClock.adjust("2 seconds");
+            yield* Fiber.join(navigating);
+            assert.isFalse((yield* service.getStatus).syncing);
+          }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "coalesces repeated WAL writes into the armed window instead of resetting and starving the timer",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-coalesce-" });
+        const root = `${home}/Library/Application Support/zen`;
+        const profile = `${root}/Profiles/zen.default`;
+        yield* fileSystem.makeDirectory(profile, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${root}/profiles.ini`,
+          "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+        const database = `${profile}/cookies.sqlite`;
+        const writer = yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const connection = new NodeSqlite.DatabaseSync(database);
+            connection.exec("pragma user_version = 15");
+            connection.exec("pragma journal_mode = WAL");
+            connection.exec("pragma wal_autocheckpoint = 0");
+            connection.exec(`create table moz_cookies (
+              host text, name text, value text, path text, expiry integer,
+              isSecure integer, isHttpOnly integer, sameSite integer,
+              originAttributes text not null default ''
+            )`);
+            const insert = connection.prepare(
+              "insert into moz_cookies (host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            );
+            insert.run("example.test", "one", "v1", "/", 1_800_000_000, 1, 0, 1, "");
+            return connection;
+          }),
+          (connection) => Effect.sync(() => connection.close()),
+        );
+
+        const debounceMs = 60_000;
+        const armed = yield* Deferred.make<void>();
+        const secondWalEvent = yield* Deferred.make<void>();
+        let armedHandle: ReturnType<typeof setTimeout> | null = null;
+        let armedCallback: (() => void) | null = null;
+        let clearedArmedTimer = false;
+        let watchSecondWrite = false;
+        const realSetTimeout = globalThis.setTimeout;
+        const realClearTimeout = globalThis.clearTimeout;
+        using _setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+          callback: (...args: Array<unknown>) => void,
+          delay?: number,
+          ...args: Array<unknown>
+        ) => {
+          // oxlint-disable-next-line effecttsgo/global-timers -- Spy delegates to the real setTimeout used by ZenCookieAutoSync's watcher.
+          const handle = realSetTimeout(callback, delay, ...args);
+          if (delay === debounceMs && armedHandle === null) {
+            armedHandle = handle;
+            armedCallback = () => callback(...args);
+            Deferred.doneUnsafe(armed, Effect.void);
+          }
+          return handle;
+        }) as typeof setTimeout);
+        using _clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation(((
+          handle?: ReturnType<typeof setTimeout>,
+        ) => {
+          if (handle !== undefined && handle === armedHandle) clearedArmedTimer = true;
+          return realClearTimeout(handle);
+        }) as typeof clearTimeout);
+
+        const walPath = `${database}-wal`;
+        const probeWatcher = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            NodeFS.watch(walPath, { persistent: false }, () => {
+              if (watchSecondWrite) Deferred.doneUnsafe(secondWalEvent, Effect.void);
+            }),
+          ),
+          (watcher) => Effect.sync(() => watcher.close()),
+        );
+        void probeWatcher;
+
+        const fake = cookieSession();
+        yield* withService(
+          { home, session: fake.session, policy: allow(), debounceMs },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.lengthOf(fake.written, 1);
+
+              const nextFlush = fake.nextFlush();
+              const insert = writer.prepare(
+                "insert into moz_cookies (host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              );
+              yield* Effect.sync(() => {
+                insert.run("example.test", "two", "v2", "/", 1_800_000_000, 1, 0, 1, "");
+              });
+              yield* Deferred.await(armed);
+
+              watchSecondWrite = true;
+              yield* Effect.sync(() => {
+                insert.run("example.test", "three", "v3", "/", 1_800_000_000, 1, 0, 1, "");
+              });
+              yield* Deferred.await(secondWalEvent);
+
+              assert.isFalse(clearedArmedTimer);
+              assert.isNotNull(armedCallback);
+              yield* Effect.sync(() => {
+                if (armedHandle !== null) realClearTimeout(armedHandle);
+                armedCallback?.();
+              });
+              yield* Effect.promise(() => nextFlush);
+
+              assert.deepEqual(fake.written.map((cookie) => cookie.name).sort(), [
+                "one",
+                "three",
+                "two",
+              ]);
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (armedHandle !== null) realClearTimeout(armedHandle);
+                }),
+              ),
+            ),
         );
       }).pipe(Effect.provide(NodeServices.layer)),
   );

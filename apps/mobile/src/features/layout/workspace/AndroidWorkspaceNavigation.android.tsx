@@ -124,8 +124,7 @@ export function AndroidWorkspaceNavigation(props: {
   const tabs = androidWorkspaceNavigationTabs(order, hidden, rail, floating);
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
-  const rootNavigationState = rootNavigationRef.getRootState();
-  const rootTopRouteName = rootNavigationState?.routes[rootNavigationState.index]?.name;
+  const rootTopRouteName = root?.topRouteName;
   // The Bot page is a full-screen route, so the rail highlights it while it is on top.
   const selectedTab = androidWorkspaceSelectedTab(
     tabs,
@@ -207,7 +206,9 @@ export function AndroidWorkspaceNavigation(props: {
           // Reset the root stack even when a nested settings navigator has focus.
           // The provider renders inside the root stack's layout, so the container's root state is
           // that stack's current state.
-          const rootState = rootNavigationRef.getRootState();
+          const rootState = rootNavigationRef.isReady()
+            ? rootNavigationRef.getRootState()
+            : undefined;
           // Between list tabs over Home alone the reset changes nothing, but its new state object
           // still re-renders every screen that reads focus.
           const alreadyHome =

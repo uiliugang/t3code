@@ -195,7 +195,8 @@ describe("Sidebar tag grouping integration", () => {
       </div>,
     );
 
-    await expect.element(page.getByText("#PinnedEmpty")).toBeVisible();
+    await expect.element(page.getByText("PinnedEmpty", { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId("sidebar-tag-group-header")).not.toHaveTextContent("#");
     await expect.element(page.getByTestId("sidebar-tag-group-count")).toHaveTextContent("0");
     await expect
       .element(page.getByTestId("sidebar-tag-group-dot"))
@@ -210,9 +211,14 @@ describe("Sidebar tag grouping integration", () => {
     expect(chevronHit).toBe(toggleButton);
 
     await userEvent.hover(toggleButton);
-    await userEvent.click(page.getByRole("button", { name: "New thread in #PinnedEmpty" }));
+    await userEvent.click(page.getByRole("button", { name: "New thread in PinnedEmpty" }));
     expect(onNewThread).toHaveBeenCalledWith(TAG_C, null);
     expect(onToggle).not.toHaveBeenCalled();
+
+    onNewThread.mockClear();
+    const plusButton = page.getByRole("button", { name: "New thread in PinnedEmpty" }).element();
+    plusButton.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    expect(onNewThread).toHaveBeenCalledWith(TAG_C, null, { forcePicker: true });
 
     const touch = async (enabled: boolean) => {
       await cdp().send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });

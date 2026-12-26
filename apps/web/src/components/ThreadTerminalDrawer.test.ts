@@ -7,7 +7,11 @@ import {
   nextTerminalAttachSeedState,
 } from "@t3tools/client-runtime/state/terminal";
 
-import { synchronizeTerminalOutput } from "./ThreadTerminalDrawer";
+import {
+  shouldAutoCloseTerminalExit,
+  shouldHandleTerminalExit,
+  synchronizeTerminalOutput,
+} from "./ThreadTerminalDrawer";
 
 it("retains visible output and selection until a replacement subscription receives its snapshot", () => {
   const terminal = {
@@ -65,4 +69,19 @@ it("retains visible output and selection until a replacement subscription receiv
   synchronizeTerminalOutput(terminal, cleared, observedCursor);
   expect(terminal.resetAndWrite).not.toHaveBeenCalled();
   expect(terminal.write).toHaveBeenLastCalledWith("\u001b[H\u001b[2J\u001b[3J");
+});
+
+it("keeps non-zero exited terminals open while still allowing a subsequent close", () => {
+  expect(shouldAutoCloseTerminalExit("exited", 0)).toBe(true);
+  expect(shouldAutoCloseTerminalExit("exited", null)).toBe(true);
+  expect(shouldAutoCloseTerminalExit("exited", undefined)).toBe(true);
+  expect(shouldAutoCloseTerminalExit("exited", 1)).toBe(false);
+  expect(shouldAutoCloseTerminalExit("closed", 1)).toBe(true);
+  expect(shouldAutoCloseTerminalExit("running", 0)).toBe(false);
+
+  // First non-zero exit is handled without marking alreadyHandled, duplicate exited is skipped,
+  // and a later closed transition still fires.
+  expect(shouldHandleTerminalExit("exited", "running", false, 1)).toBe(true);
+  expect(shouldHandleTerminalExit("exited", "exited", false, 2)).toBe(false);
+  expect(shouldHandleTerminalExit("closed", "exited", false, 3)).toBe(true);
 });

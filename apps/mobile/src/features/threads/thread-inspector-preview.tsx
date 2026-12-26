@@ -1,10 +1,11 @@
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { type ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { View } from "react-native";
 
 import { LocalPreviewScreen } from "../browser/LocalPreviewRouteScreen";
 import { DevicePreviewScreen } from "../devices/DevicePreviewRouteScreen";
+import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import {
   WorkspaceContentWidthContext,
   WorkspaceSettledContentWidthContext,
@@ -34,6 +35,8 @@ export function ThreadInspectorPreview(props: {
   readonly onBack?: () => void;
   readonly onClose: () => void;
   readonly onOpen: (target: ThreadInspectorTarget) => void;
+  readonly onSwapWithMain?: (target: ThreadInspectorTarget) => void;
+  readonly onOpenAsMain?: (target: ThreadInspectorTarget) => void;
   readonly renderThread: (
     props: StaticScreenProps<{ readonly environmentId: string; readonly threadId: string }> & {
       readonly inspectorPresentation: ThreadInspectorPresentation;
@@ -42,7 +45,12 @@ export function ThreadInspectorPreview(props: {
 }) {
   const navigation = useNavigation();
   const focused = useIsFocused();
-  const { target } = props;
+  const closeInspectorSheet = use(InspectorSheetContext);
+  const { target, onSwapWithMain, onOpenAsMain } = props;
+  const runAfterSheetDismiss = (action: () => void) => {
+    if (closeInspectorSheet) closeInspectorSheet(action);
+    else action();
+  };
   const maximizeDevice = (deviceKey: string | null) => {
     props.onOpen({ ...target, deviceKey: deviceKey ?? undefined });
     navigation.navigate("ThreadDevicePreview", {
@@ -93,6 +101,12 @@ export function ThreadInspectorPreview(props: {
                   route,
                   inspectorPresentation: {
                     ...(props.onBack ? { onBack: props.onBack } : {}),
+                    ...(onSwapWithMain
+                      ? { onSwapWithMain: () => runAfterSheetDismiss(() => onSwapWithMain(target)) }
+                      : {}),
+                    ...(onOpenAsMain
+                      ? { onOpenAsMain: () => runAfterSheetDismiss(() => onOpenAsMain(target)) }
+                      : {}),
                     onMaximize: () =>
                       navigation.navigate("ThreadInspectorFullscreen", {
                         environmentId: route.params.environmentId,

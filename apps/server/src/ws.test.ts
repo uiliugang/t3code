@@ -87,6 +87,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import { Headers, HttpRouter, HttpServer } from "effect/http";
 import * as Context from "effect/Context";
 import * as Ws from "./ws.ts";
@@ -119,7 +120,10 @@ import * as SessionStore from "./auth/SessionStore.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
-import { makeRpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
+import {
+  makeRpcInstrumentationLayer,
+  RpcInstrumentation,
+} from "./observability/RpcInstrumentation.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
@@ -5476,4 +5480,94 @@ it.effect(
         assert.strictEqual(omittedVisibleCheckpointItem.filesOmitted, true);
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+);
+
+it.effect(
+  "makeRpcInstrumentationLayer marks long-lived streaming subscriptions while leaving finite streams and unary calls unmarked",
+  () =>
+    Effect.gen(function* () {
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const tested = [
+        ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput,
+        ORCHESTRATION_V2_WS_METHODS.subscribeShell,
+        ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
+        WS_METHODS.serverProbe,
+      ] as const;
+      type TestedTag = (typeof tested)[number];
+      type AllWsTag = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<AllWsTag, TestedTag> =>
+            !(tested as ReadonlyArray<string>).includes(tag),
+        ),
+      ).middleware(RpcInstrumentation);
+      const client = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            group.toLayerHandler(
+              ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput,
+              () => Stream.empty,
+            ),
+            group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.subscribeShell, () => Stream.empty),
+            group.toLayerHandler(
+              ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
+              () => Stream.empty,
+            ),
+            group.toLayerHandler(WS_METHODS.serverProbe, () => Effect.succeed({})),
+            RpcAuthorization.layer([AuthOrchestrationReadScope]),
+            makeRpcInstrumentationLayer({ userAgent: undefined, surface: undefined }),
+          ),
+        ),
+        Effect.withTracer(tracer),
+        Effect.withTracerEnabled(true),
+      );
+
+      yield* Effect.all([
+        Stream.runDrain(
+          client[ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]({
+            threadId: ThreadId.make("thread-1"),
+            itemId: TurnItemId.make("item-1"),
+          }),
+        ),
+        Stream.runDrain(client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({})),
+        Stream.runDrain(
+          client[ORCHESTRATION_V2_WS_METHODS.searchThreadStream]({
+            threadId: ThreadId.make("thread-1"),
+            query: "needle",
+          }),
+        ),
+        client[WS_METHODS.serverProbe]({}),
+      ]).pipe(Effect.withTracer(tracer), Effect.withTracerEnabled(true));
+
+      const byName = new Map(spans.map((span) => [span.name, span]));
+      assert.strictEqual(
+        byName
+          .get(`ws.rpc.${ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput}`)
+          ?.attributes.get("t3.trace.long_lived"),
+        true,
+      );
+      assert.strictEqual(
+        byName
+          .get(`ws.rpc.${ORCHESTRATION_V2_WS_METHODS.subscribeShell}`)
+          ?.attributes.get("t3.trace.long_lived"),
+        true,
+      );
+      assert.isDefined(byName.get(`ws.rpc.${ORCHESTRATION_V2_WS_METHODS.searchThreadStream}`));
+      assert.isUndefined(
+        byName
+          .get(`ws.rpc.${ORCHESTRATION_V2_WS_METHODS.searchThreadStream}`)
+          ?.attributes.get("t3.trace.long_lived"),
+      );
+      assert.isDefined(byName.get(`ws.rpc.${WS_METHODS.serverProbe}`));
+      assert.isUndefined(
+        byName.get(`ws.rpc.${WS_METHODS.serverProbe}`)?.attributes.get("t3.trace.long_lived"),
+      );
+    }).pipe(Effect.scoped),
 );

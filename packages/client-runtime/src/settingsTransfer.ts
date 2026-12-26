@@ -116,6 +116,8 @@ const applicationServerSettingsTransferPolicy = {
   deviceHosts: "local",
   easDeviceHosts: "local",
   simlockDeviceHosts: "local",
+  apksimEnabled: "portable",
+  apksimBinaryPath: "local",
   sidebarAutoSettleAfterDays: "portable",
   compactIdleThreads: "portable",
   idleCompaction: "portable",

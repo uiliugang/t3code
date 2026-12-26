@@ -451,6 +451,9 @@ const cleanupFixture = (
     // Undefined keeps a mock without `list`: branch cleanup falls back to per-branch lookups.
     let pullRequestListResult: PullRequestListResult | undefined;
     let pullRequestListCalls = 0;
+    const pullRequestListInputs: Array<
+      Parameters<PullRequestService.PullRequestService["Service"]["list"]>[0]
+    > = [];
     let onPullRequestList: Effect.Effect<void> = Effect.void;
     let moveBranchBeforeDelete = false;
     let fetchCalls = 0;
@@ -678,10 +681,11 @@ const cleanupFixture = (
       Effect.provideService(PullRequestService.PullRequestService, {
         subscribeMerges: Effect.succeed(Stream.suspend(() => merges)),
         // An unavailable listing keeps the per-branch fallback for fixtures that do not set one.
-        list: () =>
+        list: (input: Parameters<PullRequestService.PullRequestService["Service"]["list"]>[0]) =>
           Effect.gen(function* () {
             backgroundVcsProcessFlags.push(yield* VcsProcess.Background);
             pullRequestListCalls += 1;
+            pullRequestListInputs.push(input);
             yield* Effect.suspend(() => onPullRequestList);
             return (
               pullRequestListResult ?? {
@@ -920,6 +924,7 @@ const cleanupFixture = (
         onPullRequestList = hook;
       },
       pullRequestListCalls: () => pullRequestListCalls,
+      pullRequestListInputs: () => [...pullRequestListInputs],
       backgroundGitWorkFlags: () => [...backgroundGitWorkFlags],
       clearBackgroundGitWorkFlags: () => {
         backgroundGitWorkFlags.length = 0;
@@ -1453,6 +1458,7 @@ it.effect(
       expect(fixture.workspaceListInputs()).toHaveLength(1);
       const listInput = fixture.workspaceListInputs()[0]!;
       expect(listInput.skipBlockedInspection).toBe(true);
+      expect(listInput.skipSubmoduleInspection).toBe(true);
       expect(listInput.resolveKeepWhen?.(ProjectId.make("project-1"))).toBe("uncommitted-changes");
       expect(report.entries).toContainEqual(
         expect.objectContaining({
@@ -11757,6 +11763,7 @@ it.effect(
         );
         yield* fixture.service.drain;
         expect(fixture.pullRequestListCalls()).toBe(1);
+        expect(fixture.pullRequestListInputs()[0]?.brief).toBe(true);
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
         // Consecutive automatic sweep within TTL reuses mergedPrBranchesCache.
@@ -11783,6 +11790,7 @@ it.effect(
         // Manual runNow() clears mergedPrBranchesCache and queries pullRequests.list directly.
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(4);
+        expect(fixture.pullRequestListInputs()[3]?.brief).toBe(true);
 
         yield* TestClock.adjust("1 minute");
         yield* Deferred.succeed(triggerPostManualSweep, undefined);

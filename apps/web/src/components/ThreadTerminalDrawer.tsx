@@ -16,6 +16,8 @@ import {
   type TerminalSessionState,
 } from "@t3tools/client-runtime/state/terminal";
 import {
+  PanelBottom,
+  PanelRight,
   Plus,
   Square,
   SquareSplitHorizontal,
@@ -50,7 +52,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Button } from "~/components/ui/button";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
@@ -519,6 +521,14 @@ export function shouldHandleTerminalExit(
   );
 }
 
+export function shouldAutoCloseTerminalExit(
+  status: TerminalSessionState["status"],
+  exitCode: number | null | undefined,
+): boolean {
+  if (status === "closed") return true;
+  return status === "exited" && (exitCode === null || exitCode === undefined || exitCode === 0);
+}
+
 interface TerminalViewportProps {
   advancedTypography: boolean;
   threadRef: ScopedThreadRef;
@@ -735,23 +745,33 @@ function TerminalSessionViewport({
   // Null until a surface sees its first session, so one already closed while loading still closes.
   const synchronizedStatusRef = useRef<TerminalSessionState["status"] | null>(null);
   const synchronizeTerminalStatus = useEffectEvent(
-    (terminal: GhosttyTerminalSurface, status: TerminalSessionState["status"], version: number) => {
+    (
+      terminal: GhosttyTerminalSurface,
+      status: TerminalSessionState["status"],
+      version: number,
+      exitCode: number | null | undefined,
+    ) => {
       const synchronized = synchronizedStatusRef.current;
       if (version > 0 && status === "running") {
         hasHandledExitRef.current = false;
       } else if (
         shouldHandleTerminalExit(status, synchronized, hasHandledExitRef.current, version)
       ) {
-        hasHandledExitRef.current = true;
+        const autoClose = shouldAutoCloseTerminalExit(status, exitCode);
+        if (autoClose) {
+          hasHandledExitRef.current = true;
+        }
         writeSystemMessage(
           terminal,
           status === "closed" ? m(msg("Terminal closed")) : m(msg("Process exited")),
         );
-        window.setTimeout(() => {
-          if (hasHandledExitRef.current) {
-            handleSessionExited();
-          }
-        }, 0);
+        if (autoClose) {
+          window.setTimeout(() => {
+            if (hasHandledExitRef.current) {
+              handleSessionExited();
+            }
+          }, 0);
+        }
       }
       if (version > 0) synchronizedStatusRef.current = status;
     },
@@ -863,7 +883,12 @@ function TerminalSessionViewport({
       const initialError = resolveTerminalSessionError(latestSession, readMessages());
       if (initialError !== null) writeSystemMessage(terminal, initialError);
       synchronizedStatusRef.current = null;
-      synchronizeTerminalStatus(terminal, latestSession.status, latestSession.version);
+      synchronizeTerminalStatus(
+        terminal,
+        latestSession.status,
+        latestSession.version,
+        latestSession.exitCode,
+      );
       // Read and subscribe in one synchronous step so no output lands between them.
       let previousSession = latestSession;
       let resizeGeneration = writableSessionGeneration(latestSession, hasTerminalWriteAccess());
@@ -887,7 +912,7 @@ function TerminalSessionViewport({
           }
           previousSession = session;
           terminal.setSharedGrid(session.grid);
-          synchronizeTerminalStatus(terminal, session.status, session.version);
+          synchronizeTerminalStatus(terminal, session.status, session.version, session.exitCode);
           outputCursorRef.current = synchronizeTerminalSession(
             terminal,
             previous,
@@ -1500,6 +1525,8 @@ interface ThreadTerminalDrawerProps {
   onSplitTerminalVertical: () => void;
   onNewTerminal: () => void;
   onHideTerminal?: () => void;
+  onMoveToRightPanel?: (() => void) | undefined;
+  onMoveToDrawer?: (() => void) | undefined;
   toggleShortcutLabel?: string | undefined;
   splitShortcutLabel?: string | undefined;
   splitVerticalShortcutLabel?: string | undefined;
@@ -1540,31 +1567,23 @@ function TerminalActionButton({
   disabled,
 }: TerminalActionButtonProps) {
   return (
-    <Popover>
-      <PopoverTrigger
-        openOnHover
-        render={
-          <button
-            type="button"
-            className={cn(className, disabled && "opacity-64 cursor-not-allowed")}
-            onClick={disabled ? undefined : onClick}
-            aria-label={label}
-            aria-disabled={disabled}
-          />
-        }
-      >
-        {children}
-      </PopoverTrigger>
-      <PopoverPopup
-        tooltipStyle
-        side="bottom"
-        sideOffset={6}
-        align="center"
-        className="pointer-events-none select-none"
-      >
-        {label}
-      </PopoverPopup>
-    </Popover>
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          className={cn(className, disabled && "opacity-64 cursor-not-allowed")}
+          onClick={disabled ? undefined : onClick}
+          aria-label={label}
+          aria-disabled={disabled}
+        />
+      }
+      label={label}
+      side="bottom"
+      sideOffset={6}
+      align="center"
+    >
+      {children}
+    </SharedTooltipTrigger>
   );
 }
 
@@ -1774,6 +1793,8 @@ export default function ThreadTerminalDrawer({
   onSplitTerminalVertical,
   onNewTerminal,
   onHideTerminal,
+  onMoveToRightPanel,
+  onMoveToDrawer,
   toggleShortcutLabel,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
@@ -1964,6 +1985,43 @@ export default function ThreadTerminalDrawer({
   const hideTerminalLabel = toggleShortcutLabel
     ? gt`Hide Terminal (${{ shortcut: toggleShortcutLabel }})`
     : gt`Hide Terminal`;
+  const moveToRightPanelLabel = gt`Move terminal to right panel`;
+  const moveToDrawerLabel = gt`Move terminal to bottom drawer`;
+  const onMoveToRightPanelAction = () => {
+    if (!canOperateTerminal) return;
+    onMoveToRightPanel?.();
+  };
+  const onMoveToDrawerAction = () => {
+    if (!canOperateTerminal) return;
+    onMoveToDrawer?.();
+  };
+  const renderDockTerminalButton = (className: string, iconClassName: string) => {
+    if (!isPanel && onMoveToRightPanel) {
+      return (
+        <TerminalActionButton
+          disabled={!canOperateTerminal}
+          className={className}
+          onClick={onMoveToRightPanelAction}
+          label={moveToRightPanelLabel}
+        >
+          <PanelRight className={iconClassName} />
+        </TerminalActionButton>
+      );
+    }
+    if (isPanel && onMoveToDrawer) {
+      return (
+        <TerminalActionButton
+          disabled={!canOperateTerminal}
+          className={className}
+          onClick={onMoveToDrawerAction}
+          label={moveToDrawerLabel}
+        >
+          <PanelBottom className={iconClassName} />
+        </TerminalActionButton>
+      );
+    }
+    return null;
+  };
   const renderHideTerminalButton = (className: string) =>
     onHideTerminal && (
       <TerminalActionButton
@@ -2203,6 +2261,10 @@ export default function ThreadTerminalDrawer({
             >
               <Trash2 className="size-3.5" />
             </TerminalActionButton>
+            {renderDockTerminalButton(
+              "inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+              "size-3.5",
+            )}
             {renderHideTerminalButton(
               "inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
             )}
@@ -2280,6 +2342,10 @@ export default function ThreadTerminalDrawer({
                   >
                     <Trash2 className="size-3.25" />
                   </TerminalActionButton>
+                  {renderDockTerminalButton(
+                    "inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70",
+                    "size-3.25",
+                  )}
                   {renderHideTerminalButton(
                     "inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70",
                   )}

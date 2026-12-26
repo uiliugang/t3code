@@ -35,6 +35,26 @@ describe("openDiffFilePrimaryAction", () => {
     expect(openInEditor).not.toHaveBeenCalled();
   });
 
+  it("delegates opening in-workspace diff files to onOpenFile when provided", () => {
+    const openInEditor = vi.fn();
+    const onOpenFile = vi.fn();
+
+    openDiffFilePrimaryAction({
+      threadRef: THREAD_REF,
+      filePath: "frontend/Dockerfile",
+      activeCwd: "/repo/frontend",
+      repositoryRoot: "/repo",
+      openInEditor,
+      onOpenFile,
+    });
+
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith("Dockerfile");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, THREAD_REF),
+    ).toMatchObject({ isOpen: false });
+    expect(openInEditor).not.toHaveBeenCalled();
+  });
+
   it("opens a file outside the thread's folder by its exact name in the editor", () => {
     const openInEditor = vi.fn();
 

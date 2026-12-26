@@ -9,19 +9,25 @@ import {
   type PickerRepositoryEntry,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
-import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  ProjectId,
-  ScopedProjectRef,
-  TagId,
+import {
+  resolveActiveCanonicalTagFilter,
+  type MergedTagRegistry,
+} from "@t3tools/client-runtime/state/tags";
+import {
+  AuthOrchestrationOperateScope,
+  MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+  type ProjectId,
+  type ScopedProjectRef,
+  type TagId,
 } from "@t3tools/contracts";
 import {
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   FolderIcon,
+  FolderPlusIcon,
   LayersIcon,
   SearchIcon,
 } from "lucide-react";
@@ -29,12 +35,14 @@ import { useRef, useState } from "react";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 
 import { cn } from "~/lib/utils";
+import { filterNonBotProjects } from "../lib/bot";
 import { projectIconSwatchClassName } from "../projectIconColors";
 import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { useEnvironmentMachines, useEnvironments } from "../state/environments";
-import { useProjects } from "../state/entities";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../state/entities";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { useEnvironmentsWithScope } from "../state/session";
 import { useMergedTagRegistry } from "../state/tags";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { Button } from "./ui/button";
@@ -47,6 +55,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "./ui/dialog";
+import { Input } from "./ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group";
 import {
   Select,
@@ -60,13 +69,20 @@ import {
 export interface RepositoryScopePickerSelection {
   readonly projectRef: ScopedProjectRef;
   readonly selectedProjectIds: ReadonlyArray<ProjectId> | null;
+  readonly groupTitle?: string | null;
   readonly initialScratchTagIds: ReadonlyArray<TagId> | null;
 }
 
 export interface RepositoryScopePickerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly mode?: "new-thread" | "draft";
   readonly initialTagFilter?: TagId | null;
+  readonly initialActiveTagFilter?: TagId | null;
+  readonly initialTagsExpanded?: boolean;
+  readonly initialSelectedKeys?: ReadonlyArray<string>;
+  readonly initialGroupTitle?: string | null;
+  readonly showGroupNameInput?: boolean;
   readonly initialEnvironmentScope?: EnvironmentId | "all" | null;
   readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly currentEnvironmentId?: EnvironmentId | null;
@@ -74,6 +90,7 @@ export interface RepositoryScopePickerProps {
   readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string>;
   readonly environmentMachinesById?: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
   readonly tagRegistry?: MergedTagRegistry;
+  readonly onAddProject?: () => void;
   readonly onConfirm: (selection: RepositoryScopePickerSelection) => void;
 }
 
@@ -118,7 +135,13 @@ function resolveTargetEnvironmentId(input: {
 export function RepositoryScopePicker({
   open,
   onOpenChange,
+  mode = "new-thread",
   initialTagFilter = null,
+  initialActiveTagFilter = null,
+  initialTagsExpanded = false,
+  initialSelectedKeys,
+  initialGroupTitle = null,
+  showGroupNameInput: showGroupNameInputProp,
   initialEnvironmentScope,
   excludedEnvironmentIds,
   currentEnvironmentId: currentEnvironmentIdProp,
@@ -126,12 +149,20 @@ export function RepositoryScopePicker({
   environmentLabelsById: environmentLabelsProp,
   environmentMachinesById: environmentMachinesProp,
   tagRegistry: tagRegistryProp,
+  onAddProject,
   onConfirm,
 }: RepositoryScopePickerProps) {
   const gt = useGT();
   const m = useMessages();
+  const showGroupNameInput = showGroupNameInputProp ?? mode === "draft";
   const contextProjects = useProjects();
+  const contextThreads = useQuietThreadShells();
+  const contextServerConfigs = useServerConfigs();
   const { environments } = useEnvironments();
+  const operableEnvironmentIds = useEnvironmentsWithScope(
+    environments,
+    AuthOrchestrationOperateScope,
+  );
   const contextMachinesById = useEnvironmentMachines();
   const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
   const localEnvironmentIsClientHost = useIsClientHostEnvironment(localEnvironmentId);
@@ -139,7 +170,8 @@ export function RepositoryScopePicker({
   const contextTagRegistry = useMergedTagRegistry();
   const tagRegistry = tagRegistryProp ?? contextTagRegistry;
 
-  const projects = projectsProp ?? contextProjects;
+  const projects =
+    projectsProp ?? filterNonBotProjects(contextProjects, contextThreads, contextServerConfigs);
   const currentEnvironmentId =
     currentEnvironmentIdProp !== undefined
       ? currentEnvironmentIdProp
@@ -187,36 +219,109 @@ export function RepositoryScopePicker({
     activeExcludedEnvironmentIds?.has(initialEnvironmentScope)
       ? null
       : initialEnvironmentScope;
-  const resolvedInitialScope = resolveInitialPickerEnvironmentScope({
+  const baseResolvedInitialScope = resolveInitialPickerEnvironmentScope({
     explicitScope: effectiveInitialEnvironmentScope,
     preferredEnvironmentId,
     availableEnvironmentIds: visibleEnvironmentIds,
   });
+  const initialSelectedKeysNormalized = initialSelectedKeys ?? [];
+  const initialFilterTagForScope = initialTagFilter ?? initialActiveTagFilter;
+  const visibleScopedProjectsForInitialScope =
+    activeExcludedEnvironmentIds !== null
+      ? projects.filter((project) => !activeExcludedEnvironmentIds.has(project.environmentId))
+      : projects;
+  // When no explicit environment filter is active, avoid landing on an empty local machine for a
+  // remote-only tag or pre-selected repository set.
+  const resolvedInitialScope: EnvironmentId | "all" = (() => {
+    if (effectiveInitialEnvironmentScope != null || baseResolvedInitialScope === "all") {
+      return baseResolvedInitialScope;
+    }
+    if (initialSelectedKeysNormalized.length > 0) {
+      const preferredKeys = new Set(
+        derivePickerRepositories({
+          projects: visibleScopedProjectsForInitialScope,
+          tagRegistry,
+          environmentLabelsById,
+          environmentScope: baseResolvedInitialScope,
+          preferredEnvironmentId,
+          tagFilter: null,
+          showAllRepositories: true,
+          resolveMessage: m,
+        }).map((entry) => entry.key),
+      );
+      if (initialSelectedKeysNormalized.some((key) => !preferredKeys.has(key))) {
+        return "all";
+      }
+    }
+    if (initialFilterTagForScope !== null) {
+      const preferredTagEntries = derivePickerRepositories({
+        projects: visibleScopedProjectsForInitialScope,
+        tagRegistry,
+        environmentLabelsById,
+        environmentScope: baseResolvedInitialScope,
+        preferredEnvironmentId,
+        tagFilter: initialFilterTagForScope,
+        showAllRepositories: false,
+        resolveMessage: m,
+      });
+      if (preferredTagEntries.length === 0) {
+        const allTagEntries = derivePickerRepositories({
+          projects: visibleScopedProjectsForInitialScope,
+          tagRegistry,
+          environmentLabelsById,
+          environmentScope: "all",
+          preferredEnvironmentId,
+          tagFilter: initialFilterTagForScope,
+          showAllRepositories: false,
+          resolveMessage: m,
+        });
+        if (allTagEntries.length > 0) {
+          return "all";
+        }
+      }
+    }
+    return baseResolvedInitialScope;
+  })();
 
+  const effectiveInitialTagFilter = initialTagFilter ?? initialActiveTagFilter;
   const [environmentScope, setEnvironmentScope] = useState<EnvironmentId | "all">(
     resolvedInitialScope,
   );
   const [userChangedEnvironmentScope, setUserChangedEnvironmentScope] = useState(false);
   const [ignoreExcludedEnvironments, setIgnoreExcludedEnvironments] = useState(false);
-  const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(initialTagFilter);
-  const [showAllRepositories, setShowAllRepositories] = useState(initialTagFilter === null);
-  const [tagsExpanded, setTagsExpanded] = useState(false);
+  const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(effectiveInitialTagFilter);
+  const [showAllRepositories, setShowAllRepositories] = useState(
+    effectiveInitialTagFilter === null,
+  );
+  const [tagsExpanded, setTagsExpanded] = useState(initialTagsExpanded);
   const collapsedTagStripRef = useRef<HTMLDivElement>(null);
-  const [selectedKeys, setSelectedKeys] = useState<ReadonlyArray<string>>([]);
+  const [selectedKeys, setSelectedKeys] = useState<ReadonlyArray<string>>(
+    initialSelectedKeysNormalized,
+  );
+  const [groupTitle, setGroupTitle] = useState(initialGroupTitle ?? "");
   const [searchQuery, setSearchQuery] = useState("");
   const [lastOpenKey, setLastOpenKey] = useState<string | null>(null);
 
-  const openKey = open ? (initialTagFilter ?? "__all__") : null;
+  const openKey = open
+    ? JSON.stringify([
+        initialTagFilter,
+        initialActiveTagFilter,
+        initialTagsExpanded,
+        initialSelectedKeysNormalized,
+        initialGroupTitle,
+      ])
+    : null;
   if (openKey !== lastOpenKey) {
     setLastOpenKey(openKey);
     if (open) {
       setEnvironmentScope(resolvedInitialScope);
       setUserChangedEnvironmentScope(false);
       setIgnoreExcludedEnvironments(false);
-      setActiveTagFilter(initialTagFilter);
-      setShowAllRepositories(initialTagFilter === null);
-      setTagsExpanded(false);
-      setSelectedKeys([]);
+      setActiveTagFilter(effectiveInitialTagFilter);
+      setShowAllRepositories(effectiveInitialTagFilter === null);
+      setTagsExpanded(initialTagsExpanded);
+      setSelectedKeys(initialSelectedKeysNormalized);
+      setGroupTitle(initialGroupTitle ?? "");
       setSearchQuery("");
     }
   } else if (
@@ -252,13 +357,14 @@ export function RepositoryScopePicker({
     resolveMessage: m,
   });
 
+  const resolvedActiveTagFilter = resolveActiveCanonicalTagFilter(activeTagFilter, tagRegistry);
   const entries = derivePickerRepositories({
     projects: scopedProjects,
     tagRegistry,
     environmentLabelsById,
     environmentScope,
     preferredEnvironmentId: activePreferredEnvironmentId,
-    tagFilter: activeTagFilter,
+    tagFilter: resolvedActiveTagFilter,
     showAllRepositories,
     selectedKeys,
     searchQuery,
@@ -268,15 +374,22 @@ export function RepositoryScopePicker({
   const selectedEntries = allEntries.filter((entry) => selectedKeys.includes(entry.key));
   const compatibleEnvIds =
     environmentScope === "all" ? computeCompatibleEnvironmentIds(allEntries, selectedKeys) : null;
+  const canonicalInitialTagFilter = resolveActiveCanonicalTagFilter(initialTagFilter, tagRegistry);
   const activeTag =
-    initialTagFilter !== null ? (tagRegistry.activeTagsById.get(initialTagFilter) ?? null) : null;
+    canonicalInitialTagFilter !== null
+      ? (tagRegistry.activeTagsById.get(canonicalInitialTagFilter) ?? null)
+      : null;
+  const resolvedFilterTag =
+    resolvedActiveTagFilter !== null
+      ? (tagRegistry.activeTagsById.get(resolvedActiveTagFilter) ?? null)
+      : null;
 
-  const toggleEntry = (entry: PickerRepositoryEntry<EnvironmentProject>) => {
-    if (entry.disabledByEnvironmentIntersection && !entry.selected) return;
-    setSelectedKeys((current) =>
-      current.includes(entry.key)
-        ? current.filter((key) => key !== entry.key)
-        : [...current, entry.key],
+  const environmentSupportsMultiRepo = (envId: EnvironmentId): boolean => {
+    const environment = environments.find((candidate) => candidate.environmentId === envId);
+    if (!environment || environment.serverConfig == null) return true;
+    return (
+      environment.serverConfig.environment.capabilities.multiRepositoryWorkspaces === true &&
+      operableEnvironmentIds.has(envId)
     );
   };
 
@@ -286,12 +399,63 @@ export function RepositoryScopePicker({
       ? orderedEnvironmentIds
       : [...new Set(scopedProjects.map((project) => project.environmentId))];
 
+  const multiRepoCompatibleEnvIds =
+    selectedEntries.length >= 2 && compatibleEnvIds !== null
+      ? new Set(Array.from(compatibleEnvIds).filter(environmentSupportsMultiRepo))
+      : null;
+  const effectiveCompatibleEnvIds =
+    multiRepoCompatibleEnvIds !== null && multiRepoCompatibleEnvIds.size > 0
+      ? multiRepoCompatibleEnvIds
+      : compatibleEnvIds;
+
+  const canAddSecondRepo =
+    environmentScope !== "all"
+      ? environmentSupportsMultiRepo(environmentScope)
+      : compatibleEnvIds !== null && compatibleEnvIds.size > 0
+        ? Array.from(compatibleEnvIds).some(environmentSupportsMultiRepo)
+        : fallbackEnvironmentIds.some(environmentSupportsMultiRepo);
+
+  const toggleEntry = (entry: PickerRepositoryEntry<EnvironmentProject>) => {
+    if (entry.disabledByEnvironmentIntersection && !entry.selected) return;
+    setSelectedKeys((current) => {
+      if (current.includes(entry.key)) {
+        return current.filter((key) => key !== entry.key);
+      }
+      if (current.length >= 1 && !canAddSecondRepo) {
+        return [entry.key];
+      }
+      if (current.length >= MAX_TAG_DRAFT_SCOPE_REPOSITORIES) return current;
+      return [...current, entry.key];
+    });
+  };
+
   const targetEnvId = resolveTargetEnvironmentId({
     environmentScope,
-    compatibleEnvIds,
+    compatibleEnvIds: effectiveCompatibleEnvIds,
     preferredEnvironmentId: activePreferredEnvironmentId,
     fallbackEnvironmentIds,
   });
+
+  const targetEnvironment =
+    targetEnvId === null
+      ? undefined
+      : environments.find((environment) => environment.environmentId === targetEnvId);
+  const targetSupportsRepositoryTags =
+    targetEnvironment?.serverConfig == null
+      ? true
+      : targetEnvironment.serverConfig.environment.capabilities.repositoryTags === true;
+  const targetSupportsMultiRepo =
+    targetEnvId === null ? true : environmentSupportsMultiRepo(targetEnvId);
+  const scratchTagFilterId =
+    canonicalInitialTagFilter !== null
+      ? canonicalInitialTagFilter
+      : !showAllRepositories
+        ? resolvedActiveTagFilter
+        : null;
+  const effectiveScratchTag =
+    targetSupportsRepositoryTags && scratchTagFilterId !== null
+      ? (tagRegistry.activeTagsById.get(scratchTagFilterId) ?? null)
+      : null;
 
   const [creatingScratch, setCreatingScratch] = useState(false);
 
@@ -306,15 +470,18 @@ export function RepositoryScopePicker({
     targetEnvId !== null &&
     scratchWorkspaceRootFor(targetEnvId) !== null;
 
+  const multiRepoUnavailable = selectedEntries.length >= 2 && !targetSupportsMultiRepo;
   const canConfirm =
     !creatingScratch &&
+    !multiRepoUnavailable &&
     (selectedEntries.length === 0
       ? scratchProject !== null || canLazyOpenScratch
       : targetEnvId !== null);
 
   const handleConfirm = async () => {
+    if (!canConfirm) return;
     const intent = resolveNewThreadTagIntent({
-      initialTagFilter,
+      initialTagFilter: targetSupportsRepositoryTags ? scratchTagFilterId : null,
       selectedRepoCount: selectedEntries.length,
     });
 
@@ -353,10 +520,14 @@ export function RepositoryScopePicker({
     const firstProject = chosenProjects[0];
     if (!firstProject) return;
 
+    const trimmedGroupTitle = groupTitle.trim();
     onConfirm({
       projectRef: scopeProjectRef(firstProject.environmentId, firstProject.id),
       selectedProjectIds:
         chosenProjects.length >= 2 ? chosenProjects.map((project) => project.id) : null,
+      ...(showGroupNameInput && chosenProjects.length >= 2
+        ? { groupTitle: trimmedGroupTitle.length > 0 ? trimmedGroupTitle : null }
+        : {}),
       initialScratchTagIds: intent.initialScratchTagIds,
     });
     onOpenChange(false);
@@ -402,8 +573,8 @@ export function RepositoryScopePicker({
   const allFilterTags = tagRegistry.tags;
   const hasOverflowTags = allFilterTags.length > MAX_COLLAPSED_FILTER_TAGS;
   const activeFilterTag =
-    activeTagFilter !== null
-      ? (allFilterTags.find((tag) => tag.id === activeTagFilter) ?? null)
+    resolvedActiveTagFilter !== null
+      ? (allFilterTags.find((tag) => tag.id === resolvedActiveTagFilter) ?? null)
       : null;
   const visibleFilterTags = tagsExpanded
     ? allFilterTags
@@ -416,18 +587,27 @@ export function RepositoryScopePicker({
         ]
       : allFilterTags.slice(0, MAX_COLLAPSED_FILTER_TAGS);
   const hiddenTagCount = allFilterTags.length - visibleFilterTags.length;
+  const headerTag = activeTag ?? (mode === "draft" ? resolvedFilterTag : null);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>
-            {activeTag ? gt`New thread in #${{ name: activeTag.name }}` : gt`New thread`}
+          <DialogTitle className="wrap-anywhere">
+            {mode === "draft"
+              ? headerTag
+                ? gt`Choose repositories in #${{ name: headerTag.name }}`
+                : gt`Choose repositories`
+              : activeTag
+                ? gt`New thread in #${{ name: activeTag.name }}`
+                : gt`New thread`}
           </DialogTitle>
           <DialogDescription>
-            {activeTag
-              ? gt`Select repositories, or start without one to pre-fill #${{ name: activeTag.name }}.`
-              : gt`Select 0, 1, or multiple repositories to start a thread.`}
+            {mode === "draft"
+              ? gt`Select 0, 1, or multiple repositories for this draft.`
+              : activeTag
+                ? gt`Select repositories, or start without one to pre-fill #${{ name: activeTag.name }}.`
+                : gt`Select 0, 1, or multiple repositories to start a thread.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -440,7 +620,11 @@ export function RepositoryScopePicker({
                 <InputGroupInput
                   value={searchQuery}
                   onChange={(event) => setSearchQuery(event.currentTarget.value)}
-                  placeholder={gt`Search repositories…`}
+                  placeholder={
+                    allFilterTags.length > 0
+                      ? gt`Search repositories or #tags…`
+                      : gt`Search repositories…`
+                  }
                   aria-label={gt`Search repositories`}
                 />
               </InputGroup>
@@ -605,8 +789,8 @@ export function RepositoryScopePicker({
                   {showAllRepositories ? gt`Show tagged only` : gt`Show all repositories`}
                 </Button>
               </div>
-            ) : allFilterTags.length > 0 ? (
-              tagsExpanded ? (
+            ) : allFilterTags.length > 0 || resolvedActiveTagFilter !== null ? (
+              tagsExpanded && hasOverflowTags ? (
                 <div
                   data-testid="repository-picker-tag-filters"
                   className="flex max-h-28 flex-wrap items-center gap-1.5 overflow-y-auto pr-1"
@@ -614,7 +798,8 @@ export function RepositoryScopePicker({
                   <Button
                     type="button"
                     size="xs"
-                    variant={activeTagFilter === null ? "secondary" : "ghost"}
+                    variant={resolvedActiveTagFilter === null ? "secondary" : "ghost"}
+                    aria-pressed={resolvedActiveTagFilter === null}
                     onClick={() => {
                       setActiveTagFilter(null);
                       setShowAllRepositories(true);
@@ -627,7 +812,8 @@ export function RepositoryScopePicker({
                       key={tag.id}
                       type="button"
                       size="xs"
-                      variant={activeTagFilter === tag.id ? "secondary" : "ghost"}
+                      variant={resolvedActiveTagFilter === tag.id ? "secondary" : "ghost"}
+                      aria-pressed={resolvedActiveTagFilter === tag.id}
                       onClick={() => {
                         setActiveTagFilter(tag.id);
                         setShowAllRepositories(false);
@@ -670,7 +856,8 @@ export function RepositoryScopePicker({
                       type="button"
                       size="xs"
                       className="shrink-0"
-                      variant={activeTagFilter === null ? "secondary" : "ghost"}
+                      variant={resolvedActiveTagFilter === null ? "secondary" : "ghost"}
+                      aria-pressed={resolvedActiveTagFilter === null}
                       onClick={() => {
                         setActiveTagFilter(null);
                         setShowAllRepositories(true);
@@ -687,7 +874,8 @@ export function RepositoryScopePicker({
                         type="button"
                         size="xs"
                         className="shrink-0"
-                        variant={activeTagFilter === tag.id ? "secondary" : "ghost"}
+                        variant={resolvedActiveTagFilter === tag.id ? "secondary" : "ghost"}
+                        aria-pressed={resolvedActiveTagFilter === tag.id}
                         onClick={() => {
                           setActiveTagFilter(tag.id);
                           setShowAllRepositories(false);
@@ -733,8 +921,20 @@ export function RepositoryScopePicker({
             >
               {entries.length === 0 ? (
                 <div className="flex flex-col items-center gap-2.5 py-8 text-center">
-                  <p className="text-xs text-muted-foreground">
-                    {scopeEnvLabel !== null ? (
+                  <p className="max-w-full wrap-anywhere px-2 text-xs text-muted-foreground">
+                    {scopeEnvLabel !== null && orderedEnvironments.length > 1 ? (
+                      <T>
+                        No matching repositories on{" "}
+                        <Var>
+                          <span data-privacy="project">{scopeEnvLabel}</span>
+                        </Var>
+                        .
+                      </T>
+                    ) : resolvedFilterTag !== null &&
+                      !showAllRepositories &&
+                      searchQuery.trim().length === 0 ? (
+                      gt`No repositories in #${{ name: resolvedFilterTag.name }}.`
+                    ) : scopeEnvLabel !== null ? (
                       <T>
                         No matching repositories on{" "}
                         <Var>
@@ -758,12 +958,18 @@ export function RepositoryScopePicker({
                         <T>Show all environments</T>
                       </Button>
                     ) : null}
-                    {initialTagFilter !== null && !showAllRepositories ? (
+                    {(initialTagFilter !== null || resolvedActiveTagFilter !== null) &&
+                    !showAllRepositories ? (
                       <Button
                         type="button"
                         size="xs"
                         variant="outline"
-                        onClick={() => setShowAllRepositories(true)}
+                        onClick={() => {
+                          if (initialTagFilter === null) {
+                            setActiveTagFilter(null);
+                          }
+                          setShowAllRepositories(true);
+                        }}
                       >
                         <T>Show all repositories</T>
                       </Button>
@@ -830,16 +1036,16 @@ export function RepositoryScopePicker({
                               {visibleTags.map((tag) => (
                                 <span
                                   key={tag.id}
-                                  className="inline-flex items-center gap-1 rounded-md bg-muted/90 px-1.5 py-0.5 text-2xs text-muted-foreground"
+                                  className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/90 px-1.5 py-0.5 text-2xs text-muted-foreground"
                                 >
                                   <span
                                     aria-hidden
                                     className={cn(
-                                      "size-1.5 rounded-full",
+                                      "size-1.5 shrink-0 rounded-full",
                                       projectIconSwatchClassName(tag.color),
                                     )}
                                   />
-                                  #{tag.name}
+                                  <span className="truncate">#{tag.name}</span>
                                 </span>
                               ))}
                             </span>
@@ -913,10 +1119,73 @@ export function RepositoryScopePicker({
                 })
               )}
             </div>
+            {selectedEntries.length > 0 || onAddProject !== undefined ? (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  {selectedEntries.length > 0 ? (
+                    <>
+                      <span className="text-muted-foreground">
+                        {gt`${plural(
+                          { count: selectedEntries.length },
+                          {
+                            one: part`${{ count: selectedEntries.length }} selected`,
+                            other: part`${{ count: selectedEntries.length }} selected`,
+                          },
+                        )}`}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setSelectedKeys([])}
+                      >
+                        <T>Clear selection</T>
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+                {onAddProject !== undefined ? (
+                  <Button type="button" size="xs" variant="ghost" onClick={onAddProject}>
+                    <FolderPlusIcon aria-hidden className="size-3.5" />
+                    <T>Add project</T>
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+            {showGroupNameInput && selectedEntries.length >= 2 ? (
+              <Input
+                size="sm"
+                aria-label={gt`Group name`}
+                placeholder={gt`Group name`}
+                value={groupTitle}
+                maxLength={200}
+                disabled={multiRepoUnavailable}
+                onChange={(event) => setGroupTitle(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.nativeEvent.isComposing ||
+                    event.keyCode === 229 ||
+                    event.key !== "Enter" ||
+                    !canConfirm
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  void handleConfirm();
+                }}
+              />
+            ) : null}
           </div>
         </DialogPanel>
         <DialogFooter className="sm:items-center">
-          {selectedEntries.length === 0 && !canConfirm && targetEnvId !== null ? (
+          {multiRepoUnavailable ? (
+            <p
+              data-testid="repository-picker-multi-repo-unavailable"
+              className="order-last text-2xs text-warning-foreground sm:order-first sm:mr-auto"
+            >
+              <T>Multi-repository workspaces are unavailable on the selected environment.</T>
+            </p>
+          ) : selectedEntries.length === 0 && !canConfirm && targetEnvId !== null ? (
             <p
               data-testid="repository-picker-scratch-unavailable"
               className="order-last text-2xs text-warning-foreground sm:order-first sm:mr-auto"
@@ -955,18 +1224,35 @@ export function RepositoryScopePicker({
           </Button>
           <Button type="button" disabled={!canConfirm} onClick={handleConfirm}>
             {selectedEntries.length === 0 ? (
-              activeTag ? (
-                gt`Start in #${{ name: activeTag.name }} (No repo)`
+              effectiveScratchTag ? (
+                gt`Start in #${{ name: effectiveScratchTag.name }} (No repo)`
               ) : (
                 gt`Start without repository`
               )
             ) : selectedEntries.length === 1 ? (
-              <T>
-                Start in{" "}
-                <Var>
-                  <span data-privacy="project">{selectedEntries[0]!.displayName}</span>
-                </Var>
-              </T>
+              mode === "draft" ? (
+                <T>
+                  Use{" "}
+                  <Var>
+                    <span data-privacy="project">{selectedEntries[0]!.displayName}</span>
+                  </Var>
+                </T>
+              ) : (
+                <T>
+                  Start in{" "}
+                  <Var>
+                    <span data-privacy="project">{selectedEntries[0]!.displayName}</span>
+                  </Var>
+                </T>
+              )
+            ) : mode === "draft" ? (
+              gt`${plural(
+                { count: selectedEntries.length },
+                {
+                  one: part`Use ${{ count: selectedEntries.length }} repository`,
+                  other: part`Use ${{ count: selectedEntries.length }} repositories`,
+                },
+              )}`
             ) : (
               gt`${plural(
                 { count: selectedEntries.length },

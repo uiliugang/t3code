@@ -6,18 +6,23 @@ import {
   SourceControlProviderKind,
   TagId,
   TagName,
+  TrimmedNonEmptyString,
   WorkspaceRootId,
+  type TagDraftScopeDefault,
   type TagEntity,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   derivePickerRepositories,
+  deriveTagBoundRepositories,
   isMultiRootProject,
+  matchRepositoryOrTagSearch,
   orderPickerEnvironments,
   resolveInitialPickerEnvironmentScope,
   resolveNewThreadTagIntent,
   resolveProjectRepositoryKeys,
+  resolveTagQuickStartAction,
   type PickerProject,
 } from "./repositoryScopePicker.ts";
 import {
@@ -33,7 +38,12 @@ const envLabels = new Map([
   [envGM3, "GM3Pro"],
 ]);
 
-function makeTag(id: string, name: string, sortOrder: number): TagEntity {
+function makeTag(
+  id: string,
+  name: string,
+  sortOrder: number,
+  draftScopeDefault?: TagDraftScopeDefault | null,
+): TagEntity {
   return {
     id: TagId.make(id),
     name: TagName.make(name),
@@ -41,6 +51,7 @@ function makeTag(id: string, name: string, sortOrder: number): TagEntity {
     color: ProjectIconColor.make("blue"),
     sortOrder,
     pinnedAt: null,
+    ...(draftScopeDefault !== undefined ? { draftScopeDefault } : {}),
     createdAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
     updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
     updatedByEnvironmentId: envGM5,
@@ -55,6 +66,8 @@ function makeProject(input: {
   title: string;
   root: string;
   canonicalKey?: string | null;
+  displayName?: string;
+  hasCustomTitle?: boolean;
   workspaceConfig?: PickerProject["workspaceConfig"];
   trackedFolders?: PickerProject["trackedFolders"];
   isScratch?: true;
@@ -63,13 +76,14 @@ function makeProject(input: {
     environmentId: input.env,
     id: ProjectId.make(input.id),
     title: input.title,
+    ...(input.hasCustomTitle === undefined ? {} : { hasCustomTitle: input.hasCustomTitle }),
     workspaceRoot: input.root,
     repositoryIdentity:
       input.canonicalKey === null
         ? null
         : {
             canonicalKey: input.canonicalKey ?? `github.com/org/${input.title}`,
-            displayName: input.title,
+            displayName: input.displayName ?? input.title,
             locator: {
               source: "git-remote",
               remoteName: "origin",
@@ -182,6 +196,44 @@ describe("derivePickerRepositories", () => {
       tagRegistry: registry,
     });
     expect(entries.map((entry) => entry.repositoryKey)).toEqual(["github.com/org/only-gm5"]);
+  });
+
+  it("uses configured project titles over repositoryIdentity.displayName", () => {
+    const single = makeProject({
+      env: envGM5,
+      id: "apksim",
+      title: "apksim",
+      root: "/gm5/apksim",
+      canonicalKey: "github.com/uiliugang/apksim",
+      displayName: "uiliugang/apksim",
+    });
+    const renamed = makeProject({
+      env: envGM5,
+      id: "shared-5",
+      title: "Shared Custom",
+      hasCustomTitle: true,
+      root: "/gm5/shared",
+      canonicalKey: "github.com/org/shared",
+      displayName: "org/shared",
+    });
+    const remote = makeProject({
+      env: envGM3,
+      id: "shared-3",
+      title: "shared",
+      hasCustomTitle: false,
+      root: "/gm3/shared",
+      canonicalKey: "github.com/org/shared",
+      displayName: "org/shared",
+    });
+
+    const entries = derivePickerRepositories({
+      projects: [single, remote, renamed],
+      tagRegistry: registry,
+      showAllRepositories: true,
+    });
+    const byKey = new Map(entries.map((entry) => [entry.repositoryKey, entry.displayName]));
+    expect(byKey.get("github.com/uiliugang/apksim")).toBe("apksim");
+    expect(byKey.get("github.com/org/shared")).toBe("Shared Custom");
   });
 
   it("merges cross-environment repos and disables incompatible repos via environment intersection", () => {
@@ -651,5 +703,409 @@ describe("resolveProjectRepositoryKeys, getTagsForRepositoryKeys, and resolveAct
     expect(resolveActiveCanonicalTagFilter(tagDeleted.id, registry)).toBeNull();
     expect(resolveActiveCanonicalTagFilter(tagMerged.id, emptyRegistry)).toBe(tagMerged.id);
     expect(resolveActiveCanonicalTagFilter(tagUnloadedRemote, registry)).toBe(tagUnloadedRemote);
+  });
+});
+
+describe("tag search ranking in derivePickerRepositories", () => {
+  it("prioritizes repository matches over tag-only matches, and restricts #-prefixed queries to tags", () => {
+    const tagBeidou = makeTag("tag-beidou", "北斗", 0);
+    const tagT3 = makeTag("tag-t3", "T3code", 1);
+    const repoNamedBeidou = makeProject({
+      env: envGM5,
+      id: "p-beidou-name",
+      title: "z-北斗-cli",
+      root: "/work/z-beidou-cli",
+      canonicalKey: "github.com/org/z-beidou-cli",
+    });
+    const repoTaggedBeidou = makeProject({
+      env: envGM5,
+      id: "p-alpha-tagged",
+      title: "alpha-service",
+      root: "/work/alpha-service",
+      canonicalKey: "github.com/org/alpha-service",
+    });
+    const repoUntagged = makeProject({
+      env: envGM5,
+      id: "p-untagged",
+      title: "plain-repo",
+      root: "/work/plain-repo",
+      canonicalKey: "github.com/org/plain-repo",
+    });
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [tagBeidou, tagT3],
+        repositoryTags: [
+          {
+            repositoryKey: "github.com/org/alpha-service",
+            tagId: tagBeidou.id,
+            updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/z-beidou-cli",
+            tagId: tagT3.id,
+            updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    // Plain query: repo name match ("z-北斗-cli") sorts ahead of tag-only match ("alpha-service")
+    // even though "alpha-service" is alphabetically earlier.
+    const plainMatches = derivePickerRepositories({
+      projects: [repoNamedBeidou, repoTaggedBeidou, repoUntagged],
+      tagRegistry: registry,
+      environmentLabelsById: envLabels,
+      showAllRepositories: true,
+      searchQuery: "北斗",
+    });
+    expect(plainMatches.map((e) => e.displayName)).toEqual(["z-北斗-cli", "alpha-service"]);
+
+    // #-prefixed query matches tags only, excluding repos whose name matches without the tag.
+    const hashMatches = derivePickerRepositories({
+      projects: [repoNamedBeidou, repoTaggedBeidou, repoUntagged],
+      tagRegistry: registry,
+      environmentLabelsById: envLabels,
+      showAllRepositories: true,
+      searchQuery: "#北斗",
+    });
+    expect(hashMatches.map((e) => e.displayName)).toEqual(["alpha-service"]);
+
+    // Bare "#" returns only tagged repositories.
+    const bareHash = derivePickerRepositories({
+      projects: [repoNamedBeidou, repoTaggedBeidou, repoUntagged],
+      tagRegistry: registry,
+      environmentLabelsById: envLabels,
+      showAllRepositories: true,
+      searchQuery: "#",
+    });
+    expect(bareHash.map((e) => e.displayName)).toEqual(["alpha-service", "z-北斗-cli"]);
+
+    expect(
+      matchRepositoryOrTagSearch({
+        query: "#t3",
+        repositoryTexts: ["t3code"],
+        tagNames: [],
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("resolveTagQuickStartAction and deriveTagBoundRepositories", () => {
+  const now = IsoDateTime.make("2026-12-01T00:00:00.000Z");
+
+  it("fast-paths single-repo auto tags using preferred environment and falls back to picker on multi-repo or same-host clones", () => {
+    const tagSingle = makeTag("tag-single", "T3code", 0);
+    const tagMulti = makeTag("tag-multi", "DCIM", 1);
+    const tagClones = makeTag("tag-clones", "Clones", 2);
+
+    const t3Gm5 = makeProject({
+      env: envGM5,
+      id: "t3-gm5",
+      title: "t3code",
+      root: "/work/t3code",
+      canonicalKey: "github.com/org/t3code",
+    });
+    const t3Gm3 = makeProject({
+      env: envGM3,
+      id: "t3-gm3",
+      title: "t3code",
+      root: "/srv/t3code",
+      canonicalKey: "github.com/org/t3code",
+    });
+    const dcimFe = makeProject({
+      env: envGM5,
+      id: "dcim-fe",
+      title: "dcim-fe",
+      root: "/work/dcim-fe",
+      canonicalKey: "github.com/org/dcim-fe",
+    });
+    const dcimApi = makeProject({
+      env: envGM5,
+      id: "dcim-api",
+      title: "dcim-api",
+      root: "/work/dcim-api",
+      canonicalKey: "github.com/org/dcim-api",
+    });
+    const clone1 = makeProject({
+      env: envGM5,
+      id: "clone-1",
+      title: "dup",
+      root: "/work/a/dup",
+      canonicalKey: "github.com/org/dup",
+    });
+    const clone2 = makeProject({
+      env: envGM5,
+      id: "clone-2",
+      title: "dup",
+      root: "/work/b/dup",
+      canonicalKey: "github.com/org/dup",
+    });
+
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [tagSingle, tagMulti, tagClones],
+        repositoryTags: [
+          {
+            repositoryKey: "github.com/org/t3code",
+            tagId: tagSingle.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/dcim-fe",
+            tagId: tagMulti.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/dcim-api",
+            tagId: tagMulti.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/dup",
+            tagId: tagClones.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+    const allProjects = [t3Gm5, t3Gm3, dcimFe, dcimApi, clone1, clone2];
+
+    // Single repo on 2 envs picks preferred env directly.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagSingle.id,
+        projects: allProjects,
+        tagRegistry: registry,
+        environmentLabelsById: envLabels,
+        preferredEnvironmentId: envGM5,
+        availableEnvironmentIds: [envGM5, envGM3],
+      }),
+    ).toEqual({
+      kind: "start-repositories",
+      tagId: tagSingle.id,
+      targetEnvironmentId: envGM5,
+      projects: [t3Gm5],
+    });
+
+    // Multi-repo unconfigured tag opens picker with 0 selected.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagMulti.id,
+        projects: allProjects,
+        tagRegistry: registry,
+        environmentLabelsById: envLabels,
+        preferredEnvironmentId: envGM5,
+      }),
+    ).toEqual({
+      kind: "open-picker",
+      initialTagFilter: tagMulti.id,
+      initialSelectedKeys: [],
+    });
+
+    // Same-host duplicate clones are ambiguous and fall back to picker.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagClones.id,
+        projects: allProjects,
+        tagRegistry: registry,
+        environmentLabelsById: envLabels,
+        preferredEnvironmentId: envGM5,
+      }),
+    ).toEqual({
+      kind: "open-picker",
+      initialTagFilter: tagClones.id,
+      initialSelectedKeys: [],
+    });
+  });
+
+  it("honors configured repositories (single and multi-repo combo), scratch, ask, forcePicker, and incompatible fallbacks", () => {
+    const tagCombo = makeTag("tag-combo", "DCIM", 0, {
+      mode: "repositories",
+      repositoryKeys: [
+        TrimmedNonEmptyString.make("github.com/org/dcim-fe"),
+        TrimmedNonEmptyString.make("github.com/org/dcim-api"),
+      ],
+    });
+    const tagScratch = makeTag("tag-scratch", "Notes", 1, { mode: "scratch" });
+    const tagAsk = makeTag("tag-ask", "AskOnly", 2, { mode: "ask" });
+
+    const dcimFe = makeProject({
+      env: envGM5,
+      id: "dcim-fe",
+      title: "dcim-fe",
+      root: "/work/dcim-fe",
+      canonicalKey: "github.com/org/dcim-fe",
+    });
+    const dcimApiGm5 = makeProject({
+      env: envGM5,
+      id: "dcim-api-gm5",
+      title: "dcim-api",
+      root: "/work/dcim-api",
+      canonicalKey: "github.com/org/dcim-api",
+    });
+    const dcimApiGm3 = makeProject({
+      env: envGM3,
+      id: "dcim-api-gm3",
+      title: "dcim-api",
+      root: "/srv/dcim-api",
+      canonicalKey: "github.com/org/dcim-api",
+    });
+    const askRepo = makeProject({
+      env: envGM5,
+      id: "ask-repo",
+      title: "ask-repo",
+      root: "/work/ask-repo",
+      canonicalKey: "github.com/org/ask-repo",
+    });
+
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [tagCombo, tagScratch, tagAsk],
+        repositoryTags: [
+          {
+            repositoryKey: "github.com/org/dcim-fe",
+            tagId: tagCombo.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/dcim-api",
+            tagId: tagCombo.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/offline-repo",
+            tagId: tagCombo.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/ask-repo",
+            tagId: tagAsk.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    // Multi-repo combo resolves both repositories on their shared environment.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagCombo.id,
+        projects: [dcimFe, dcimApiGm5, dcimApiGm3],
+        tagRegistry: registry,
+        environmentLabelsById: envLabels,
+        preferredEnvironmentId: envGM3,
+        availableEnvironmentIds: [envGM3, envGM5],
+      }),
+    ).toEqual({
+      kind: "start-repositories",
+      tagId: tagCombo.id,
+      targetEnvironmentId: envGM5,
+      projects: [dcimApiGm5, dcimFe],
+    });
+
+    // forcePicker opens picker with the configured combo pre-selected.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagCombo.id,
+        projects: [dcimFe, dcimApiGm5, dcimApiGm3],
+        tagRegistry: registry,
+        environmentLabelsById: envLabels,
+        forcePicker: true,
+      }),
+    ).toEqual({
+      kind: "open-picker",
+      initialTagFilter: tagCombo.id,
+      initialSelectedKeys: ["github.com/org/dcim-api", "github.com/org/dcim-fe"],
+    });
+
+    // When configured repos have no common environment, gracefully fall back to picker.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagCombo.id,
+        projects: [dcimFe, dcimApiGm3],
+        tagRegistry: registry,
+        environmentLabelsById: envLabels,
+      }),
+    ).toEqual({
+      kind: "open-picker",
+      initialTagFilter: tagCombo.id,
+      initialSelectedKeys: [],
+    });
+
+    // Scratch default jumps directly to scratch with initialScratchTagIds.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagScratch.id,
+        projects: [dcimFe],
+        tagRegistry: registry,
+        preferredEnvironmentId: envGM5,
+        availableEnvironmentIds: [envGM5],
+      }),
+    ).toEqual({
+      kind: "start-scratch",
+      tagId: tagScratch.id,
+      targetEnvironmentId: envGM5,
+      initialScratchTagIds: [tagScratch.id],
+    });
+
+    // Ask mode always opens picker even when there is only 1 repo.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagAsk.id,
+        projects: [askRepo],
+        tagRegistry: registry,
+        preferredEnvironmentId: envGM5,
+      }),
+    ).toEqual({
+      kind: "open-picker",
+      initialTagFilter: tagAsk.id,
+      initialSelectedKeys: [],
+    });
+
+    // deriveTagBoundRepositories preserves offline bindings alongside live repos.
+    expect(
+      deriveTagBoundRepositories({
+        tagId: tagCombo.id,
+        projects: [dcimFe, dcimApiGm5, dcimApiGm3],
+        tagRegistry: registry,
+        environmentLabelsById: envLabels,
+      }),
+    ).toEqual([
+      {
+        repositoryKey: "github.com/org/dcim-api",
+        displayName: "dcim-api",
+        availableEnvironmentIds: [envGM3, envGM5],
+      },
+      {
+        repositoryKey: "github.com/org/dcim-fe",
+        displayName: "dcim-fe",
+        availableEnvironmentIds: [envGM5],
+      },
+      {
+        repositoryKey: "github.com/org/offline-repo",
+        displayName: "github.com/org/offline-repo",
+        availableEnvironmentIds: [],
+      },
+    ]);
   });
 });

@@ -24,6 +24,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -251,6 +252,15 @@ export function sessionHasRpcMethod(session: RpcSession, tag: EnvironmentUnaryRp
 }
 
 const ROUTINE_RPC_METHODS: ReadonlySet<string> = new Set([WS_METHODS.serverReportClientActivity]);
+const LONG_LIVED_SPAN_ATTRIBUTES = { "t3.trace.long_lived": true } as const;
+
+const withLongLivedSpanAnnotation = <A, E, R>(
+  stream: Stream.Stream<A, E, R>,
+): Stream.Stream<A, E, R> =>
+  Stream.updateService(stream, References.TracerSpanAnnotations, (annotations) => ({
+    ...annotations,
+    ...LONG_LIVED_SPAN_ATTRIBUTES,
+  }));
 
 export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes: routineSpan })(
   function* <TTag extends EnvironmentUnaryRpcTag>(
@@ -352,6 +362,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
   EnvironmentRpcStreamFailure<TTag>,
   EnvironmentSupervisor.EnvironmentSupervisor
 > {
+  const isLongLived = tag !== ORCHESTRATION_V2_WS_METHODS.searchThreadStream;
   return Stream.unwrap(
     Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
@@ -411,7 +422,9 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                       const stream = mapStream(
                         session,
                         input,
-                        Stream.suspend(() => method(input)),
+                        Stream.suspend(() =>
+                          isLongLived ? withLongLivedSpanAnnotation(method(input)) : method(input),
+                        ),
                       ).pipe(
                         Stream.onFirst(() =>
                           Effect.sync(() => {
@@ -548,7 +561,10 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
     }),
   ).pipe(
     Stream.withSpan("EnvironmentRpc.subscribe", {
-      attributes: { "rpc.method": tag },
+      attributes: {
+        "rpc.method": tag,
+        ...(isLongLived ? LONG_LIVED_SPAN_ATTRIBUTES : {}),
+      },
     }),
   );
 }
@@ -739,10 +755,12 @@ export const subscribeVcsBranch = (
           Effect.map((capabilities) =>
             capabilities.vcsBranchStatus === true
               ? stream
-              : session.client[WS_METHODS.subscribeVcsStatus]({
-                  ...input,
-                  includeRemote: false,
-                }).pipe(
+              : withLongLivedSpanAnnotation(
+                  session.client[WS_METHODS.subscribeVcsStatus]({
+                    ...input,
+                    includeRemote: false,
+                  }),
+                ).pipe(
                   Stream.filter((event) => event._tag !== "remoteUpdated"),
                   Stream.map(({ local }) => ({ refName: local.refName, isRepo: local.isRepo })),
                 ),

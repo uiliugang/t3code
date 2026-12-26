@@ -663,6 +663,7 @@ export const make = Effect.gen(function* () {
             query: input.query,
             cursor: input.cursor,
             filters: input.filters,
+            brief: input.brief,
             ...(Option.isSome(coverage) && coverage.value === false
               ? { skipSearch: true }
               : { searchCovers: Cache.get(searchCoverage, coverageKey) }),

@@ -664,6 +664,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   // Optional: the service is absent in builds and tests without cookie import. Capture it here
   // rather than depending on an ambient runtime context at each navigation.
   const cookieAutoSync = yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync);
+  const syncCookiesBeforeNavigation = Option.match(cookieAutoSync, {
+    onNone: () => Effect.void,
+    onSome: (service) => service.syncBeforeNavigate(),
+  });
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -1804,8 +1808,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         event.preventDefault();
         runFork(
           leaveBusyPage(wc).pipe(
+            Effect.andThen(syncCookiesBeforeNavigation),
             Effect.andThen(
               attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => {
+                if (wc.isDestroyed()) return;
                 leavingGuests.add(wc.id);
                 wc.reload();
               }),
@@ -2227,10 +2233,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     ) {
       // The guest attached after the first navigation started; refresh the opt-in cookie sync
       // before its pending page reads sign-in state. Best-effort, exactly like `navigate`.
-      yield* Option.match(cookieAutoSync, {
-        onNone: () => Effect.void,
-        onSome: (service) => service.syncBeforeNavigate(),
-      }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
+      yield* syncCookiesBeforeNavigation;
       runFork(
         attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
           wc.loadURL(pendingUrl),
@@ -2416,10 +2419,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     browserHost.personTookPage(wc);
     // Opt-in Zen/Firefox sync refreshes cookies before the page reads them. It is best-effort:
     // the service's fingerprint check makes an unchanged database a no-op, and navigation never waits long.
-    yield* Option.match(cookieAutoSync, {
-      onNone: () => Effect.void,
-      onSome: (service) => service.syncBeforeNavigate(),
-    }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
+    yield* syncCookiesBeforeNavigation;
     if (wc.getURL() === url) {
       yield* attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () =>
         wc.reload(),
@@ -2465,9 +2465,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     operation: string,
     tabId: string,
     use: (wc: Electron.WebContents) => void,
+    options?: { readonly syncCookies?: boolean },
   ) {
     const wc = yield* requireWebContents(tabId);
     yield* leaveBusyPage(wc);
+    if (options?.syncCookies) yield* syncCookiesBeforeNavigation;
+    if (wc.isDestroyed()) return;
     yield* attempt({ operation, tabId, webContentsId: wc.id }, () => {
       leavingGuests.add(wc.id);
       browserHost.personTookPage(wc);
@@ -2485,10 +2488,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
       else leavingGuests.delete(wc.id);
     });
-  const refresh = (tabId: string) => leavePage("refresh", tabId, (wc) => wc.reload());
+  const refresh = (tabId: string) =>
+    leavePage("refresh", tabId, (wc) => wc.reload(), { syncCookies: true });
   const stopLoading = (tabId: string) => withWebContents("stopLoading", tabId, (wc) => wc.stop());
   const hardReload = (tabId: string) =>
-    leavePage("hardReload", tabId, (wc) => wc.reloadIgnoringCache());
+    leavePage("hardReload", tabId, (wc) => wc.reloadIgnoringCache(), { syncCookies: true });
   const findInPage = (
     tabId: string,
     text: string,
@@ -2838,7 +2842,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         browserHost.attach(afterAttach.serverTab, {
           webContents: wc,
           debugger: control.debugger,
-          cookiesCleared: () => runPromise(browserSession.cookiesCleared(wc.session)),
+          cookiesCleared: () =>
+            runPromise(
+              browserSession.cookiesCleared(wc.session).pipe(
+                Effect.ensuring(
+                  Option.match(cookieAutoSync, {
+                    onNone: () => Effect.void,
+                    onSome: (service) => service.invalidateCookies({ session: wc.session }),
+                  }),
+                ),
+              ),
+            ),
           annotating: () => Ref.getUnsafe(pickSessionsRef).has(tabId),
           flattenScreenshot: flattenScreenshotOntoWhite,
           resizeScreenshot: resizeScreenshotWithNativeImage,
@@ -4420,6 +4434,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   const browserSession = yield* BrowserSession.BrowserSession;
   const browserHost = yield* DesktopBrowserHost.DesktopBrowserHost;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
+  const cookieAutoSync = yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync);
   const downloadSessions = new WeakSet<Electron.Session>();
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -4518,13 +4533,16 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     openDevTools: operations.openDevTools,
     closeDevTools: operations.closeDevTools,
     clearCookies: Effect.fn("PreviewManager.clearCookies")(function* (partitions) {
-      yield* browserSession
-        .clearCookies(partitions)
-        .pipe(
-          Effect.mapError(
-            (cause) => new PreviewOperationError({ operation: "clearCookies", cause }),
-          ),
-        );
+      yield* browserSession.clearCookies(partitions).pipe(
+        Effect.ensuring(
+          Option.match(cookieAutoSync, {
+            onNone: () => Effect.void,
+            onSome: (service) =>
+              service.invalidateCookies(partitions === undefined ? undefined : { partitions }),
+          }),
+        ),
+        Effect.mapError((cause) => new PreviewOperationError({ operation: "clearCookies", cause })),
+      );
     }),
     clearCache: Effect.fn("PreviewManager.clearCache")(function* (partitions) {
       yield* browserSession

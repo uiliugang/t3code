@@ -14,6 +14,7 @@ import {
   deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,
   hasAnyThreadSubagents,
+  hasFailedFamilySubagents,
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
@@ -532,5 +533,60 @@ describe("deriveThreadSubagentsOverview", () => {
     });
     expect(overview.totalCount).toBe(4);
     expect(overview.settledCount).toBe(3);
+  });
+});
+
+describe("hasFailedFamilySubagents", () => {
+  it("detects failed child shells and native subagents while letting live shells override stale records", () => {
+    const childId = ThreadId.make("child-failed");
+    const failedSubagent = subagent({
+      id: "sub-1",
+      childThreadId: childId,
+      status: "failed",
+    });
+
+    expect(
+      hasFailedFamilySubagents({
+        projectedSubagents: [failedSubagent],
+        childSubagentShells: [],
+      }),
+    ).toBe(true);
+
+    // A retried child shell that is now running or completed clears the stale failed projection record.
+    expect(
+      hasFailedFamilySubagents({
+        projectedSubagents: [failedSubagent],
+        childSubagentShells: [{ id: childId, status: "completed", activityRunStatus: null }],
+      }),
+    ).toBe(false);
+
+    // A failed child shell reports failure even when projection has no failed record yet.
+    expect(
+      hasFailedFamilySubagents({
+        projectedSubagents: [],
+        childSubagentShells: [{ id: childId, status: "failed", activityRunStatus: null }],
+      }),
+    ).toBe(true);
+
+    // A provider-native subagent without a child thread reports failure unless reopened remotely.
+    const nativeFailed = subagent({
+      id: "native-1",
+      origin: "provider_native",
+      childThreadId: null,
+      status: "failed",
+    });
+    expect(
+      hasFailedFamilySubagents({
+        projectedSubagents: [nativeFailed],
+        childSubagentShells: [],
+      }),
+    ).toBe(true);
+    expect(
+      hasFailedFamilySubagents({
+        projectedSubagents: [nativeFailed],
+        childSubagentShells: [],
+        reopenedRemoteTaskIds: new Set([nativeFailed.id]),
+      }),
+    ).toBe(false);
   });
 });

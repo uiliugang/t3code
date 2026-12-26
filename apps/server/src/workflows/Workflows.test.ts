@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ProjectId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -21,6 +22,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
 import { ScheduledTaskWebhookOrigin } from "../scheduledTasks/webhookOrigin.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import { daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
 import { cancel, runs, signalAll, start, withdraw } from "./stepServices.ts";
@@ -2165,6 +2167,128 @@ it.effect("honors the step deadline while a restarted agent turn is still runnin
     const end = Option.getOrUndefined(yield* Fiber.join(settling));
     expect(end && "result" in end ? end.result.ending : undefined).toBe("stopped");
   }),
+);
+
+it.effect("settleTurn marks workflow.agent.settle long-lived only when waiting for the turn", () =>
+  Effect.gen(function* () {
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const { ended, tracer } = makeSpanCollector();
+    const agents = WorkflowAgents.of({
+      start: () => Effect.die("the agent already started"),
+      result: () => Effect.succeed({ ending: "completed", detail: "", reply: "done" }),
+      interrupt: () => Effect.succeed("stopped"),
+    });
+
+    yield* settleTurn({
+      agent: {
+        step: "wait",
+        turn: { threadId: "thread-1", turnId: "turn-1" },
+        startedAt: now,
+        timeoutMs: 60_000,
+        owesOutput: false,
+        onFailure: "return",
+      },
+    }).pipe(Effect.provideService(WorkflowAgents, agents), Effect.withTracer(tracer));
+
+    yield* settleTurn({
+      agent: {
+        step: "expired",
+        turn: { threadId: "thread-1", turnId: "turn-2" },
+        startedAt: now - 60_000,
+        timeoutMs: 60_000,
+        owesOutput: false,
+        onFailure: "return",
+      },
+    }).pipe(Effect.provideService(WorkflowAgents, agents), Effect.withTracer(tracer));
+
+    const settleSpans = ended.filter((span) => span.name === "workflow.agent.settle");
+    expect(settleSpans.map((span) => span.attributes.get("t3.trace.long_lived"))).toEqual([
+      true,
+      undefined,
+    ]);
+  }),
+);
+
+it.effect(
+  "workflow.within ends as success on intentional stop/skip while preserving real failure spans",
+  () =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      const { ended, tracer } = makeSpanCollector();
+      const stopInConcurrency = workflow(
+        "stopInConcurrency",
+        {
+          version: 1,
+          payload: Schema.Struct({ mode: Schema.Literals(["stop", "skip"]) }),
+          concurrency: 1,
+        },
+        (payload) => (payload.mode === "stop" ? stop("nothing to do") : skip("not ours")),
+      );
+      const stopInPool = workflow("stopInPool", { version: 1, payload: Schema.Struct({}) }, () =>
+        within("pool-stop", { limit: 1 }, stop("done early")),
+      );
+      const failInPool = workflow("failInPool", { version: 1, payload: Schema.Struct({}) }, () =>
+        Effect.ignore(within("pool-fail", { limit: 1 }, Effect.fail("boom"))),
+      );
+
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const stoppedRun = yield* workflows.start(
+            "stopInConcurrency",
+            { mode: "stop" },
+            { idempotencyKey: "stop-1" },
+          );
+          const skippedRun = yield* workflows.start(
+            "stopInConcurrency",
+            { mode: "skip" },
+            { idempotencyKey: "skip-1" },
+          );
+          const poolStoppedRun = yield* workflows.start(
+            "stopInPool",
+            {},
+            { idempotencyKey: "pool-stop-1" },
+          );
+          const poolFailedRun = yield* workflows.start(
+            "failInPool",
+            {},
+            { idempotencyKey: "pool-fail-1" },
+          );
+
+          assert.equal(
+            (yield* workflows.waitFor(stoppedRun.runId, status("stopped"))).detail,
+            "nothing to do",
+          );
+          assert.equal(
+            (yield* workflows.waitFor(skippedRun.runId, status("skipped"))).detail,
+            "not ours",
+          );
+          assert.equal(
+            (yield* workflows.waitFor(poolStoppedRun.runId, status("stopped"))).detail,
+            "done early",
+          );
+          yield* workflows.waitFor(poolFailedRun.runId, status("completed"));
+        }),
+        [stopInConcurrency, stopInPool, failInPool],
+      ).pipe(Effect.withTracer(tracer));
+
+      const withinSpans = ended.filter((span) => span.name === "workflow.within");
+      expect(withinSpans.length).toBeGreaterThanOrEqual(4);
+      // Queue waits interrupt the replay fiber cleanly; exclude pure interrupts when checking failures.
+      const failedWithinSpans = withinSpans.filter(
+        (span) =>
+          span.status._tag === "Ended" &&
+          Exit.isFailure(span.status.exit) &&
+          !Cause.hasInterruptsOnly(span.status.exit.cause),
+      );
+      // Only the real `Effect.fail("boom")` exits workflow.within as a failure span.
+      expect(failedWithinSpans).toHaveLength(1);
+      expect(
+        failedWithinSpans[0]?.status._tag === "Ended" &&
+          Exit.isFailure(failedWithinSpans[0].status.exit) &&
+          Cause.pretty(failedWithinSpans[0].status.exit.cause),
+      ).toContain("boom");
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("two agents run side by side, and one past its time limit is stopped", () =>

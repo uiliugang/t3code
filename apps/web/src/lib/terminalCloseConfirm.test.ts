@@ -42,4 +42,34 @@ describe("terminal close confirmation", () => {
     await expect(confirmTerminalClose(["Terminal 1"], view)).resolves.toBe(false);
     expect(confirmMock).toHaveBeenCalledOnce();
   });
+
+  it("drops concurrent re-entrant close prompts on the same window and releases on failure", async () => {
+    const view = {} as Window;
+    let resolveConfirm: ((value: boolean) => void) | undefined;
+    let markConfirmOpened: (() => void) | undefined;
+    const confirmOpened = new Promise<void>((resolve) => {
+      markConfirmOpened = resolve;
+    });
+    confirmMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve;
+          markConfirmOpened?.();
+        }),
+    );
+
+    const first = confirmTerminalClose(["Terminal 1"], view);
+    expect(isTerminalCloseConfirmPending(view)).toBe(true);
+    await expect(confirmTerminalClose(["Terminal 2"], view)).resolves.toBe(false);
+    await confirmOpened;
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+
+    resolveConfirm?.(true);
+    await expect(first).resolves.toBe(true);
+    expect(isTerminalCloseConfirmPending(view)).toBe(false);
+
+    confirmMock.mockRejectedValueOnce(new Error("dialog failed"));
+    await expect(confirmTerminalClose(["Terminal 1"], view)).resolves.toBe(false);
+    expect(isTerminalCloseConfirmPending(view)).toBe(false);
+  });
 });

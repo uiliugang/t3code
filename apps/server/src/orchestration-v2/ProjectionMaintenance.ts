@@ -744,6 +744,23 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             )
             AND ${stillDeleted}
         `;
+        // Preserve non-completed run outcomes (e.g. rolled_back) on attempts before dropping projection_runs.
+        yield* sql`
+          UPDATE orchestration_v2_projection_run_attempts
+          SET status = 'cancelled',
+            payload_json = CASE
+              WHEN json_valid(payload_json) THEN json_set(payload_json, '$.status', 'cancelled')
+              ELSE payload_json
+            END
+          WHERE thread_id = ${threadId}
+            AND status = 'completed'
+            AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs AS run
+              WHERE run.run_id = orchestration_v2_projection_run_attempts.run_id
+                AND run.status <> 'completed'
+            )
+            AND ${stillDeleted}
+        `;
         for (const table of DELETED_THREAD_CONTENT_TABLES) {
           yield* drain(sql`
             DELETE FROM ${sql(table)}
@@ -860,6 +877,22 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 AND event_type NOT IN ('thread.created', 'thread.deleted')
                 AND NOT (
                   event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
+                )
+            `;
+            // Preserve non-completed run outcomes (e.g. rolled_back) on attempts before dropping projection_runs.
+            yield* sql`
+              UPDATE orchestration_v2_projection_run_attempts
+              SET status = 'cancelled',
+                payload_json = CASE
+                  WHEN json_valid(payload_json) THEN json_set(payload_json, '$.status', 'cancelled')
+                  ELSE payload_json
+                END
+              WHERE thread_id = ${threadId}
+                AND status = 'completed'
+                AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs AS run
+                  WHERE run.run_id = orchestration_v2_projection_run_attempts.run_id
+                    AND run.status <> 'completed'
                 )
             `;
             for (const table of DELETED_THREAD_CONTENT_TABLES) {

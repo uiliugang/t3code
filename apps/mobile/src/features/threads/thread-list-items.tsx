@@ -557,7 +557,15 @@ type ThreadListShelfHeaderProps = {
   readonly pane?: "screen" | "sidebar";
 };
 
-const TRIAGE_MENU_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
+const TRIAGE_MENU_ACTION_IDS = new Set([
+  "open-in-side-panel",
+  "select",
+  "settle",
+  "snooze",
+  "unsettle",
+  "unsnooze",
+]);
+const READ_ONLY_MENU_ACTION_IDS = new Set(["open-in-side-panel"]);
 
 const SHELF_COPY = {
   working: {
@@ -851,6 +859,7 @@ export function renderThreadListTagGroupRow(input: {
   readonly onToggle: (groupKey: string) => void;
   readonly onToggleShowAll: (groupKey: string) => void;
   readonly onNewThreadForTag?: ((tagId: TagId) => void) | undefined;
+  readonly onChooseRepositoriesForTag?: ((tagId: TagId) => void) | undefined;
   readonly onTogglePinTag?: ((tag: TagEntity) => void) | undefined;
   readonly onEditTag?: ((tag: TagEntity) => void) | undefined;
   readonly onDeleteTag?: ((tag: TagEntity) => void) | undefined;
@@ -882,6 +891,7 @@ export function renderThreadListTagGroupRow(input: {
       pane={input.pane}
       onToggle={input.onToggle}
       onNewThreadForTag={input.onNewThreadForTag}
+      onChooseRepositoriesForTag={input.onChooseRepositoriesForTag}
       onTogglePinTag={input.onTogglePinTag}
       onEditTag={input.onEditTag}
       onDeleteTag={input.onDeleteTag}
@@ -1257,6 +1267,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onToggleMultiSelect?: (thread: EnvironmentThreadShell) => void;
   readonly fullSwipeWidth?: number;
   readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
+  readonly onOpenInSidePanel?: (thread: EnvironmentThreadShell) => void;
   readonly onOpenThreadPullRequests: (
     thread: EnvironmentThreadShell,
     pr: ThreadPrPresentation,
@@ -1310,6 +1321,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     variant,
     rowLayout,
     onSelectThread,
+    onOpenInSidePanel,
     onOpenThreadPullRequests,
     onDeleteThread,
     onRenameThread,
@@ -1790,6 +1802,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       },
       archive: localized(LEGACY_MENU_ACTIONS[0]!),
       delete: deleteAction,
+      "open-in-side-panel": onOpenInSidePanel
+        ? {
+            id: "open-in-side-panel",
+            title: gt`Open in side panel`,
+            image: "sidebar.right",
+          }
+        : undefined,
       snooze:
         !snoozedRow &&
         props.settlementSupported &&
@@ -1879,6 +1898,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     gt,
     m,
     menuLayout,
+    onOpenInSidePanel,
     onStartMultiSelect,
     pinMenuItems,
     props.isScratchThread,
@@ -1898,6 +1918,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       { nativeEvent }: { readonly nativeEvent: { readonly event: string } },
       displayedPresets = snoozePresets,
     ) => {
+      if (nativeEvent.event === "open-in-side-panel") {
+        onOpenInSidePanel?.(thread);
+        return;
+      }
       if (nativeEvent.event === "select") {
         onStartMultiSelect?.(thread);
         return;
@@ -2060,6 +2084,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       gt,
       m,
       onNewThreadOnBranch,
+      onOpenInSidePanel,
       onStartMultiSelect,
       thread,
       navigation,
@@ -2188,8 +2213,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   }
   const primaryAction = swipeButton(buttons.primary ?? buttons.secondary);
   const secondaryAction = buttons.primary === null ? null : swipeButton(buttons.secondary);
-  const canUseMenu =
+  const canSwipe =
     canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
+  const canUseMenu = canOperateThread || triageOnly || onOpenInSidePanel !== undefined;
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const muteTitle =
@@ -2734,9 +2760,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
 
   const withMenu = (close: () => void, swipe?: ThreadSwipeAccessibility) => {
     const accessibility = rowAccessibility(swipe);
-    const rowMenuActions = triageOnly
-      ? filterThreadListRowMenuActions(menuActions, TRIAGE_MENU_ACTION_IDS)
-      : menuActions;
+    const rowMenuActions = canOperateThread
+      ? menuActions
+      : triageOnly
+        ? filterThreadListRowMenuActions(menuActions, TRIAGE_MENU_ACTION_IDS)
+        : filterThreadListRowMenuActions(menuActions, READ_ONLY_MENU_ACTION_IDS);
     if (rowMenuActions.length === 0) {
       return rowContent(close, accessibility);
     }
@@ -2762,7 +2790,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       {tagSheetOpen && (
         <ScratchThreadTagSheet thread={thread} onClose={() => setTagSheetOpen(false)} />
       )}
-      {!primaryAction ? (
+      {!canSwipe || !primaryAction ? (
         <View style={swipeContainerStyle}>{withMenu(() => {})}</View>
       ) : (
         <ThreadSwipeable

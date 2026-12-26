@@ -1,8 +1,11 @@
 import {
   EnvironmentId,
+  ORCHESTRATION_V2_WS_METHODS,
   type RelayClientInstallProgressEvent,
   type ServerConfig,
   type ServerLifecycleStreamEvent,
+  ThreadId,
+  TurnItemId,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { ROUTINE_ATTRIBUTE } from "@t3tools/shared/routineSpan";
@@ -673,4 +676,119 @@ it.effect("marks routine RPC client spans while leaving non-routine RPC spans un
     expect(probeSpan).toBeDefined();
     expect(probeSpan?.attributes.has(ROUTINE_ATTRIBUTE)).toBe(false);
   }),
+);
+
+it.effect(
+  "marks long-lived subscription RPC spans while leaving finite stream searches and downstream spans unmarked",
+  () =>
+    Effect.gen(function* () {
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const searchSent = yield* Deferred.make<void>();
+      const protocol = yield* RpcClient.Protocol.make((writeResponse) =>
+        Effect.succeed({
+          send: (clientId, message) => {
+            if (message._tag !== "Request") return Effect.void;
+            if (message.tag === ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput) {
+              return writeResponse(clientId, {
+                _tag: "Chunk",
+                requestId: message.id,
+                values: [
+                  {
+                    kind: "replace",
+                    text: "ok",
+                    truncated: false,
+                    running: false,
+                  },
+                ],
+              }).pipe(
+                Effect.andThen(
+                  writeResponse(clientId, {
+                    _tag: "Exit",
+                    requestId: message.id,
+                    exit: { _tag: "Success", value: undefined },
+                  }),
+                ),
+              );
+            }
+            if (message.tag === ORCHESTRATION_V2_WS_METHODS.searchThreadStream) {
+              return Deferred.succeed(searchSent, undefined).pipe(
+                Effect.andThen(
+                  writeResponse(clientId, {
+                    _tag: "Exit",
+                    requestId: message.id,
+                    exit: { _tag: "Success", value: undefined },
+                  }),
+                ),
+              );
+            }
+            return Effect.void;
+          },
+          supportsAck: false,
+          supportsTransferables: false,
+          codecFor: RpcSerialization.json.codecFor,
+        }),
+      );
+      const protocolClient = yield* makeWsRpcProtocolClient.pipe(
+        Effect.provideService(RpcClient.Protocol, protocol),
+      );
+      const { activeSession, supervisor } = yield* makeHarness();
+      yield* SubscriptionRef.set(activeSession, Option.some(session(protocolClient)));
+
+      yield* subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput, {
+        threadId: ThreadId.make("thread-1"),
+        itemId: TurnItemId.make("item-1"),
+      }).pipe(
+        Stream.take(1),
+        Stream.runForEach(() => Effect.void.pipe(Effect.withSpan("consumer.work"))),
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.withTracer(tracer),
+        Effect.withTracerEnabled(true),
+      );
+
+      const searchFiber = yield* subscribe(ORCHESTRATION_V2_WS_METHODS.searchThreadStream, {
+        threadId: ThreadId.make("thread-1"),
+        query: "needle",
+      }).pipe(
+        Stream.runDrain,
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.withTracer(tracer),
+        Effect.withTracerEnabled(true),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(searchSent);
+      yield* Fiber.interrupt(searchFiber);
+
+      const commandRpcSpan = spans.find(
+        (span) => span.name === ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput,
+      );
+      const commandWrapperSpan = spans.find(
+        (span) =>
+          span.name === "EnvironmentRpc.subscribe" &&
+          span.attributes.get("rpc.method") === ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput,
+      );
+      const consumerSpan = spans.find((span) => span.name === "consumer.work");
+      const searchRpcSpan = spans.find(
+        (span) => span.name === ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
+      );
+      const searchWrapperSpan = spans.find(
+        (span) =>
+          span.name === "EnvironmentRpc.subscribe" &&
+          span.attributes.get("rpc.method") === ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
+      );
+
+      expect(commandRpcSpan?.attributes.get("t3.trace.long_lived")).toBe(true);
+      expect(commandWrapperSpan?.attributes.get("t3.trace.long_lived")).toBe(true);
+      expect(consumerSpan?.attributes.has("t3.trace.long_lived")).toBe(false);
+      expect(searchRpcSpan).toBeDefined();
+      expect(searchRpcSpan?.attributes.has("t3.trace.long_lived")).toBe(false);
+      expect(searchWrapperSpan).toBeDefined();
+      expect(searchWrapperSpan?.attributes.has("t3.trace.long_lived")).toBe(false);
+    }),
 );

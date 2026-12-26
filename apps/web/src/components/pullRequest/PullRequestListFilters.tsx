@@ -702,7 +702,7 @@ export function PullRequestFiltersMenu({
           options={resolveFilterOptions(CHECKS_OPTIONS, resolve)}
           onChange={(checks) => updateFilter("checks", checks)}
         />
-        {hostOptions.length > 2 ? (
+        {hostOptions.length > 2 || host !== undefined ? (
           <>
             <MenuSeparator />
             <PullRequestFilterRadioSubmenu

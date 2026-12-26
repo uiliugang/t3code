@@ -12,6 +12,7 @@ import {
 } from "../lib/composerContextRecords";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import {
+  canRunEmbeddedShellCommandInHost,
   planComposerTurn,
   deriveAvailableRevertTurnCounts,
   deriveThreadPendingBackgroundTasks,
@@ -1515,5 +1516,63 @@ describe("reconcileProjectedSubagent", () => {
     expect(reconciled?.startedAt).toBe("2026-03-29T00:00:12.000Z");
     expect(reconciled?.completedAt).toBe("2026-03-29T00:00:20.000Z");
     expect(reconciled?.result).toBeNull();
+  });
+});
+
+describe("canRunEmbeddedShellCommandInHost", () => {
+  const base = {
+    hostEnvironmentId: "env-local",
+    hostProjectId: "proj-a",
+    hostWorktreePath: null,
+    hostWorkspaceRoot: "/repo/a",
+    threadEnvironmentId: "env-local",
+    threadProjectId: "proj-a",
+    threadWorktreePath: null,
+    threadWorkspaceRoot: "/repo/a",
+    canOperateThreadTerminal: true,
+  };
+
+  it("allows running only when environment, project, checkout, and write permission match", () => {
+    expect(canRunEmbeddedShellCommandInHost(base)).toBe(true);
+    expect(
+      canRunEmbeddedShellCommandInHost({
+        ...base,
+        hostWorktreePath: "/repo/a/.wt/1",
+        threadWorktreePath: "/repo/a/.wt/1",
+      }),
+    ).toBe(true);
+    expect(
+      canRunEmbeddedShellCommandInHost({
+        ...base,
+        hostWorktreePath: "/repo/a/.wt/1",
+        hostWorkspaceRoot: "/repo/a/.wt/1",
+        threadWorktreePath: "/repo/a/.wt/1",
+        threadWorkspaceRoot: "/repo/a/.wt/1",
+      }),
+    ).toBe(true);
+  });
+
+  it("blocks cross-environment, cross-project, mismatched checkout, and read-only embedded threads", () => {
+    expect(canRunEmbeddedShellCommandInHost({ ...base, threadEnvironmentId: "env-remote" })).toBe(
+      false,
+    );
+    expect(canRunEmbeddedShellCommandInHost({ ...base, threadProjectId: "proj-b" })).toBe(false);
+    expect(canRunEmbeddedShellCommandInHost({ ...base, threadWorkspaceRoot: "/repo/b" })).toBe(
+      false,
+    );
+    expect(canRunEmbeddedShellCommandInHost({ ...base, threadWorktreePath: "/repo/a/.wt/2" })).toBe(
+      false,
+    );
+    expect(canRunEmbeddedShellCommandInHost({ ...base, canOperateThreadTerminal: false })).toBe(
+      false,
+    );
+    expect(canRunEmbeddedShellCommandInHost({ ...base, hostWorkspaceRoot: null })).toBe(false);
+    expect(
+      canRunEmbeddedShellCommandInHost({
+        ...base,
+        hostWorkspaceRoot: null,
+        threadWorkspaceRoot: null,
+      }),
+    ).toBe(false);
   });
 });

@@ -531,9 +531,12 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const run: EnvironmentRegistry["Service"]["run"] = Effect.fn("EnvironmentRegistry.run", {
-    attributes: routineSpan,
-  })(function* <A, E, R>(environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) {
+  // Untraced: `acquireSupervisor` and the inner effect already own their spans;
+  // wrapping every caller duplicates RPC spans and multiplies batched queries.
+  const run: EnvironmentRegistry["Service"]["run"] = Effect.fnUntraced(function* <A, E, R>(
+    environmentId: EnvironmentId,
+    effect: Effect.Effect<A, E, R>,
+  ) {
     const supervisor = yield* acquireSupervisor(environmentId);
     return yield* Effect.provideService(
       effect,

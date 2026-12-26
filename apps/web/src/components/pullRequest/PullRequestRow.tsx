@@ -1,4 +1,5 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
+import type { PullRequestEntryRole } from "@t3tools/client-runtime/pull-request-grouping";
 import type { PullRequestAction } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -95,7 +96,11 @@ function PullRequestRowStatusWord({
  * changes, a draft, your review, running checks, a missing review, and last ready or passing.
  * Null when there is nothing to say, so the row keeps its time-only layout.
  */
-function pullRequestRowStatus(entry: EnvironmentPullRequestEntry, resolve: MessageResolver) {
+function pullRequestRowStatus(
+  entry: EnvironmentPullRequestEntry,
+  resolve: MessageResolver,
+  suppressReviewRequested = false,
+) {
   if (entry.state !== "open") return null;
   const checks = (label: ReactNode) =>
     entry.checksState === undefined ? null : (
@@ -141,7 +146,7 @@ function pullRequestRowStatus(entry: EnvironmentPullRequestEntry, resolve: Messa
       </PullRequestRowStatusWord>
     );
   }
-  if (entry.viewerReviewRequested) {
+  if (entry.viewerReviewRequested && !suppressReviewRequested) {
     return (
       <PullRequestRowStatusWord Icon={EyeIcon}>
         <T>Your review</T>
@@ -180,6 +185,7 @@ function PullRequestRowImpl({
   showProjectTitle,
   showProvider,
   environmentLabel,
+  roleBadge,
   matchedElsewhere,
   statsKey,
   statsRef,
@@ -196,6 +202,7 @@ function PullRequestRowImpl({
   showProjectTitle: boolean;
   showProvider: boolean;
   environmentLabel?: string;
+  roleBadge?: PullRequestEntryRole | undefined;
   matchedElsewhere?: boolean;
   /** Visibility key for deferred line-count reads. */
   statsKey?: string;
@@ -218,7 +225,7 @@ function PullRequestRowImpl({
       data-pull-request-stats-key={statsKey}
       data-pull-request-key={statsKey}
       className={cn(
-        "flex items-center rounded-md [content-visibility:auto] [contain-intrinsic-block-size:56.5px]",
+        "flex items-center rounded-lg [content-visibility:auto] [contain-intrinsic-block-size:56.5px]",
         selected
           ? "bg-accent forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
           : "hover:bg-accent/60",
@@ -229,7 +236,7 @@ function PullRequestRowImpl({
         onPointerLeave={(event) => {
           if (!event.currentTarget.contains(document.activeElement)) onIntent?.(null);
         }}
-        className={cn(PULL_REQUEST_ROW_CLASS, "relative min-w-0 flex-1 px-3 py-2.5")}
+        className={cn(PULL_REQUEST_ROW_CLASS, "relative min-w-0 flex-1 rounded-lg px-3 py-2.5")}
       >
         <button
           type="button"
@@ -251,7 +258,7 @@ function PullRequestRowImpl({
               source: contextMenuSourceOf(event),
             });
           }}
-          className="absolute inset-0 cursor-pointer rounded-md focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
         />
         <PullRequestRowGlyph
           state={entry.state}
@@ -339,14 +346,36 @@ function PullRequestRowImpl({
                 className="min-w-3.5 max-w-40"
                 labelClassName="sr-only @xs/pr-row-meta:not-sr-only @xs/pr-row-meta:truncate"
               />
-              {showProjectTitle ? <span className="truncate">{entry.repository}</span> : null}
+              {roleBadge ? (
+                <span
+                  className={cn(
+                    "inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-3xs leading-none font-medium",
+                    roleBadge === "reviewing"
+                      ? "bg-info/16 text-info-foreground"
+                      : "bg-secondary text-foreground",
+                  )}
+                >
+                  {roleBadge === "reviewing" ? (
+                    <T>Your review</T>
+                  ) : (
+                    <T context="pull request role badge">Authored</T>
+                  )}
+                </span>
+              ) : null}
+              {showProjectTitle ? (
+                <span data-privacy="project" className="truncate">
+                  {entry.repository}
+                </span>
+              ) : null}
               {environmentLabel ? (
-                <span className="min-w-0 max-w-32 truncate">{environmentLabel}</span>
+                <span data-privacy="project" className="min-w-0 max-w-32 truncate">
+                  {environmentLabel}
+                </span>
               ) : null}
               {entry.labels.length > 0 ? <PullRequestRowLabels labels={entry.labels} /> : null}
             </>
           }
-          metaStatus={pullRequestRowStatus(entry, resolve)}
+          metaStatus={pullRequestRowStatus(entry, resolve, roleBadge === "reviewing")}
           updatedAt={entry.updatedAt}
           layout="page"
         />

@@ -5446,7 +5446,12 @@ const layerWsRpc = (
                 ),
           [WS_METHODS.deviceOpen]: (input) =>
             threadWorkspaceRoot(input.threadId).pipe(
-              Effect.flatMap((workspaceRoot) => deviceService.open(input, { workspaceRoot })),
+              Effect.flatMap((workspaceRoot) =>
+                deviceService.open(input, {
+                  workspaceRoot,
+                  ...(input.apkPath === undefined ? {} : { apkPath: input.apkPath }),
+                }),
+              ),
             ),
           [WS_METHODS.deviceClose]: (input) =>
             deviceService.close(input).pipe(

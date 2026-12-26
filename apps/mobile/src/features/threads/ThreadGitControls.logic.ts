@@ -71,8 +71,15 @@ export function linkedPullRequestMenuSubtitle(
   if (link.snapshot === null) {
     return resolve(msg("Waiting for host state"));
   }
-  return truncateEnd(
-    `${pullRequestStatus(link.snapshot, resolve).label} · ${link.snapshot.title}`,
-    MAX_LINKED_PR_SUBTITLE_LENGTH,
-  );
+  const statusLabel = pullRequestStatus(link.snapshot, resolve).label;
+  const attentionLabel =
+    link.snapshot.state === "open"
+      ? link.snapshot.checksState === "failing"
+        ? resolve(msg("Checks failing"))
+        : link.snapshot.reviewDecision === "changes-requested"
+          ? resolve(msg("Changes requested"))
+          : null
+      : null;
+  const prefix = attentionLabel === null ? statusLabel : `${statusLabel} · ${attentionLabel}`;
+  return truncateEnd(`${prefix} · ${link.snapshot.title}`, MAX_LINKED_PR_SUBTITLE_LENGTH);
 }

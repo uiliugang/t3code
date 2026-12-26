@@ -55,6 +55,8 @@ export const Route = createFileRoute("/_chat/pull-requests")({
     sort: SORT_OPTIONS.some((option) => option.value === raw.sort)
       ? (raw.sort as PullRequestListSort)
       : undefined,
+    groupBy:
+      raw.groupBy === "repository" || raw.groupBy === "involvement" ? raw.groupBy : undefined,
     repository: searchString(raw.repository, 200),
     number:
       typeof raw.number === "number" && Number.isInteger(raw.number) && raw.number > 0

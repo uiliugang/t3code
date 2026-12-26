@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { antigravityRateModel } from "../provider/Drivers/antigravityUsageReader.ts";
+import { matchAntigravityUsageModel } from "../provider/Drivers/antigravityUsageReader.ts";
 import { keepsUsageRecord } from "./usageAggregation.ts";
 
 const isUsageProvider = Schema.is(UsageProviderKind);
@@ -49,36 +49,72 @@ export const readUsageOutputThroughputRows = Effect.fn("UsageService.readOutputT
 
     const sql = yield* SqlClient.SqlClient;
     return yield* sql<UsageOutputThroughputRow>`
-      SELECT CASE COALESCE(providerThread.driver, attempt.provider)
-        WHEN 'claudeAgent' THEN 'claude'
-        ELSE COALESCE(providerThread.driver, attempt.provider)
-        END AS provider,
-        CASE
-          WHEN json_array_length(turn.payload_json, '$.turnTokenUsage.models') > 1 THEN NULL
-          WHEN json_array_length(turn.payload_json, '$.turnTokenUsage.models') = 1
-            THEN json_extract(turn.payload_json, '$.turnTokenUsage.models[0]')
-          ELSE COALESCE(json_extract(turn.payload_json, '$.model'),
-            json_extract(run.payload_json, '$.executedModel'),
-            json_extract(run.payload_json, '$.modelSelection.model'), '')
-        END AS model,
-        CASE WHEN ${input.modelFilter !== undefined ? 1 : 0}
-          AND json_array_length(turn.payload_json, '$.turnTokenUsage.models') > 1
-          THEN json_extract(turn.payload_json, '$.turnTokenUsage.models') END AS mixedModels,
-        SUM(json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens')) AS outputTokens,
-        SUM(CAST(ROUND(1000 * (unixepoch(turn.completed_at, 'subsec') - unixepoch(turn.started_at, 'subsec'))) AS INTEGER)) AS durationMs
-      FROM orchestration_v2_projection_provider_turns AS turn
-      JOIN orchestration_v2_projection_run_attempts AS attempt
-        ON attempt.attempt_id = turn.run_attempt_id AND attempt.root_node_id = turn.node_id
-      JOIN orchestration_v2_projection_runs AS run ON run.run_id = attempt.run_id
-      LEFT JOIN orchestration_v2_projection_provider_threads AS providerThread
-        ON providerThread.provider_thread_id = turn.provider_thread_id
-      WHERE turn.status = 'completed' AND run.status = 'completed'
-        AND turn.completed_at >= ${DateTime.formatIso(from.value)}
-        AND turn.completed_at < ${DateTime.formatIso(until.value)}
-        AND turn.started_at < turn.completed_at
-        AND json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
-        AND COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.localCommand'), 0) = 0
-        AND json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens') > 0
+      WITH samples AS MATERIALIZED (
+        SELECT
+          CASE COALESCE(providerThread.driver, attempt.provider)
+            WHEN 'claudeAgent' THEN 'claude'
+            ELSE COALESCE(providerThread.driver, attempt.provider)
+          END AS provider,
+          CASE
+            WHEN json_array_length(turn.payload_json, '$.turnTokenUsage.models') > 1 THEN NULL
+            WHEN json_array_length(turn.payload_json, '$.turnTokenUsage.models') = 1
+              THEN json_extract(turn.payload_json, '$.turnTokenUsage.models[0]')
+            ELSE COALESCE(
+              json_extract(turn.payload_json, '$.model'),
+              json_extract(run.payload_json, '$.executedModel'),
+              json_extract(run.payload_json, '$.modelSelection.model'),
+              CASE
+                WHEN run.run_id IS NULL THEN (
+                  SELECT COALESCE(
+                    json_extract(event.payload_json, '$.executedModel'),
+                    json_extract(event.payload_json, '$.modelSelection.model')
+                  )
+                  FROM orchestration_events AS event
+                    INDEXED BY orchestration_events_v2_run_updated_idx
+                  WHERE event.application_event_version = 2
+                    AND event.aggregate_kind = 'thread'
+                    AND event.stream_id = attempt.thread_id
+                    AND event.event_type = 'run.updated'
+                    AND json_extract(event.payload_json, '$.id') = attempt.run_id
+                    AND json_extract(event.payload_json, '$.activeAttemptId') = attempt.attempt_id
+                    AND json_extract(event.payload_json, '$.status') = 'running'
+                  ORDER BY event.sequence DESC
+                  LIMIT 1
+                )
+              END,
+              ''
+            )
+          END AS model,
+          CASE WHEN ${input.modelFilter !== undefined ? 1 : 0}
+            AND json_array_length(turn.payload_json, '$.turnTokenUsage.models') > 1
+            THEN json_extract(turn.payload_json, '$.turnTokenUsage.models') END AS mixedModels,
+          json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens') AS outputTokens,
+          CAST(ROUND(1000 * (unixepoch(turn.completed_at, 'subsec') - unixepoch(turn.started_at, 'subsec'))) AS INTEGER) AS durationMs
+        FROM orchestration_v2_projection_provider_turns AS turn
+        JOIN orchestration_v2_projection_run_attempts AS attempt
+          ON attempt.attempt_id = turn.run_attempt_id AND attempt.root_node_id = turn.node_id
+        -- purgeDeletedThread removes projection_runs while keeping attempts, turns, and running
+        -- run.updated events for usage history.
+        LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = attempt.run_id
+        LEFT JOIN orchestration_v2_projection_provider_threads AS providerThread
+          ON providerThread.provider_thread_id = turn.provider_thread_id
+        WHERE turn.status = 'completed'
+          AND attempt.status = 'completed'
+          AND (run.status IS NULL OR run.status = 'completed')
+          AND turn.completed_at >= ${DateTime.formatIso(from.value)}
+          AND turn.completed_at < ${DateTime.formatIso(until.value)}
+          AND turn.started_at < turn.completed_at
+          AND json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
+          AND COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.localCommand'), 0) = 0
+          AND json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens') > 0
+      )
+      SELECT
+        provider,
+        model,
+        mixedModels,
+        SUM(outputTokens) AS outputTokens,
+        SUM(durationMs) AS durationMs
+      FROM samples
       GROUP BY 1, 2, 3
       ORDER BY 1, 2, 3
     `.pipe(NodeSqliteClient.readOnly);
@@ -106,13 +142,6 @@ export function summarizeUsageOutputThroughput(
       knownAntigravityModels.add(selector.model);
     }
   }
-  // Antigravity transcripts append thinking suffixes (e.g. gemini-4-neon-high) even when
-  // its conversation DB records the base model (gemini-4-neon); match whichever form usage uses.
-  const antigravityUsageModel = (model: string) => {
-    if (model === "" || knownAntigravityModels.has(model)) return model;
-    const base = antigravityRateModel(model);
-    return base !== model && knownAntigravityModels.has(base) ? base : model;
-  };
   const merged = new Map<
     string,
     {
@@ -128,7 +157,7 @@ export function summarizeUsageOutputThroughput(
       row.provider === "opencode"
         ? (parseOpenCodeModelSlug(model)?.modelID ?? model)
         : row.provider === "antigravity"
-          ? antigravityUsageModel(model)
+          ? matchAntigravityUsageModel(model, knownAntigravityModels)
           : model;
     const model = usageModel(row.model?.trim() ?? "");
     if (row.mixedModels !== null) {

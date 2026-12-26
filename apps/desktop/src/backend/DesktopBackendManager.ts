@@ -723,7 +723,6 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   }
 
   const exit = yield* handle.exitCode.pipe(
-    Effect.withSpan("desktop.backendProcess.awaitExit"),
     Effect.map((exitCode) => ({
       code: Option.some(exitCode),
       reason: `code=${exitCode}`,
@@ -749,6 +748,9 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
           cause,
         }),
       );
+    }),
+    Effect.withSpan("desktop.backendProcess.awaitExit", {
+      attributes: { "t3.trace.long_lived": true },
     }),
     Effect.exit,
   );

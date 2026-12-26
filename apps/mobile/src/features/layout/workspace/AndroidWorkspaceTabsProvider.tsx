@@ -15,6 +15,7 @@ interface AndroidWorkspaceRoot {
   readonly settingsOpen: boolean;
   readonly settingsRoute: NavigationState["routes"][number] | undefined;
   readonly settingsPage: string | null;
+  readonly topRouteName: string | undefined;
 }
 
 const AndroidWorkspaceRootContext = createContext<AndroidWorkspaceRoot | null>(null);
@@ -34,7 +35,8 @@ export function AndroidWorkspaceTabsProvider(props: {
   const settingsRoute = settingsIndex < 0 ? undefined : props.state.routes[settingsIndex];
   const settingsPage =
     settingsIndex < 0 ? null : (props.state.routes[settingsIndex + 1]?.name ?? null);
-  const root = { key, settingsOpen, settingsRoute, settingsPage };
+  const topRouteName = props.state.routes[props.state.index]?.name;
+  const root = { key, settingsOpen, settingsRoute, settingsPage, topRouteName };
   return Platform.OS === "android" ? (
     // A cold-start link lands on a page with no list selection; start on that page's list.
     <WorkspaceTabsProvider

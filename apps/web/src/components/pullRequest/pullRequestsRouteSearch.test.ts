@@ -75,7 +75,7 @@ describe("pull requests route search", () => {
 
   it("clears invalid filters, identifiers and PR selection params", () => {
     const matched = matchedSearch(
-      "/pull-requests?draft=bogus&review=bogus&checks=bogus&sort=bogus&number=abc&selectedUrl=123&selectedTarget=42&selectedReveal=ignored&host=%20&projectId=123&environmentId=true&selectedProjectId=%20&selectedEnvironmentId=456",
+      "/pull-requests?draft=bogus&review=bogus&checks=bogus&sort=bogus&groupBy=bogus&number=abc&selectedUrl=123&selectedTarget=42&selectedReveal=ignored&host=%20&projectId=123&environmentId=true&selectedProjectId=%20&selectedEnvironmentId=456",
     );
     expect(matched).toMatchObject({
       involvement: "all",
@@ -84,6 +84,7 @@ describe("pull requests route search", () => {
       review: undefined,
       checks: undefined,
       sort: undefined,
+      groupBy: undefined,
       number: undefined,
       selectedUrl: undefined,
       selectedTarget: undefined,
@@ -96,16 +97,17 @@ describe("pull requests route search", () => {
     });
   });
 
-  it("keeps valid filters, sort, number, and ids", () => {
+  it("keeps valid filters, sort, groupBy, number, and ids", () => {
     expect(
       matchedSearch(
-        "/pull-requests?draft=only&review=approved&checks=passing&sort=newest&number=42&selectedUrl=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F42&projectId=proj-1&environmentId=env-1&selectedProjectId=proj-2&selectedEnvironmentId=env-2",
+        "/pull-requests?draft=only&review=approved&checks=passing&sort=newest&groupBy=involvement&number=42&selectedUrl=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F42&projectId=proj-1&environmentId=env-1&selectedProjectId=proj-2&selectedEnvironmentId=env-2",
       ),
     ).toMatchObject({
       draft: "only",
       review: "approved",
       checks: "passing",
       sort: "newest",
+      groupBy: "involvement",
       number: 42,
       selectedUrl: "https://github.com/o/r/pull/42",
       projectId: "proj-1",
@@ -113,5 +115,6 @@ describe("pull requests route search", () => {
       selectedProjectId: "proj-2",
       selectedEnvironmentId: "env-2",
     });
+    expect(matchedSearch("/pull-requests?groupBy=repository")?.groupBy).toBe("repository");
   });
 });

@@ -7,6 +7,8 @@ import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings"
 import { ScopedSwitch } from "./ScopedSwitch";
 import { DeviceSourcesSettings } from "./DeviceSourcesSettings";
 import {
+  type ApksimDeviceHostSummary,
+  AuthProvidersManageScope,
   AuthSettingsWriteScope,
   BrowserImportFailureReason,
   BROWSER_PROFILE_MAX_COUNT,
@@ -34,6 +36,7 @@ import {
   PREVIEW_ZOOM_LEVELS,
   findBrowserProfile,
   isBuiltInBrowserProfileId,
+  isManagedSettingPath,
   resolveBrowserProfiles,
   type BrowserImportSource,
   type PreviewAppearancePreference,
@@ -46,7 +49,7 @@ import { MoreVertical, Plus as PlusIcon } from "lucide-react";
 import { useAtomMount } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
-import { msg, T, useGT, useMessages, type Msg, getMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var, type Msg, getMessages } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
 import { ScreenRotationIcon } from "~/browser/ScreenRotationIcon";
@@ -875,6 +878,8 @@ function DeviceIntegrationSettings() {
   const environmentId = connected ? selected.environmentId : null;
 
   const { state } = useDeviceState(environmentId);
+  const apksimEnabled =
+    selected?.serverConfig?.settings.apksimEnabled ?? DEFAULT_SERVER_SETTINGS.apksimEnabled;
 
   return (
     <>
@@ -887,9 +892,22 @@ function DeviceIntegrationSettings() {
         />
       </SettingsSection>
       <LocalDeviceSettings key={environmentId} environmentId={environmentId} />
+      {state.supportsApksimHosts === true && apksimEnabled ? (
+        <ApksimSettingsSection
+          key={`apksim:${environmentId}`}
+          environmentId={environmentId}
+          deviceSupportEnabled={selected?.serverConfig?.settings.enableDeviceSupport === true}
+          apksimBinaryPath={
+            selected?.serverConfig?.settings.apksimBinaryPath ??
+            DEFAULT_SERVER_SETTINGS.apksimBinaryPath
+          }
+          apksimHost={state.hosts.find((host) => host.kind === "apksim")}
+        />
+      ) : null}
       <DeviceSourcesSettings
         supportsEas={state.supportsEasHosts === true}
         supportsSimlock={state.supportsSimlockHosts === true}
+        supportsApksim={state.supportsApksimHosts === true}
       />
     </>
   );
@@ -965,16 +983,14 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
             key: "localDeviceIdleMinutes",
             setting: searchableSetting("local-device-idle-minutes"),
             description: gt`Close local simulators started by T3 Code after this long without agent use. Enter 0 to turn off idle shutdown.`,
-            unit: gt`min`,
           },
           {
             key: "maxLocalDeviceInstances",
             setting: searchableSetting("max-local-device-instances"),
             description: gt`Limits how many local simulators can run or start at once. Enter 0 for no limit.`,
-            unit: undefined,
           },
         ] as const
-      ).map(({ key, setting, description, unit }) => {
+      ).map(({ key, setting, description }) => {
         const value = settings?.[key] ?? DEFAULT_SERVER_SETTINGS[key];
         return (
           <SettingsRow
@@ -988,7 +1004,6 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
                 max={Number.MAX_SAFE_INTEGER}
                 disabled={!environmentId || !editable}
                 ariaLabel={setting.title}
-                unit={unit}
                 onValueCommitted={(next) => {
                   if (
                     !environmentId ||
@@ -1031,6 +1046,104 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
           </ul>
         ) : null}
       </SettingsRow>
+    </SettingsSection>
+  );
+}
+
+function ApksimSettingsSection({
+  environmentId,
+  deviceSupportEnabled,
+  apksimBinaryPath,
+  apksimHost,
+}: {
+  readonly environmentId: EnvironmentId | null;
+  readonly deviceSupportEnabled: boolean;
+  readonly apksimBinaryPath: string;
+  readonly apksimHost: ApksimDeviceHostSummary | undefined;
+}) {
+  const { scope, environment } = useSettingsScope();
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const update = useAtomCommand(serverEnvironment.updateSettings);
+
+  const projectScope = scope.kind === "project" || scope.kind === "checkout";
+  const managedPolicy = environment?.serverConfig?.managedPolicy;
+  const apksimBinaryPathManaged =
+    managedPolicy !== undefined && isManagedSettingPath(managedPolicy, "apksimBinaryPath")
+      ? gt`Managed by ${{ organization: managedPolicy.organization }}.`
+      : undefined;
+  const canEditBinaryPath =
+    !projectScope && canManageProviders && apksimBinaryPathManaged === undefined;
+
+  const apksimAndroid = apksimHost?.platforms.find((platform) => platform.platform === "android");
+  const apksimDetected = apksimAndroid?.available === true || Boolean(apksimHost?.apksimVersion);
+
+  const commitBinaryPath = (next: string) => {
+    const trimmed = next.trim();
+    if (
+      !environmentId ||
+      !canEditBinaryPath ||
+      trimmed === apksimBinaryPath ||
+      !readEnvironmentScope(environmentId, AuthProvidersManageScope)
+    ) {
+      return;
+    }
+    void update({ environmentId, input: { patch: { apksimBinaryPath: trimmed } } });
+  };
+
+  return (
+    <SettingsSection id="apksim" title="apksim">
+      <SettingsRow
+        {...searchableSetting("apksim-binary-path")}
+        managed={apksimBinaryPathManaged}
+        description={gt`Leave empty to search PATH and Homebrew.`}
+        status={
+          apksimDetected ? (
+            apksimHost?.apksimVersion ? (
+              <T>
+                Detected <Var>{apksimHost.apksimVersion}</Var>.
+              </T>
+            ) : (
+              <T>Detected on this environment.</T>
+            )
+          ) : !deviceSupportEnabled ? (
+            <T>Turn on device support to detect apksim.</T>
+          ) : apksimAndroid?.reason ? (
+            apksimAndroid.reason
+          ) : (
+            <T>
+              Not detected. Install with <code>brew install aglose/apksim/apksim</code>.
+            </T>
+          )
+        }
+        resetAction={
+          environmentId &&
+          canEditBinaryPath &&
+          apksimBinaryPath !== DEFAULT_SERVER_SETTINGS.apksimBinaryPath ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset apksim binary path to default`}
+              onClick={() => commitBinaryPath(DEFAULT_SERVER_SETTINGS.apksimBinaryPath)}
+            />
+          ) : null
+        }
+        control={
+          <DraftInput
+            nativeInput
+            size="sm"
+            font="mono"
+            data-privacy="project"
+            className="w-full sm:w-64"
+            aria-label={gt`apksim binary path`}
+            placeholder="apksim"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={apksimBinaryPath}
+            disabled={!environmentId || !canEditBinaryPath}
+            onCommit={commitBinaryPath}
+          />
+        }
+      />
     </SettingsSection>
   );
 }

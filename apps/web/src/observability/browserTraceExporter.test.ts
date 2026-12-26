@@ -1,6 +1,7 @@
 import { expect, it, vi } from "@effect/vitest";
 import * as NodeZlib from "node:zlib";
 import { ROUTINE_ATTRIBUTE } from "@t3tools/shared/routineSpan";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -219,5 +220,26 @@ it.effect("stores queued and in-flight uploads on pagehide and sends them on the
     const names = next.spans().map((span) => span.name);
     expect(names.filter((name) => name === "in-flight")).toHaveLength(1);
     expect(names.filter((name) => name === "queued")).toHaveLength(70);
+  }).pipe(Effect.provide(OtlpExporter.layerFlusher)),
+);
+
+it.effect("exports Cause.Done stream completions as ok spans while preserving real failures", () =>
+  Effect.gen(function* () {
+    const { routine, sent, spans, update } = yield* setup(() => Effect.succeed(204));
+    routine("stream-done").end(10_000_000n, Exit.fail(Cause.Done()));
+    routine("stream-failed").end(10_000_000n, Exit.fail("boom"));
+    routine("stream-done-and-failed").end(
+      10_000_000n,
+      Exit.failCause(Cause.combine(Cause.fail(Cause.Done()), Cause.fail("boom"))),
+    );
+    update(legacy);
+    yield* TestClock.adjust(1750);
+    yield* Deferred.await(sent);
+
+    const byName = new Map(spans().map((span) => [span.name, span]));
+    expect(byName.get("stream-done")?.status?.code).not.toBe(2);
+    expect(byName.get("stream-done")?.events ?? []).toHaveLength(0);
+    expect(byName.get("stream-failed")?.status?.code).toBe(2);
+    expect(byName.get("stream-done-and-failed")?.status?.code).toBe(2);
   }).pipe(Effect.provide(OtlpExporter.layerFlusher)),
 );

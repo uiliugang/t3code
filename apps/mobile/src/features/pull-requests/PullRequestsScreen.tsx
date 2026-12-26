@@ -1,3 +1,14 @@
+import {
+  areAllRepositoriesCollapsed,
+  groupPullRequestsByRepositorySchemeB,
+  mergeRepositoryFacetsForScopedView,
+  pullRequestEntryRole,
+  resolvePullRequestGroupBy,
+  toggleAllRepositoriesCollapsed,
+  type PullRequestEntryRole,
+  type PullRequestRepositoryFacet,
+  type PullRequestRepositoryGroupSection,
+} from "@t3tools/client-runtime/pull-request-grouping";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { usePaneRole } from "../../components/ui/Pane";
 import { Button } from "../../components/ui/Button";
@@ -29,7 +40,15 @@ import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics
 import { useWorkspaceState } from "../../state/workspace";
 import { useProjects } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { PullRequestListRow } from "./PullRequestListRow";
+import { PullRequestRepoQuickBar } from "./PullRequestRepoQuickBar";
+import {
+  PullRequestInvolvementSectionHeader,
+  PullRequestRelevantSectionHeader,
+  PullRequestRepoSectionHeader,
+  type MobileInvolvementGroupKey,
+} from "./PullRequestRepoSectionHeader";
 import {
   PullRequestListFilters,
   usePullRequestListFilters,
@@ -135,6 +154,67 @@ function PullRequestListErrorsBanner(props: {
       ) : null}
     </View>
   );
+}
+
+type PullRequestDisplayRow =
+  | {
+      readonly kind: "relevant-header";
+      readonly key: string;
+      readonly count: number;
+    }
+  | {
+      readonly kind: "involvement-header";
+      readonly key: string;
+      readonly group: MobileInvolvementGroupKey;
+      readonly count: number;
+    }
+  | {
+      readonly kind: "repo-header";
+      readonly key: string;
+      readonly section: PullRequestRepositoryGroupSection<EnvironmentPullRequestListEntry>;
+      readonly collapsed: boolean;
+      readonly disabled: boolean;
+      readonly project: EnvironmentProject | undefined;
+    }
+  | {
+      readonly kind: "pr";
+      readonly key: string;
+      readonly entry: EnvironmentPullRequestListEntry;
+      readonly hideRepository: boolean;
+      readonly role: PullRequestEntryRole;
+    };
+
+function pullRequestDisplayRowsAreEqual(
+  previous: PullRequestDisplayRow,
+  next: PullRequestDisplayRow,
+): boolean {
+  if (previous === next) return true;
+  if (previous.kind !== next.kind || previous.key !== next.key) return false;
+  if (previous.kind === "relevant-header" && next.kind === "relevant-header") {
+    return previous.count === next.count;
+  }
+  if (previous.kind === "involvement-header" && next.kind === "involvement-header") {
+    return previous.group === next.group && previous.count === next.count;
+  }
+  if (previous.kind === "repo-header" && next.kind === "repo-header") {
+    return (
+      previous.collapsed === next.collapsed &&
+      previous.disabled === next.disabled &&
+      previous.project === next.project &&
+      previous.section.entries.length === next.section.entries.length &&
+      previous.section.reviewRequestedCount === next.section.reviewRequestedCount &&
+      previous.section.latestUpdatedAt === next.section.latestUpdatedAt &&
+      previous.section.repository === next.section.repository
+    );
+  }
+  if (previous.kind === "pr" && next.kind === "pr") {
+    return (
+      previous.hideRepository === next.hideRepository &&
+      previous.role === next.role &&
+      pullRequestListRowsAreEqual(previous.entry, next.entry)
+    );
+  }
+  return false;
 }
 
 export function PullRequestsScreen(
@@ -453,31 +533,301 @@ export function PullRequestsScreen(
       : targets.length
         ? t("Pull requests from the selected environments' projects appear here.")
         : t("Add an environment in Settings to browse its pull requests.");
-  const renderPullRequest = ({ item }: { readonly item: EnvironmentPullRequestListEntry }) => (
-    <PullRequestListRow
-      item={item}
-      onSelect={selectPullRequest}
-      getActions={actions}
-      onAction={select}
-      busy={busyKey === pullRequestKey(item)}
-      selected={selectedKey === pullRequestKey(item)}
-      sidebar={sidebar}
-    />
+  const groupBy = resolvePullRequestGroupBy(controls.groupBy);
+  const viewers = result.data?.viewers ?? {};
+  const repoGrouping = useMemo(
+    () =>
+      groupBy === "repository"
+        ? groupPullRequestsByRepositorySchemeB({
+            entries,
+            involvement: controls.involvement,
+            scopedToSingleProject: controls.projectId !== undefined,
+            roleOf: (entry) => pullRequestEntryRole(entry, viewers),
+          })
+        : null,
+    [groupBy, entries, controls.involvement, controls.projectId, viewers],
   );
+  const repoFacetBaseScopeKey = `${environmentId ?? ""}:${controls.state}:${controls.involvement}:${JSON.stringify(controls.filters)}:${query}`;
+  const repoFacetsSignature = (repoGrouping?.facets ?? [])
+    .map(
+      (facet) =>
+        `${facet.key}:${facet.projectId}:${facet.environmentId ?? ""}:${facet.count}:${facet.reviewRequestedCount}:${facet.latestTimestamp}:${facet.displayName}`,
+    )
+    .join("|");
+  const [unscopedRepoFacets, setUnscopedRepoFacets] = useState<{
+    readonly scopeKey: string;
+    readonly signature: string;
+    readonly facets: readonly PullRequestRepositoryFacet[];
+  }>({ scopeKey: repoFacetBaseScopeKey, signature: "", facets: [] });
+  if (unscopedRepoFacets.scopeKey !== repoFacetBaseScopeKey) {
+    setUnscopedRepoFacets({
+      scopeKey: repoFacetBaseScopeKey,
+      signature: controls.projectId === undefined ? repoFacetsSignature : "",
+      facets: controls.projectId === undefined ? (repoGrouping?.facets ?? []) : [],
+    });
+  } else if (
+    controls.projectId === undefined &&
+    repoGrouping !== null &&
+    unscopedRepoFacets.signature !== repoFacetsSignature &&
+    (repoGrouping.facets.length > 0 || !result.isPending)
+  ) {
+    setUnscopedRepoFacets({
+      scopeKey: repoFacetBaseScopeKey,
+      signature: repoFacetsSignature,
+      facets: repoGrouping.facets,
+    });
+  }
+  const activeScopedProject =
+    controls.projectId === undefined
+      ? undefined
+      : allProjects.find(
+          (project) =>
+            project.id === controls.projectId &&
+            (controls.projectEnvironmentId === undefined ||
+              project.environmentId === controls.projectEnvironmentId),
+        );
+  const quickFilterFacets = useMemo(
+    () =>
+      mergeRepositoryFacetsForScopedView(
+        unscopedRepoFacets.scopeKey === repoFacetBaseScopeKey ? unscopedRepoFacets.facets : [],
+        repoGrouping?.facets ?? [],
+        controls.projectId === undefined
+          ? undefined
+          : {
+              projectId: controls.projectId as EnvironmentPullRequestListEntry["projectId"],
+              ...(controls.projectEnvironmentId === undefined
+                ? {}
+                : { environmentId: controls.projectEnvironmentId }),
+              title: activeScopedProject?.title ?? controls.projectId,
+            },
+        !result.isPending,
+      ),
+    [
+      unscopedRepoFacets,
+      repoFacetBaseScopeKey,
+      repoGrouping,
+      controls.projectId,
+      controls.projectEnvironmentId,
+      activeScopedProject,
+      result.isPending,
+    ],
+  );
+  const projectsByKey = useMemo(
+    () =>
+      new Map<string, (typeof allProjects)[number]>(
+        allProjects.map((project) => [`${project.environmentId}:${project.id}`, project]),
+      ),
+    [allProjects],
+  );
+  const autoExpandAll = typedQuery.trim().length > 0;
+  const collapsibleRepoKeys = useMemo(
+    () =>
+      (repoGrouping?.sections ?? []).flatMap((section) =>
+        section.kind === "repository" ? [section.key] : [],
+      ),
+    [repoGrouping],
+  );
+  const allCollapsed = areAllRepositoriesCollapsed(
+    listControls.collapsedRepositories,
+    collapsibleRepoKeys,
+  );
+  const displayRows: readonly PullRequestDisplayRow[] = useMemo(() => {
+    if (groupBy !== "repository" || repoGrouping === null) {
+      if (controls.involvement !== "all") {
+        return entries.map((entry) => ({
+          kind: "pr",
+          key: pullRequestKey(entry),
+          entry,
+          hideRepository: false,
+          role: null,
+        }));
+      }
+      const buckets: Record<MobileInvolvementGroupKey, EnvironmentPullRequestListEntry[]> = {
+        authored: [],
+        reviewRequested: [],
+        others: [],
+      };
+      for (const entry of entries) {
+        const role = pullRequestEntryRole(entry, viewers);
+        if (role === "authored") buckets.authored.push(entry);
+        else if (role === "reviewing") buckets.reviewRequested.push(entry);
+        else buckets.others.push(entry);
+      }
+      const rows: PullRequestDisplayRow[] = [];
+      for (const group of ["authored", "reviewRequested", "others"] as const) {
+        const items = buckets[group];
+        if (items.length === 0) continue;
+        rows.push({
+          kind: "involvement-header",
+          key: `section:involvement:${group}`,
+          group,
+          count: items.length,
+        });
+        for (const entry of items) {
+          rows.push({
+            kind: "pr",
+            key: `involvement:${group}:${pullRequestKey(entry)}`,
+            entry,
+            hideRepository: false,
+            role: null,
+          });
+        }
+      }
+      return rows;
+    }
+    const rows: PullRequestDisplayRow[] = [];
+    for (const section of repoGrouping.sections) {
+      if (section.kind === "relevant") {
+        rows.push({
+          kind: "relevant-header",
+          key: "section:relevant",
+          count: section.entries.length,
+        });
+        for (const entry of section.entries) {
+          rows.push({
+            kind: "pr",
+            key: `relevant:${pullRequestKey(entry)}`,
+            entry,
+            hideRepository: false,
+            role: pullRequestEntryRole(entry, viewers),
+          });
+        }
+        continue;
+      }
+      if (section.kind === "repository") {
+        const collapsed = !autoExpandAll && listControls.collapsedRepositories.has(section.key);
+        const project =
+          section.environmentId === undefined
+            ? undefined
+            : projectsByKey.get(`${section.environmentId}:${section.projectId}`);
+        rows.push({
+          kind: "repo-header",
+          key: `section:repo:${section.key}`,
+          section,
+          collapsed,
+          disabled: autoExpandAll,
+          project,
+        });
+        if (!collapsed) {
+          for (const entry of section.entries) {
+            rows.push({
+              kind: "pr",
+              key: `repo:${section.key}:${pullRequestKey(entry)}`,
+              entry,
+              hideRepository: true,
+              role: pullRequestEntryRole(entry, viewers),
+            });
+          }
+        }
+        continue;
+      }
+      for (const entry of section.entries) {
+        rows.push({
+          kind: "pr",
+          key: pullRequestKey(entry),
+          entry,
+          hideRepository: true,
+          role: pullRequestEntryRole(entry, viewers),
+        });
+      }
+    }
+    return rows;
+  }, [
+    groupBy,
+    repoGrouping,
+    controls.involvement,
+    entries,
+    viewers,
+    autoExpandAll,
+    listControls.collapsedRepositories,
+    projectsByKey,
+  ]);
+  const quickBarTotalCount = quickFilterFacets.reduce((sum, facet) => sum + facet.count, 0);
+  const showRepoQuickBar =
+    groupBy === "repository" && (quickFilterFacets.length > 1 || controls.projectId !== undefined);
+  const handleSelectRepository = (facet: PullRequestRepositoryFacet | null) => {
+    listControls.setControls(environmentId, {
+      ...controls,
+      projectId: facet?.projectId,
+      projectEnvironmentId: facet?.environmentId,
+    });
+    void listRef.current?.scrollToOffset({
+      offset: -contentTopInset,
+      animated: false,
+    });
+  };
+  const handleToggleCollapseAll = () => {
+    const next = toggleAllRepositoriesCollapsed(
+      listControls.collapsedRepositories,
+      collapsibleRepoKeys,
+    );
+    listControls.setCollapsedRepositories([...next]);
+  };
+  const handleViewableItemsChanged = ({
+    viewableItems,
+  }: {
+    viewableItems: readonly { item: PullRequestDisplayRow; isViewable: boolean }[];
+  }) => {
+    result.onViewableItemsChanged({
+      viewableItems: viewableItems.flatMap((token) =>
+        token.item.kind === "pr" ? [{ item: token.item.entry, isViewable: token.isViewable }] : [],
+      ),
+    });
+  };
+  const renderRow = ({ item }: { readonly item: PullRequestDisplayRow }) => {
+    if (item.kind === "relevant-header") {
+      return <PullRequestRelevantSectionHeader count={item.count} sidebar={sidebar} />;
+    }
+    if (item.kind === "involvement-header") {
+      return (
+        <PullRequestInvolvementSectionHeader
+          group={item.group}
+          count={item.count}
+          sidebar={sidebar}
+        />
+      );
+    }
+    if (item.kind === "repo-header") {
+      return (
+        <PullRequestRepoSectionHeader
+          section={item.section}
+          collapsed={item.collapsed}
+          disabled={item.disabled}
+          sidebar={sidebar}
+          project={item.project}
+          onToggle={listControls.toggleCollapsedRepository}
+        />
+      );
+    }
+    return (
+      <PullRequestListRow
+        item={item.entry}
+        onSelect={selectPullRequest}
+        getActions={actions}
+        onAction={select}
+        busy={busyKey === pullRequestKey(item.entry)}
+        selected={selectedKey === pullRequestKey(item.entry)}
+        sidebar={sidebar}
+        hideRepository={item.hideRepository}
+        role={item.role}
+      />
+    );
+  };
   const list = (
     <View className={sidebar ? "flex-1 bg-drawer" : "flex-1 bg-screen"}>
       <LegendList
         ref={listRef}
-        data={entries}
+        data={displayRows}
         extraData={`${selectedKey}:${busyKey}`}
-        keyExtractor={pullRequestKey}
-        itemsAreEqual={pullRequestListRowsAreEqual}
-        estimatedItemSize={88}
+        keyExtractor={(item) => item.key}
+        getItemType={(item) => item.kind}
+        itemsAreEqual={pullRequestDisplayRowsAreEqual}
+        estimatedItemSize={80}
         drawDistance={1_000}
         maintainVisibleContentPosition={result.continued ? maintainVisiblePosition : false}
         onEndReached={() => void result.loadMore()}
         onEndReachedThreshold={0.5}
-        onViewableItemsChanged={result.onViewableItemsChanged}
+        onViewableItemsChanged={handleViewableItemsChanged}
         refreshControl={
           <RefreshControl
             refreshing={result.refreshing}
@@ -510,7 +860,7 @@ export function PullRequestsScreen(
         }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
-        renderItem={renderPullRequest}
+        renderItem={renderRow}
         // Lifted above the rows so an iOS filter menu's dismissal morph is not covered.
         ListHeaderComponentStyle={{ zIndex: 1 }}
         ListHeaderComponent={
@@ -552,6 +902,23 @@ export function PullRequestsScreen(
               }
               filters={filters}
             />
+            {showRepoQuickBar ? (
+              <PullRequestRepoQuickBar
+                sidebar={sidebar}
+                facets={quickFilterFacets}
+                totalCount={quickBarTotalCount}
+                selectedProjectId={controls.projectId}
+                selectedProjectEnvironmentId={controls.projectEnvironmentId}
+                onSelectRepository={handleSelectRepository}
+                canToggleCollapseAll={
+                  controls.projectId === undefined &&
+                  collapsibleRepoKeys.length > 0 &&
+                  !autoExpandAll
+                }
+                allCollapsed={allCollapsed}
+                onToggleCollapseAll={handleToggleCollapseAll}
+              />
+            ) : null}
             {listNotices}
           </>
         }

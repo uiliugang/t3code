@@ -707,47 +707,66 @@ const checkLimit = (what: string, limit: unknown) => {
  * Holds a place in `pool` while `body` runs, waiting first in line for one when it is full. With
  * `untilRunEnds` the place is kept past `body`, through `onEnd`, until the run ends or pauses.
  */
-const holding = Effect.fn("workflow.within")(function* <A, E, R>(
+// Untraced wrapper keeps `workflow.within` from ending as a failed span on intentional WorkflowStop.
+const holding = Effect.fnUntraced(function* <A, E, R>(
   name: string,
   pool: string,
   limit: number,
   body: Effect.Effect<A, E, R>,
   untilRunEnds = false,
 ): Effect.fn.Return<A, E, R | InRun> {
-  // Waiting for a place in a pool while holding one in it is a run that can wait for itself.
-  const around = yield* PoolsHeld;
-  if (around.has(pool)) {
-    const outer = around.get(pool) === "concurrency";
-    const workflowName = (yield* RunContext).workflow;
-    return yield* Effect.die(
-      new Error(
-        `within("${pool}") in workflow ${workflowName} is called inside ${
-          outer ? `its concurrency, which is the pool "${pool}"` : `within("${pool}")`
-        }. A run cannot wait for a place in a pool it already holds one in: it could wait for itself. Take the inner one out, or name it another pool.`,
+  const result = yield* Effect.gen(function* () {
+    // Waiting for a place in a pool while holding one in it is a run that can wait for itself.
+    const around = yield* PoolsHeld;
+    if (around.has(pool)) {
+      const outer = around.get(pool) === "concurrency";
+      const workflowName = (yield* RunContext).workflow;
+      return yield* Effect.die(
+        new Error(
+          `within("${pool}") in workflow ${workflowName} is called inside ${
+            outer ? `its concurrency, which is the pool "${pool}"` : `within("${pool}")`
+          }. A run cannot wait for a place in a pool it already holds one in: it could wait for itself. Take the inner one out, or name it another pool.`,
+        ),
+      );
+    }
+    const run = yield* claim(name, true);
+    yield* Effect.orDie(
+      waitClaimed(run, "queue", name, {
+        returns: Schema.Null,
+        pool: { name: pool, size: limit },
+      }),
+    );
+    const inside = Effect.provideService(
+      body,
+      PoolsHeld,
+      new Map(around).set(pool, untilRunEnds ? "concurrency" : "within"),
+    );
+    const captureStop = (effect: Effect.Effect<A, E, R | InRun>) =>
+      effect.pipe(
+        Effect.map((value) => ({ _tag: "Value" as const, value })),
+        Effect.catchIf(
+          (error): error is E & WorkflowStop => Predicate.isTagged(error, "WorkflowStop"),
+          (stopped) => Effect.succeed({ _tag: "Stopped" as const, stopped }),
+        ),
+      );
+    if (untilRunEnds) return yield* captureStop(inside);
+    // A run that pauses or ends inside gives its place back there; this is the body finishing,
+    // or failing in a way its caller may catch and carry on from.
+    const leave = Activity.make({ name: `${name}/leave`, execute: run.placeLeft(name) });
+    const outcome = yield* captureStop(
+      inside.pipe(
+        Effect.tapError((error) => (Predicate.isTagged(error, "StepFailed") ? Effect.void : leave)),
       ),
     );
+    if (outcome._tag === "Value") {
+      yield* leave;
+    }
+    return outcome;
+  }).pipe(Effect.withSpan("workflow.within"));
+  if (result._tag === "Stopped") {
+    return yield* result.stopped;
   }
-  const run = yield* claim(name, true);
-  yield* Effect.orDie(
-    waitClaimed(run, "queue", name, {
-      returns: Schema.Null,
-      pool: { name: pool, size: limit },
-    }),
-  );
-  const inside = Effect.provideService(
-    body,
-    PoolsHeld,
-    new Map(around).set(pool, untilRunEnds ? "concurrency" : "within"),
-  );
-  if (untilRunEnds) return yield* inside;
-  // A run that pauses or ends inside gives its place back there; this is the body finishing,
-  // or failing in a way its caller may catch and carry on from.
-  const leave = Activity.make({ name: `${name}/leave`, execute: run.placeLeft(name) });
-  const value = yield* inside.pipe(
-    Effect.tapError((error) => (Predicate.isTagged(error, "StepFailed") ? Effect.void : leave)),
-  );
-  yield* leave;
-  return value;
+  return result.value;
 });
 
 /**

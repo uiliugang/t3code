@@ -32,6 +32,8 @@ import {
   type PullRequestRefreshEvent,
   type PullRequestRefreshRepository,
   type PullRequestRefreshScope,
+  type PullRequestCheck,
+  type PullRequestChecksState,
   type PullRequestRefreshSignal,
   type PullRequestState,
   type PullRequestSubscribeRefreshesInput,
@@ -515,9 +517,19 @@ export function newestPullRequestSummary(
   return comparePullRequestSummaries(current, observed) >= 0 ? observed : current;
 }
 
+export function pullRequestChecksState(
+  checks: ReadonlyArray<PullRequestCheck>,
+): PullRequestChecksState | null {
+  if (checks.length === 0) return null;
+  const statuses = new Set(checks.map((check) => check.status));
+  if (statuses.has("failure") || statuses.has("cancelled")) return "failing";
+  if (statuses.has("pending") || statuses.has("action-required")) return "pending";
+  return statuses.has("success") ? "passing" : null;
+}
+
 export type ObservedPullRequestStatus = Pick<
   PullRequestSummary,
-  "state" | "isDraft" | "title" | "updatedAt" | "observedAt"
+  "state" | "isDraft" | "title" | "updatedAt" | "observedAt" | "checksState" | "reviewDecision"
 >;
 
 /**
@@ -540,10 +552,16 @@ export function reconcileThreadPullRequestSnapshots(
     };
     if (comparePullRequestSummaries(saved, answer) < 0) return link;
     const isDraft = answer.isDraft ?? snapshot.isDraft;
+    const checksState =
+      answer.checksState !== undefined ? answer.checksState : snapshot.checksState;
+    const reviewDecision =
+      answer.reviewDecision !== undefined ? answer.reviewDecision : snapshot.reviewDecision;
     if (
       answer.state === snapshot.state &&
       isDraft === snapshot.isDraft &&
-      answer.title === snapshot.title
+      answer.title === snapshot.title &&
+      checksState === snapshot.checksState &&
+      reviewDecision === snapshot.reviewDecision
     )
       return link;
     changed = true;
@@ -555,6 +573,8 @@ export function reconcileThreadPullRequestSnapshots(
         isDraft,
         title: answer.title,
         updatedAt: answer.updatedAt,
+        ...(checksState === undefined ? {} : { checksState }),
+        ...(reviewDecision === undefined ? {} : { reviewDecision }),
       },
     };
   });

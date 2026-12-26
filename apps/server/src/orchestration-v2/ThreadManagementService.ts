@@ -1552,6 +1552,7 @@ const make = Effect.gen(function* () {
     const initial = yield* evaluate(runs);
     if (initial.settled) return settledResult(initial);
 
+    yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
     // A declined continuation records no event, so its effect settling wakes
     // the wait too.
     const wait = Stream.merge(

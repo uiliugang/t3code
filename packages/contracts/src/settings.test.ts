@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { AuthProvidersManageScope } from "./auth.ts";
+import { AuthProvidersManageScope, AuthSettingsWriteScope } from "./auth.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import { type CommandId, ProjectId, WorkspaceRootId } from "./baseSchemas.ts";
 import { SkillId } from "./skillsSync.ts";
@@ -208,6 +208,8 @@ describe("built-in preferences", () => {
       deviceHosts: [],
       easDeviceHosts: [],
       simlockDeviceHosts: [],
+      apksimEnabled: false,
+      apksimBinaryPath: "",
       projectSettingsFolded: false,
       providerInstances: {},
       sourceControlHosts: {},
@@ -226,10 +228,24 @@ describe("built-in preferences", () => {
       guestSharingEnabled: false,
       promptSuggestionsEnabled: false,
       offeredSourceControlProviders: { gitlab: true },
+      apksimEnabled: true,
+      apksimBinaryPath: "/usr/local/bin/apksim",
     };
     expect(
       decodeServerSettings(encodeServerSettings(decodeServerSettings(serverOverrides))),
     ).toMatchObject(serverOverrides);
+    expect(requiredScopesForServerSettingsPatch({ apksimEnabled: true })).toEqual([
+      AuthSettingsWriteScope,
+    ]);
+    expect(
+      requiredScopesForServerSettingsPatch({ apksimBinaryPath: "/usr/local/bin/apksim" }),
+    ).toEqual([AuthProvidersManageScope]);
+    expect(
+      decodeServerSettingsPatch({
+        apksimBinaryPath: "/usr/local/bin/apksim",
+      }),
+    ).toEqual({ apksimBinaryPath: "/usr/local/bin/apksim" });
+    expect(() => decodeServerSettingsPatch({ apksimBinaryPath: "/bin/apksim\n--bad" })).toThrow();
     expect(resolvePromptSuggestionPreference(DEFAULT_SERVER_SETTINGS, false)).toEqual({
       enabled: true,
       source: "native",
@@ -703,6 +719,7 @@ it("validates remote device hosts and rejects ambiguous host ids", () => {
   ]);
   expect(() => decodeDeviceHostSettings({ deviceHosts: [host, host] })).toThrow();
   expect(() => decodeDeviceHostSettings({ deviceHosts: [{ ...host, id: "local" }] })).toThrow();
+  expect(() => decodeDeviceHostSettings({ deviceHosts: [{ ...host, id: "apksim" }] })).toThrow();
   expect(() =>
     decodeDeviceHostSettings({ deviceHosts: [{ ...host, target: "-oProxyCommand=bad" }] }),
   ).toThrow();

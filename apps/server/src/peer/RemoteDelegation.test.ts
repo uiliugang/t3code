@@ -76,6 +76,7 @@ import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -2910,6 +2911,45 @@ it.effect(
         });
         expect(retried.isError, JSON.stringify(retried.content)).toBe(false);
         expect((retried.structuredContent as { taskId: NodeId }).taskId).toBe(firstTaskId);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "annotates RemoteDelegation.followOnce with t3.trace.long_poll only on the remote wait path",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const waitFollowed = yield* Deferred.make<void>();
+        const stopFollowed = yield* Deferred.make<void>();
+        const { ended, tracer } = makeSpanCollector((span) => {
+          if (span.name !== "RemoteDelegation.followOnce") return;
+          if (span.attributes.get("t3.trace.long_poll") === true) {
+            Deferred.doneUnsafe(waitFollowed, Effect.void);
+          } else {
+            Deferred.doneUnsafe(stopFollowed, Effect.void);
+          }
+        });
+        yield* Effect.gen(function* () {
+          const { thread, a } = yield* setupDelegation();
+          const cancelled = yield* delegateToBox(a);
+          yield* Deferred.await(thread.waitStarted);
+          // Cancel while the remote follower is waiting: the first followOnce waits (long_poll),
+          // and the second stops the already-ended task without waiting (not long_poll).
+          const cancel = yield* a.call("task_cancel", {
+            taskId: cancelled.taskId,
+            reason: "Not needed",
+          });
+          expect(cancel.isError).toBe(false);
+          yield* Deferred.await(waitFollowed);
+          yield* Deferred.await(stopFollowed);
+        }).pipe(Effect.provideService(Tracer.Tracer, tracer));
+
+        const followSpans = ended.filter((span) => span.name === "RemoteDelegation.followOnce");
+        expect(followSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
+          true,
+          undefined,
+        ]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

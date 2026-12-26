@@ -12,6 +12,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as SecretResolver from "../secrets/SecretResolver.ts";
 import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
@@ -5460,16 +5461,27 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
         VALUES ('obsolete-turn', ${threadId}, ${providerThreadId}, 'obsolete-node', ${`${earlier}:attempt`}, 3,
           'completed', '{"obsolete":true}')`;
 
+      const { ended, tracer } = makeSpanCollector();
       const result = yield* Effect.gen(function* () {
         const agents = yield* WorkflowAgents;
-        return yield* agents.result({ threadId, turnId: step });
-      }).pipe(Effect.provide(layerWorkflowAgentThreads));
+        const completed = yield* agents.result({ threadId, turnId: step });
+        const missing = yield* Effect.flip(
+          agents.result({ threadId: ThreadId.make("missing-workflow-thread"), turnId: step }),
+        );
+        assert.include(missing.reason, "no longer exists");
+        return completed;
+      }).pipe(Effect.withTracer(tracer), Effect.provide(layerWorkflowAgentThreads));
       assert.deepEqual(result, {
         ending: "completed",
         detail: "",
         reply:
           "Requested model gpt-5.4; the provider reported running gpt-5.4-mini.\n\nThis step's reply.",
       });
+      const resultSpans = ended.filter((span) => span.name === "WorkflowAgentThreads.result");
+      assert.deepEqual(
+        resultSpans.map((span) => span.attributes.get("t3.trace.long_lived")),
+        [true, undefined],
+      );
     }),
   );
 

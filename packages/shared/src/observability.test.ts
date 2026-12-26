@@ -146,6 +146,65 @@ describe("observability", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "records Cause.Done stream completions as success spans while keeping real failures",
+    () =>
+      Effect.gen(function* () {
+        const records: Array<{ readonly name: string; readonly exitTag: string }> = [];
+        const delegateExits: Array<Exit.Exit<unknown, unknown>> = [];
+        const tracer = yield* makeLocalFileTracer({
+          filePath: "unused",
+          maxBytes: 1024,
+          maxFiles: 1,
+          batchWindowMs: 1000,
+          sink: {
+            filePath: "unused",
+            push: (record) => {
+              if (record.type === "effect-span") {
+                records.push({ name: record.name, exitTag: record.exit._tag });
+              }
+            },
+            flush: Effect.void,
+            flushSync: () => {},
+            close: () => Effect.void,
+          },
+          delegate: Tracer.make({
+            span: (options) => {
+              const span = new Tracer.NativeSpan(options);
+              const originalEnd = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                delegateExits.push(exit);
+                originalEnd(endTime, exit);
+              };
+              return span;
+            },
+          }),
+        });
+        const cases = [
+          { name: "done", exit: Exit.fail(Cause.Done()) },
+          { name: "failed", exit: Exit.fail("boom") },
+          {
+            name: "done-and-failed",
+            exit: Exit.failCause(Cause.combine(Cause.fail(Cause.Done()), Cause.fail("boom"))),
+          },
+        ] as const;
+        for (const testCase of cases) {
+          const span = yield* Effect.makeSpan(testCase.name).pipe(
+            Effect.provideService(Tracer.Tracer, tracer),
+          );
+          span.end(span.status.startTime + 1_000_000n, testCase.exit);
+        }
+        assert.deepEqual(records, [
+          { name: "done", exitTag: "Success" },
+          { name: "failed", exitTag: "Failure" },
+          { name: "done-and-failed", exitTag: "Failure" },
+        ]);
+        assert.isTrue(Exit.isSuccess(delegateExits[0]!));
+        assert.isTrue(Exit.isFailure(delegateExits[1]!));
+        assert.isTrue(Exit.isFailure(delegateExits[2]!));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("samples only fast successful routine OTLP trace records", () => {
     const base: OtlpTraceRecord = {
       type: "otlp-span",

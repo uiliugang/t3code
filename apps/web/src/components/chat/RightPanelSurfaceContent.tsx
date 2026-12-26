@@ -1,6 +1,7 @@
 import { isHostPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
-import { useProjects, useQuietThreadShell } from "../../state/entities";
+import { useProjects, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { joinHostPath } from "../files/filePath";
+import { FileLinkOpenerContext } from "../files/fileLinkOpener";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useGT } from "gt-react";
 import {
@@ -120,13 +121,32 @@ export function RightPanelSurfaceContent(props: {
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly onBackToSubagents?: (() => void) | undefined;
+  readonly onSwapWithMainView?:
+    | ((surface: Extract<RightPanelSurface, { kind: "thread" }>) => void)
+    | undefined;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
     | undefined;
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const workspace = useQuietThreadShell(threadRef)?.workspace;
+  const externalFileSourceRef =
+    surface?.kind === "file" &&
+    surface.sourceThreadRef !== undefined &&
+    scopedThreadKey(surface.sourceThreadRef) !== scopedThreadKey(threadRef)
+      ? surface.sourceThreadRef
+      : null;
+  const externalDiffSourceRef =
+    surface?.kind === "diff" &&
+    surface.sourceThreadRef !== undefined &&
+    scopedThreadKey(surface.sourceThreadRef) !== scopedThreadKey(threadRef)
+      ? surface.sourceThreadRef
+      : null;
+  const externalSourceShell = useQuietThreadShell(externalFileSourceRef ?? externalDiffSourceRef);
+  const externalFileSourceShell = externalFileSourceRef ? externalSourceShell : null;
+  const externalDiffSourceShell = externalDiffSourceRef ? externalSourceShell : null;
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
   const t = useUiTranslation();
   const gt = useGT();
   if (surface === null) return null;
@@ -151,17 +171,37 @@ export function RightPanelSurfaceContent(props: {
           surface={surface}
         />
       );
-    case "diff":
+    case "diff": {
+      const diffThreadRef = externalDiffSourceRef ?? props.serverThreadRef;
+      const diffComposerDraftTarget = externalDiffSourceRef ?? props.composerDraftTarget;
+      const diffWorkspaceRevision = externalDiffSourceRef
+        ? (externalDiffSourceShell?.updatedAt ?? externalDiffSourceShell?.workspace?.id ?? null)
+        : props.workspaceRevision;
       return (
         <DiffPanel
-          key={scopedThreadKey(threadRef)}
+          key={scopedThreadKey(externalDiffSourceRef ?? threadRef)}
           mode="embedded"
-          threadRef={props.serverThreadRef}
-          composerDraftTarget={props.composerDraftTarget}
-          workspaceMutationId={props.workspaceRevision}
+          threadRef={diffThreadRef}
+          composerDraftTarget={diffComposerDraftTarget}
+          workspaceMutationId={diffWorkspaceRevision}
+          onOpenFile={
+            externalDiffSourceRef
+              ? (workspaceFilePath) =>
+                  useRightPanelStore
+                    .getState()
+                    .openFile(
+                      threadRef,
+                      workspaceFilePath,
+                      undefined,
+                      "kept",
+                      externalDiffSourceRef,
+                    )
+              : undefined
+          }
           visible={visible}
         />
       );
+    }
     case "pull-request": {
       const pullRequest = props.pullRequest;
       if (!pullRequest.capabilityKnown) return <PullRequestDetailGhost />;
@@ -321,10 +361,16 @@ export function RightPanelSurfaceContent(props: {
         <SideThreadPane
           key={surface.id}
           parentRef={threadRef}
+          {...(surface.environmentId === undefined
+            ? {}
+            : { threadEnvironmentId: surface.environmentId })}
           surface={surface}
           parentPanel={props.sideChatParentPanel}
           onClose={() => onCloseSurface(surface)}
           onBackToSubagents={props.onBackToSubagents}
+          onSwapWithMainView={
+            props.onSwapWithMainView ? () => props.onSwapWithMainView?.(surface) : undefined
+          }
           onOpenInMainView={
             props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
           }
@@ -363,47 +409,91 @@ export function RightPanelSurfaceContent(props: {
       const files = props.files;
       const attachment = surface.kind === "file" ? surface.attachment : undefined;
       const requestedPath = surface.kind === "file" ? surface.relativePath : null;
+      const fileThreadRef = externalFileSourceRef ?? threadRef;
+      const fileEnvironmentId = externalFileSourceRef?.environmentId ?? props.environmentId;
+      const fileWorkspace = externalFileSourceRef ? externalFileSourceShell?.workspace : workspace;
+      const externalProject = externalFileSourceRef
+        ? projects.find(
+            (entry) =>
+              entry.environmentId === externalFileSourceRef.environmentId &&
+              entry.id === externalFileSourceShell?.projectId,
+          )
+        : undefined;
+      const fileProjectName = externalFileSourceRef
+        ? (externalProject?.title ?? null)
+        : files.projectName;
+      const fileWorkspaceRoot = externalFileSourceRef
+        ? (externalFileSourceShell?.worktreePath ??
+          externalFileSourceShell?.projectWorkspaceRoot ??
+          externalProject?.workspaceRoot)
+        : files.workspaceRoot;
+      const fileAvailableEditors = externalFileSourceRef
+        ? (serverConfigs.get(fileEnvironmentId)?.availableEditors ?? [])
+        : files.availableEditors;
       const repository =
-        workspace?.resources.find(
+        fileWorkspace?.resources.find(
           (resource) =>
             requestedPath !== null &&
             workspaceRelativeFilePath(requestedPath, resource.checkoutRoot) !== null,
         ) ??
-        workspace?.resources.find(
-          (resource) => resource.id === resolveWorkspaceSummaryBinding(workspace)?.resourceId,
+        fileWorkspace?.resources.find(
+          (resource) => resource.id === resolveWorkspaceSummaryBinding(fileWorkspace)?.resourceId,
         ) ??
-        workspace?.resources[0];
-      const cwd = repository?.checkoutRoot ?? files.workspaceRoot;
+        fileWorkspace?.resources[0];
+      const cwd = repository?.checkoutRoot ?? fileWorkspaceRoot;
       const relative =
         repository && requestedPath
           ? workspaceRelativeFilePath(requestedPath, repository.checkoutRoot)
           : requestedPath;
       const relativePath = relative === "." ? null : (relative ?? requestedPath);
-      const openPath = (filePath: string) =>
-        files.onOpenFile(
+      const openPath = (filePath: string) => {
+        const targetPath =
           repository && !isHostPath(filePath)
             ? joinHostPath(repository.checkoutRoot, filePath)
-            : filePath,
-        );
-      if (!attachment && (files.projectName === null || !files.workspaceRoot)) return null;
+            : filePath;
+        if (externalFileSourceRef) {
+          useRightPanelStore
+            .getState()
+            .openFile(threadRef, targetPath, undefined, "kept", externalFileSourceRef);
+          return;
+        }
+        files.onOpenFile(targetPath);
+      };
+      const openPanelFileLink = (
+        targetRef: ScopedThreadRef,
+        linkPath: string,
+        line: number | undefined,
+        sourceThreadRef?: ScopedThreadRef,
+      ) => {
+        const resolvedSourceRef = sourceThreadRef ?? externalFileSourceRef ?? undefined;
+        const resolvedTargetRef = externalFileSourceRef ? threadRef : targetRef;
+        if (resolvedSourceRef) {
+          useRightPanelStore
+            .getState()
+            .openFile(resolvedTargetRef, linkPath, line, "kept", resolvedSourceRef);
+          return;
+        }
+        useRightPanelStore.getState().openFile(resolvedTargetRef, linkPath, line);
+      };
+      if (!attachment && (fileProjectName === null || !fileWorkspaceRoot)) return null;
       return (
         <div className="flex h-full min-h-0 flex-col">
-          {!attachment && workspace && workspace.resources.length > 1 ? (
+          {!attachment && fileWorkspace && fileWorkspace.resources.length > 1 ? (
             <div className="border-b border-border px-3 py-2">
               <select
                 aria-label={t("Repository")}
                 className="w-full bg-transparent p-0.5 text-sm"
                 value={repository?.id}
                 onChange={(event) => {
-                  const selected = workspace.resources.find(
+                  const selected = fileWorkspace.resources.find(
                     (resource) => resource.id === event.target.value,
                   );
-                  if (selected) files.onOpenFile(selected.checkoutRoot);
+                  if (selected) openPath(selected.checkoutRoot);
                 }}
               >
-                {workspace.resources.map((resource) => (
+                {fileWorkspace.resources.map((resource) => (
                   <option key={resource.id} value={resource.id}>
-                    {workspace.bindings
+                    {fileWorkspace.bindings
                       .filter((binding) => binding.resourceId === resource.id)
                       .map((binding) => binding.alias)
                       .join(" / ")}
@@ -413,48 +503,50 @@ export function RightPanelSurfaceContent(props: {
             </div>
           ) : null}
           <div className="flex min-h-0 flex-1 flex-col">
-            <FilePreviewPanel
-              key={`${props.environmentId}:${attachment ? `attachment:${attachment.id}` : cwd}`}
-              environmentId={props.environmentId}
-              cwd={cwd ?? ""}
-              projectName={files.projectName ?? ""}
-              threadRef={threadRef}
-              composerDraftTarget={props.composerDraftTarget}
-              keybindings={props.keybindings}
-              availableEditors={files.availableEditors}
-              openInShortcutEnabled={visible}
-              relativePath={relativePath}
-              {...(attachment ? { attachment } : {})}
-              revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
-              revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
-              onOpenFile={openPath}
-              onNavigateFolder={(relativePath, folderTrail, keepSource) =>
-                useRightPanelStore
-                  .getState()
-                  .navigateFolder(
-                    threadRef,
-                    surface.id,
-                    repository && !isHostPath(relativePath)
-                      ? joinHostPath(repository.checkoutRoot, relativePath)
-                      : relativePath,
-                    folderTrail,
-                    keepSource,
+            <FileLinkOpenerContext value={openPanelFileLink}>
+              <FilePreviewPanel
+                key={`${fileEnvironmentId}:${attachment ? `attachment:${attachment.id}` : cwd}`}
+                environmentId={fileEnvironmentId}
+                cwd={cwd ?? ""}
+                projectName={fileProjectName ?? ""}
+                threadRef={fileThreadRef}
+                composerDraftTarget={externalFileSourceRef ?? props.composerDraftTarget}
+                keybindings={props.keybindings}
+                availableEditors={fileAvailableEditors}
+                openInShortcutEnabled={visible}
+                relativePath={relativePath}
+                {...(attachment ? { attachment } : {})}
+                revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
+                revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
+                onOpenFile={openPath}
+                onNavigateFolder={(nextPath, folderTrail, keepSource) =>
+                  useRightPanelStore
+                    .getState()
+                    .navigateFolder(
+                      threadRef,
+                      surface.id,
+                      repository && !isHostPath(nextPath)
+                        ? joinHostPath(repository.checkoutRoot, nextPath)
+                        : nextPath,
+                      folderTrail,
+                      keepSource,
+                    )
+                }
+                folderTrail={surface.folderTrail}
+                onPendingChange={(filePath, pending) =>
+                  files.onPendingChange(
+                    repository && !isHostPath(filePath)
+                      ? joinHostPath(repository.checkoutRoot, filePath)
+                      : filePath,
+                    pending,
                   )
-              }
-              folderTrail={surface.folderTrail}
-              onPendingChange={(filePath, pending) =>
-                files.onPendingChange(
-                  repository && !isHostPath(filePath)
-                    ? joinHostPath(repository.checkoutRoot, filePath)
-                    : filePath,
-                  pending,
-                )
-              }
-              selectedFilePending={
-                surface.kind === "file" && files.pendingSurfaceIds.has(surface.id)
-              }
-              workspaceMutationId={props.workspaceMutationId}
-            />
+                }
+                selectedFilePending={
+                  surface.kind === "file" && files.pendingSurfaceIds.has(surface.id)
+                }
+                workspaceMutationId={externalFileSourceRef ? null : props.workspaceMutationId}
+              />
+            </FileLinkOpenerContext>
           </div>
         </div>
       );
