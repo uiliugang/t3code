@@ -1149,6 +1149,95 @@ it.effect(
 );
 
 it.effect(
+  "backs off consecutive unchanged settled delivery polls from 15m to 30m and 60m and resets on edit or manual refresh",
+  () => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const gets = yield* Queue.unbounded<WorkItemId>();
+      const issueReads = yield* Queue.unbounded<number>();
+      const mcmReads = yield* Queue.unbounded<number>();
+      const sql = yield* SqlClient.SqlClient;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+
+      yield* TestClock.adjust("0 seconds");
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      test.publish(2);
+      yield* sync.drain();
+      expect(test.item().delivery?.syncedRevision).toBe(1);
+
+      const advanceMinutes = (minutes: number) =>
+        Effect.forEach(
+          Array.from({ length: minutes }),
+          () =>
+            TestClock.adjust("1 minute").pipe(
+              Effect.andThen(Queue.take(gets)),
+              Effect.tap((id) => Effect.sync(() => expect(id).toBe(item.id))),
+            ),
+          { discard: true },
+        );
+
+      const baselineReads = test.reads();
+      test.onGet((id) => Queue.offer(gets, id));
+      test.onRead(() => Queue.offer(issueReads, test.reads()));
+      test.onMcmRead(() => Queue.offer(mcmReads, test.mcmReads()));
+
+      // First settled poll occurs at 15 minutes and finds no changes, backing off to 30 minutes.
+      yield* advanceMinutes(14);
+      expect(test.reads()).toBe(baselineReads);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 1);
+
+      // Second unchanged settled poll waits 30 minutes, then backs off to the 60-minute cap.
+      yield* advanceMinutes(29);
+      expect(test.reads()).toBe(baselineReads + 1);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 2);
+
+      // Third unchanged settled poll waits 60 minutes (capped at 60m).
+      yield* advanceMinutes(59);
+      expect(test.reads()).toBe(baselineReads + 2);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 3);
+
+      // Manual refresh resets the settled cadence back to 15 minutes.
+      yield* sync.refresh(item.id);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 4);
+
+      yield* advanceMinutes(14);
+      expect(test.reads()).toBe(baselineReads + 4);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 5);
+
+      // Editing the item wakes on the next tick and resets the settled cadence back to 15 minutes.
+      yield* test.edit();
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 6);
+
+      yield* advanceMinutes(14);
+      expect(test.reads()).toBe(baselineReads + 6);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 7);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
   "throttles awaiting_merge background polling to 5 minutes and wakes immediately once PRs merge",
   () => {
     const test = setup("meituan", 0);
