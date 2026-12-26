@@ -162,6 +162,8 @@ export type ManagedWorktreesListOptions = ManagedWorktreesListInput & {
   readonly threadIds?: ReadonlySet<ThreadId>;
   /** Automatic cleanup already proved nothing can be removed; skip worktree git inspection. */
   readonly skipBlockedInspection?: boolean;
+  /** Automatic cleanup defers full-index submodule scans to `remove` once a group is due. */
+  readonly skipSubmoduleInspection?: boolean;
   /** Resolves each thread's local-file retention rule during automatic cleanup listing. */
   readonly resolveKeepWhen?: (projectId: ProjectId) => WorktreeKeepWhen;
   /** Receives each inspected checkout's freshly resolved HEAD commit during listing. */
@@ -239,73 +241,6 @@ const make = Effect.gen(function* () {
       (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
     );
   };
-  const cleanUntrackedCheckout = (checkoutRoot: string) =>
-    git
-      .execute({
-        operation: "ManagedWorktrees.cleanUntracked",
-        cwd: checkoutRoot,
-        args: ["clean", "-ffdx"],
-      })
-      .pipe(
-        Effect.catch((firstError) =>
-          Effect.gen(function* () {
-            const listed = yield* git
-              .execute({
-                operation: "ManagedWorktrees.listUntrackedForChmod",
-                cwd: checkoutRoot,
-                args: ["status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=normal"],
-                allowNonZeroExit: true,
-                maxOutputBytes: 16 * 1024 * 1024,
-              })
-              .pipe(Effect.option);
-            if (
-              Option.isNone(listed) ||
-              listed.value.exitCode !== 0 ||
-              listed.value.stdoutTruncated
-            ) {
-              return yield* firstError;
-            }
-            const resolvedRoot = path.resolve(checkoutRoot);
-            const entries = listed.value.stdout.split("\0");
-            const targets: string[] = [];
-            for (let index = 0; index < entries.length; index += 1) {
-              const entry = entries[index]!;
-              if (entry.length < 4) continue;
-              const status = entry.slice(0, 2);
-              if (
-                status[0] === "R" ||
-                status[0] === "C" ||
-                status[1] === "R" ||
-                status[1] === "C"
-              ) {
-                index += 1;
-                continue;
-              }
-              if (status !== "??" && status !== "!!") continue;
-              const target = path.resolve(resolvedRoot, entry.slice(3));
-              if (target !== resolvedRoot && contains(resolvedRoot, target)) {
-                targets.push(target);
-              }
-            }
-            if (targets.length === 0) {
-              return yield* firstError;
-            }
-            yield* Effect.tryPromise({
-              try: async () => {
-                for (const target of targets) {
-                  await makeTreeWritable(NodeFSP, target);
-                }
-              },
-              catch: () => firstError,
-            });
-            return yield* git.execute({
-              operation: "ManagedWorktrees.cleanUntracked",
-              cwd: checkoutRoot,
-              args: ["clean", "-ffdx"],
-            });
-          }),
-        ),
-      );
   const canonical = (target: string) =>
     fs.realPath(target).pipe(
       Effect.catchIf(
@@ -1414,11 +1349,13 @@ const make = Effect.gen(function* () {
     options?: {
       readonly keepWhen?: WorktreeKeepWhen | undefined;
       readonly skipBlockedInspection?: boolean | undefined;
+      readonly skipSubmoduleInspection?: boolean | undefined;
       readonly reportIgnoredFiles?: boolean | undefined;
     },
   ) {
     const keepWhen = options?.keepWhen;
     const skipBlockedInspection = options?.skipBlockedInspection ?? false;
+    const skipSubmoduleInspection = options?.skipSubmoduleInspection ?? false;
     const reportIgnoredFiles = options?.reportIgnoredFiles ?? true;
     const { projectRows, projectPaths, scopes, managedRoots } = context;
     const owner = group.threads.find((thread) => thread.deletedAt === null) ?? group.threads[0]!;
@@ -1607,7 +1544,9 @@ const make = Effect.gen(function* () {
                       ),
                 ),
               ),
-              reason === null ? hasSubmoduleFiles(identity) : Effect.succeed(false),
+              reason === null && !skipSubmoduleInspection
+                ? hasSubmoduleFiles(identity)
+                : Effect.succeed(false),
             ],
             { concurrency: 2 },
           );
@@ -1806,6 +1745,7 @@ const make = Effect.gen(function* () {
         inspect(group, context, {
           keepWhen: resolveGroupKeepWhen(group, input.resolveKeepWhen),
           skipBlockedInspection: input.skipBlockedInspection,
+          skipSubmoduleInspection: input.skipSubmoduleInspection,
           reportIgnoredFiles: !input.skipBlockedInspection,
         }).pipe(
           Effect.map((result) => {
@@ -2008,8 +1948,6 @@ const make = Effect.gen(function* () {
                         return yield* new ManagedWorktreeError({
                           detail: "Worktrees containing submodules must be cleaned manually.",
                         });
-                      if (options?.keepWhen === "tracked-changes")
-                        yield* cleanUntrackedCheckout(resource.identity.checkoutRoot);
                       const commonDirKey = yield* canonical(resource.identity.commonDir);
                       const removeTree = removeLinkedWorktree({
                         stopWorktreeIndexRefresh: git.stopWorktreeIndexRefresh,
@@ -2018,6 +1956,7 @@ const make = Effect.gen(function* () {
                         repositoryGitDir: resource.identity.commonDir,
                         worktreePath: resource.identity.checkoutRoot,
                         force: false,
+                        allowUntracked: options?.keepWhen === "tracked-changes",
                         makeWritable: true,
                         execute: git.execute,
                         run: (args, cwd) =>

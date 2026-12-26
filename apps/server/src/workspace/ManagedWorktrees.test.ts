@@ -781,34 +781,35 @@ it.live.each([
       const context = yield* fixture();
       const { fs, path, resources, git } = context;
       const firstCheckout = resources.map((resource) => resource.checkoutRoot).sort()[0]!;
-      const layer =
-        files === "tracked-during-clean"
-          ? context.layer.pipe(
-              Layer.provide(
-                Layer.succeed(
-                  GitVcsDriver.GitVcsDriver,
-                  GitVcsDriver.GitVcsDriver.of({
-                    ...git,
-                    execute: (input) =>
-                      Effect.gen(function* () {
-                        if (
-                          input.operation === "ManagedWorktrees.cleanUntracked" &&
-                          input.cwd === firstCheckout
-                        )
-                          yield* fs
-                            .writeFileString(
-                              path.join(firstCheckout, "file.txt"),
-                              "new tracked edit",
-                            )
-                            .pipe(Effect.orDie);
-                        return yield* git.execute(input);
-                      }),
-                  }),
-                ),
-              ),
-            )
-          : context.layer;
+      const gitOperations: string[] = [];
+      const layer = context.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            GitVcsDriver.GitVcsDriver,
+            GitVcsDriver.GitVcsDriver.of({
+              ...git,
+              execute: (input) =>
+                Effect.gen(function* () {
+                  gitOperations.push(input.operation);
+                  if (
+                    files === "tracked-during-clean" &&
+                    input.operation === "ManagedWorktrees.recheckBranch" &&
+                    input.cwd === firstCheckout
+                  )
+                    yield* fs
+                      .writeFileString(path.join(firstCheckout, "file.txt"), "new tracked edit")
+                      .pipe(Effect.orDie);
+                  return yield* git.execute(input);
+                }),
+            }),
+          ),
+        ),
+      );
       const checkout = resources[1]!.checkoutRoot;
+      const firstUntracked = path.join(firstCheckout, "untracked-before-refusal.txt");
+      if (files === "tracked-during-clean") {
+        yield* fs.writeFileString(firstUntracked, "keep untracked on refusal");
+      }
       const target = path.join(
         checkout,
         files === "dependencies"
@@ -861,15 +862,18 @@ it.live.each([
           },
         );
         assert.equal(result!.outcome, removed ? "removed" : "failed", result!.detail);
+        assert.notInclude(gitOperations, "ManagedWorktrees.cleanUntracked");
         for (const resource of resources)
           assert.equal(yield* fs.exists(resource.checkoutRoot), !removed);
-        if (!removed && files !== "tracked-during-clean")
+        if (!removed)
           assert.equal(yield* fs.readFileString(target), "preserve according to policy");
-        if (files === "tracked-during-clean")
+        if (files === "tracked-during-clean") {
           assert.equal(
             yield* fs.readFileString(path.join(firstCheckout, "file.txt")),
             "new tracked edit",
           );
+          assert.equal(yield* fs.readFileString(firstUntracked), "keep untracked on refusal");
+        }
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
@@ -1007,6 +1011,20 @@ it.live("inspects large indexes and retains submodules beyond the output buffer"
       const [blocked] = yield* service.list({});
       assert.equal(blocked!.status, "blocked");
       assert.equal(blocked!.reason, "Worktrees containing submodules must be cleaned manually.");
+      const [deferred] = yield* service.list({
+        skipBlockedInspection: true,
+        skipSubmoduleInspection: true,
+      });
+      assert.equal(deferred!.status, "ready");
+      const [deferredRemoval] = yield* service.remove(
+        { targets: [deferred!], deleteIgnoredFiles: true },
+        { beforeRemove: Effect.void, releaseIdleSessions: true, keepWhen: "tracked-changes" },
+      );
+      assert.equal(deferredRemoval!.outcome, "failed");
+      assert.equal(
+        deferredRemoval!.detail,
+        "Worktrees containing submodules must be cleaned manually.",
+      );
       assert.equal(
         (yield* service.remove({ targets: [blocked!], deleteIgnoredFiles: true }))[0]!.outcome,
         "failed",
@@ -1676,6 +1694,7 @@ it.live(
         const reportedHeads = new Map<string, string>();
         const [trackedOnly] = yield* service.list({
           skipBlockedInspection: true,
+          skipSubmoduleInspection: true,
           resolveKeepWhen: () => "tracked-changes",
           onResourceHead: (checkoutPath, commitSha) => {
             reportedHeads.set(checkoutPath, commitSha);
@@ -1698,6 +1717,7 @@ it.live(
           ),
         );
         assert.notInclude(operations, "ManagedWorktrees.branch");
+        assert.notInclude(operations, "ManagedWorktrees.submodules");
 
         operations.length = 0;
         inspectArgs.length = 0;
