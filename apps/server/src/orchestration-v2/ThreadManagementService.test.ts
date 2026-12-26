@@ -34,6 +34,7 @@ import {
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
@@ -556,6 +557,7 @@ it.effect(
   () => {
     const projectId = ProjectId.make("project:thread-management:wait");
     const parentId = ThreadId.make("thread:thread-management:wait-parent");
+    const { ended, tracer } = makeSpanCollector();
     const layer = makeLayer();
 
     return Effect.gen(function* () {
@@ -685,7 +687,25 @@ it.effect(
       const waited = yield* Fiber.join(waiter);
       expect(waited.run?.id).toBe(firstRun.id);
       expect(waited.run?.status).toBe("completed");
-    }).pipe(Effect.provide(layer));
+
+      const immediate = yield* threads.waitForThread({
+        projectId,
+        threadId: parentId,
+        runId: firstRun.id,
+        untilDelegatedWorkSettled: true,
+        timeoutMs: 60_000,
+      });
+      expect(immediate.run?.id).toBe(firstRun.id);
+      expect(immediate.timedOut).toBe(false);
+
+      const waitSpans = ended.filter(
+        (span) => span.name === "ThreadManagementService.waitForThread",
+      );
+      expect(waitSpans.map((span) => span.attributes.get("t3.trace.long_lived"))).toEqual([
+        true,
+        undefined,
+      ]);
+    }).pipe(Effect.withTracer(tracer), Effect.provide(layer));
   },
 );
 
