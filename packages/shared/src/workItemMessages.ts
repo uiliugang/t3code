@@ -153,7 +153,6 @@ export const workItemMessages: Readonly<Record<string, string>> = {
   failed: "失败",
   cancelled: "已取消",
   recovering: "恢复中",
-  "Create task from message": "从消息创建任务",
   "Retry agent": "重试 agent",
   "Search current page": "搜索当前页",
   "New worktree": "新建 worktree",
@@ -184,7 +183,6 @@ export const workItemMessages: Readonly<Record<string, string>> = {
   "Select results and describe the integrated deliverable. Running agents must finish or be stopped first.":
     "选择结果并说明整合后的交付内容。提交前，请等待运行中的 agent 完成或将其停止。",
   "Selected execution evidence": "所选执行的证据",
-  "Task created": "任务已创建",
   "These references were recorded at submission. Verify the integrated deliverable separately.":
     "这些引用在提交验收时记录。请单独验证整合后的交付内容。",
   "Workspace path": "工作区路径",

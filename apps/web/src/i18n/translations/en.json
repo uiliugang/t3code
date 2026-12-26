@@ -1,4 +1,18 @@
 {
+  "3285a72e3c54dfb1": "Unknown device",
+  "506dde8d68833380": "Unknown",
+  "13f1e50c1cee26df": "Now",
+  "e4dd96709b8fccf9": "Can connect",
+  "eae1124565a84f49": ["Paired ", ["date"]],
+  "fad1f29684c130f6": ["May still have access to ", ["environments"], "."],
+  "b5d72a1a7d9e697e": "This may be the device you're using.",
+  "ab7d5903575b6096": "You can't revoke the device you're using.",
+  "d95d19c4df945da6": "They look the same, but may be different devices.",
+  "ac80e6d6db3fbefa": ["You can't revoke clients on ", ["environments"], "."],
+  "870561906726e7b1": "No access",
+  "c97264361b2fcd48": "Wants access",
+  "e93c7d300004d24c": ["Wants access to ", ["environment"]],
+  "120bfc3e92025463": "Pairing link open",
   "a400c4040bb2a105": "Approval",
   "cd510d9826cff631": "Question",
   "5eb143fcfce2f9c5": "Milestone",
@@ -416,6 +430,29 @@
   "b6bcd5a674924f68": "Pull requests",
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Usage",
+  "a7176246592abe76": "View only",
+  "12be08143e973c23": "Off",
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " minute"],
+        "other": ["Every ", ["count"], " minutes"]
+      }
+    ]
+  ],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " second"],
+        "other": ["Every ", ["count"], " seconds"]
+      }
+    ]
+  ],
+  "bed764f3d7060bcc": "Before cache expires",
   "a4656c0da1840e7b": [
     "Using ",
     ["names"],
@@ -515,6 +552,19 @@
     ]
   ],
   "fdd298e5952bda51": "Answer the question to edit queued messages",
+  "0ae5631a48a3f69f": [
+    "Updated ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": [["count"], "h ago"],
+        "minutes": [["count"], "m ago"],
+        "now": "just now",
+        "other": [["count"], "d ago"]
+      }
+    ]
+  ],
   "ea21c65daf87e2cb": "Enter a name for this view.",
   "e904762129dd1de6": ["Use ", ["max"], " characters or fewer."],
   "171d2bd28d10fcc1": "A view with this name already exists.",
@@ -527,6 +577,11 @@
   "5b87f053a6eade85": "is one of",
   "6423fe9168b2edb6": "starts with",
   "05c1655392b7b6f4": "exists",
+  "9015fb7c3fbd1578": ["Can't change ", ["environment"]],
+  "940ee98ee3c7a51e": ["Can't change ", ["count"], " environments"],
+  "4412335bf4a482f1": ["Mixed · off on ", ["environment"]],
+  "eccdc8dd7a6b0ddd": ["Mixed · on for ", ["environment"]],
+  "2218eeffd86ecfd6": ["Mixed · on for ", ["count"], " of ", ["total"]],
   "ae5217891f33d8de": "Agent access for 24h",
   "e2e8254c030c566c": "Hidden from agent",
   "56bee13ecd65205d": "Stored securely, never shown to the agent",
@@ -3185,6 +3240,8 @@
     ["timeoutMs"],
     "ms."
   ],
+  "4060dde727a89567": [["environment"], " didn't answer."],
+  "62542601efda1082": [["environment"], " gave an unexpected answer."],
   "62111f83eab9de94": [
     "Remote environment endpoint returned an invalid response from ",
     ["url"],
@@ -3633,6 +3690,10 @@
   "a8c1a1e41c6653b5": "Usage database and Go key",
   "38d3b175ee996092": "Account usage from Cursor",
   "991b6ef93df44316": "Session history",
+  "e8afbd4194912418": "Reads its session history and sign-in.",
+  "59b07e1480fafc69": "Reads its usage database and Go key.",
+  "57284451f30ec803": "Reads your account's usage from Cursor.",
+  "5a8fe9ec38fb777e": "Reads its session history.",
   "ffe2543835965fb9": ["Updating ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Updating ", ["count"], " providers…"],
   "c0c720add533e30c": "Updating…",
@@ -6115,6 +6176,7 @@
   "71ef516a6e88d519": "Could not load DPoP proof key.",
   "3f9563182b529c14": "Could not sign DPoP proof.",
   "ff1dd4ea3170126c": "Could not check relay client availability.",
+  "71f3883411c73c52": "Turn the tunnel on once on that computer, so it can install what it needs.",
   "a70625f38285bc8f": [
     "T3 Code cannot install the relay client automatically on ",
     ["platform"],
@@ -6157,9 +6219,11 @@
   "a5f88f29cfa6eec8": "Choose an environment first.",
   "1bd57949b37ef271": "This connection needs permission to view and manage T3 Connect settings.",
   "5bc460c4c96a778f": "Wait until the current T3 Connect settings can be read.",
+  "95b073613e3f05cc": "Untitled session",
   "835eef455a42162d": "Disconnected here, but T3 Connect still lists it. Remove it in Account.",
   "05b23bfec4b2894d": "Sign in to T3 Connect before enabling this.",
   "36d30c17a8318d98": "This connection needs the relay configuration permission to configure T3 Connect.",
+  "57134ca8449d29b3": "Your T3 Connect account is out of tunnels.",
   "4dab407e4b5bb516": "Choose a folder on the other machine.",
   "36ece9a6a959f73c": "Could not start the clone.",
   "26ae99e654c28a70": "This machine",
@@ -7037,6 +7101,26 @@
   ],
   "c36d8cc2ca5c87b3": "Provider update failed",
   "cddefc89c74b753c": "Provider updates failed",
+  "ee259f524d89c2a9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " update on ", ["environment"], "."],
+        "other": [["count"], " updates on ", ["environment"], "."]
+      }
+    ]
+  ],
+  "a2dc6f9019170ad9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " update on ", ["environments"], " environments."],
+        "other": [["count"], " updates on ", ["environments"], " environments."]
+      }
+    ]
+  ],
   "f6fa827ac8537e98": ["Updating ", ["provider"]],
   "a32905165825492a": [
     [
@@ -7353,6 +7437,7 @@
   "bbcecf4812943489": "Update",
   "0f653542ff9c0cae": [["action"], " for ", ["serverLabel"]],
   "f8725d62bc72896d": "Switch tracks in About → Update track",
+  "988aa861f1b7241d": "More info",
   "048a22fa4de22f96": "Update the desktop app on that machine to update this server.",
   "8df5e79b235d946a": ["Regenerating… (", ["count"], ")"],
   "d5c00487eb087c4c": ["Regenerate titles (", ["count"], ")"],
@@ -7424,6 +7509,7 @@
   "b655b62eded46c1a": "Could not load older threads. Retry",
   "2c9a9539e606d4fd": "No threads in the selected environments",
   "067beea7d8f6e2c9": "Show all environments",
+  "c07e952ac796cc4b": "Show all repositories",
   "6392f9e0f61ae70c": "No projects yet",
   "19df05d390e2c3ae": "Show all projects",
   "84fa7d3765db7e84": "No threads yet",
@@ -8732,6 +8818,13 @@
   ],
   "857a246a038cdef7": "The project did not appear in the desktop app.",
   "004b2b37fbbf025e": ["Managed by ", ["organization"], "."],
+  "a9441aac26d163eb": "You don't have permission",
+  "d4c57417c54e216e": "Turn it on at the computer",
+  "675c0687ceae76b2": "Turn off Agent activity first",
+  "9ad09de728f6ef95": "Turn off the managed tunnel?",
+  "0aba2562528266bd": ["This device loses its connection to ", ["environments"], "."],
+  "7a51c7bdce99ab47": ["You can't turn it back on from here for ", ["environments"], "."],
+  "688280f8a1e75025": "Turn off",
   "32fc030f2962f0cf": "Connect to this server to check releases.",
   "5a1e853f540c005e": "This server does not support GitHub release lookups. Update it before checking releases.",
   "3950a193377316b0": ["Could not check releases: ", ["reason"]],
@@ -8770,6 +8863,20 @@
   "6299380f954608f7": "Could not reach this environment. Try again.",
   "8083855caa76e0e9": "Agent sign-in",
   "cbb0ab0547a749c5": "Read only",
+  "9fe2138f65f17c92": "Custom",
+  "7411bdeb7cecff5d": ["Sign out all other clients on ", ["environment"], "?"],
+  "a3ba97233cdeb61c": ["Sign out all other clients on ", ["count"], " environments?"],
+  "436d833f066e20b7": [
+    "This signs every other client out of ",
+    ["environments"],
+    " and ends unused pairing links."
+  ],
+  "5effc6199cade99e": ["Links from other machines stop working: ", ["machines"], "."],
+  "242f1aecbd300a3e": [
+    "On ",
+    ["environments"],
+    " they can sign back in through T3 Connect, because approval is off."
+  ],
   "9240bd2df689ab30": "Read projects and threads. Cannot start, message or change anything.",
   "a6a09f42e0a46d4c": "The environment returned an address this page will not open.",
   "c869b4b20ebcd982": "The sign-in could not continue.",
@@ -9144,9 +9251,42 @@
   "e55ff4d51ddf9acb": ["Healthy · ", ["seconds"], "s"],
   "15166c1be00d83be": "Unavailable",
   "98221e86b713e652": "Checking…",
+  "b5dc71921c078689": "No connected environments.",
+  "e638c560cb338127": "No authorized clients.",
+  "8d4eca3355d9ff35": ["Not shown while offline: ", ["environments"]],
+  "5f3dee6722e040bf": [["environment"], " isn't connected."],
+  "b63693fdf33d30fb": ["You can't manage access to ", ["environment"], "."],
+  "46ba525042bcf602": ["Revoke ", ["name"], " on ", ["environment"], "?"],
+  "146a671f11d4b6ad": ["Revoke ", ["name"], " on ", ["count"], " environments?"],
+  "8ea10b641148d528": ["This signs this client out of ", ["environments"], "."],
+  "b9d80ae67b7a9536": ["If the other ", ["name"], " is the same device, revoke that one too."],
+  "47418e1437520a03": ["It may keep its access to ", ["environments"], "."],
+  "189c02b65f66cd67": [
+    "On ",
+    ["environments"],
+    " it can sign back in through T3 Connect, because approval is off."
+  ],
   "434454a0d31e8eab": "Failed to start",
   "e64431d59b1605cf": ["Found in ", ["agents"]],
   "135da465e56d2ce3": [["count"], " of ", ["total"]],
+  "7a3fbaac3170fbda": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " session"],
+        "other": [["count"], " sessions"]
+      }
+    ]
+  ],
+  "346112031bda707f": "Connected now",
+  "02bd7fbe438241b8": ["Last connected ", ["time"]],
+  "fa905b6d79cee6b4": "<1m left",
+  "0e3706ce246e062c": [["count"], "m left"],
+  "0e6324cdcc5494c6": [["count"], "h left"],
+  "51d1e328cda18a2f": [["count"], "d left"],
+  "51ff4b14a3664903": ["Can't see clients on ", ["environments"], "."],
+  "8fdabcc14086937b": ["Pairing links are off by policy on ", ["environments"], "."],
   "a9bc2aeb397a892e": "No supervised tasks yet",
   "3a674f8f0b7c7da4": [
     ["running"],
@@ -9413,6 +9553,9 @@
   "5b77aa0071e5b735": "Send",
   "ffabe82493bb2edc": "Selection is too long to cite",
   "9e1e62e0dcb6c4a6": "Cite selection in composer",
+  "3f14c9a413fb5094": "Shorten selection",
+  "66181bbbc33b88fc": "Cite",
+  "b6b373dd217d8ca9": "Ask in side chat",
   "a3a757da09429992": "Background work",
   "b4e94c16db1d9373": "subagent",
   "a296bc3c238859b9": "command",
@@ -10122,6 +10265,11 @@
   "e9a32d3bc6c4b17d": "Under pace",
   "0424f7ef1bbd30f8": "Limits",
   "4dd4656ecbf1e048": "Set up",
+  "e284d76bb8a2f715": [["used"], " of ", ["max"], " tokens"],
+  "4dfea773d58f15a8": ["Input: ", ["tokens"]],
+  "b0147a5f9ad9ba7e": ["Cached: ", ["tokens"]],
+  "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
+  "b2a0a04b4f8b6bcc": ["Compacts at ", ["tokens"]],
   "95937b8d260b6a03": [["timeLeft"], "% of the window left"],
   "faee49a94a7f52f7": ["Resets in ", ["duration"], " · ", ["time"]],
   "0f31682a17c49180": [["used"], "% used"],
@@ -10593,12 +10741,6 @@
     ["limit"],
     "-attachment limit."
   ],
-  "d9f5bf8eeef91a04": [
-    "Remove ",
-    ["name"],
-    " from the message?\nIt is referenced in your text; removing it also removes every reference."
-  ],
-  "4d88bf4222a02fd6": "Remove this image from the message?\nIt is referenced in your text; removing it also removes every reference.",
   "61f63d3502263578": ["Couldn't bring ", ["name"], " into this message"],
   "57a1ed5a183f619f": [["reason"], " Remove the chip or attach the file again."],
   "da42facd035a4101": "Downloading it from the source failed.",
@@ -10818,6 +10960,7 @@
   "e6c774f715d65012": "Link date unavailable",
   "94faa9bf76c95da8": ["Linked ", ["date"]],
   "d72c13c30407b66f": "Managed tunnel",
+  "20c926c1fb1d93c4": "Connect from any network",
   "e05efae41456075d": "Activity publishing only",
   "0f5ad7a7eada5770": ["Confirm deregistration of ", ["environment"]],
   "531e92cd18322177": "Deregistering…",
@@ -11596,6 +11739,7 @@
   "dfeb121b3d5b58c6": ["Update T3 Code on ", ["environment"]],
   "77270e69fabec88c": ["This device needs the View relay permission on ", ["environment"], "."],
   "a9698336bd4db2c3": ["Fix: ", ["fix"]],
+  "66e7650ca867ad61": "This setting is no longer available.",
   "f035d15b725e7af5": "When the app opens the sign-in page, choose what it may do and approve with your T3 Connect account.",
   "815797a8ec35954c": [
     "When ",
@@ -11716,7 +11860,6 @@
   "621605b2a21e3ef5": "Installed",
   "f05e14274ba999ff": ["Install ", ["agent"]],
   "3cb18bcc0f51cfd2": "Starting the official installer…",
-  "fafa2027faa4bc6f": "Installs with the official installer.",
   "1f9bc880de61009e": "Install",
   "f171602fc732804c": "Hide command",
   "baeff3aad0343559": "Show command",
@@ -12441,6 +12584,7 @@
     }
   ],
   "40aef797726fc7a7": ["Searching every host for “", ["query"], "”"],
+  "9eed6b8050b41f7a": "Nothing loaded so far matches it. Load more pull requests to search older ones, or try fewer words.",
   "904ba7dd648e09c0": "All",
   "497c9e51db9e4bce": "Drafts only",
   "2d1a5f9429b12bf0": "Hide drafts",
@@ -13054,6 +13198,10 @@
   "131f2af2717d2232": "Invalid regular expression",
   "c9da72a875e4c67b": "Clipboard API is unavailable while copying version.",
   "739ae9d3715dd287": "Failed to copy version to the clipboard.",
+  "00b07ccfc441a061": "Clients",
+  "4448aefa25b4f40a": "Every device and browser that can connect, and when each environment last saw it.",
+  "0e814c9db0cce5b4": "Sign out all other clients",
+  "8056ab028242a2bd": "Couldn't check who has access",
   "9b43664a04147b5d": "The ACP could not be prepared.",
   "c7cec4c4386e7d75": "Searching the ACP Registry.",
   "5103edea2c6ef17d": "Refreshing ACP Registry results.",
@@ -13306,7 +13454,10 @@
   "3485db010ff57d6d": "Clipboard copy unavailable",
   "66a7329b9fd2f45f": "Showing the full value instead.",
   "327d060c2cf9c51c": "Pairing link",
+  "c8b9f4a676c2c21e": "Linked machine",
+  "d5fc596e8730f22e": "Limited",
   "21a479a4e2ae9e93": ["Link created at ", ["time"]],
+  "9e63ae73ea8df3f1": "Pairing link scopes",
   "7e1af7e45a4afe12": "Copy code",
   "dbe183a9dbab32db": "Show link",
   "ed2bb78baf496744": "Hosted app pairing link",
@@ -13314,24 +13465,54 @@
   "e4492a691453dc80": "Clipboard copy is unavailable here. Open or manually copy this hosted app link on the device you want to connect.",
   "433cae14fadad2c9": "Clipboard copy is unavailable here. Open or manually copy this full pairing URL on the device you want to connect.",
   "d9f4dc4452ea2a59": "Clipboard copy is unavailable here. Manually copy this code into another client.",
+  "e3b779ad4005fa71": "Pairing link. Scan to open on another device",
   "0f789aa53e979191": "Revoking…",
+  "09ba343962484e0f": "Endpoint the pairing QR code and URL use",
   "c3634a39f8c033a6": "Revoke",
+  "1af78ee204448b39": ["Revoke on ", ["count"]],
+  "4e78b94f800a981d": [["name"], " may still have access"],
+  "a35f28f68e2bdf8a": ["Revoked on: ", ["environments"]],
+  "785ab3baf50c6767": ["Revoke this session on ", ["environment"], "?"],
+  "bc25b5601e5a26dc": [["name"], ", paired ", ["date"], "."],
+  "9632dbc64e5b24b5": [["name"], " at ", ["address"], ", paired ", ["date"], "."],
   "3e8600bbd366d3b6": "Copy link",
   "dbffeb94bb6f66bb": "Copy other",
   "a04b8b310b86dada": "Copy code only",
-  "dd89d1ad1667ec1e": ["Connected for ", ["duration"]],
   "923433741e1c10a2": "Connected",
   "4c036a30f07c7caf": ["Last connected at ", ["time"]],
   "3590f38baae16865": "Not connected yet.",
-  "a23b92692940232f": "It disconnects now and needs a new pairing link to connect again.",
-  "ba804d5da65a41af": "It disconnects now. If it is another device, it has to be approved here before it can connect again.",
+  "482ac93c8b53e590": "The session you're using now stays.",
+  "5fd60ee78c90ba20": "Its other sessions here end too.",
+  "b8e807658f728d5b": "Its other sessions here can end too.",
+  "9a5cbda6f54635b3": "It needs a new pairing link to connect again.",
+  "7f00009c5b93e810": "It needs approval to connect again.",
+  "1bb3aff73b9b4f5e": "It can sign back in through T3 Connect, because approval is off.",
   "c01765f188188dcf": "Failed to create pairing URL.",
   "78664316c3e044ca": "Could not create pairing URL",
+  "7a561a33e7334fdb": "e.g. Living room iPad",
+  "83415d81aad5dbb9": "Creating…",
+  "ec5e89ce54bc1048": "Create link",
+  "d15bc134303f23f2": "Default",
   "b9a29a7513949379": "Terminal commands can read or change files within the server account’s permissions.",
   "cd904b1454c70227": "This client can change who can issue pairing credentials.",
   "d94faa282a751961": "This client can create or revoke access for other devices.",
   "814f90c6276141ed": "Setup",
   "deac3ea8d60804a3": "Disable",
+  "568aae4a722512f5": "Granted scopes",
+  "95e792b0c8b0121a": "Create a new link to share from this client.",
+  "c70997735272aa6c": "Copy the token and pair from another client using this backend's reachable host.",
+  "13488d9b83ff07dc": "Share",
+  "5adbfd44f824ee4e": "Reach this machine via",
+  "ee9a4237b04b3cf5": "No QR for this endpoint. Another device scanning a loopback link would dial itself; copy the URL for use on this machine instead.",
+  "1565dfce5dec4b82": "Create pairing link",
+  "b40e476b23c85e10": "Generate a one-time link that another device can use to pair with this backend as an authorized client.",
+  "f9688fef8cc2ff10": "Client label (optional)",
+  "f65d50129cd76fd7": "Limit what the paired client can do.",
+  "4e3d361728cb9b37": "Read only",
+  "e9b142be5c4b1e9a": "Select at least one permission.",
+  "cbff27b770de81c2": "Setup required",
+  "1c5879d287821457": "Set as default",
+  "4082cde5252183e6": "Reachable at",
   "61918b75e76d6335": "Balanced",
   "60be730d7d5032dc": "Performance",
   "1cf82eac83527dee": "Battery saver",
@@ -13369,6 +13550,10 @@
   "e593fe77f4223f91": ["Uses custom intervals. Shared policy: ", ["profile"], "."],
   "41d8d2d3dbd01588": "Reset background activity to default",
   "254a0df29d26ca17": "Mixed",
+  "a8e582922e9a7ff3": "Allowed",
+  "874596678e6f3e2c": "Not granted",
+  "e72c1b0a9ef2ff0c": "Full",
+  "d8b7199edb364a4e": "Standard",
   "d35e3d78db4d3e28": "Advanced (one environment)",
   "f7f2d487262facf6": "Connect an environment to configure the assistant.",
   "c22c6a20316ceaa5": ["Could not enable ", ["name"]],
@@ -13555,11 +13740,13 @@
   "2d911c334e9f2a0d": "Checking Codex.",
   "cbbe7293960a5d6f": ["Using your installed Codex · v", ["version"], "."],
   "8ab39dcbb580141d": ["Managed by T3 Code · v", ["version"], "."],
-  "ce84e0c74d921247": "Using your installed Codex.",
-  "971ac9e4c3a1fbad": "Managed by T3 Code.",
+  "b9c862d60252ffbd": "Update Codex",
+  "2ce519c30604fc15": "Uses the custom binary path below.",
+  "5c41a133a076f2d5": "T3 Code can't install it here.",
   "76b43259ce12e1d7": "T3 Code downloads and manages Codex for you.",
   "66f98835467ce801": "Finishing sign-in...",
   "222f13f4adfb81ed": ["Continue as ", ["email"], " on OpenAI."],
+  "505101204c4bea25": "On OpenAI, sign in with the account you choose here.",
   "ba40572040ee5f0f": "Finish signing in in your browser.",
   "ed66a38561f3551f": "Toggle account email visibility",
   "b7dfcbdfda54b4e4": "Click to reveal email",
@@ -13590,6 +13777,30 @@
     "."
   ],
   "ee07cdc25d1562d0": "Update Codex",
+  "a7c971fa72a5be93": "T3 Connect devices",
+  "2d761e289538592f": "Could not deny the device",
+  "72291148e8383f9f": "Could not approve the device",
+  "24cb27df6ff1c9fc": "Approve",
+  "485d8d60c22f0aaa": [
+    "Waiting for approval ·",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
+  "03bb02ededb84783": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Approve only if the device in front of you shows this code."
+  ],
+  "7c5eb60743d53f71": "Deny",
   "ae91cd3b448ad7b8": "Desktop",
   "52559ef17524e0f4": "Built-in",
   "e4f32631fbac3645": "External",
@@ -13650,9 +13861,32 @@
   "40c0719e5564bdfa": "Failed to disable Tailscale HTTPS.",
   "79cca4d998390db3": "Could not disable Tailscale HTTPS",
   "013949ad896e32ac": "Failed to revoke pairing link.",
+  "327e882f6ded4e7d": "This pairing link has been used, revoked, or has expired.",
+  "ea8701b3facb4a6f": "This client isn't listed by any connected environment.",
+  "ab78101c235783a5": "Separate sessions with the same name",
+  "b74e994bcf970883": "What each environment says about this client",
+  "6f67d1124faee517": ["Revoke on ", ["count"], " environments"],
+  "3d9febf0b185622d": "Client scopes",
+  "49117e987fca1a96": ["Revoke on ", ["environment"]],
+  "ee9249732796c1e0": "Use in another app (MCP)",
+  "fd10d26cf062a1f3": "Create link",
+  "3bc87e304318762a": "The action could not be completed. Try again.",
   "dff23614ef9faa84": "Could not revoke pairing link",
-  "c0141018210d6de2": "Failed to revoke client access.",
   "b7015c38581f686e": "Could not revoke client access",
+  "080160002915c666": "Require approval for new devices",
+  "73dd0f86f5363431": "The device has to be approved here before it can connect again.",
+  "37f8524dd30c3934": "Devices that sign in to your T3 Connect account wait until someone already connected approves them.",
+  "84c5b67dab5b9144": "Makes environments available to your other devices through T3 Connect.",
+  "aa2bb35cec64b218": "Lets other devices open an environment's local servers. Off: browser tabs stream from it instead.",
+  "c445f8b9be0a7fe0": "Sends activity to mobile notifications and Live Activities. Works without T3 Connect.",
+  "09f5d96f9361bdd8": "Keeps webhook requests for up to 24 hours while an environment is offline, then delivers them.",
+  "3b9afc126e12469b": "A change applies to every environment that is connected and allows it.",
+  "0a570a74e01a6da5": "Tunnel not working",
+  "19bceaa4b0a695ee": "Couldn't check T3 Connect",
+  "78901263cee625c0": "Your permissions",
+  "1937be30afd0bde8": "What this client may do on each environment.",
+  "3646ab3a86dc88c4": "Permission",
+  "85dce58cc95211df": "Show",
   "3e4b562f883d33b8": "Revoked 1 other client",
   "9c0c2b3c20e3c78b": [
     [
@@ -13668,8 +13902,9 @@
   "2a2edb6abfed5ac8": "Connect this environment to manage who can access it.",
   "084c575a3deafc62": "This connection does not have permission to manage access.",
   "05eafb32f5469017": "Revoked access for all other devices",
-  "9c1b99fcc371af0f": "Failed to revoke other clients.",
   "316902c450bb7c62": "Could not revoke other clients",
+  "0513507264b264c3": "Require approval",
+  "14ed820c14822664": "New T3 Connect devices wait",
   "c769ccb88389d452": "Failed to switch the backend on.",
   "3e804a199e8fac42": "Failed to switch the backend off.",
   "cb0f6b15004a8e41": "Could not switch backend on",
@@ -14925,6 +15160,7 @@
   "e636ebfc847ff8c6": "That model is already built in.",
   "ce06f2664d54ec51": ["Model slugs must be ", ["max"], " characters or less."],
   "90c8a3431ca24c6e": "That custom model is already saved.",
+  "e4bb872214805946": "This custom model no longer exists.",
   "9a2449c6baaee57c": "Enable all",
   "6b1b2a61ea19e415": "Disable all",
   "d418eea30fe3a72c": [
@@ -15031,6 +15267,7 @@
   "a5da2235db62fa30": ["Argument ", ["number"]],
   "69e76525c4ea77a0": ["Remove argument ", ["number"]],
   "deb8ed2903a131cd": "Add argument",
+  "e7daed778fd4247a": [["label"], ": show ", ["scopes"]],
   "3b21cf1c0ea2f677": "Enter a valid value. It was not saved.",
   "b43d4173a5e01eb9": "Primary device",
   "d1e5de2eda5d830b": "Local device",
@@ -15095,6 +15332,13 @@
   "4a5322248e3eb6a1": "Update required",
   "fb86ececef091faa": ["Update this environment to manage ", ["name"], "."],
   "4737b0dad5c901c7": ["Checking ", ["name"], "."],
+  "2d2ebf90be26bf17": [
+    "Runs ",
+    ["vendor"],
+    "'s installer, which may also change your shell profile."
+  ],
+  "f069a45313594bae": ["Installs on ", ["environment"], "."],
+  "661c0c350ffee76c": ["Downloads ", ["size"], " MB to ", ["environment"], "."],
   "194825587b4774fd": ["Downloading ", ["downloaded"], " MB of ", ["total"], " MB."],
   "db6a463e0ab588d4": ["Extracting ", ["name"], "."],
   "0d638292306b307d": "Installed.",
@@ -16028,6 +16272,7 @@
       }
     ]
   ],
+  "a799e6d770a336e4": [["size"], " freed"],
   "878dfa56ffa95ed2": ["Increase ", ["label"]],
   "13e7faef464f6529": [
     [
@@ -16054,9 +16299,9 @@
   "a13c935d29f2427f": "Remove worktrees whose pull request is merged and whose commits are included in the default branch.",
   "b07db61c2970af24": "Delete settled subagent worktrees",
   "e264b3ae8ea831ca": "Remove isolated subagent worktrees this many days after both the subagent and its parent task settle. Branches and thread history are kept.",
-  "3a8efe91af5691da": "Includes ignored files, except node_modules.",
-  "57b6da999c6ba69d": "Deletes untracked and ignored files, including .env.",
-  "1076a32182269155": "Keeps edits and untracked files. Deletes ignored files, including .env.",
+  "bcd03e39c08fb78a": "Includes ignored files, except node_modules. Kept worktrees lose only node_modules.",
+  "f34614273868765e": "Deletes untracked and ignored files, including .env. Kept worktrees lose only installed packages and build caches.",
+  "0a01f3b2f73aa22e": "Keeps edits and untracked files. Deletes ignored files, including .env. Kept worktrees lose only installed packages and build caches.",
   "322ac4ef68a717f0": "Mixed across selected machines",
   "0dbc230e5b611b70": "Agents and side chats",
   "686d65b5604bcb71": [
@@ -16492,6 +16737,7 @@
   "ad480c858a398334": "Runs on this machine.",
   "9707bea3eb79cb1a": "Plain HTTP to another machine; T3 Code won't send it a sign-in.",
   "87f474254f5564fe": "Turned off in settings.",
+  "2a942f0bc16dcc63": "HTTP quota source",
   "c05d6d0dace18dc4": "Only agents working in this project get these.",
   "d13f97c11d2f322b": "Reset all",
   "d7bf7c4fdd617190": "Checking your MCP servers…",
@@ -16736,7 +16982,7 @@
   "b708198b57dd1531": "Fast",
   "a2095e1dd5ceb0a2": "Max",
   "21c4783f565470ea": "Fast Mode",
-  "cb68793da3337543": "Thinking intensity",
+  "6c454ad3dfb0f8f3": "Thinking",
   "3b240ec4e6df5717": "Off",
   "a520461deea14bce": "Minimal",
   "9c53bd6985434b6b": "Build",
@@ -16770,24 +17016,18 @@
     " idle min"
   ],
   "d0e96f3fe761fab8": "Custom API endpoint",
-  "727cca16c1bafcd9": [
-    ["name"],
-    " CLI (",
-    ["binary"],
-    ") was not found on PATH. Install it or set a custom binary path in Advanced settings below."
-  ],
   "8666717172688da8": "Checking provider status",
   "e855a298a345f695": "Waiting for the server to report installation and authentication details.",
   "c0e943a50a58a9bf": "This provider is installed but disabled for new sessions in T3 Code.",
   "0e32cc7d63961210": "Not found",
   "f07b905ec4f8c3cb": "CLI not detected on PATH.",
-  "514a62d6f8d8def2": ["Not authenticated · ", ["account"]],
+  "08edaeb8f59af541": ["Not authenticated · ", ["method"]],
   "70a1cf200c5e035f": "Not authenticated",
   "95ed222ecd6d69b3": "Installed · Sign-in not checked",
   "847d799e8022d258": "The provider is installed, but the server could not fully verify it.",
   "93195db6f63012c0": "Unavailable",
   "0beaafddbbdc15ea": "The provider failed its startup checks.",
-  "a677f7797865a8dd": ["Authenticated · ", ["account"]],
+  "bcc224427dcbd12b": ["Authenticated · ", ["method"]],
   "c3d8eeb0eb52e4da": "Available",
   "ae7501d6e36b6604": "Unsupported version",
   "ba7fdeef79575be4": "Known broken version",
@@ -16852,6 +17092,9 @@
   "6cc80e231e32f6d3": "Keybindings",
   "c77fb2068a5a56ec": "Providers",
   "dd52aea15db9ef48": "Devices",
+  "f019762dfe74c117": "Other clients",
+  "d957c0b43a644b6a": "Pairing links",
+  "de69229a2886f20a": "Client",
   "c1d65ff684515b18": "Scheduled tasks",
   "c3b53d05717c10dd": "Source control",
   "643ce90b70e3e880": "Worktrees",
@@ -17128,6 +17371,7 @@
   "05687ad16a38bd2d": "pull request merge squash rebase last selected",
   "a7c420e54506ca34": "Issue trackers",
   "1960fc2260c6be6d": "linear issues tracker team api key connect bind project",
+  "3de25d9875977472": "Source control providers",
   "92a25b63cc3bf98d": "Server environment",
   "21eb8942d936fa12": "Git fetch interval",
   "ae890328c0aa7f00": "automatic remote branch refresh background credentials security keys seconds off",
@@ -17165,6 +17409,11 @@
   "33a5b339776a29de": "Publish agent activity",
   "2871d7ead7da3488": "mobile push notifications live activities cloud tunnel",
   "918229b38ab2c831": "Preview tunnel",
+  "bea57df90163628b": "Open local servers elsewhere",
+  "1d8d992f311ad550": "Agent activity",
+  "13c99e288a2f97be": "Send it to your phones",
+  "151615723cf5ecd3": "Hold webhooks",
+  "078f435792420947": "Deliver them when it's back",
   "f3ad6fb1c4a347e5": "localhost loopback port forwarding open on this device browser tabs stream security",
   "c9830652a255727f": "connections server backend local remote access administrative permissions scope pairing links qr code authorized clients sessions revoke endpoint",
   "1c1929d5704758d3": "Linked environments",
@@ -18829,15 +19078,13 @@
   "6ad6ee34140ffa21": "Group sidebar by tag",
   "527be028ac4c4156": "Switch sidebar to flat list",
   "8635a6ab1cd3aecd": ["New thread in #", ["name"]],
-  "2d319100fc592b46": [
-    "Select 1 or more repositories, or start with 0 repositories to pre-fill #",
-    ["name"],
-    ". Selecting repositories derives tags from them."
-  ],
-  "730d8d728fe0068f": "Select 0, 1, or multiple single repositories. Combined legacy projects are hidden.",
+  "5279f7365b589632": ["Select repositories, or start without one to pre-fill #", ["name"], "."],
+  "42c30fa4199c366b": "Select 0, 1, or multiple repositories to start a thread.",
   "442f0b28549f1847": "Search repositories…",
   "000911665fdb0498": "Search repositories",
   "00f3121107471f03": "Environment filter",
+  "157c35337e21c7b6": "This machine",
+  "f5065ffe02812006": "Remote",
   "99a646af07e96ea9": "Save tags",
   "1618eb9eabefe88d": "Edit tag",
   "f5f8c03e18405e44": "New tag",
@@ -18916,7 +19163,6 @@
   "9694e2d0ecae5b5f": "Show all repositories",
   "2b14c69068233450": ["Start in #", ["name"], " (No repo)"],
   "1848ff3b0cb52b7b": "Start without repository",
-  "6ef812dcd1a9fa27": ["Start in ", ["name"]],
   "fbccbec67fc29f23": [
     [
       "count",
@@ -18927,9 +19173,29 @@
       }
     ]
   ],
+  "6439d1a303b789be": "Some environments are hidden by the sidebar filter.",
   "a65ad03dda72be9a": "All",
+  "ace3070cbeb32e31": "Show fewer",
+  "9da34002deebdb07": [
+    "No matching repositories on",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
   "b81fd1ad62b019ae": "No matching repositories.",
   "88f2ab1f71cc4b0d": "Scratch threads are unavailable on the selected environment.",
+  "0835c108d19201de": "Run on",
+  "0976b640a7e8201a": [
+    "Start in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "799e90d6ea80ae77": ", needs you",
   "796823e950369538": ", failed",
   "76c2117d528fbfb4": ", unread",

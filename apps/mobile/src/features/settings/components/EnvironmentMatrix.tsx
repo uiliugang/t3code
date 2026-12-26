@@ -243,6 +243,7 @@ export function MatrixListRow(props: {
   readonly title: string;
   readonly tone?: "action" | "danger";
   readonly note?: MatrixNote | null | undefined;
+  readonly oneLine?: boolean;
   readonly value?: string;
   /** The row's action, drawn as text: the whole row performs it. */
   readonly action?: string;
@@ -279,7 +280,11 @@ export function MatrixListRow(props: {
           {props.title}
         </Text>
         {note ? (
-          <Text textRole="footnote" className={NOTE_CLASS_NAMES[note.tone]}>
+          <Text
+            textRole="footnote"
+            numberOfLines={props.oneLine ? 1 : undefined}
+            className={NOTE_CLASS_NAMES[note.tone]}
+          >
             {note.text}
           </Text>
         ) : null}

@@ -6,6 +6,7 @@ import { openPreviewSession } from "./components/preview/openPreviewSession";
 import {
   hasOpenRightPanelSurface,
   isUnscopedLinearSurface,
+  openPanelInPlace,
   rightPanelHostRef,
   type RightPanelSurface,
   selectThreadRightPanelState,
@@ -75,6 +76,7 @@ export function pullRequestsSearchForRestore<S extends object>(
   };
 }
 
+/** Opens the view where it was and leaves the user in place: going there is the caller's. */
 export async function reopenClosedView(
   view: ClosedView,
   options: {
@@ -99,13 +101,22 @@ export async function reopenClosedView(
         : { colorScheme: view.snapshot.colorScheme }),
     });
     if (result._tag === "Failure") return false;
-    panels.openBrowser(ref, result.value.tabId);
+    openPanelInPlace(() => panels.openBrowser(ref, result.value.tabId));
     return true;
   }
+  return openPanelInPlace(() => reopenPanelTab(view, options.workspaceAvailable));
+}
+
+function reopenPanelTab(
+  view: Extract<ClosedView, { kind: "panel-tab" }>,
+  workspaceAvailable: boolean,
+): boolean {
+  const panels = useRightPanelStore.getState();
+  const ref = view.threadRef;
   const surface = view.surface;
   if (isUnscopedLinearSurface(surface)) return false;
   if (
-    !options.workspaceAvailable &&
+    !workspaceAvailable &&
     (surface.kind === "files" || (surface.kind === "file" && !surface.attachment))
   )
     return false;

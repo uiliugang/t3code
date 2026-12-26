@@ -509,6 +509,7 @@ function repositoryCloneUrls(
 const decodeViewerLogin = decodeJsonResult(Schema.Struct({ login: TrimmedNonEmptyString }));
 
 const decodeRestPullRequests = decodeJsonResult(Schema.Array(Schema.Unknown));
+const decodeJsonBody = decodeJsonResult(Schema.Unknown);
 const decodeCreatedPullRequest = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -550,6 +551,15 @@ const decodeRestPullRequest = Schema.decodeUnknownOption(
           owner: Schema.Struct({ login: Schema.String, type: Schema.String }),
         }),
       ),
+    }),
+  }),
+);
+
+const decodeCreatedBase = Schema.decodeUnknownOption(
+  Schema.Struct({
+    base: Schema.Struct({
+      ref: Schema.String,
+      repo: Schema.Struct({ default_branch: Schema.String }),
     }),
   }),
 );
@@ -1415,6 +1425,7 @@ export const make = Effect.gen(function* () {
       );
     }),
     createsDraftChangeRequests: true,
+    refusesDuplicateChangeRequests: true,
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);
@@ -1447,6 +1458,26 @@ export const make = Effect.gen(function* () {
             repositoryUnreadable(locator),
           ),
         );
+        // The pull request is open now, so a reply that cannot be read must not fail this.
+        const decoded = decodeJsonBody(response.body);
+        const node = Result.isSuccess(decoded)
+          ? Option.getOrNull(decodePullRequestNode(restPullRequestNode(decoded.success)))
+          : null;
+        const record = node === null ? null : toPullRequestRecord(node);
+        if (record !== null) {
+          const base = Result.isSuccess(decoded)
+            ? Option.getOrUndefined(decodeCreatedBase(decoded.success))?.base
+            : undefined;
+          return {
+            ...toChangeRequest(record),
+            ...(base === undefined
+              ? {}
+              : {
+                  baseDefaultBranch: base.repo.default_branch,
+                  intoDefaultBranch: base.ref === base.repo.default_branch,
+                }),
+          };
+        }
         return Option.match(decodeCreatedPullRequest(response.body), {
           onNone: () => undefined,
           onSome: (created) => ({
@@ -1456,7 +1487,10 @@ export const make = Effect.gen(function* () {
             baseRefName: created.base.ref,
             headRefName: created.head.ref,
             ...(typeof created.base.repo?.default_branch === "string"
-              ? { baseDefaultBranch: created.base.repo.default_branch }
+              ? {
+                  baseDefaultBranch: created.base.repo.default_branch,
+                  intoDefaultBranch: created.base.ref === created.base.repo.default_branch,
+                }
               : {}),
           }),
         });

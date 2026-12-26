@@ -256,6 +256,25 @@ describe("applyShellStreamEvents", () => {
     expect(afterCursor.archivedThreads).toBe(seed.archivedThreads);
     expect(applyShellStreamEvent(afterCursor, { kind: "cursor", sequence: 5 })).toBe(afterCursor);
 
+    const afterUnrelatedRemove = applyShellStreamEvent(seed, {
+      kind: "thread.removed",
+      sequence: 5,
+      location: "active",
+      threadId: ThreadId.make("not-in-shell"),
+    });
+    expect(afterUnrelatedRemove.threads).toBe(seed.threads);
+    expect(afterUnrelatedRemove.archivedThreads).toBe(seed.archivedThreads);
+
+    const afterActivePatch = applyShellStreamEvent(seed, {
+      kind: "thread.patched",
+      sequence: 5,
+      location: "active",
+      threadId: tracked.id,
+      patch: { itemCount: 3 },
+    });
+    expect(afterActivePatch.archivedThreads).toBe(seed.archivedThreads);
+    expect(afterActivePatch.projects).toBe(seed.projects);
+
     const noopPatched = applyShellStreamThreadPatch(tracked, {
       title: tracked.title,
       itemCount: tracked.itemCount,

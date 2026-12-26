@@ -236,6 +236,7 @@ function ConnectDeviceRequestToasts({
   readonly environmentLabel: string;
 }) {
   const t = useUiTranslation();
+  const m = useMessages();
   const navigate = useNavigate();
   const access = useEnvironmentQuery(authEnvironment.accessChanges({ environmentId, input: null }));
   const approve = useAtomCommand(authEnvironment.approveConnectDevice, { reportFailure: false });
@@ -274,7 +275,7 @@ function ConnectDeviceRequestToasts({
       toasts.current.delete(id);
     }
     for (const { id, request, remainingMs } of live) {
-      const device = describeConnectDeviceClient(request, t);
+      const device = describeConnectDeviceClient(request, m);
       const title = t("A device wants to connect to {environment}", {
         environment: environmentLabel,
       });

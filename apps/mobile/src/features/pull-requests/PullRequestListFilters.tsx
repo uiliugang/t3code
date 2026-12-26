@@ -1,3 +1,5 @@
+import { useEnvironmentSymbol } from "../../state/environmentSymbol";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { msg, useGT, useMessages, plural, part, type Msg } from "gt-react-native";
 import type { ReactNode } from "react";
@@ -87,7 +89,7 @@ export interface PullRequestFilterMenu {
  * Builds the list filters and Android toolbar controls from the same selection state.
  */
 export function usePullRequestListFilters(props: {
-  readonly environments: readonly { id: string; label: string }[];
+  readonly environments: readonly { id: EnvironmentId; label: string }[];
   readonly environmentId: string | null;
   readonly onEnvironmentChange: (id: string | null) => void;
   readonly value: PullRequestListControls;
@@ -291,6 +293,7 @@ export function usePullRequestListFilters(props: {
   const environmentLabel =
     props.environments.find((environment) => environment.id === props.environmentId)?.label ??
     allEnvironmentsLabel;
+  const symbolOf = useEnvironmentSymbol();
   const environmentActions = choices(
     "environment",
     Object.fromEntries([
@@ -298,7 +301,12 @@ export function usePullRequestListFilters(props: {
       ...props.environments.map((environment) => [environment.id, environment.label]),
     ]),
     props.environmentId ?? "",
-  );
+  ).map((action) => {
+    const environment = props.environments.find(
+      (candidate) => id("environment", candidate.id) === action.id,
+    );
+    return environment === undefined ? action : { ...action, image: symbolOf(environment.id) };
+  });
   const stateActions = choices("state", resolveOptions(STATES, m), value.state);
   const involvementActions = choices(
     "involvement",

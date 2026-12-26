@@ -104,6 +104,11 @@ interface EnvironmentQueryAtomOptions<Input, A, E, R> extends Omit<
   readonly staleTimeMs?: number;
   readonly idleTtlMs?: number;
   readonly refreshIntervalMs?: number;
+  /**
+   * Decides whether the current query result should arm the periodic `refreshIntervalMs` timer.
+   * Defaults to refreshing every non-final result.
+   */
+  readonly shouldRefreshOnInterval?: (result: AsyncResult.AsyncResult<A, unknown>) => boolean;
   /** Each change of the returned signal refreshes the query; `query` is the data it refreshes. */
   readonly refreshTrigger?: (
     target: {
@@ -113,6 +118,18 @@ interface EnvironmentQueryAtomOptions<Input, A, E, R> extends Omit<
     query: Atom.Atom<AsyncResult.AsyncResult<A, unknown>>,
   ) => Atom.Atom<unknown> | undefined;
   readonly isFinal?: (value: A) => boolean;
+  /**
+   * Decides whether a cached failure should trigger revalidation on remount.
+   * Defaults to treating every failure without a fresh previous success as stale.
+   */
+  readonly isFailureStale?: (
+    target: {
+      readonly environmentId: EnvironmentIdType;
+      readonly input: Input;
+    },
+    result: AsyncResult.Failure<unknown, unknown>,
+    registry: AtomRegistry.AtomRegistry,
+  ) => boolean;
   /**
    * Runs where each server answer lands, before readers see it, so derived records (summaries,
    * snapshots, watches) come from the producer instead of from components watching the data.
@@ -626,8 +643,24 @@ const refreshEveryUntilFinal =
       { initialValueTarget: self },
     );
 
-const isStale = (result: AsyncResult.AsyncResult<unknown, unknown>, staleTimeMs: number) => {
+const isStale = (
+  result: AsyncResult.AsyncResult<unknown, unknown>,
+  staleTimeMs: number,
+  isFailureStale?: (
+    result: AsyncResult.Failure<unknown, unknown>,
+    registry: AtomRegistry.AtomRegistry,
+  ) => boolean,
+  registry?: AtomRegistry.AtomRegistry,
+) => {
   if (result.waiting) return false;
+  if (
+    result._tag === "Failure" &&
+    isFailureStale !== undefined &&
+    registry !== undefined &&
+    !isFailureStale(result, registry)
+  ) {
+    return false;
+  }
   const success =
     result._tag === "Failure" ? Option.getOrUndefined(result.previousSuccess) : result;
   if (success?._tag !== "Success") return result._tag === "Failure";
@@ -641,7 +674,13 @@ const isStale = (result: AsyncResult.AsyncResult<unknown, unknown>, staleTimeMs:
  * It reads `self` as a dependency, not a subscription, so `self` goes idle with its last reader.
  */
 export const revalidateOnMount =
-  (staleTimeMs: number) =>
+  (
+    staleTimeMs: number,
+    isFailureStale?: (
+      result: AsyncResult.Failure<unknown, unknown>,
+      registry: AtomRegistry.AtomRegistry,
+    ) => boolean,
+  ) =>
   <A, E>(
     self: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
   ): Atom.Atom<AsyncResult.AsyncResult<A, E>> =>
@@ -649,7 +688,10 @@ export const revalidateOnMount =
       self,
       (get) => {
         const current = get(self);
-        if (Option.isNone(get.self()) && isStale(current, staleTimeMs)) {
+        if (
+          Option.isNone(get.self()) &&
+          isStale(current, staleTimeMs, isFailureStale, get.registry)
+        ) {
           let active = true;
           get.addFinalizer(() => {
             active = false;
@@ -657,7 +699,9 @@ export const revalidateOnMount =
           // Deferred out of the build, which runs while React renders. A plain read drops this
           // node before the task runs, so only a mount refetches.
           get.registry.schedulerAsync.makeDispatcher().scheduleTask(() => {
-            if (active && isStale(get.once(self), staleTimeMs)) get.refresh(self);
+            if (active && isStale(get.once(self), staleTimeMs, isFailureStale, get.registry)) {
+              get.refresh(self);
+            }
           }, 0);
           // Keep one-shot readers mounted until the scheduled revalidation settles.
           return AsyncResult.waiting(current);
@@ -984,12 +1028,15 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
     if (entry === undefined) {
       const isFinal = (result: AsyncResult.AsyncResult<A, unknown>) =>
         options.isFinal !== undefined && Option.exists(AsyncResult.value(result), options.isFinal);
+      const stopIntervalRefresh = (result: AsyncResult.AsyncResult<A, unknown>) =>
+        isFinal(result) ||
+        (options.shouldRefreshOnInterval !== undefined && !options.shouldRefreshOnInterval(result));
       // Interval and trigger wrappers stay outside the cache TTL so unmounted queries stop
       // polling and drop their subscription to `cache` immediately while `cache` stays warm.
       const intervalQuery =
         options.refreshIntervalMs === undefined
           ? cache
-          : cache.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, isFinal));
+          : cache.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, stopIntervalRefresh));
       const refreshTrigger = options.refreshTrigger?.(target, cache);
       const active =
         refreshTrigger === undefined
@@ -1001,7 +1048,12 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
     const existing = entry.members.get(mountScope);
     if (existing !== undefined) return existing;
     const member = entry.active.pipe(
-      revalidateOnMount(options.staleTimeMs ?? 30_000),
+      revalidateOnMount(
+        options.staleTimeMs ?? 30_000,
+        options.isFailureStale === undefined
+          ? undefined
+          : (result, registry) => options.isFailureStale!(target, result, registry),
+      ),
       Atom.withLabel(`${options.label}:${key}${mountScope === undefined ? "" : `:${mountScope}`}`),
     );
     entry.members.set(mountScope, member);

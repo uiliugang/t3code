@@ -591,11 +591,13 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
   );
 
   it.effect(
-    "runs proactive relay DPoP renewal 60s before expiry and retries after 5s on 503",
+    "runs proactive relay DPoP renewal 60s before expiry, overlaps descriptor prefetch with bootstrap, and retries after 5s on 503",
     () => {
+      const rotatedRelay = "https://deep-relay-rotated.example.test";
       const box = Story.Host.define("env-dpop-proactive-relay", {
         label: "Proactive Relay Box",
         httpBaseUrl: "https://deep-relay.example.test",
+        aliasOrigins: [rotatedRelay],
         dpopEnabled: true,
       });
 
@@ -619,6 +621,63 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
         Auth.setRelay(box, { connectFault: null }),
         Story.advance("5 seconds"),
         Auth.expectCounts(box, { relayConnectsDelta: 2 }),
+
+        // Expiring relay DPoP renewal probes the cached endpoint concurrently with relay /connect and reuses it once.
+        Auth.setRelayDpop(box, { expiresInMs: 30_000 }),
+        Auth.setRelay(box, { gate: "hold" }),
+        Auth.rememberCounts(box),
+        Auth.startAttempt(box, { as: "prefetch-same-host", kind: "dpop-http" }),
+        Story.settle(),
+        Auth.expectCounts(box, {
+          relayConnectsDelta: 1,
+          descriptorFetchesDelta: 1,
+          tokenExchangesDelta: 0,
+        }),
+        Auth.setRelay(box, { gate: "release" }),
+        Auth.expectAttempt("prefetch-same-host", { sharedToken: { count: 1 } }),
+        Auth.expectCounts(box, {
+          relayConnectsDelta: 1,
+          descriptorFetchesDelta: 1,
+          tokenExchangesDelta: 1,
+        }),
+
+        // When relay rotates hostnames during renewal, the old prefetch is discarded and the new host is probed.
+        Auth.setRelayDpop(box, { expiresInMs: 30_000 }),
+        Auth.setRelay(box, {
+          gate: "hold",
+          endpoint: {
+            httpBaseUrl: rotatedRelay,
+            wsBaseUrl: "wss://deep-relay-rotated.example.test",
+          },
+        }),
+        Auth.rememberCounts(box),
+        Auth.startAttempt(box, { as: "prefetch-rotated-host", kind: "dpop-http" }),
+        Story.settle(),
+        Auth.expectCounts(box, {
+          relayConnectsDelta: 1,
+          descriptorFetchesDelta: 1,
+          tokenExchangesDelta: 0,
+        }),
+        Auth.setRelay(box, { gate: "release" }),
+        Auth.expectAttempt("prefetch-rotated-host", { sharedToken: { count: 1 } }),
+        Auth.expectCounts(box, {
+          relayConnectsDelta: 1,
+          descriptorFetchesDelta: 2,
+          tokenExchangesDelta: 1,
+        }),
+        Story.do("verify rotated relay descriptor and token endpoint", (state) => {
+          const descriptorUrls = state
+            .host(box)
+            .httpRequests.filter((request) => request.pathname === "/.well-known/t3/environment")
+            .map((request) => request.url);
+          expect(descriptorUrls.at(-2)).toBe(
+            "https://deep-relay.example.test/.well-known/t3/environment",
+          );
+          expect(descriptorUrls.at(-1)).toBe(`${rotatedRelay}/.well-known/t3/environment`);
+          expect(state.storage.dpopTokens.get(box.environmentId)?.endpoint.httpBaseUrl).toBe(
+            rotatedRelay,
+          );
+        }),
       );
     },
   );

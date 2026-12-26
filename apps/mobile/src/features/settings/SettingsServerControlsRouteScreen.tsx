@@ -61,6 +61,8 @@ import {
   revokeToolApprovalWrites,
   supportsSharedSettingsSync,
 } from "@t3tools/client-runtime/state/shared-settings";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { mergedWorktreeCleanupState } from "@t3tools/shared/projectSettings";
 import { ManagedWorktreesSection } from "./ManagedWorktreesSection";
@@ -935,7 +937,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     {selectedTargets.map((target) => (
                       <SettingsRow
                         key={target.environmentId}
-                        icon="server.rack"
+                        icon={
+                          ENVIRONMENT_MACHINE_SYMBOLS[
+                            target.serverConfig.environment?.platform
+                              ? resolveEnvironmentMachineKind(target.serverConfig)
+                              : (target.serverConfig.settings?.environmentIcon ?? "server")
+                          ]
+                        }
                         label={target.label}
                         value={gt`Server and provider updates`}
                         onPress={() =>

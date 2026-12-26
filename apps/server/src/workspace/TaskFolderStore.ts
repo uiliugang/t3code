@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 
 /**
  * The record of each task folder. Reads live here so the services that only need to know where a
@@ -128,6 +129,7 @@ const make = Effect.gen(function* () {
 
   const findContaining: TaskFolderStore["Service"]["findContaining"] = Effect.fn(
     "TaskFolderStore.findContaining",
+    { attributes: routineSpan },
   )(function* (target) {
     if (!path.isAbsolute(target)) return null;
     if (pendingWrites === 0) {

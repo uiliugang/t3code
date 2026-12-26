@@ -27,7 +27,11 @@ import {
 
 import { referencedComposerContext, uploadedComposerContext } from "../lib/composerContext";
 import { appAtomRegistry } from "./atom-registry";
-import { abortComposerDraftOperations } from "./composerDraftOperations";
+import {
+  abortComposerDraftOperations,
+  hasComposerAttachmentImports,
+  moveComposerAttachmentImports,
+} from "./composerDraftOperations";
 import { queuedEditDraftKey } from "./queued-edit-draft-key";
 import { setThreadComposerError } from "./thread-composer-error";
 import {
@@ -94,6 +98,11 @@ export function useQueuedRunEdit(threadKey: string | null): QueuedRunEdit | null
   return threadKey === null ? null : (edits[threadKey] ?? null);
 }
 
+export function useQueuedRunEditSaving(threadKey: string | null): boolean {
+  const saving = useAtomValue(queuedRunEdits.savingAtom);
+  return threadKey !== null && saving[threadKey] === true;
+}
+
 /**
  * The run started or was cancelled elsewhere. A changed edit goes back into
  * the thread's composer when that is empty; otherwise it is dropped. Either
@@ -110,7 +119,9 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
   const recoveredText = replaceComposerContextReferences(editDraft.text, (ref) =>
     startedIds.has(ref.contextId) ? "" : ref.source,
   );
-  const editRestorable = recoveredText.trim().length > 0 || editDraft.attachments.length > 0;
+  const importing = hasComposerAttachmentImports(editDraftKey);
+  const editRestorable =
+    recoveredText.trim().length > 0 || editDraft.attachments.length > 0 || importing;
   const modelChanged =
     editDraft.modelSelection !== undefined &&
     !Equal.equals(editDraft.modelSelection, edit.modelSelection);
@@ -119,12 +130,14 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
       modelChanged ||
       editDraft.text !== edit.originalText ||
       editDraft.attachments.length > 0 ||
+      importing ||
       edit.removedExistingAttachment === true,
     // A cleared edit has nothing to put back, so it can only be discarded.
     threadDraftEmpty:
       editRestorable &&
       threadDraft.text.trim().length === 0 &&
-      threadDraft.attachments.length === 0,
+      threadDraft.attachments.length === 0 &&
+      !hasComposerAttachmentImports(threadKey),
   });
   if (recovery === "kept") {
     if (modelChanged)
@@ -137,6 +150,7 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
     }).catch((error: unknown) => {
       console.warn("[queued-run-edit] could not persist the recovered edit", error);
     });
+    moveComposerAttachmentImports(editDraftKey, threadKey);
   }
   clearComposerDraft(editDraftKey, { deferAttachmentCleanup: recovery === "kept" });
   if (recovery === "clean") return;

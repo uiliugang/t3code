@@ -31,7 +31,9 @@ export function ChatGptSharingControl({ provider }: { provider: ServerProvider |
         <span id={speedNoticeId} className="sr-only">
           {t(speedNotice)}
         </span>
-        <TooltipPopup side="top">{t(speedNotice)}</TooltipPopup>
+        <TooltipPopup side="top" describesTrigger={false}>
+          {t(speedNotice)}
+        </TooltipPopup>
       </Tooltip>
       <ChatGptUsageButton size="xs" />
     </div>

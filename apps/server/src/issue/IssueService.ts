@@ -88,10 +88,11 @@ class DetailRead implements Equal.Equal {
   constructor(
     issueKey: string,
     fingerprint: string,
+    brief: boolean,
     lookup: Effect.Effect<TrackerIssueDetail, IssueError>,
   ) {
     this.issueKey = issueKey;
-    this.key = JSON.stringify([issueKey, fingerprint]);
+    this.key = JSON.stringify([issueKey, fingerprint, brief]);
     this.lookup = lookup;
   }
   [Equal.symbol](that: unknown): boolean {
@@ -294,7 +295,10 @@ export class IssueService extends Context.Service<
     readonly summaries: (
       input: IssueSummariesInput,
     ) => Effect.Effect<ReadonlyArray<IssueSummary>, IssueError>;
-    readonly detail: (input: IssueDetailInput) => Effect.Effect<IssueDetail, IssueError>;
+    /** A `brief` detail may lack reactions, events and permissions, for a faster answer. */
+    readonly detail: (
+      input: IssueDetailInput & { readonly brief?: boolean },
+    ) => Effect.Effect<IssueDetail, IssueError>;
     readonly linkMetadata: (input: IssueRef) => Effect.Effect<TrackerIssueLink, IssueError>;
     readonly comments: (
       input: IssueCommentsPageInput,
@@ -969,7 +973,7 @@ const make = Effect.gen(function* () {
 
   const readDetail = Effect.fn("IssueService.readDetail")(function* (
     project: SupportedProject & { readonly writable: boolean },
-    input: IssueDetailInput,
+    input: IssueDetailInput & { readonly brief?: boolean },
   ) {
     const isMeituan = project.tracker === "meituan";
     const meituanCacheKey = MeituanExternalStatusCache.meituanMepTrackerIssueCacheKey({
@@ -999,34 +1003,50 @@ const make = Effect.gen(function* () {
         }
       }
     }
+    const brief = input.brief === true;
     const target = {
       cwd: project.project.workspaceRoot,
       host: project.host,
       scope: project.scope,
       key: input.key,
+      brief,
     };
     if (input.refresh === true) yield* invalidateDetail(project, input.key);
     const snapshot =
       project.tracker === "github" && project.api.snapshotIssueRead !== undefined
         ? yield* project.api.snapshotIssueRead(target)
         : null;
-    const detail =
-      snapshot === null
-        ? toDetail(
-            project,
-            yield* project.api.getIssue(target).pipe(Effect.mapError(toIssueError("detail"))),
-          )
-        : toDetail(
-            project,
-            yield* Cache.get(
+    let trackerDetail: TrackerIssueDetail;
+    if (snapshot === null) {
+      trackerDetail = yield* project.api
+        .getIssue(target)
+        .pipe(Effect.mapError(toIssueError("detail")));
+    } else {
+      const issueKey = detailCacheKey(project, input.key);
+      const lookup = snapshot.read.pipe(Effect.mapError(toIssueError("detail")));
+      // Reuse an already-succeeded whole detail unless its mixed timeline was truncated.
+      const cachedWhole = brief
+        ? Option.filter(
+            yield* Cache.getSuccess(
               details,
               new DetailRead(
-                detailCacheKey(project, input.key),
+                issueKey,
                 snapshot.credentialFingerprint,
-                snapshot.read.pipe(Effect.mapError(toIssueError("detail"))),
+                false,
+                Effect.die("brief probe must not populate whole detail cache"),
               ),
             ),
+            (detail) => detail.timelineTruncated !== true,
+          )
+        : Option.none();
+      trackerDetail = Option.isSome(cachedWhole)
+        ? cachedWhole.value
+        : yield* Cache.get(
+            details,
+            new DetailRead(issueKey, snapshot.credentialFingerprint, brief, lookup),
           );
+    }
+    const detail = toDetail(project, trackerDetail);
     if (isMeituan && Option.isSome(meituanCache)) {
       const isClosed = detail.state.boardCategory === "done" || detail.state.category === "closed";
       const encoded = yield* encodeIssueDetail(detail).pipe(Effect.option);

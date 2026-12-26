@@ -923,3 +923,58 @@ it("keeps optimistic provider order across RPC success before server push, rapid
     act(() => root.unmount());
   }
 });
+
+it("lets summary providers with usage access expand to reveal the Usage access toggle", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const piId = ProviderInstanceId.make("pi");
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    label: "Local",
+    serverConfig: {
+      managedPolicy: undefined,
+      environment: { capabilities: {} },
+      settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances: {} },
+    },
+  };
+  harness.targets = [environment];
+  harness.providers = new Map([
+    [
+      environment.environmentId,
+      [
+        {
+          instanceId: piId,
+          driver: "pi",
+          displayName: "Pi",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [],
+        },
+      ],
+    ],
+  ]);
+  harness.menu = [{ id: "all", selected: true, onPress: vi.fn() }];
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <StrictMode>
+          <SettingsProviderAccountsRouteScreen />
+        </StrictMode>,
+      );
+    });
+    const piButton = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Pi",
+    );
+    expect(piButton).toBeDefined();
+    act(() => piButton!.click());
+    expect(container.textContent).toContain("Usage access");
+    expect(
+      [...container.querySelectorAll("button")].some((button) => button.textContent === "Done"),
+    ).toBe(true);
+  } finally {
+    act(() => root.unmount());
+  }
+});

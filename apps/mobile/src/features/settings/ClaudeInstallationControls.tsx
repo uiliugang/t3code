@@ -1,7 +1,9 @@
+import { vendorInstallerNote } from "@t3tools/client-runtime/provider-install";
 import { isClaudeByok } from "@t3tools/shared/claudeByok";
 import { codexConnectionMode, codexRuntimeSource } from "@t3tools/shared/codexByok";
 import { useAtomValue } from "@effect/atom-react";
 import type { ServerProvider } from "@t3tools/contracts";
+import { useMessages } from "gt-react-native";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
@@ -22,6 +24,7 @@ export function ClaudeInstallationControls({
   readonly connectionDisabled?: boolean;
 }) {
   const t = useUiTranslation();
+  const m = useMessages();
   const instance = {
     driver: provider.driver,
     ...environment.serverConfig.settings.providerInstances[provider.instanceId],
@@ -63,6 +66,7 @@ export function ClaudeInstallationControls({
   const state = installation.data;
   const active =
     state?.phase === "downloading" || state?.phase === "extracting" || state?.phase === "verifying";
+  const installerNote = active ? null : vendorInstallerNote(provider, state ?? null);
   return (
     <View className="gap-2 border-t border-border-subtle px-4 py-3">
       {codex || profiles ? (
@@ -210,6 +214,10 @@ export function ClaudeInstallationControls({
           {installation.error || state?.message ? (
             <Text textRole="footnote" className="text-foreground-muted">
               {state?.message ?? t("Could not read installation status. Reconnect and try again.")}
+            </Text>
+          ) : installerNote !== null ? (
+            <Text textRole="footnote" className="text-foreground-muted">
+              {m(installerNote)}
             </Text>
           ) : null}
           <View className="flex-row flex-wrap gap-2">

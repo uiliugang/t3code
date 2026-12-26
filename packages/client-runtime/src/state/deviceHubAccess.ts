@@ -7,6 +7,8 @@
 import { SSH_BRIDGE_TICKET_QUERY_PARAM } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import type { HttpClient } from "effect/http";
@@ -22,9 +24,13 @@ import {
   type RemoteEnvironmentRequestError,
 } from "../rpc/http.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "./environmentHttpAuth.ts";
-import type { DeviceHubAccess } from "../device/hubAccess.ts";
+import { DEVICE_HUB_ACCESS_EXPIRY_MARGIN_MS, type DeviceHubAccess } from "../device/hubAccess.ts";
 
-export { type DeviceHubAccess, withDeviceHubQuery } from "../device/hubAccess.ts";
+export {
+  type DeviceHubAccess,
+  isDeviceHubAccessExpired,
+  withDeviceHubQuery,
+} from "../device/hubAccess.ts";
 
 const TICKET_TIMEOUT_MS = 8_000;
 
@@ -55,6 +61,20 @@ export const mintMediaTicket = Effect.fn("clientRuntime.state.mintMediaTicket")(
   );
 });
 
+const attachMediaTicket = Effect.fnUntraced(function* (
+  prepared: PreparedConnection,
+  query: Record<string, string>,
+) {
+  const ticket = yield* mintMediaTicket(prepared);
+  query.wsTicket = Redacted.value(ticket.ticket);
+  const nowMs = yield* Clock.currentTimeMillis;
+  const expiresAt = DateTime.toEpochMillis(ticket.expiresAt);
+  // Ignore skewed or already-expired timestamps so a clock ahead of the server cannot loop refreshes.
+  return Number.isFinite(expiresAt) && expiresAt - nowMs > DEVICE_HUB_ACCESS_EXPIRY_MARGIN_MS
+    ? expiresAt
+    : undefined;
+});
+
 export const resolveDeviceHubAccess = Effect.fn("clientRuntime.state.resolveDeviceHubAccess")(
   function* (input: {
     readonly prepared: PreparedConnection;
@@ -67,10 +87,10 @@ export const resolveDeviceHubAccess = Effect.fn("clientRuntime.state.resolveDevi
       const query: Record<string, string> = {};
       // Direct Noise authenticates at the session layer; bridged Host B over Noise still
       // carries `httpAuthorization` and requires Host B's own media `wsTicket`.
-      if (input.prepared.httpAuthorization !== null) {
-        const ticket = yield* mintMediaTicket(input.prepared);
-        query.wsTicket = Redacted.value(ticket.ticket);
-      }
+      const expiresAt =
+        input.prepared.httpAuthorization !== null
+          ? yield* attachMediaTicket(input.prepared, query)
+          : undefined;
       return {
         httpBase,
         wsBase: httpBase.replace(/^http/, "ws"),
@@ -78,22 +98,24 @@ export const resolveDeviceHubAccess = Effect.fn("clientRuntime.state.resolveDevi
         encrypted: true,
         query,
         transport,
+        ...(expiresAt === undefined ? {} : { expiresAt }),
       };
     }
     if (media) {
       const base = input.hubBasePath === "/api/device-hub" ? media.device : media.browser;
       const httpBase = base + input.hubBasePath;
       const query: Record<string, string> = {};
-      if (input.prepared.httpAuthorization !== null) {
-        const ticket = yield* mintMediaTicket(input.prepared);
-        query.wsTicket = Redacted.value(ticket.ticket);
-      }
+      const expiresAt =
+        input.prepared.httpAuthorization !== null
+          ? yield* attachMediaTicket(input.prepared, query)
+          : undefined;
       return {
         httpBase,
         wsBase: httpBase.replace(/^http/, "ws"),
         credentials: false,
         query,
         encrypted: true,
+        ...(expiresAt === undefined ? {} : { expiresAt }),
       };
     }
     if (input.prepared.transport === "noise")
@@ -111,12 +133,13 @@ export const resolveDeviceHubAccess = Effect.fn("clientRuntime.state.resolveDevi
     if (input.prepared.httpAuthorization === null) {
       return { httpBase, wsBase, query: bridgeQuery, credentials: true };
     }
-    const ticket = yield* mintMediaTicket(input.prepared);
+    const expiresAt = yield* attachMediaTicket(input.prepared, bridgeQuery);
     return {
       httpBase,
       wsBase,
-      query: { ...bridgeQuery, wsTicket: Redacted.value(ticket.ticket) },
+      query: bridgeQuery,
       credentials: false,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
     };
   },
 );

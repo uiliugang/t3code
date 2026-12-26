@@ -6,6 +6,7 @@ import {
   withSettingsSecrets,
 } from "@t3tools/contracts";
 import type * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
 
@@ -14,9 +15,13 @@ import type * as Schema from "effect/Schema";
  * it names, read in one batch. A secret that cannot be read, or reads empty, keeps its reference,
  * which `requireSettingsSecretLiteral` turns into an error for the consumer of that field.
  */
-export const resolveSettingsSecrets = Effect.fn("SettingsSecrets.resolve")(function* <
-  Settings extends Readonly<Record<string, unknown>>,
->(resolver: SecretResolver.SecretResolver["Service"], schema: Schema.Top, settings: Settings) {
+export const resolveSettingsSecrets = Effect.fn("SettingsSecrets.resolve", {
+  attributes: routineSpan,
+})(function* <Settings extends Readonly<Record<string, unknown>>>(
+  resolver: SecretResolver.SecretResolver["Service"],
+  schema: Schema.Top,
+  settings: Settings,
+) {
   const pending = secretReferencesInSettings(schema, settings);
   if (pending.length === 0) return settings;
   const values = yield* resolver.read(pending.map(({ reference }) => reference));

@@ -10,6 +10,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Option from "effect/Option";
@@ -130,7 +131,7 @@ import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as ViewedFiles from "./pullRequestViewedFiles.ts";
 import * as RepositoryReviewers from "./pullRequestRepositoryReviewers.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
-import { projectForPullRequestListing } from "./pullRequestTarget.ts";
+import { projectForPullRequestListing, withListingProvider } from "./pullRequestTarget.ts";
 
 export interface PullRequestMergeEvent extends PullRequestRef {
   readonly mergedAt: string;
@@ -223,7 +224,10 @@ export class PullRequestService extends Context.Service<
   PullRequestService,
   {
     readonly list: (
-      input: PullRequestListInput,
+      input: PullRequestListInput & {
+        /** Rows may lack mergeability, labels and review requests. Not for use with `filters`. */
+        readonly brief?: boolean;
+      },
       workspaceRoot?: string,
     ) => Effect.Effect<PullRequestListResult, PullRequestError>;
     readonly listStats: (
@@ -374,6 +378,18 @@ export class PullRequestService extends Context.Service<
     readonly setThreadResolution: (
       input: PullRequestThreadResolutionInput,
     ) => Effect.Effect<void, PullRequestError>;
+    /**
+     * Replies to a review conversation, sets whether it is resolved, or both on one permission
+     * read. `resolutionError` is why resolving failed once the reply was already posted.
+     */
+    readonly respondToThread: (
+      input: PullRequestRef &
+        Pick<PullRequestThreadReplyInput, "threadId"> &
+        Partial<
+          Pick<PullRequestThreadReplyInput, "body"> &
+            Pick<PullRequestThreadResolutionInput, "resolved">
+        >,
+    ) => Effect.Effect<{ readonly resolutionError?: PullRequestError }, PullRequestError>;
     readonly setReaction: (
       input: PullRequestReactionInput,
     ) => Effect.Effect<void, PullRequestError>;
@@ -492,6 +508,8 @@ const FALLBACK_ROUTE_MATCH_PRIORITY = {
 interface WorkspaceProjects {
   /** Every project read, with its repository identity resolved. */
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
+  /** Unstripped project shells retaining fork upstream and origin repository identities. */
+  readonly rawProjects: ReadonlyArray<OrchestrationProjectShell>;
   readonly supported: ReadonlyArray<SupportedProject>;
   readonly unimplemented: ReadonlyMap<
     string,
@@ -662,7 +680,7 @@ function providerDetail(
  * Whether a write may have changed the change request: a host can apply part of a write it then
  * rejects, while a refusal before any host call carries no provider error.
  */
-function mayHaveWritten(exit: Exit.Exit<void, PullRequestError>): boolean {
+function mayHaveWritten(exit: Exit.Exit<unknown, PullRequestError>): boolean {
   if (Exit.isSuccess(exit) || Cause.hasInterrupts(exit.cause)) return true;
   return Option.exists(Cause.findErrorOption(exit.cause), (error) =>
     isPullRequestProviderError(error.cause),
@@ -797,6 +815,7 @@ function withRateLimitBackoff(
     ...(api.mergeMessageRewrite === undefined
       ? {}
       : { mergeMessageRewrite: api.mergeMessageRewrite }),
+    ...(api.readersMayComment === undefined ? {} : { readersMayComment: api.readersMayComment }),
     ...(api.unavailableRequirement === undefined
       ? {}
       : { unavailableRequirement: api.unavailableRequirement }),
@@ -1709,6 +1728,7 @@ const make = Effect.gen(function* () {
     }
     return {
       projects: listingProjects,
+      rawProjects: expanded,
       supported: yield* Effect.forEach(supported, withCredentialScope, {
         concurrency: REPOSITORY_CONCURRENCY,
       }),
@@ -2122,15 +2142,25 @@ const make = Effect.gen(function* () {
     workspaceRoot,
   ) =>
     listWorkspaceProjects({ projectId }, workspaceRoot).pipe(
-      Effect.map(({ projects, supported }) => {
-        const root = projects.find((project) => project.id === projectId);
+      Effect.map(({ projects, rawProjects, supported }) => {
+        const index = projects.findIndex((project) => project.id === projectId);
+        if (index < 0) return undefined;
+        const root = projects[index]!;
+        const rawRoot = rawProjects[index] ?? root;
         // One of several tracked repositories is no default for a pull request named by number.
         const own = supported.find((candidate) => candidate.project === root);
-        if (own === undefined) return root;
-        const identity = own.project.repositoryIdentity;
-        return identity == null || identity.provider === own.kind
-          ? own.project
-          : { ...own.project, repositoryIdentity: { ...identity, provider: own.kind } };
+        if (own === undefined) return rawRoot;
+        const identity = rawRoot.repositoryIdentity;
+        if (identity == null) return rawRoot;
+        const ownHost = own.project.repositoryIdentity?.canonicalKey.split("/")[0]?.toLowerCase();
+        const rawHost = identity.canonicalKey.split("/")[0]?.toLowerCase();
+        const refinedRoot =
+          identity.provider === own.kind || rawHost !== ownHost
+            ? rawRoot
+            : { ...rawRoot, repositoryIdentity: { ...identity, provider: own.kind } };
+        return identity.origin === undefined
+          ? refinedRoot
+          : withListingProvider(refinedRoot, own.kind);
       }),
     );
 
@@ -2154,7 +2184,7 @@ const make = Effect.gen(function* () {
   // Access can change after page load; recheck every write.
   const viewerPermissionsOf = (
     project: SupportedProject,
-    ref: PullRequestRef,
+    ref: PullRequestRef & { readonly threadId?: string },
     operation: string,
     includeUpdateBranch = false,
     includeHeadSha = false,
@@ -2167,6 +2197,7 @@ const make = Effect.gen(function* () {
         number: ref.number,
         includeUpdateBranch,
         ...(includeHeadSha ? { includeHeadSha: true } : {}),
+        ...(ref.threadId === undefined ? {} : { threadId: ref.threadId }),
       })
       .pipe(Effect.mapError(toPullRequestError(operation)));
 
@@ -2549,7 +2580,9 @@ const make = Effect.gen(function* () {
   );
 
   const listUncached = Effect.fn("PullRequestService.listUncached")(function* (
-    input: PullRequestListInput,
+    input: PullRequestListInput & {
+      readonly brief?: boolean;
+    },
     workspaceRoot?: string,
   ) {
     let expiresAt = Infinity;
@@ -2716,6 +2749,7 @@ const make = Effect.gen(function* () {
           limit,
           query: input.query,
           filters: input.filters,
+          brief: input.brief,
           ...(cursor === undefined
             ? {}
             : {
@@ -2842,6 +2876,7 @@ const make = Effect.gen(function* () {
         limit,
         query: input.query,
         filters: input.filters,
+        brief: input.brief,
         ...(cursor === undefined
           ? {}
           : {
@@ -3770,27 +3805,28 @@ const make = Effect.gen(function* () {
             }),
           );
         }
+        const send = project.api
+          .comment({
+            cwd: project.project.workspaceRoot,
+            repository: project.repository,
+            host: project.host,
+            number: input.number,
+            body: input.body,
+          })
+          .pipe(Effect.mapError(toPullRequestError("comment")));
+        if (project.api.readersMayComment === true) return send;
         return viewerPermissionsOf(project, input, "comment").pipe(
-          Effect.flatMap((viewer): Effect.Effect<void, PullRequestError> => {
-            if (!viewer.comment) {
-              return Effect.fail(
-                new PullRequestOperationError({
-                  operation: "comment",
-                  detail:
-                    "You need write access on this repository to comment on a change request.",
-                }),
-              );
-            }
-            return project.api
-              .comment({
-                cwd: project.project.workspaceRoot,
-                repository: project.repository,
-                host: project.host,
-                number: input.number,
-                body: input.body,
-              })
-              .pipe(Effect.mapError(toPullRequestError("comment")));
-          }),
+          Effect.flatMap((viewer) =>
+            viewer.comment
+              ? send
+              : Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "comment",
+                    detail:
+                      "You need write access on this repository to comment on a change request.",
+                  }),
+                ),
+          ),
         );
       }),
     );
@@ -3937,87 +3973,86 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const replyToThread: PullRequestService["Service"]["replyToThread"] = (input) =>
-    (input.body.trim().length === 0
-      ? Effect.fail(
-          new PullRequestOperationError({
-            operation: "replyToThread",
-            detail: "A reply cannot be empty.",
-          }),
-        )
-      : requireProject(input)
-    ).pipe(
-      Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
-        if (!project.api.capabilities.review.reply) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "replyToThread",
-              detail: "This host cannot reply to a review conversation.",
-            }),
-          );
-        }
-        return viewerPermissionsOf(project, input, "replyToThread").pipe(
-          Effect.flatMap((viewer): Effect.Effect<void, PullRequestError> => {
-            if (!viewer.comment) {
-              return Effect.fail(
-                new PullRequestOperationError({
-                  operation: "replyToThread",
-                  detail:
-                    "You need write access on this repository to reply to a review conversation.",
-                }),
-              );
-            }
-            return project.api
-              .replyToThread({
-                cwd: project.project.workspaceRoot,
-                repository: project.repository,
-                host: project.host,
-                number: input.number,
-                threadId: input.threadId,
-                body: input.body,
-              })
-              .pipe(Effect.mapError(toPullRequestError("replyToThread")));
-          }),
-        );
-      }),
-    );
-
-  const setThreadResolution: PullRequestService["Service"]["setThreadResolution"] = (input) =>
-    requireProject(input).pipe(
-      Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
-        if (!project.api.capabilities.review.resolve) {
-          return Effect.fail(
+  const respondToThread: PullRequestService["Service"]["respondToThread"] = Effect.fn(
+    "PullRequestService.respondToThread",
+  )(function* (input) {
+    const { body, resolved } = input;
+    if (body !== undefined && body.trim().length === 0) {
+      return yield* new PullRequestOperationError({
+        operation: "replyToThread",
+        detail: "A reply cannot be empty.",
+      });
+    }
+    const project = yield* requireProject(input);
+    const { api } = project;
+    const canResolve = Effect.suspend(() =>
+      api.capabilities.review.resolve
+        ? Effect.void
+        : Effect.fail(
             new PullRequestOperationError({
               operation: "setThreadResolution",
               detail: "This host cannot resolve a review conversation.",
             }),
-          );
-        }
-        return viewerPermissionsOf(project, input, "setThreadResolution").pipe(
-          Effect.flatMap((viewer): Effect.Effect<void, PullRequestError> => {
-            if (!viewer.resolve) {
-              return Effect.fail(
-                new PullRequestOperationError({
-                  operation: "setThreadResolution",
-                  detail:
-                    "You need write access on this repository, or to have opened this change request, to resolve a review conversation.",
-                }),
-              );
-            }
-            return project.api
-              .setThreadResolution({
-                cwd: project.project.workspaceRoot,
-                repository: project.repository,
-                host: project.host,
-                number: input.number,
-                threadId: input.threadId,
-                resolved: input.resolved,
-              })
-              .pipe(Effect.mapError(toPullRequestError("setThreadResolution")));
-          }),
-        );
-      }),
+          ),
     );
+    if (body === undefined) yield* canResolve;
+    else if (!api.capabilities.review.reply) {
+      return yield* new PullRequestOperationError({
+        operation: "replyToThread",
+        detail: "This host cannot reply to a review conversation.",
+      });
+    }
+    const viewer = yield* viewerPermissionsOf(
+      project,
+      input,
+      body === undefined ? "setThreadResolution" : "replyToThread",
+    );
+    const thread = {
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      number: input.number,
+      threadId: input.threadId,
+      threadVerified: viewer.threadVerified,
+    };
+    if (body !== undefined) {
+      if (!viewer.comment) {
+        return yield* new PullRequestOperationError({
+          operation: "replyToThread",
+          detail: "You need write access on this repository to reply to a review conversation.",
+        });
+      }
+      yield* api
+        .replyToThread({ ...thread, body })
+        .pipe(Effect.mapError(toPullRequestError("replyToThread")));
+    }
+    if (resolved === undefined) return {};
+    // Not one request with the reply: GraphQL runs a request's later mutations even when an earlier
+    // one fails, which would resolve a conversation whose reply was lost.
+    const resolve = canResolve.pipe(
+      Effect.andThen(
+        viewer.resolve
+          ? api
+              .setThreadResolution({ ...thread, resolved })
+              .pipe(Effect.mapError(toPullRequestError("setThreadResolution")))
+          : Effect.fail(
+              new PullRequestOperationError({
+                operation: "setThreadResolution",
+                detail:
+                  "You need write access on this repository, or to have opened this change request, to resolve a review conversation.",
+              }),
+            ),
+      ),
+    );
+    if (body === undefined) {
+      yield* resolve;
+      return {};
+    }
+    return yield* Effect.match(resolve, {
+      onFailure: (resolutionError) => ({ resolutionError }),
+      onSuccess: () => ({}),
+    });
+  });
 
   // Hosts permit reactions from any reader; reading the PR already checks access.
   const setReaction: PullRequestService["Service"]["setReaction"] = (input) =>
@@ -4851,6 +4886,7 @@ const make = Effect.gen(function* () {
         host,
         limit,
         query,
+        brief,
         cursorEntries,
         workspaceRoot,
       ] = JSON.parse(key) as [
@@ -4863,6 +4899,7 @@ const make = Effect.gen(function* () {
         string | null,
         number | null,
         string | null,
+        boolean,
         ReadonlyArray<[string, string]> | null,
         string | null,
       ];
@@ -4876,8 +4913,9 @@ const make = Effect.gen(function* () {
           ...(host === null ? {} : { host }),
           ...(limit === null ? {} : { limit }),
           ...(query === null ? {} : { query }),
+          brief,
           ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
-        } as PullRequestListInput,
+        } as Parameters<typeof listUncached>[0],
         workspaceRoot ?? undefined,
       );
     },
@@ -4923,6 +4961,7 @@ const make = Effect.gen(function* () {
         input.host ?? null,
         input.limit ?? null,
         input.query?.normalize("NFC") ?? null,
+        input.brief === true,
         input.cursors === undefined
           ? null
           : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),
@@ -5536,9 +5575,9 @@ const make = Effect.gen(function* () {
 
   const invalidateRefCache = (ref: PullRequestRef) => {
     const repoScope = repoRefScope(ref);
-    return repoScope === null
-      ? readCache.invalidate(refScope(ref))
-      : readCache.invalidate(refScope(ref)).pipe(Effect.andThen(readCache.invalidate(repoScope)));
+    return readCache.invalidateMany(
+      repoScope === null ? [refScope(ref)] : [refScope(ref), repoScope],
+    );
   };
 
   const matchingProjectsForRepo = (
@@ -5658,29 +5697,28 @@ const make = Effect.gen(function* () {
     } else if (ref.host !== undefined) {
       addRepository(ref.host, ref.repository);
     }
-    yield* invalidateRefCache(ref);
-    if (
-      Option.isSome(meituanCache) &&
-      (project?.kind === "meituan" || isMeituanPullRequestRef(ref))
-    ) {
-      yield* meituanCache.value.invalidate([
-        { kind: "pr", canonicalKey: meituanSummaryCacheKey(ref) },
-      ]);
-    }
-    const epoch = bumpRefEpoch(ref);
-    const invalidatedRepoRefScopes = new Set<string>();
     const primaryRepoRefScope = repoRefScope(ref);
-    if (primaryRepoRefScope !== null) {
-      invalidatedRepoRefScopes.add(primaryRepoRefScope);
-    }
+    const readCacheScopes: Array<string> = [
+      refScope(ref),
+      ...(primaryRepoRefScope === null ? [] : [primaryRepoRefScope]),
+    ];
+    const invalidatedRepoRefScopes = new Set<string>(
+      primaryRepoRefScope === null ? [] : [primaryRepoRefScope],
+    );
+    const aliasRefs: Array<{
+      readonly host: string;
+      readonly repository: string;
+      readonly number: number;
+    }> = [];
     for (const repo of repositories) {
       const aliasRef = { host: repo.host, repository: repo.repository, number: ref.number };
       const aliasScope = repoRefScope(aliasRef);
       if (aliasScope === null || invalidatedRepoRefScopes.has(aliasScope)) continue;
       invalidatedRepoRefScopes.add(aliasScope);
-      yield* readCache.invalidate(aliasScope);
-      bumpRepoRefEpoch(aliasRef, epoch);
+      readCacheScopes.push(aliasScope);
+      aliasRefs.push(aliasRef);
     }
+    const siblingRefs: Array<PullRequestRef> = [];
     if (siblingMatch !== undefined) {
       for (const entry of siblingMatch.entries) {
         if (entry.projectId === ref.projectId) continue;
@@ -5690,9 +5728,25 @@ const make = Effect.gen(function* () {
           host: entry.repo.host,
           repository: entry.repo.repository,
         };
-        yield* readCache.invalidate(refScope(affectedRef));
-        bumpSingleRefEpoch(affectedRef);
+        readCacheScopes.push(refScope(affectedRef));
+        siblingRefs.push(affectedRef);
       }
+    }
+    yield* readCache.invalidateMany(readCacheScopes);
+    if (
+      Option.isSome(meituanCache) &&
+      (project?.kind === "meituan" || isMeituanPullRequestRef(ref))
+    ) {
+      yield* meituanCache.value.invalidate([
+        { kind: "pr", canonicalKey: meituanSummaryCacheKey(ref) },
+      ]);
+    }
+    const epoch = bumpRefEpoch(ref);
+    for (const aliasRef of aliasRefs) {
+      bumpRepoRefEpoch(aliasRef, epoch);
+    }
+    for (const affectedRef of siblingRefs) {
+      bumpSingleRefEpoch(affectedRef);
     }
     if (options?.bumpListings === true) {
       listingsEpoch = ++epochCounter;
@@ -5877,17 +5931,19 @@ const make = Effect.gen(function* () {
     const epoch = ++epochCounter;
     // A push can open or move a PR; a plain turn waits for the listing TTL to spare the API quota.
     if (options?.pushed === true) listingsEpoch = Math.max(listingsEpoch, epoch);
+    const readCacheScopes: Array<string> = [];
     for (const affectedProjectId of affectedProjectIds) {
       bumpProjectEpoch(affectedProjectId, epoch);
-      yield* readCache.invalidate(`project:${affectedProjectId}`);
+      readCacheScopes.push(`project:${affectedProjectId}`);
     }
     for (const repo of repositories) {
       bumpRepoEpoch(repo, epoch);
       const repoScope = repoScopeKey(repo);
       if (repoScope !== null) {
-        yield* readCache.invalidate(repoScope);
+        readCacheScopes.push(repoScope);
       }
     }
+    yield* readCache.invalidateMany(readCacheScopes);
     // Without confirmed workspace membership, or after a push that can touch any repository, emit
     // an unscoped refresh so every affected reader sees the new epoch without workspace discovery.
     const scope: PullRequestRefreshScope | undefined =
@@ -5913,13 +5969,13 @@ const make = Effect.gen(function* () {
   );
 
   const invalidatedByMutation =
-    <I extends PullRequestRef>(
-      method: (input: I) => Effect.Effect<void, PullRequestError>,
-    ): ((input: I) => Effect.Effect<void, PullRequestError>) =>
+    <I extends PullRequestRef, A>(
+      method: (input: I) => Effect.Effect<A, PullRequestError>,
+    ): ((input: I) => Effect.Effect<A, PullRequestError>) =>
     (input) =>
       Effect.gen(function* () {
         const { project, ref } = yield* resolveCanonicalRef(input);
-        yield* invalidateRefCache(ref).pipe(
+        return yield* invalidateRefCache(ref).pipe(
           Effect.andThen(method(input)),
           Effect.onExit((exit) =>
             mayHaveWritten(exit)
@@ -6376,6 +6432,8 @@ const make = Effect.gen(function* () {
       }
       return yield* repositoryReviewers.maybeAutoAssignDefaultReviewers(input);
     });
+
+  const writeToThread = invalidatedByMutation(respondToThread);
   return PullRequestService.of({
     withSharedProjectReads,
     routing,
@@ -6434,8 +6492,9 @@ const make = Effect.gen(function* () {
     comment: invalidatedByMutation(comment),
     updateComment: invalidatedByMutation(updateComment),
     submitReview: invalidatedByMutation(submitReview),
-    replyToThread: invalidatedByMutation(replyToThread),
-    setThreadResolution: invalidatedByMutation(setThreadResolution),
+    replyToThread: Function.flow(writeToThread, Effect.asVoid),
+    setThreadResolution: Function.flow(writeToThread, Effect.asVoid),
+    respondToThread: writeToThread,
     setReaction: invalidatedByMutation(setReaction),
     reviewerCandidates: reviewerCandidatesWithCache,
     requestReviewers: requestReviewersAndInvalidate,

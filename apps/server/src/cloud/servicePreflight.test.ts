@@ -1,6 +1,7 @@
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { updatingTroubleshootingUrl } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -28,6 +29,9 @@ it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (la
   expect(reason).toContain("~/.local/bin/t3 service install");
   expect(reason).toContain("t3 --version");
   expect(reason).toContain("which -a t3");
+  expect(reason).toContain(
+    `More info: ${updatingTroubleshootingUrl("update-refused-old-service-launcher")}`,
+  );
 });
 
 // regression: #34502 every installed launcher was protocol 3, so protocol 4 blocked every remote update

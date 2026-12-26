@@ -2413,6 +2413,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     }
     yield* leaveBusyPage(wc);
     leavingGuests.add(wc.id);
+    browserHost.personTookPage(wc);
     // Opt-in Zen/Firefox sync refreshes cookies before the page reads them. It is best-effort:
     // the service's fingerprint check makes an unchanged database a no-op, and navigation never waits long.
     yield* Option.match(cookieAutoSync, {
@@ -2469,6 +2470,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     yield* leaveBusyPage(wc);
     yield* attempt({ operation, tabId, webContentsId: wc.id }, () => {
       leavingGuests.add(wc.id);
+      browserHost.personTookPage(wc);
       use(wc);
     });
   });

@@ -17,6 +17,7 @@ import {
 } from "@t3tools/client-runtime/composerThreadItems";
 import type { ForkLatest } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { projectPanelPath } from "../files/filePath";
 import { useNowMinuteMs } from "../../lib/clock";
 
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
@@ -658,7 +659,7 @@ export function useComposerCommandMenu({
           return {
             id: `path:${entry.path}`,
             type: "path" as const,
-            path: entry.path,
+            path: projectPanelPath(entry.path),
             kind: entry.kind,
             label: parts[parts.length - 1] ?? entry.path,
             description: parts.length > 1 ? parts.slice(0, -1).join("/") : "",

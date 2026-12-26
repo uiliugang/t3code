@@ -126,6 +126,49 @@ describe("scheduled task model defaults", () => {
       ),
     ).toEqual(projectSelection);
   });
+
+  it("resolves bound virtual default models and returns null for unbound virtual models", () => {
+    const virtualRef = {
+      instanceId: ProviderInstanceId.make("t3-virtual"),
+      model: "defaultModelSelection",
+      virtualModelId: "defaultModelSelection" as const,
+    };
+    const boundConfig = {
+      ...config,
+      settings: {
+        ...config.settings,
+        defaultModelSelection: virtualRef,
+        virtualModels: {
+          defaultModelSelection: {
+            binding: environmentSelection,
+            enabled: true,
+          },
+        },
+      },
+    } as unknown as ServerConfig;
+    expect(resolve(boundConfig, { id: projectId })).toEqual(environmentSelection);
+
+    const unboundEnvConfig = {
+      ...config,
+      settings: {
+        ...config.settings,
+        defaultModelSelection: virtualRef,
+        providerModelPreferences: {
+          [instanceId]: { hiddenModels: ["project-model"] },
+        },
+        virtualModels: {
+          defaultModelSelection: {
+            binding: null,
+            enabled: true,
+          },
+        },
+      },
+    } as unknown as ServerConfig;
+    // Hidden project override falls through to unbound environment virtual model -> null (not silent fallback).
+    expect(
+      resolve(unboundEnvConfig, { id: projectId, defaultModelSelection: projectSelection }),
+    ).toBeNull();
+  });
 });
 
 describe("scheduled task worktree base", () => {

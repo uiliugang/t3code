@@ -1,5 +1,8 @@
 import type {
   OrchestrationProjectShell,
+  OrchestrationV2ThreadShell,
+  PullRequestRef,
+  PullRequestSummary,
   SourceControlProviderKind,
   ThreadPullRequestKey,
 } from "@t3tools/contracts";
@@ -7,8 +10,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
-import { pullRequestSyncKey } from "./pullRequestSyncKey.ts";
+import {
+  normalizeThreadPullRequestKey,
+  threadPullRequestsOf,
+} from "../sourceControl/threadPullRequests.ts";
+import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 
 export interface PullRequestTarget {
   readonly url?: string | undefined;
@@ -32,7 +38,16 @@ export class PullRequestTargetIncompleteError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("PullRequestTargetIncompleteError", {}) {
   override get message(): string {
-    return "Pass either url, or both repository and number.";
+    return "Pass url, or number and repository (default: this project's).";
+  }
+}
+
+export class PullRequestBranchHasNoneError extends Schema.TaggedError<PullRequestBranchHasNoneError>()(
+  "PullRequestBranchHasNoneError",
+  {},
+) {
+  override get message(): string {
+    return "This thread's branch has no known PR. Pass number, or open one with pull_request_create.";
   }
 }
 
@@ -74,22 +89,102 @@ export interface ResolvedTarget extends ThreadPullRequestKey {
   readonly url: string;
 }
 
+export function isProjectPullRequest(
+  project: OrchestrationProjectShell,
+  target: { readonly host: string; readonly repository: string },
+): boolean {
+  const own = pullRequestSyncKey(
+    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
+    project.repositoryIdentity,
+  );
+  return (
+    own !== null &&
+    ownPullRequestRepositories(project.repositoryIdentity).some(
+      ({ key }) => own.host === key.host && own.repository === key.repository,
+    )
+  );
+}
+
+const listingProvider = Symbol.for("@t3tools/pullRequest/listingProvider");
+
+type ProjectWithListingProvider = OrchestrationProjectShell & {
+  readonly [listingProvider]?: SourceControlProviderKind | undefined;
+};
+
+/** Keeps an origin remote's dynamically discovered provider without altering the upstream identity. */
+export function withListingProvider(
+  project: OrchestrationProjectShell,
+  provider: SourceControlProviderKind,
+): OrchestrationProjectShell {
+  const tagged: ProjectWithListingProvider = { ...project, [listingProvider]: provider };
+  return tagged;
+}
+
 export function projectForPullRequestListing(
   project: OrchestrationProjectShell,
 ): OrchestrationProjectShell {
-  const origin = project.repositoryIdentity?.origin;
-  if (origin === undefined) return project;
+  const identity = project.repositoryIdentity;
+  const origin = identity?.origin;
+  if (identity == null || origin === undefined) return project;
   const remoteUrl = origin.remoteUrl ?? `https://${origin.canonicalKey}`;
-  const provider = sourceControlDefinitions.recognizeRemote(remoteUrl);
+  const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
+  const refined = (project as ProjectWithListingProvider)[listingProvider];
+  const sameHost =
+    origin.canonicalKey.split("/")[0]?.toLowerCase() ===
+    identity.canonicalKey.split("/")[0]?.toLowerCase();
+  const provider =
+    refined !== undefined && refined !== "unknown"
+      ? refined
+      : recognized !== null && recognized.kind !== "unknown"
+        ? recognized.kind
+        : sameHost && identity.provider !== undefined && identity.provider !== "unknown"
+          ? identity.provider
+          : recognized?.kind;
   return {
     ...project,
     repositoryIdentity: {
       canonicalKey: origin.canonicalKey,
       locator: { source: "git-remote", remoteName: "origin", remoteUrl },
       displayName: origin.displayName ?? origin.canonicalKey.split("/").slice(1).join("/"),
-      ...(provider === null ? {} : { provider: provider.kind }),
+      ...(provider === undefined ? {} : { provider }),
     },
   };
+}
+
+function normalizedHost(host: string): string {
+  return URL.parse(`https://${host}`)?.hostname.toLowerCase() ?? host.toLowerCase();
+}
+
+/** A bare PR number defaults to a fork's `origin` repository rather than its upstream. */
+export function projectForNamedPullRequest(
+  input: PullRequestTarget,
+  project: OrchestrationProjectShell | undefined,
+): OrchestrationProjectShell | undefined {
+  if (input.url !== undefined || project === undefined) return project;
+  const identity = project.repositoryIdentity;
+  if (identity?.origin === undefined) return project;
+  const listing = projectForPullRequestListing(project);
+  const originHost = identity.origin.canonicalKey.split("/")[0]?.toLowerCase();
+  const upstreamHost = identity.canonicalKey.split("/")[0]?.toLowerCase();
+  const wantedHost = input.host === undefined ? undefined : normalizedHost(input.host);
+  if (input.repository === undefined) {
+    return wantedHost !== undefined && wantedHost === upstreamHost && wantedHost !== originHost
+      ? project
+      : listing;
+  }
+  if (wantedHost !== undefined) {
+    return wantedHost === originHost && wantedHost !== upstreamHost ? listing : project;
+  }
+  const originSelector =
+    listing.repositoryIdentity == null
+      ? null
+      : sourceControlDefinitions.repositorySelector(listing.repositoryIdentity);
+  const upstreamSelector = sourceControlDefinitions.repositorySelector(identity);
+  return originSelector !== null &&
+    originSelector.toLowerCase() === input.repository.toLowerCase() &&
+    upstreamSelector?.toLowerCase() !== input.repository.toLowerCase()
+    ? listing
+    : project;
 }
 
 function projectHostAndProvider(project: OrchestrationProjectShell | undefined): {
@@ -212,4 +307,64 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
     }),
     url,
   } satisfies ResolvedTarget;
+});
+
+/** Whether a call names a pull request, even incompletely. One that does never gets a default. */
+export const namesPullRequest = (input: PullRequestTarget) =>
+  input.url !== undefined ||
+  input.repository !== undefined ||
+  input.number !== undefined ||
+  input.host !== undefined;
+
+/** The PR of the thread's branch, for a call that names none. */
+export const resolveBranchTarget = Effect.fn("PullRequestsToolkit.resolveBranchTarget")(function* <
+  E,
+>(
+  thread: OrchestrationV2ThreadShell,
+  project: OrchestrationProjectShell | undefined,
+  readSummary: (ref: PullRequestRef) => Effect.Effect<PullRequestSummary, E>,
+) {
+  // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
+  // unless it is another branch's or another repository's.
+  let opened: ReturnType<typeof threadPullRequestsOf>[number] | undefined;
+  if (thread.branchPullRequest == null) {
+    const listingProject =
+      project?.repositoryIdentity?.origin === undefined
+        ? undefined
+        : projectForPullRequestListing(project);
+    const candidates = threadPullRequestsOf(thread).filter(
+      (link) =>
+        link.source === "created" &&
+        (link.snapshot === null || link.snapshot.headBranch === thread.branch) &&
+        (project?.repositoryIdentity == null ||
+          isProjectPullRequest(project, link) ||
+          (listingProject !== undefined && isProjectPullRequest(listingProject, link))),
+    );
+    if (project?.repositoryIdentity != null) {
+      opened = candidates.at(-1);
+    } else {
+      const repositories = new Set(
+        candidates.map((link) => `${link.host.toLowerCase()}/${link.repository.toLowerCase()}`),
+      );
+      opened = repositories.size === 1 ? candidates.at(-1) : undefined;
+    }
+  }
+  const known = thread.branchPullRequest ?? opened;
+  if (known === undefined) return yield* new PullRequestBranchHasNoneError();
+  // Its own URL names its host, which a project without a recognised remote cannot.
+  const target = yield* resolveTarget(
+    { url: known.url, repository: known.repository, number: known.number },
+    project,
+  );
+  if (opened !== undefined && opened.snapshot === null) {
+    // Not synced yet, so only the host knows which branch it was opened from.
+    const summary = yield* readSummary({
+      projectId: thread.projectId,
+      host: target.host,
+      repository: target.repository,
+      number: target.number,
+    });
+    if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
+  }
+  return target;
 });

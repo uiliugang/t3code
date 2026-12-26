@@ -6,7 +6,10 @@ import * as Path from "effect/Path";
 
 const MAX_POINTER_FILE_BYTES = 16 * 1024;
 const MAX_COMMON_CONFIG_BYTES = 1024 * 1024;
+const MAX_PACKED_REFS_BYTES = 16 * 1024 * 1024;
 const VALID_HEAD_PATTERN = /^(?:ref:[ \t]*refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const LOWERCASE_COMMIT_OID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const PACKED_HEAD_REF_LINE_PATTERN = /^([0-9a-f]{40}|[0-9a-f]{64}) (refs\/heads\/.+)$/;
 
 const findSectionClose = (text: string): number => {
   let inQuotes = false;
@@ -275,6 +278,208 @@ export const resolveLinkedWorktreeFastPath = Effect.fnUntraced(
       gitDir: adminDir,
       commonDir,
     } satisfies LinkedWorktreeFastPathResult;
+  },
+  Effect.orElseSucceed(() => null),
+);
+
+export interface WorktreeHeadFastPathResult {
+  readonly commitSha: string;
+  readonly branch: string | null;
+}
+
+const isSafeBranchRefName = (branch: string): boolean => {
+  if (
+    branch.length === 0 ||
+    branch === ".invalid" ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.includes("//") ||
+    branch.includes("..") ||
+    branch.includes("\\") ||
+    branch.includes("@{") ||
+    /[~^:?*[\]]/.test(branch)
+  ) {
+    return false;
+  }
+  for (let index = 0; index < branch.length; index++) {
+    const code = branch.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  for (const segment of branch.split("/")) {
+    if (
+      segment.length === 0 ||
+      segment === "." ||
+      segment === ".." ||
+      segment.startsWith(".") ||
+      segment.endsWith(".lock")
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/**
+ * Reads `refs/heads/*` entries from `<commonDir>/packed-refs` under the files ref backend.
+ * Returns `null` when packed-refs cannot be trusted safely so callers fall back to Git.
+ */
+// Shared by enclosing ManagedWorktrees inspection passes without per-file spans.
+export const readPackedHeadRefs = Effect.fnUntraced(
+  function* (commonDir: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    if (yield* fileSystem.exists(path.join(commonDir, "reftable"))) {
+      return null;
+    }
+    const packedRefsPath = path.join(commonDir, "packed-refs");
+    const info = yield* fileSystem
+      .lstat(packedRefsPath)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (info === null) {
+      return new Map<string, string>() as ReadonlyMap<string, string>;
+    }
+    if (info.type !== "File" || Number(info.size) > MAX_PACKED_REFS_BYTES) {
+      return null;
+    }
+    const content = yield* fileSystem.readFileString(packedRefsPath);
+    const refs = new Map<string, string>();
+    for (const line of content.split(/\r?\n/)) {
+      if (line.length === 0 || line.startsWith("#") || line.startsWith("^")) continue;
+      const match = PACKED_HEAD_REF_LINE_PATTERN.exec(line);
+      if (match !== null) {
+        refs.set(match[2]!, match[1]!);
+      }
+    }
+    return refs as ReadonlyMap<string, string>;
+  },
+  Effect.orElseSucceed(() => null),
+);
+
+/**
+ * Resolves `(commitSha, branch)` directly from `<gitDir>/HEAD` and `<commonDir>` files-backend
+ * refs, returning `null` for reftable, symbolic branch refs, unborn HEAD, symlinks, or any
+ * unexpected layout so callers fall back to `git rev-parse HEAD --symbolic-full-name HEAD`.
+ */
+// Shared by enclosing ManagedWorktrees.inspect spans without per-file spans.
+export const resolveWorktreeHeadFastPath = Effect.fnUntraced(
+  function* (
+    identity: { readonly gitDir: string; readonly commonDir: string },
+    options?: {
+      readonly loadPackedHeadRefs?: (
+        commonDir: string,
+      ) => Effect.Effect<ReadonlyMap<string, string> | null>;
+    },
+  ) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    if (
+      (yield* fileSystem.exists(path.join(identity.commonDir, "reftable"))) ||
+      (yield* fileSystem.exists(path.join(identity.gitDir, "reftable")))
+    ) {
+      return null;
+    }
+    const headLine = yield* readSmallSingleLineFile(fileSystem, path.join(identity.gitDir, "HEAD"));
+    if (headLine === null) {
+      return null;
+    }
+    if (LOWERCASE_COMMIT_OID_PATTERN.test(headLine)) {
+      return { commitSha: headLine, branch: null } satisfies WorktreeHeadFastPathResult;
+    }
+    if (!headLine.startsWith("ref:")) {
+      return null;
+    }
+    const target = headLine.slice("ref:".length).replace(/^[ \t]+/, "");
+    if (!target.startsWith("refs/heads/")) {
+      return null;
+    }
+    const branch = target.slice("refs/heads/".length);
+    if (!isSafeBranchRefName(branch)) {
+      return null;
+    }
+    const refsHeadsDir = path.join(identity.commonDir, "refs", "heads");
+    const looseRefPath = path.join(refsHeadsDir, ...branch.split("/"));
+    if (!isInsideDirectory(path, refsHeadsDir, looseRefPath)) {
+      return null;
+    }
+    const looseInfo = yield* fileSystem
+      .lstat(looseRefPath)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (looseInfo !== null) {
+      if (looseInfo.type !== "File" || Number(looseInfo.size) > MAX_POINTER_FILE_BYTES) {
+        return null;
+      }
+      const realLoosePath = yield* fileSystem.realPath(looseRefPath);
+      if (path.relative(looseRefPath, realLoosePath) !== "") {
+        return null;
+      }
+      const looseSha = yield* readSmallSingleLineFile(fileSystem, looseRefPath);
+      if (looseSha === null || !LOWERCASE_COMMIT_OID_PATTERN.test(looseSha)) {
+        return null;
+      }
+      return { commitSha: looseSha, branch } satisfies WorktreeHeadFastPathResult;
+    }
+    const packedRefs = yield* options?.loadPackedHeadRefs
+      ? options.loadPackedHeadRefs(identity.commonDir)
+      : readPackedHeadRefs(identity.commonDir).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+    const packedSha = packedRefs?.get(target);
+    if (packedSha === undefined || !LOWERCASE_COMMIT_OID_PATTERN.test(packedSha)) {
+      return null;
+    }
+    return { commitSha: packedSha, branch } satisfies WorktreeHeadFastPathResult;
+  },
+  Effect.orElseSucceed(() => null),
+);
+
+/**
+ * Resolves the shared `<commonDir>` for a standard main checkout or linked worktree so PR lookup
+ * git state (remotes, refs, branch configs) can be shared across worktrees of the same repository.
+ * Returns `null` if git env overrides, unsafe repo config, or any `config.worktree` file is present.
+ */
+// Shared by enclosing GitManager PR lookup spans without emitting per-file child spans.
+export const resolveSharedGitCommonDirForPrLookup = Effect.fnUntraced(
+  function* (physicalCheckoutRoot: string) {
+    const env = yield* HostProcess.Environment;
+    if (env.GIT_DIR || env.GIT_COMMON_DIR || env.GIT_WORK_TREE || hasUnsafeEnvGitConfig(env)) {
+      return null;
+    }
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const linked = yield* resolveLinkedWorktreeFastPath(physicalCheckoutRoot);
+    if (linked !== null) {
+      const [hasWorktreeConfig, hasCommonWorktreeConfig] = yield* Effect.all([
+        fileSystem.exists(path.join(linked.gitDir, "config.worktree")),
+        fileSystem.exists(path.join(linked.commonDir, "config.worktree")),
+      ]);
+      if (hasWorktreeConfig || hasCommonWorktreeConfig) {
+        return null;
+      }
+      return linked.commonDir;
+    }
+    const dotGitPath = path.join(physicalCheckoutRoot, ".git");
+    const dotGitStat = yield* fileSystem.lstat(dotGitPath);
+    if (dotGitStat.type !== "Directory") {
+      return null;
+    }
+    const commonDir = yield* fileSystem.realPath(dotGitPath);
+    const [headContent, hasCommonDirPointer, hasWorktreeConfig, commonDirSafe] = yield* Effect.all([
+      readSmallSingleLineFile(fileSystem, path.join(commonDir, "HEAD")),
+      fileSystem.exists(path.join(commonDir, "commondir")),
+      fileSystem.exists(path.join(commonDir, "config.worktree")),
+      isCommonDirSafeForLinkedWorktreeFastPath(commonDir),
+    ]);
+    if (
+      headContent === null ||
+      !VALID_HEAD_PATTERN.test(headContent) ||
+      hasCommonDirPointer ||
+      hasWorktreeConfig ||
+      !commonDirSafe
+    ) {
+      return null;
+    }
+    return commonDir;
   },
   Effect.orElseSucceed(() => null),
 );

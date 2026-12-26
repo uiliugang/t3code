@@ -324,12 +324,14 @@ function agentState(
 const STATE_RANK: Readonly<Record<MatrixState["kind"], number>> = {
   failed: 0,
   "sign-in": 1,
-  unknown: 2,
-  on: 3,
-  off: 4,
-  found: 5,
-  none: 6,
-  offline: 7,
+  waiting: 2,
+  unknown: 3,
+  on: 4,
+  time: 4,
+  off: 5,
+  found: 6,
+  none: 7,
+  offline: 8,
 };
 
 /**

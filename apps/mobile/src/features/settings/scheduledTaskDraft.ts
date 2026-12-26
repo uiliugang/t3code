@@ -1,5 +1,4 @@
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
-import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
 import { isWebhookDedupeTemplate, scheduledTaskThreadMode } from "@t3tools/contracts";
 import type {
   ModelSelection,
@@ -14,7 +13,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import { scheduledTaskDefaultModel as resolveScheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
@@ -22,42 +21,13 @@ import {
   webhookFilterDraftsChanged,
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
-import {
-  resolveProjectSettings,
-  type LegacyProjectSettingsFields,
-} from "@t3tools/shared/projectSettings";
-import {
-  buildModelOptions,
-  resolveDefaultableModelSelection,
-  resolveNewTaskModelSelection,
-} from "../../lib/modelOptions";
+import type { LegacyProjectSettingsFields } from "@t3tools/shared/projectSettings";
 
 export function scheduledTaskDefaultModel(
   config: ServerConfig | null,
   project: (LegacyProjectSettingsFields & { readonly id: ProjectId }) | null,
 ): ModelSelection | null {
-  const settings = config?.settings ?? DEFAULT_SERVER_SETTINGS;
-  const scoped = resolveProjectSettings(settings, project?.id ?? null, project).settings;
-  const configured = resolveVirtualModel(scoped, scoped.defaultModelSelection);
-  if (configured?.virtualModelId) return null;
-  const projectDefaultSelection =
-    resolveDefaultableModelSelection(config, configured, project?.id ?? null) ??
-    resolveDefaultableModelSelection(
-      config,
-      resolveVirtualModel(settings, settings.defaultModelSelection),
-      project?.id ?? null,
-    );
-  return resolveNewTaskModelSelection({
-    draftSelection: null,
-    projectDefaultSelection,
-    stickySelection: null,
-    modelOptions: buildModelOptions(
-      config,
-      projectDefaultSelection,
-      undefined,
-      project?.id ?? null,
-    ),
-  });
+  return resolveScheduledTaskDefaultModel(config, project);
 }
 
 export type ScheduleDraft = {

@@ -304,6 +304,11 @@ export function secretRequestReference(
     : undefined;
 }
 
+/** Whether a setting on this environment can name a secret provider reference instead of a value. */
+export const supportsSecretReferences = (
+  config: Pick<ServerConfig, "featureFlags" | "secretReferences"> | null | undefined,
+): boolean => config?.featureFlags?.secretProviders === true && config.secretReferences === true;
+
 /** A card value by input key. Own keys only: a field may be named `constructor`. */
 export const secretRequestValue = (values: Readonly<Record<string, string>>, key: string) =>
   Object.hasOwn(values, key) ? (values[key] ?? "") : "";

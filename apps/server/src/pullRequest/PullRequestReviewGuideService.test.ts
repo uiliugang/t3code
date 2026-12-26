@@ -37,6 +37,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
+import * as PullRequestService from "./PullRequestService.ts";
 import * as PullRequestReviewGuideService from "./PullRequestReviewGuideService.ts";
 
 const projectId = ProjectId.make("project-1");
@@ -191,6 +192,7 @@ const makeService = (input: {
   readonly worktreesDirectory?: string;
   readonly gitDriver?: GitVcsDriver.GitVcsDriver["Service"];
   readonly onGetChangeRequest?: () => void;
+  readonly checkoutProject?: OrchestrationProjectShell;
   readonly extraProjects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly extraProviders?: ReadonlyArray<
     Parameters<typeof makePullRequestServiceHarness>[0]["providers"][number]
@@ -198,6 +200,7 @@ const makeService = (input: {
 }) =>
   Effect.gen(function* () {
     const prHarness = yield* makePullRequestServiceHarness({
+      ...(input.checkoutProject === undefined ? {} : { checkoutProject: input.checkoutProject }),
       projects: [
         {
           id: projectId,
@@ -662,6 +665,66 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
         assert.strictEqual(failedResult.run?._tag, "Failed");
         assert.strictEqual(failedResult.currentHeadSha, repositories.headSha);
         assert.isAtLeast(getChangeRequestCalls, 3);
+      }),
+  );
+
+  it.effect(
+    "reads review guide headSha through a pinned checkoutRoot after the project moves to another host",
+    () =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const stored = yield* Deferred.make<void>();
+        const pinnedRoot = "/workspace/old-gitlab";
+        const gitlabCwds: Array<string> = [];
+        const service = yield* makeService({
+          ...repositories,
+          stored,
+          checkoutProject: {
+            id: projectId,
+            title: "App",
+            workspaceRoot: pinnedRoot,
+            defaultModelSelection: null,
+            scripts: [],
+            repositoryIdentity: {
+              canonicalKey: "gitlab.test/acme/app",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://gitlab.test/acme/app.git",
+              },
+              provider: SourceControlProviderKind.make("gitlab"),
+              displayName: "acme/app",
+              owner: "acme",
+              name: "app",
+            },
+            createdAt: "2026-07-01T00:00:00.000Z",
+            updatedAt: "2026-07-01T00:00:00.000Z",
+          },
+          extraProviders: [
+            fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
+              getChangeRequest: ({ cwd }) =>
+                Effect.sync(() => {
+                  gitlabCwds.push(cwd);
+                  return {
+                    ...changeRequestDetail(repositories.headSha),
+                    url: "https://gitlab.test/acme/app/-/merge_requests/7",
+                  };
+                }),
+            }),
+          ],
+          generate: () => Effect.succeed({ stops: [] }),
+        });
+
+        const gitlabRef: PullRequestService.CheckoutRef = {
+          projectId,
+          host: "gitlab.test",
+          repository: "acme/app",
+          number: 7,
+          [PullRequestService.checkoutRoot]: pinnedRoot,
+        };
+        const result = yield* service.get(gitlabRef, { includeHeadShaWithoutGuide: true });
+        assert.strictEqual(result.currentHeadSha, repositories.headSha);
+        assert.deepStrictEqual(gitlabCwds, [pinnedRoot]);
       }),
   );
 });

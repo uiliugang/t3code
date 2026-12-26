@@ -1,8 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   type AssetCreateUrlResult,
   type AssetResource,
   AssetWorkspaceAssetNotFoundError,
+  AssetWorkspaceResolutionError,
   EnvironmentId,
   ProjectId,
   ThreadId,
@@ -541,6 +543,285 @@ describe("desktop-local media fallback", () => {
         ]);
       }),
   );
+
+  it.effect(
+    "backs off AssetWorkspaceAssetNotFoundError on remount and revision changes until cooldown or manual refresh",
+    () =>
+      Effect.gen(function* () {
+        let currentTime = 0;
+        let mode: "not-found" | "transient" | "ok" = "not-found";
+        let calls = 0;
+        const resource: AssetResource = {
+          _tag: "media-file",
+          threadId,
+          path: "/tmp/missing-screen.png",
+          hostOnly: true,
+        };
+        const session = {
+          client: {
+            [WS_METHODS.assetsCreateUrl]: () =>
+              Effect.gen(function* () {
+                yield* Effect.promise(() => Promise.resolve());
+                calls += 1;
+                if (mode === "ok") {
+                  return { relativeUrl: "/api/assets/t/found.png", expiresAt: 4e12 };
+                }
+                if (mode === "transient") {
+                  return yield* new AssetWorkspaceResolutionError({
+                    resource,
+                    cause: "temporary transport error",
+                  });
+                }
+                return yield* new AssetWorkspaceAssetNotFoundError({ resource });
+              }),
+          },
+        } as unknown as RpcSession.RpcSession;
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: new PrimaryConnectionTarget({
+            environmentId: remote,
+            label: remote,
+            httpBaseUrl: `https://${remote}.test`,
+            wsBaseUrl: `wss://${remote}.test`,
+          }),
+          state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+            ...AVAILABLE_CONNECTION_STATE,
+            desired: true,
+            network: "online",
+            phase: "connected",
+            attempt: 1,
+            generation: 1,
+          }),
+          session: yield* SubscriptionRef.make(Option.some(session)),
+          prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        type Registry = EnvironmentRegistry.EnvironmentRegistry["Service"];
+        const run: Registry["run"] = (_environmentId, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const followStream: Registry["followStream"] = (_environmentId, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          followStream,
+        } as unknown as Registry);
+        const registry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+        const atoms = createAssetEnvironmentAtoms(
+          Atom.runtime(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry)),
+          undefined,
+          () => currentTime,
+        );
+        const query = atoms.createUrl({ environmentId: remote, input: { resource } });
+        const remount = Effect.gen(function* () {
+          const unmount = registry.mount(query);
+          yield* Effect.yieldNow;
+          const result = yield* AtomRegistry.getResult(registry, query, {
+            suspendOnWaiting: true,
+          }).pipe(Effect.result);
+          unmount();
+          yield* Effect.yieldNow;
+          return result;
+        });
+
+        // First mount hits the server and records a 15s not-found cooldown.
+        expect((yield* remount)._tag).toBe("Failure");
+        expect(calls).toBe(1);
+
+        // Remounting within the 15s cooldown reuses the cached failure without sending another RPC.
+        currentTime = 10_000;
+        expect((yield* remount)._tag).toBe("Failure");
+        expect(calls).toBe(1);
+
+        // Once the 15s cooldown expires, remounting probes once and doubles the cooldown to 30s.
+        currentTime = 15_000;
+        expect((yield* remount)._tag).toBe("Failure");
+        expect(calls).toBe(2);
+
+        currentTime = 44_999;
+        expect((yield* remount)._tag).toBe("Failure");
+        expect(calls).toBe(2);
+
+        // An explicit manual refresh bypasses the cooldown immediately and clears it on success.
+        mode = "ok";
+        const unmount = registry.mount(query);
+        yield* Effect.yieldNow;
+        registry.refresh(query);
+        expect(
+          (yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(
+            Effect.result,
+          ))._tag,
+        ).toBe("Success");
+        unmount();
+        yield* Effect.yieldNow;
+        expect(calls).toBe(3);
+
+        // Non-NotFound transient failures are never held in not-found backoff and retry on remount.
+        mode = "transient";
+        const unmountTransient = registry.mount(query);
+        yield* Effect.yieldNow;
+        registry.refresh(query);
+        expect(
+          (yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(
+            Effect.result,
+          ))._tag,
+        ).toBe("Failure");
+        unmountTransient();
+        yield* Effect.yieldNow;
+        expect(calls).toBe(4);
+
+        // Remounting immediately after a transient failure retries right away (after staleTime or without previousSuccess).
+        const freshResource: AssetResource = {
+          _tag: "media-file",
+          threadId,
+          path: "/tmp/transient-screen.png",
+          hostOnly: true,
+        };
+        const transientQuery = atoms.createUrl({
+          environmentId: remote,
+          input: { resource: freshResource },
+        });
+        const remountTransient = Effect.gen(function* () {
+          const release = registry.mount(transientQuery);
+          yield* Effect.yieldNow;
+          const result = yield* AtomRegistry.getResult(registry, transientQuery, {
+            suspendOnWaiting: true,
+          }).pipe(Effect.result);
+          release();
+          yield* Effect.yieldNow;
+          return result;
+        });
+        expect((yield* remountTransient)._tag).toBe("Failure");
+        expect(calls).toBe(5);
+        expect((yield* remountTransient)._tag).toBe("Failure");
+        expect(calls).toBe(6);
+      }),
+  );
+
+  it.effect(
+    "skips periodic 30-minute renewal for mounted missing assets while keeping renewal for live and transiently failed ones",
+    () =>
+      Effect.gen(function* () {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        let mode: "not-found" | "transient" | "ok" = "not-found";
+        let calls = 0;
+        const resource: AssetResource = {
+          _tag: "media-file",
+          threadId,
+          path: "/tmp/mounted-missing-screen.png",
+          hostOnly: true,
+        };
+        const session = {
+          client: {
+            [WS_METHODS.assetsCreateUrl]: () =>
+              Effect.gen(function* () {
+                yield* Effect.promise(() => Promise.resolve());
+                calls += 1;
+                if (mode === "ok") {
+                  return { relativeUrl: `/api/assets/t/found-${calls}.png`, expiresAt: 4e12 };
+                }
+                if (mode === "transient") {
+                  return yield* new AssetWorkspaceResolutionError({
+                    resource,
+                    cause: "temporary transport error",
+                  });
+                }
+                return yield* new AssetWorkspaceAssetNotFoundError({ resource });
+              }),
+          },
+        } as unknown as RpcSession.RpcSession;
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: new PrimaryConnectionTarget({
+            environmentId: remote,
+            label: remote,
+            httpBaseUrl: `https://${remote}.test`,
+            wsBaseUrl: `wss://${remote}.test`,
+          }),
+          state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+            ...AVAILABLE_CONNECTION_STATE,
+            desired: true,
+            network: "online",
+            phase: "connected",
+            attempt: 1,
+            generation: 1,
+          }),
+          session: yield* SubscriptionRef.make(Option.some(session)),
+          prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        type Registry = EnvironmentRegistry.EnvironmentRegistry["Service"];
+        const run: Registry["run"] = (_environmentId, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const followStream: Registry["followStream"] = (_environmentId, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          followStream,
+        } as unknown as Registry);
+        const registry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+        const atoms = createAssetEnvironmentAtoms(
+          Atom.runtime(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry)),
+        );
+        const query = atoms.createUrl({ environmentId: remote, input: { resource } });
+        const unmount = registry.mount(query);
+        yield* Effect.addFinalizer(() => Effect.sync(unmount));
+
+        // Initial mount hits the server once and settles as NotFound.
+        expect(
+          (yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(
+            Effect.result,
+          ))._tag,
+        ).toBe("Failure");
+        expect(calls).toBe(1);
+
+        // Periodic 30-minute renewal must stay quiet while the file is confirmed missing.
+        vi.advanceTimersByTime(60 * 60_000);
+        yield* Effect.promise(() => Promise.resolve());
+        expect(calls).toBe(1);
+
+        // Once recovered by an explicit refresh, the 30-minute signed-URL renewal resumes.
+        mode = "ok";
+        registry.refresh(query);
+        expect(
+          (yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(
+            Effect.result,
+          ))._tag,
+        ).toBe("Success");
+        expect(calls).toBe(2);
+
+        vi.advanceTimersByTime(30 * 60_000);
+        expect(
+          (yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(
+            Effect.result,
+          ))._tag,
+        ).toBe("Success");
+        expect(calls).toBe(3);
+
+        // A transient failure still retries on the periodic interval.
+        mode = "transient";
+        registry.refresh(query);
+        expect(
+          (yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(
+            Effect.result,
+          ))._tag,
+        ).toBe("Failure");
+        expect(calls).toBe(4);
+
+        mode = "ok";
+        vi.advanceTimersByTime(30 * 60_000);
+        expect(
+          (yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(
+            Effect.result,
+          ))._tag,
+        ).toBe("Success");
+        expect(calls).toBe(5);
+      }),
+  );
 });
 
 const revisionedEnvironmentId = EnvironmentId.make("environment-1");
@@ -550,11 +831,14 @@ const revisionedResource: AssetResource = {
   path: "docs/diagram.png",
 };
 
-type MintResult = AsyncResult.AsyncResult<{
-  relativeUrl: string;
-  expiresAt: number;
-  fileRevision?: string;
-}>;
+type MintResult = AsyncResult.AsyncResult<
+  {
+    relativeUrl: string;
+    expiresAt: number;
+    fileRevision?: string;
+  },
+  unknown
+>;
 
 const minted = (n: number, fileRevision?: string): MintResult =>
   AsyncResult.success({
@@ -565,7 +849,7 @@ const minted = (n: number, fileRevision?: string): MintResult =>
 
 // A stand-in for the asset URL query: a refresh starts a mint (counted, shown as
 // waiting) and `settle` completes the latest one.
-function setup(initial: MintResult) {
+function setup(initial: MintResult, now: () => number = () => 0) {
   let mints = 0;
   // Node removal runs on the registry's scheduler; `unmount` flushes it so the
   // next mount of the same revision builds a fresh node.
@@ -584,10 +868,7 @@ function setup(initial: MintResult) {
       registry.set(server, AsyncResult.waiting(registry.get(server)));
     },
   ).pipe(Atom.keepAlive);
-  const revisioned = makeRevisionedAssetUrlFamily(
-    () => query,
-    () => 0,
-  );
+  const revisioned = makeRevisionedAssetUrlFamily(() => query, now);
   const atom = (revision: string | null) =>
     revisioned({
       environmentId: revisionedEnvironmentId,
@@ -602,11 +883,20 @@ function setup(initial: MintResult) {
     };
   };
   const settle = (fileRevision?: string) => registry.set(server, minted(mints + 1, fileRevision));
+  const settleNotFound = () =>
+    registry.set(
+      server,
+      AsyncResult.failure(
+        Cause.fail(new AssetWorkspaceAssetNotFoundError({ resource: revisionedResource })),
+      ),
+    );
+  const settleTransientFailure = () =>
+    registry.set(server, AsyncResult.failure(Cause.fail("temporary failure")));
   const url = (revision: string | null) => {
     const result = registry.get(atom(revision));
     return result._tag === "Success" ? result.value.relativeUrl : null;
   };
-  return { mount, settle, url, mints: () => mints };
+  return { mount, settle, settleNotFound, settleTransientFailure, url, mints: () => mints };
 }
 
 describe("makeRevisionedAssetUrlFamily", () => {
@@ -662,6 +952,62 @@ describe("makeRevisionedAssetUrlFamily", () => {
 
     expect(requested).toEqual([resource]);
     expect(result._tag).toBe("Failure");
+  });
+
+  it("backs off missing assets across automatic workspace mutations while honoring explicit refreshes and transient retries", () => {
+    let currentTime = 0;
+    const { mount, settle, settleNotFound, settleTransientFailure, mints } = setup(
+      AsyncResult.initial(true),
+      () => currentTime,
+    );
+
+    const first = mount("mutation-1");
+    settleNotFound();
+    first();
+    expect(mints()).toBe(0);
+
+    // Subsequent automatic workspace mutations within 15s skip redundant re-mints.
+    currentTime = 10_000;
+    mount("mutation-2")();
+    expect(mints()).toBe(0);
+
+    // Once the 15s cooldown elapses, the next mutation probes once and backs off for 30s.
+    currentTime = 15_000;
+    const probe1 = mount("mutation-3");
+    expect(mints()).toBe(1);
+    settleNotFound();
+    probe1();
+
+    currentTime = 44_999;
+    mount("mutation-4")();
+    expect(mints()).toBe(1);
+
+    // An explicit manual refresh revision bypasses backoff immediately.
+    const manualRefresh = mount("mutation-4:refresh:1");
+    expect(mints()).toBe(2);
+    settleNotFound();
+    manualRefresh();
+
+    // Automatic mutations that keep the same refresh tag still honor backoff.
+    currentTime = 45_500;
+    mount("mutation-5:refresh:1")();
+    expect(mints()).toBe(2);
+
+    // A transient non-NotFound failure clears backoff so the next mutation retries immediately.
+    currentTime = 60_500;
+    const transient = mount("mutation-6:refresh:1");
+    expect(mints()).toBe(3);
+    settleTransientFailure();
+    transient();
+
+    const retryAfterTransient = mount("mutation-7:refresh:1");
+    expect(mints()).toBe(4);
+    settle("file-a");
+    retryAfterTransient();
+
+    // After recovery, automatic workspace mutations re-mint immediately again.
+    mount("mutation-8:refresh:1")();
+    expect(mints()).toBe(5);
   });
 });
 

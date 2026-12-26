@@ -25,11 +25,13 @@ if (!Number.isInteger(port) || port <= 0) {
 const requiredFiles = [
   "dist-electron/main.cjs",
   "dist-electron/preload.cjs",
+  "dist-electron/app/DesktopWaylandOutputWorker.cjs",
   "dist-electron/backend/DesktopBackendRecoveryWorker.cjs",
   "../server/dist/bin.mjs",
 ];
 const watchedDirectories = [
   { directory: "dist-electron", files: new Set(["main.cjs", "preload.cjs"]) },
+  { directory: "dist-electron/app", files: new Set(["DesktopWaylandOutputWorker.cjs"]) },
   { directory: "dist-electron/backend", files: new Set(["DesktopBackendRecoveryWorker.cjs"]) },
   { directory: "../server/dist", files: new Set(["bin.mjs"]) },
 ];

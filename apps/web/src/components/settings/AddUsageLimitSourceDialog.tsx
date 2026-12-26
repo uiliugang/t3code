@@ -1,3 +1,4 @@
+import { isUsageSourceUrl } from "@t3tools/client-runtime/usage-sources";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import {
   isSecretReference,
@@ -137,15 +138,10 @@ export function AddUsageLimitSourceDialog({
   const managementKey: string | SecretReference =
     draftKey === "" && savedKey ? (savedManagementKey ?? "") : draftKey;
   const trimmedUrl = url.trim();
-  const endpoint = URL.parse(trimmedUrl);
   const openAiCosts = http && format === "openaiCosts";
   const meituanOidc = http && format === "meituanOidc";
   const parsedBudget = parseMonthlyBudgetInput(budgetText);
-  const httpEndpointValid =
-    endpoint !== null &&
-    /^https?:$/.test(endpoint.protocol) &&
-    !endpoint.username &&
-    !endpoint.password;
+  const httpEndpointValid = isUsageSourceUrl("http", trimmedUrl);
   const canSave =
     keyValid &&
     (meituanOidc
@@ -154,7 +150,7 @@ export function AddUsageLimitSourceDialog({
         ? httpEndpointValid && managementKey !== "" && parsedBudget !== null
         : http
           ? httpEndpointValid
-          : trimmedUrl.length > 0 && managementKey !== "");
+          : isUsageSourceUrl("cliproxy", trimmedUrl) && managementKey !== "");
 
   const instanceLabels = new Map(
     deriveProviderInstanceEntries(config?.providers ?? []).map((entry) => [

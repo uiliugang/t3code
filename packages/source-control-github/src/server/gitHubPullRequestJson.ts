@@ -81,6 +81,7 @@ import type {
   RepositoryReferences,
   ReferenceCandidate,
   ReviewerCandidates,
+  SubjectPermissions,
   ViewerPermissions,
 } from "./pullRequestReads.graphql.ts";
 import type {
@@ -307,7 +308,9 @@ export function toPullRequestNodeId(result: {
   return result.repository?.pullRequest?.id ?? null;
 }
 
-export function isSubjectOfPullRequest(result: PullRequestSubject.Result): boolean {
+export function isSubjectOfPullRequest(
+  result: PullRequestSubject.Result | SubjectPermissions.Result,
+): boolean {
   const expected = result.repository?.pullRequest?.id ?? null;
   const node = result.node;
   const actual =
@@ -1158,6 +1161,13 @@ export interface GitHubPullRequestCore extends GitHubPullRequestDetail {
   };
   readonly comparison: GitHubBaseComparison | null;
   readonly checksTruncated: boolean;
+  /** The head's workflow runs, when they came with the checks. Absent, they are still to be read. */
+  readonly workflowRuns?: GitHubCheckSuiteWorkflowRuns | undefined;
+}
+
+export interface GitHubCheckSuiteWorkflowRuns {
+  readonly awaitingApproval: boolean;
+  readonly unfinished: ReadonlyArray<GitHubWorkflowRunApproval>;
 }
 
 type CoreRequestedReviewer = NonNullable<
@@ -1300,6 +1310,9 @@ const UNFINISHED_WORKFLOW_RUN_STATUSES = new Set([
 
 const HEAD_WORKFLOW_RUNS_PAGE_SIZE = 100;
 
+export const workflowRunIdOf = (url: string | null) =>
+  url?.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1] ?? null;
+
 export interface GitHubHeadWorkflowRuns {
   readonly unfinished: ReadonlyArray<GitHubWorkflowRunApproval>;
   readonly pullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null;
@@ -1328,6 +1341,59 @@ export function extractPullRequestWorkflowRuns(
         (typeof run.head_branch === "string" && typeof run.status === "string")),
   );
   return complete ? runs.filter((run) => run.event === "pull_request") : null;
+}
+
+/**
+ * The same runs from the check suites of the head commit. Undefined unless the suites are complete
+ * and name every run: GitHub withholds a run from a credential that cannot read Actions.
+ */
+export function toHeadWorkflowRuns(
+  result: PullRequestCheckContexts.Result,
+): GitHubCheckSuiteWorkflowRuns | undefined {
+  const suites = nodesOf(result.repository?.pullRequest?.commits)[0]?.commit.checkSuites;
+  const nodes = nodesOf(suites);
+  if (suites == null || nodes.length !== suites.totalCount) return undefined;
+  const unfinished: GitHubWorkflowRunApproval[] = [];
+  let awaitingApproval = false;
+  for (const { status, conclusion, workflowRun: run } of nodes) {
+    if (run === null) return undefined;
+    awaitingApproval ||= conclusion === "ACTION_REQUIRED";
+    if (!UNFINISHED_WORKFLOW_RUN_STATUSES.has(status.toLowerCase())) continue;
+    const id = Number(workflowRunIdOf(run.url));
+    if (!Number.isSafeInteger(id) || id <= 0) return undefined;
+    unfinished.push({
+      pullRequestNumbers: [],
+      id,
+      name: trimmed(run.workflow.name) ?? `Workflow run ${id}`,
+      url: run.url,
+    });
+  }
+  return { awaitingApproval, unfinished };
+}
+
+export interface GitHubPullRequestChecksRead {
+  readonly state: PullRequestState;
+  readonly headSha: string;
+  readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly workflowRuns: GitHubCheckSuiteWorkflowRuns;
+}
+
+/** Null when one page of checks and suites does not tell the whole story. */
+export function toPullRequestChecksRead(
+  result: PullRequestCheckContexts.Result,
+): GitHubPullRequestChecksRead | null {
+  const pr = result.repository?.pullRequest;
+  const page = toPullRequestCheckContextsPage(result);
+  const workflowRuns = toHeadWorkflowRuns(result);
+  if (pr == null || page === null || page.nextCursor !== null) return null;
+  // An approval is only told from another pull request's by its branch, which the detail has.
+  if (workflowRuns === undefined || workflowRuns.awaitingApproval) return null;
+  return {
+    state: toState(pr),
+    headSha: page.headSha,
+    checks: pullRequestChecksFromContexts(page.contexts).checks,
+    workflowRuns,
+  };
 }
 
 /** Workflow runs on a head commit, keeping complete `pull_request` runs for approval checks. */
@@ -1434,7 +1500,9 @@ function toCheckContexts(nodes: ReadonlyArray<CheckContext>): ReadonlyArray<GitH
   );
 }
 
-export function toPullRequestCheckContextsPage(result: PullRequestCheckContexts.Result): {
+export function toPullRequestCheckContextsPage(
+  result: PullRequestCheckContexts.Result | PullRequestCore.Result,
+): {
   readonly headSha: string;
   readonly contexts: ReadonlyArray<GitHubCheckContext>;
   readonly nextCursor: string | null;
@@ -1956,7 +2024,9 @@ export interface GitHubViewerAccess {
   readonly headSha?: string | null | undefined;
 }
 
-export function toViewerPermissions(result: ViewerPermissions.Result): GitHubViewerAccess | null {
+export function toViewerPermissions(
+  result: ViewerPermissions.Result | SubjectPermissions.Result,
+): GitHubViewerAccess | null {
   const repository = result.repository;
   if (repository == null) return null;
   const headSha =

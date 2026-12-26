@@ -108,9 +108,10 @@ import {
   connectionPhaseDotClassName,
   connectionPhasePingClassName,
 } from "../ConnectionStatusDot";
+import { backgroundActivityOverrideSettings } from "@t3tools/client-runtime/provider-advanced";
+import { isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
 import {
   isProviderSettingsUpdateCandidate,
-  isProviderUpdateActive,
   type ProviderSettingsUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
 import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
@@ -143,11 +144,10 @@ import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerClients } from "./providerDriverMeta";
-import { getProviderReinstallCommand } from "./providerStatus";
+import { getProviderReinstallCommand } from "@t3tools/client-runtime/provider-update";
 import { useSearchableSetting } from "./settingsSearch";
 import { BackgroundCompactionRow, CompactIdleThreadsRow } from "./SettingsPanels";
 import {
-  backgroundActivityOverrideSettings,
   buildProviderInstanceUpdatePatch,
   durationToSeconds,
   PROVIDER_HEALTH_INTERVAL_STEP_SECONDS,

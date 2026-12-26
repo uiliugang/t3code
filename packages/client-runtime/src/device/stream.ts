@@ -13,6 +13,7 @@ import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
 import {
   type DeviceHubAccess,
   type DeviceMediaSocket,
+  isDeviceHubAccessExpired,
   openDeviceMediaSocket,
   withDeviceHubQuery,
 } from "./hubAccess.ts";
@@ -1234,9 +1235,11 @@ export function createDeviceStreamClient(
 
   const connectIosInput = async () => {
     if (stopped) return;
+    if (isDeviceHubAccessExpired(access)) return handleUnauthorized();
     const session = generation;
     if (!serveSimOnly) await primeIosHelper(session);
     if (stopped || generation !== session) return;
+    if (isDeviceHubAccessExpired(access)) return handleUnauthorized();
     const ws = openDeviceMediaSocket(access, wsUrl(`/helper/ws?device=${device}`));
     let opened = false;
     ws.binaryType = "arraybuffer";
@@ -1321,7 +1324,8 @@ export function createDeviceStreamClient(
       if (
         event.code === 1008 ||
         event.code === 4401 ||
-        (event.code === 1006 && !opened && access.query.wsTicket)
+        (event.code === 1006 && !opened && access.query.wsTicket) ||
+        isDeviceHubAccessExpired(access)
       )
         return handleUnauthorized();
       scheduleRetry("input", () => void connectIosInput());
@@ -1332,6 +1336,7 @@ export function createDeviceStreamClient(
   /** `inputOnly` keeps a socket for input beside a WebRTC feed, so its reconnects leave video alone. */
   const connectAndroid = (inputOnly = false) => {
     if (stopped) return;
+    if (isDeviceHubAccessExpired(access)) return handleUnauthorized();
     const ws = openDeviceMediaSocket(
       access,
       wsUrl(`/ws?device=${device}&${inputOnly ? "video=0" : "frame-meta=1"}`),
@@ -1395,7 +1400,8 @@ export function createDeviceStreamClient(
       if (
         event.code === 1008 ||
         event.code === 4401 ||
-        (event.code === 1006 && !opened && access.query.wsTicket)
+        (event.code === 1006 && !opened && access.query.wsTicket) ||
+        isDeviceHubAccessExpired(access)
       )
         return handleUnauthorized();
       if (!inputOnly) {
@@ -1428,6 +1434,7 @@ export function createDeviceStreamClient(
 
   const start = () => {
     if (!stopped) return;
+    if (isDeviceHubAccessExpired(access)) return handleUnauthorized();
     stopped = false;
     generation++;
     configuring = false;

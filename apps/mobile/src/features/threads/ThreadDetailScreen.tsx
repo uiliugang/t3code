@@ -150,16 +150,13 @@ import { collectProviderUsageLimits } from "@t3tools/shared/usageLimits";
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import type { StatusTone } from "../../components/StatusPill";
 import {
-  captureComposerDraftInsertion,
   getComposerDraftSnapshot,
-  insertComposerDraftText,
+  insertComposerCitation,
   setFreshSessionPending,
 } from "../../state/use-composer-drafts";
 import { insertAssistantQuote } from "../../state/insert-assistant-quote";
-import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
 import type { ComposerMediaSource } from "../../lib/composerImages";
-import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import {
   ANDROID_READING_MAX_WIDTH,
@@ -179,7 +176,7 @@ import {
   finishThreadMessageJump,
   pendingThreadMessageJump,
   subscribeThreadMessageJump,
-} from "./threadMessageJump";
+} from "@t3tools/client-runtime/thread-message-jump";
 import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
@@ -1562,15 +1559,15 @@ function ThreadDetailBody(
     composerEditorRef.current?.blur();
   };
 
-  const canCiteAssistantText =
+  const canCiteInThread =
     props.composerDraftKey !== null &&
     !isProviderSubagent &&
     !composerSlotHidden &&
     props.activePendingApproval === null &&
     (props.canOperateThread || props.connectionStateLabel !== "connected") &&
-    !props.isSavingQueuedEdit &&
-    !props.draftMode?.interactionLocked &&
-    pendingSendOwnerKey !== props.composerDraftKey;
+    !props.draftMode?.interactionLocked;
+  const canCiteAssistantText =
+    canCiteInThread && !props.isSavingQueuedEdit && pendingSendOwnerKey !== props.composerDraftKey;
   const handleQuote = async (quote: ResponseContextRecord) => {
     const key = props.composerDraftKey;
     if (key === null || !canCiteAssistantText) return;
@@ -1594,25 +1591,21 @@ function ThreadDetailBody(
 
   const handleCiteAssistantText = useStableCallback(async (citation: AssistantCitation) => {
     const key = props.composerDraftKey;
-    if (!canCiteAssistantText || key === null) return;
+    if (!canCiteAssistantText || key === null) return false;
     const signal = threadScope.current.signal;
-    if (signal.aborted) return;
+    if (signal.aborted) return false;
     const editor = composerEditorRef.current;
     await editor?.flushPendingInput();
-    if (signal.aborted) return;
-    const target = captureComposerDraftInsertion(key);
-    const prefix = target.start > 0 && !/\s/.test(target.text[target.start - 1]!) ? " " : "";
-    const value = `${prefix}${serializeAssistantCitation(citation)} `;
-    const text = target.text.slice(0, target.start) + value + target.text.slice(target.end);
-    if (!assistantCitationDraftWithinLimit(text)) {
+    if (signal.aborted) return false;
+    if (!insertComposerCitation(key, citation)) {
       Dialog.alert(
         gt`Could not add quote`,
         gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
       );
-      return;
+      return false;
     }
-    insertComposerDraftText(key, value, target);
     editor?.focus();
+    return true;
   });
 
   const handleUseArtifactTemplate = useStableCallback((template: CodexArtifactTemplate) => {
@@ -1840,6 +1833,7 @@ function ThreadDetailBody(
                     onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                     onIsAtEndChange={setIsAtEnd}
                     skills={selectedProviderSkills}
+                    canCiteInThread={canCiteInThread}
                     onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
                     onAttachPreviewFile={
                       props.canOperateThread &&

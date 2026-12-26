@@ -474,11 +474,11 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "adds nullable tag_ids_json column to scheduled_tasks in migration 209 without breaking existing rows",
+    "adds nullable tag_ids_json column to scheduled_tasks in migration 210 without breaking existing rows",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 208 });
+        yield* runMigrations({ toMigrationInclusive: 209 });
         yield* sql`
           INSERT INTO scheduled_tasks (
             task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
@@ -494,7 +494,7 @@ describe("runMigrations", () => {
           )
         `;
 
-        yield* runMigrations({ toMigrationInclusive: 209 });
+        yield* runMigrations({ toMigrationInclusive: 210 });
         const columns = yield* sql<{ readonly name: string }>`
           PRAGMA table_info(scheduled_tasks)
         `;

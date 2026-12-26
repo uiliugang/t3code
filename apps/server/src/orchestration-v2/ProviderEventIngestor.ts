@@ -29,6 +29,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
@@ -397,7 +398,9 @@ export const layer: Layer.Layer<
      * A root turn's terminal `provider_turn.updated` that repeats what its `turn.terminal`
      * already stored. Only `completedAt` may differ, since the ingestor stamped it.
      */
-    const repeatsEndedRootTurn = Effect.fn("ProviderEventIngestor.repeatsEndedRootTurn")(function* (
+    const repeatsEndedRootTurn = Effect.fn("ProviderEventIngestor.repeatsEndedRootTurn", {
+      attributes: routineSpan,
+    })(function* (
       input: ProviderEventIngestInput,
       event: Extract<ProviderAdapter.ProviderAdapterEvent, { type: "provider_turn.updated" }>,
     ) {

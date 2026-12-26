@@ -34,6 +34,7 @@ import {
 } from "./claude-accounts";
 import type { SettingsTarget } from "./settings-environment-filter";
 import { ClaudeInstallationControls } from "./ClaudeInstallationControls";
+import { ProviderUsageAccessRow } from "./ProviderUsageAccess";
 import { FormAction, FormActionRow } from "./components/FormActionRow";
 import type { ProviderRowRenderer } from "./ProviderSwipeRow";
 import type { SortableReorderAccessibilityProps } from "./SortableProviderRows";
@@ -227,6 +228,7 @@ export function ClaudeAccount({
           provider={provider}
           connectionDisabled={editing || pending}
         />
+        <ProviderUsageAccessRow environment={environment} provider={provider} />
         {editing ? (
           <ClaudeAccountForm
             environment={environment}

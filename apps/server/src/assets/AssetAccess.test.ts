@@ -36,6 +36,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import { RpcTest } from "effect/rpc";
 import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse } from "effect/http";
 
@@ -519,6 +520,24 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         },
       }).pipe(Effect.flip);
       expect(directoryError._tag).toBe("AssetWorkspaceAssetNotFoundError");
+
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const missingError = yield* issueAssetUrl({
+        resource: {
+          _tag: "media-file",
+          threadId: ThreadId.make("thread-1"),
+          path: path.join(root, "does-not-exist.png"),
+        },
+      }).pipe(Effect.withTracer(tracer), Effect.withTracerEnabled(true), Effect.flip);
+      expect(missingError._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      expect(spans.some((span) => span.name === "AssetAccess.canonicalPath")).toBe(false);
     }).pipe(Effect.provide(layerTest)),
   );
 

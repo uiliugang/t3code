@@ -256,6 +256,10 @@ export function makePullRequestServiceHarness(
                 ...cache,
                 invalidate: (scope) =>
                   onReadCacheInvalidate(scope).pipe(Effect.andThen(cache.invalidate(scope))),
+                invalidateMany: (scopes) =>
+                  Effect.forEach(scopes, onReadCacheInvalidate, { discard: true }).pipe(
+                    Effect.andThen(cache.invalidateMany(scopes)),
+                  ),
               },
         ),
       ),

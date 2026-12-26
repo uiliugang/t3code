@@ -1638,9 +1638,10 @@ it.live(
         assert.include(manual?.reason ?? "", "Borrowed repositories");
         assert.equal(inspectCalls, resources.length);
         assert.isTrue(manual?.resources.every((resource) => resource.branchSource === "git"));
+        assert.isTrue(manual?.resources.every((resource) => resource.branch !== null));
         assert.notInclude(operations, "ManagedWorktrees.inspect");
         assert.notInclude(operations, "ManagedWorktrees.submodules");
-        assert.include(operations, "ManagedWorktrees.branch");
+        assert.notInclude(operations, "ManagedWorktrees.branch");
 
         // Checkouts blocked by local changes skip branch/submodule scans for automatic cleanup,
         // stay ready for untracked-only under `tracked-changes`, and keep branch resolution manually.
@@ -1696,7 +1697,7 @@ it.live(
             (args) => !args.includes("--ignored") && args.includes("--untracked-files=no"),
           ),
         );
-        assert.include(operations, "ManagedWorktrees.branch");
+        assert.notInclude(operations, "ManagedWorktrees.branch");
 
         operations.length = 0;
         inspectArgs.length = 0;
@@ -1738,7 +1739,7 @@ it.live(
             (args) => args.includes("--ignored") && args.includes("--untracked-files=normal"),
           ),
         );
-        assert.include(operations, "ManagedWorktrees.branch");
+        assert.notInclude(operations, "ManagedWorktrees.branch");
         assert.notInclude(operations, "ManagedWorktrees.submodules");
         for (const untrackedFile of untrackedFiles) {
           yield* fs.remove(untrackedFile);
@@ -1757,7 +1758,141 @@ it.live(
         assert.isTrue(locked?.resources.every((resource) => resource.branchSource === "git"));
         assert.notInclude(operations, "ManagedWorktrees.inspect");
         assert.notInclude(operations, "ManagedWorktrees.submodules");
+        assert.notInclude(operations, "ManagedWorktrees.branch");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "resolves loose, packed, and detached worktree HEADs without git rev-parse and falls back for symbolic branch refs",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { git, resources } = context;
+      const checkout = resources[0]!.checkoutRoot;
+      const operations: string[] = [];
+      const layer = context.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            GitVcsDriver.GitVcsDriver,
+            GitVcsDriver.GitVcsDriver.of({
+              ...git,
+              execute: (input) =>
+                Effect.sync(() => {
+                  operations.push(input.operation);
+                }).pipe(Effect.andThen(git.execute(input))),
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const expectedHead = (yield* git.resolveCommit({ cwd: checkout, revision: "HEAD" }))
+          .commitSha;
+        const expectedBranch = (yield* git.execute({
+          operation: "test.branch",
+          cwd: checkout,
+          args: ["rev-parse", "--abbrev-ref", "HEAD"],
+        })).stdout.trim();
+
+        // 1. Loose branch ref
+        operations.length = 0;
+        const looseHeads = new Map<string, string>();
+        const [loose] = yield* service.list({
+          onResourceHead: (checkoutPath, commitSha) => {
+            looseHeads.set(checkoutPath, commitSha);
+          },
+        });
+        const looseResource = loose?.resources.find((resource) => resource.path === checkout);
+        assert.equal(looseResource?.branch, expectedBranch);
+        assert.equal(looseResource?.branchSource, "git");
+        assert.equal(looseHeads.get(checkout), expectedHead);
+        assert.notInclude(operations, "ManagedWorktrees.branch");
+
+        // 2. Packed branch ref (no loose ref file)
+        yield* git.execute({
+          operation: "test.packRefs",
+          cwd: checkout,
+          args: ["pack-refs", "--all"],
+        });
+        operations.length = 0;
+        const packedHeads = new Map<string, string>();
+        const [packed] = yield* service.list({
+          onResourceHead: (checkoutPath, commitSha) => {
+            packedHeads.set(checkoutPath, commitSha);
+          },
+        });
+        const packedResource = packed?.resources.find((resource) => resource.path === checkout);
+        assert.equal(packedResource?.branch, expectedBranch);
+        assert.equal(packedResource?.branchSource, "git");
+        assert.equal(packedHeads.get(checkout), expectedHead);
+        assert.notInclude(operations, "ManagedWorktrees.branch");
+
+        // 3. Detached HEAD
+        yield* git.execute({
+          operation: "test.detach",
+          cwd: checkout,
+          args: ["checkout", "--detach", expectedHead],
+        });
+        operations.length = 0;
+        const detachedHeads = new Map<string, string>();
+        const [detached] = yield* service.list({
+          onResourceHead: (checkoutPath, commitSha) => {
+            detachedHeads.set(checkoutPath, commitSha);
+          },
+        });
+        const detachedResource = detached?.resources.find((resource) => resource.path === checkout);
+        assert.isNull(detachedResource?.branch);
+        assert.equal(detachedResource?.branchSource, "git");
+        assert.equal(detachedHeads.get(checkout), expectedHead);
+        assert.notInclude(operations, "ManagedWorktrees.branch");
+
+        // 4. Symbolic branch ref falls back to git rev-parse
+        yield* git.execute({
+          operation: "test.symrefAlias",
+          cwd: checkout,
+          args: ["symbolic-ref", "refs/heads/alias-branch", `refs/heads/${expectedBranch}`],
+        });
+        yield* git.execute({
+          operation: "test.headToAlias",
+          cwd: checkout,
+          args: ["symbolic-ref", "HEAD", "refs/heads/alias-branch"],
+        });
+        operations.length = 0;
+        const symrefHeads = new Map<string, string>();
+        const [symref] = yield* service.list({
+          onResourceHead: (checkoutPath, commitSha) => {
+            symrefHeads.set(checkoutPath, commitSha);
+          },
+        });
+        const symrefResource = symref?.resources.find((resource) => resource.path === checkout);
+        assert.equal(symrefResource?.branch, expectedBranch);
+        assert.equal(symrefResource?.branchSource, "git");
+        assert.equal(symrefHeads.get(checkout), expectedHead);
         assert.include(operations, "ManagedWorktrees.branch");
+
+        // 5. Same-name tag matches both list() fast path and remove() recheckBranch
+        yield* git.execute({
+          operation: "test.headToBranch",
+          cwd: checkout,
+          args: ["symbolic-ref", "HEAD", `refs/heads/${expectedBranch}`],
+        });
+        yield* git.execute({
+          operation: "test.sameNameTag",
+          cwd: checkout,
+          args: ["tag", expectedBranch],
+        });
+        operations.length = 0;
+        const [tagged] = yield* service.list({});
+        const taggedResource = tagged?.resources.find((resource) => resource.path === checkout);
+        assert.equal(taggedResource?.branch, expectedBranch);
+        assert.equal(taggedResource?.branchSource, "git");
+        assert.notInclude(operations, "ManagedWorktrees.branch");
+        const removed = yield* service.remove({
+          targets: [tagged!],
+          deleteIgnoredFiles: true,
+        });
+        assert.equal(removed[0]?.outcome, "removed");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
@@ -2979,6 +3114,98 @@ it.live(
         readThreadSpans.length = 0;
         yield* service.listResiduals.pipe(Effect.withTracer(tracer));
         assert.strictEqual(readThreadSpans.length, 1);
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "hydrates only matched group threads during targeted list and remove without full-table thread decoding",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { persist, thread, workspace, temp } = context;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const source = workspace.bindings[0]!.sourcePathAtBind;
+      const worktree = thread.worktreePath!;
+
+      // Sibling thread sharing the same worktree checkout must still be grouped and hydrated together.
+      const siblingId = ThreadId.make("thread-shared-group-sibling");
+      yield* persist({
+        ...thread,
+        id: siblingId,
+        title: "Shared group sibling",
+      });
+
+      // Unrelated worktree threads must not be hydrated during targeted list/remove of `thread`.
+      const unrelatedRoot = path.join(temp, "worktrees", "unrelated-wt");
+      yield* git.execute({
+        operation: "test.addUnrelatedWorktree",
+        cwd: source,
+        args: ["worktree", "add", "-b", "unrelated-branch", unrelatedRoot, "HEAD"],
+      });
+      const unrelatedId1 = ThreadId.make("thread-unrelated-1");
+      const unrelatedId2 = ThreadId.make("thread-unrelated-2");
+      const { workspace: _omitWorkspace, ...threadWithoutWorkspace } = thread;
+      yield* persist({
+        ...threadWithoutWorkspace,
+        id: unrelatedId1,
+        title: "Unrelated 1",
+        branch: "unrelated-branch",
+        worktreePath: unrelatedRoot,
+      });
+      yield* persist({
+        ...threadWithoutWorkspace,
+        id: unrelatedId2,
+        title: "Unrelated 2",
+        branch: "unrelated-branch",
+        worktreePath: unrelatedRoot,
+      });
+      assert.isDefined(workspace);
+
+      const fullReadSpans: Array<string> = [];
+      const hydratedCounts: Array<number> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            if (span.name === "ManagedWorktrees.readThreads") {
+              fullReadSpans.push(span.name);
+            }
+            if (span.name === "ManagedWorktrees.readThreadsByIds") {
+              const count = span.attributes.get("managedWorktrees.threadCount");
+              if (typeof count === "number") hydratedCounts.push(count);
+            }
+          };
+          return span;
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const listed = yield* service
+          .list({ threadIds: new Set([thread.id]) })
+          .pipe(Effect.withTracer(tracer));
+        assert.strictEqual(listed.length, 1);
+        assert.deepStrictEqual(
+          listed[0]!.threads.map((entry) => entry.id),
+          [thread.id, siblingId].sort(),
+        );
+        assert.strictEqual(fullReadSpans.length, 0);
+        assert.deepStrictEqual(hydratedCounts, [2]);
+
+        hydratedCounts.length = 0;
+        const [removed] = yield* service
+          .remove({ targets: [listed[0]!], deleteIgnoredFiles: true })
+          .pipe(Effect.withTracer(tracer));
+        assert.strictEqual(removed?.outcome, "removed", removed?.detail);
+        assert.strictEqual(fullReadSpans.length, 0);
+        assert.deepStrictEqual(hydratedCounts, [2, 2]);
+        assert.isFalse(yield* fs.exists(worktree));
+        assert.isTrue(yield* fs.exists(unrelatedRoot));
       }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
