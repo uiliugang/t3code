@@ -86,6 +86,7 @@ export const SkillSourceKind = Schema.Literals([
   "local",
   "skills",
   "mtskills",
+  "skillhub",
   "clawhub",
   "marketplace",
   "git",

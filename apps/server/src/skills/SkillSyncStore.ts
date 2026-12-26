@@ -1,6 +1,7 @@
 import {
   advanceSkillClock,
   canonicalJsonDigest,
+  defaultMarketplacePropagationForKind,
   IsoDateTime,
   ManagedSkill,
   maxSkillDefinitionClock,
@@ -372,8 +373,7 @@ const make = Effect.gen(function* () {
               const isLocalOnly =
                 legacy.sourceId === "meituan" ||
                 legacy.sourceId === "local" ||
-                sourceKind === "mtskills" ||
-                sourceKind === "local" ||
+                defaultMarketplacePropagationForKind(sourceKind) === "local-only" ||
                 legacy.snapshotOnly === true;
 
               const matchingVersion = legacy.versions.find((entry) => entry.digest === digest);

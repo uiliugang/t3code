@@ -9,10 +9,12 @@ import {
   type SkillManagerError,
   type SkillSnapshot,
   type SkillSource,
+  SkillSourceKind,
 } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -45,6 +47,8 @@ import {
   type SessionSkillServices,
   type SkillExportLocation,
 } from "../skills/sessionScope.ts";
+
+const isSkillSourceKind = Schema.is(SkillSourceKind);
 
 const mapSkillError = (error: SkillManagerError) =>
   new OrchestratorMcpFailure({
@@ -600,10 +604,7 @@ const makeHandlers = Effect.gen(function* () {
             record.source !== null
           ) {
             const source = record.source as Record<string, unknown>;
-            if (
-              typeof source.id === "string" &&
-              (source.kind === "local" || source.kind === "skills" || source.kind === "mtskills")
-            ) {
+            if (typeof source.id === "string" && isSkillSourceKind(source.kind)) {
               activeSources.set(source.id, source.kind);
             }
           }

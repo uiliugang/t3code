@@ -572,6 +572,10 @@
       "types": "./src/state/skills.ts",
       "default": "./src/state/skills.ts"
     },
+    "./state/skillsMarketplace": {
+      "types": "./src/state/skillsMarketplace.ts",
+      "default": "./src/state/skillsMarketplace.ts"
+    },
     "./state/skillsSync": {
       "types": "./src/state/skillsSync.ts",
       "default": "./src/state/skillsSync.ts"

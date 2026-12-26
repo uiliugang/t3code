@@ -15,6 +15,7 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as SkillBlobTransfer from "./skills/SkillBlobTransfer.ts";
 import * as SkillManager from "./skills/SkillManager.ts";
+import * as SkillMarketplaceService from "./skills/SkillMarketplaceService.ts";
 import * as SkillHost from "./skills/SkillHost.ts";
 import * as SkillPackages from "./skills/SkillPackages.ts";
 import * as SkillProjectionRegistry from "./skills/SkillProjectionRegistry.ts";
@@ -889,7 +890,7 @@ const layerServerRestart = Layer.effect(
 
 const layerSkillManager = SkillManager.layer.pipe(
   Layer.provide(SkillHost.layer.pipe(Layer.provide(SecretResolver.layer))),
-  Layer.provide(SkillPackages.layer),
+  Layer.provideMerge(SkillPackages.layer),
   Layer.provideMerge(SkillSyncStore.layer),
   Layer.provideMerge(SkillProjectionRegistry.layer),
   Layer.provide(layerServerEnvironment),
@@ -1273,6 +1274,7 @@ const layerMakeRoutes = Layer.mergeAll(
       PeerClientPairing.layer,
       TagSync.layer,
       SkillSyncService.layer,
+      SkillMarketplaceService.layer,
     ).pipe(
       Layer.provideMerge(SkillBlobTransfer.layer),
       Layer.provideMerge(PeerMcpClient.layer),

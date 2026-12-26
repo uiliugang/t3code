@@ -152,6 +152,7 @@ it.layer(
           multiRepositoryWorkspaces: true,
           repositoryTags: true,
           skillSync: true,
+          skillMarketplace: true,
           settledWorktreeCleanup: true,
           subagentSettledWorktreeCleanup: true,
           storageCleanupRun: true,

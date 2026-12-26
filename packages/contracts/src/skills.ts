@@ -31,7 +31,15 @@ export type SkillFailureReason = typeof SkillFailureReason.Type;
 export const SkillSourceInput = Schema.Struct({
   id: SkillKey,
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
-  kind: Schema.Literals(["local", "skills", "mtskills"]),
+  kind: Schema.Literals([
+    "local",
+    "skills",
+    "mtskills",
+    "skillhub",
+    "clawhub",
+    "marketplace",
+    "git",
+  ]),
   enabled: Schema.Boolean,
   executable: Schema.String,
   registry: Schema.String,

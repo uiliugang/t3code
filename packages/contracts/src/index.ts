@@ -97,6 +97,7 @@ export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 export * from "./skills.ts";
 export * from "./skillsSync.ts";
+export * from "./skillsMarketplace.ts";
 
 export * from "./wechat.ts";
 

@@ -7,7 +7,7 @@ import {
 } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAtomValue } from "@effect/atom-react";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { Platform, Pressable, Switch, TextInput, View } from "react-native";
 import {
   skillFailureMessage,
@@ -69,6 +69,7 @@ import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useEnvironments } from "../../state/environments";
 import { skillSyncEnvironmentIdsAtom } from "../../state/skills";
 import { SkillsScreen } from "../skills/SkillsScreen";
+import { formatSkillSourceKindLabel } from "../skills/skillsMobile.logic";
 
 type Mutate = (input: SkillMutation) => Promise<boolean>;
 type Inspect = (input: SkillInspect) => Promise<SkillInspection | null>;
@@ -1074,6 +1075,7 @@ function Source({
   disabled: boolean;
 }) {
   const t = useUiTranslation();
+  const m = useMessages();
   const [draft, setDraft] = useState(source);
   const [expanded, setExpanded] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
@@ -1082,10 +1084,14 @@ function Source({
     failure && source.health?.detail && source.health.detail !== failure
       ? source.health.detail
       : null;
+  const sourceKindLabel = formatSkillSourceKindLabel(source.kind, m);
   return (
     <View className="gap-3 border-t border-border-subtle py-4">
       <View className="flex-row flex-wrap items-center justify-between gap-2">
-        <Text className="min-w-0 flex-1 text-foreground">{skillSourceName(source, t)}</Text>
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text className="text-foreground">{skillSourceName(source, t)}</Text>
+          <Text className="text-xs text-foreground-muted">{sourceKindLabel}</Text>
+        </View>
         <View className="flex-row items-center gap-2">
           <ControlPill
             variant="pill"
@@ -1184,6 +1190,7 @@ function Source({
 function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const m = useMessages();
   const insets = useSafeAreaInsets();
   const { environments } = useEnvironments();
   const showCopy =
@@ -1920,32 +1927,18 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
             ))}
             <Field label={t("Source name")} value={sourceName} onChange={setSourceName} />
             <Menu
-              actions={["skills", "mtskills", "local"]
+              actions={(["skills", "mtskills", "local"] as const)
                 .filter((kind) => kind !== "mtskills" || skillsEnabled)
                 .map((kind) => ({
                   id: kind,
-                  title: t(
-                    kind === "local"
-                      ? "Local directory"
-                      : kind === "mtskills"
-                        ? "Meituan mtskills"
-                        : "Vercel skills",
-                  ),
+                  title: formatSkillSourceKindLabel(kind, m),
                 }))}
               onPressAction={({ nativeEvent }) =>
                 setSourceKind(nativeEvent.event as SkillSource["kind"])
               }
             >
               <ControlPill
-                label={t(
-                  !sourceKind
-                    ? "Choose source"
-                    : sourceKind === "local"
-                      ? "Local directory"
-                      : sourceKind === "mtskills"
-                        ? "Meituan mtskills"
-                        : "Vercel skills",
-                )}
+                label={!sourceKind ? t("Choose source") : formatSkillSourceKindLabel(sourceKind, m)}
                 accessibilityLabel={t("Installer type")}
               />
             </Menu>

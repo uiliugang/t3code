@@ -279,7 +279,16 @@ describe("Skill & tag Client Bridge WS RPC contracts", () => {
       WS_METHODS.skillsBlobWriteChunk,
       WS_METHODS.skillsBlobAbortTransfer,
       WS_METHODS.skillsReadPackageFile,
+      WS_METHODS.skillsMarketplaceCatalog,
+      WS_METHODS.skillsMarketplaceSearch,
+      WS_METHODS.skillsMarketplacePreview,
+      WS_METHODS.skillsMarketplaceInstall,
     ] as const;
+
+    expect(WS_METHODS.skillsMarketplaceCatalog).toBe("skills.marketplaceCatalog");
+    expect(WS_METHODS.skillsMarketplaceSearch).toBe("skills.marketplaceSearch");
+    expect(WS_METHODS.skillsMarketplacePreview).toBe("skills.marketplacePreview");
+    expect(WS_METHODS.skillsMarketplaceInstall).toBe("skills.marketplaceInstall");
 
     expect(WsRpcGroup.requests.get(WS_METHODS.skillsSyncSubscribe)).toBeDefined();
     for (const method of skillManagedMethods) {

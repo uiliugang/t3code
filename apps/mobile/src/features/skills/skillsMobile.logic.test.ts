@@ -3,16 +3,20 @@ import {
   deriveMergedSkillsRegistry,
   normalizeCanonicalTagIds,
 } from "@t3tools/client-runtime/state/skills";
+import { resolveMarketplaceDefaultPropagation } from "@t3tools/client-runtime/state/skillsMarketplace";
 import {
   EnvironmentId,
   IsoDateTime,
   SkillId,
+  SkillManagerError,
   TagId,
+  type MarketplaceSkillSummary,
   type SkillClock,
   type SkillDefinition,
   type SkillInstallation,
   type SkillPropagationPolicy,
   type SkillScope,
+  type SkillSourceKind,
   type TagEntity,
 } from "@t3tools/contracts";
 import { mSource } from "gt-react-native";
@@ -26,18 +30,31 @@ import {
   countAttentionSkills,
   createMobileSkillSelection,
   filterMobileSkillItems,
+  formatMarketplaceByteSize,
+  formatMarketplaceEvaluationScore,
+  formatMarketplaceSourceLabel,
+  formatMarketplaceVersionLabel,
   formatMobileScopeSummary,
+  formatSkillSourceKindLabel,
   getCliExportBlockReason,
   hasEmptySelectedPropagation,
   isCliExportBlockedByTagScope,
+  isMarketplaceCandidateChangedError,
+  marketplaceItemKey,
   mergeEnvironmentChipOptions,
+  mergeMarketplaceSearchPages,
   pickPreferredSkillEnvironmentId,
   propagationDraftEquals,
+  resolveInitialMarketplacePropagationEnvironmentIds,
   resolveLocalOnlyOriginOptions,
+  resolveMarketplaceTargetEnvironmentId,
   resolvePolicyUpdateEnvironmentId,
   resolvePreviewPackageDigest,
   resolveSelectedMobileSkillItem,
   scopeDraftEquals,
+  selectLocalizedMarketplaceDescription,
+  shortMarketplaceDigest,
+  toSafeMarketplaceExternalUrl,
   validateCopySkillName,
 } from "./skillsMobile.logic";
 
@@ -917,5 +934,368 @@ describe("skillsMobile.logic", () => {
         writablePolicyEnvIds: new Set([ENV_MAC, ENV_LINUX]),
       }),
     ).toBe(ENV_MAC);
+  });
+
+  it("resolves marketplace target environment by explicit selection, preferred permitted env, and permission fallback", () => {
+    expect(
+      resolveMarketplaceTargetEnvironmentId({
+        marketplaceEnvironments: [],
+        preferredEnvironmentId: ENV_MAC,
+      }),
+    ).toBeNull();
+
+    const envs = [
+      { environmentId: ENV_MAC, label: "MacBook Pro", canUseMarketplace: false },
+      { environmentId: ENV_LINUX, label: "GM3Pro", canUseMarketplace: true },
+    ];
+
+    // Prefers permitted environment when preferred env lacks permission.
+    expect(
+      resolveMarketplaceTargetEnvironmentId({
+        marketplaceEnvironments: envs,
+        preferredEnvironmentId: ENV_MAC,
+      }),
+    ).toBe(ENV_LINUX);
+
+    // Honors explicit user selection even when that environment lacks permission.
+    expect(
+      resolveMarketplaceTargetEnvironmentId({
+        marketplaceEnvironments: envs,
+        selectedEnvironmentId: ENV_MAC,
+        preferredEnvironmentId: ENV_LINUX,
+      }),
+    ).toBe(ENV_MAC);
+
+    // Honors preferred environment when it has permission.
+    expect(
+      resolveMarketplaceTargetEnvironmentId({
+        marketplaceEnvironments: [
+          { environmentId: ENV_MAC, label: "MacBook Pro", canUseMarketplace: true },
+          { environmentId: ENV_LINUX, label: "GM3Pro", canUseMarketplace: true },
+        ],
+        preferredEnvironmentId: ENV_LINUX,
+      }),
+    ).toBe(ENV_LINUX);
+
+    // Falls back to preferred or first env when none has permission so Notice can render.
+    expect(
+      resolveMarketplaceTargetEnvironmentId({
+        marketplaceEnvironments: [
+          { environmentId: ENV_MAC, label: "MacBook Pro", canUseMarketplace: false },
+          { environmentId: ENV_LINUX, label: "GM3Pro", canUseMarketplace: false },
+        ],
+        preferredEnvironmentId: ENV_LINUX,
+      }),
+    ).toBe(ENV_LINUX);
+  });
+
+  it("selects localized marketplace description preferring zh for Chinese locales and en otherwise", () => {
+    const dual = { description: "English summary", descriptionZh: "中文简介" };
+    expect(selectLocalizedMarketplaceDescription(dual, "zh")).toBe("中文简介");
+    expect(selectLocalizedMarketplaceDescription(dual, "zh-CN")).toBe("中文简介");
+    expect(selectLocalizedMarketplaceDescription(dual, "en")).toBe("English summary");
+    expect(selectLocalizedMarketplaceDescription(dual, "en-US")).toBe("English summary");
+
+    expect(
+      selectLocalizedMarketplaceDescription(
+        { description: "Only English", descriptionZh: "  " },
+        "zh",
+      ),
+    ).toBe("Only English");
+    expect(
+      selectLocalizedMarketplaceDescription({ description: "", descriptionZh: "仅有中文" }, "en"),
+    ).toBe("仅有中文");
+    expect(selectLocalizedMarketplaceDescription({}, "zh")).toBe("");
+  });
+
+  it("merges and deduplicates paginated marketplace search results by stable item key", () => {
+    const makeSummary = (input: {
+      readonly sourceId: string;
+      readonly slug: string;
+      readonly locator: string;
+      readonly requestedSkill?: string;
+      readonly kind?: MarketplaceSkillSummary["sourceKind"];
+    }): MarketplaceSkillSummary => ({
+      sourceId: input.sourceId,
+      sourceKind: input.kind ?? "skillhub",
+      sourceLabel: input.sourceId,
+      ref: {
+        kind: input.kind ?? "skillhub",
+        sourceId: input.sourceId,
+        locator: input.locator,
+        requestedSkill: input.requestedSkill ?? "",
+      },
+      slug: input.slug,
+      name: input.slug,
+      description: `desc ${input.slug}`,
+      defaultPropagation: "trusted-all",
+    });
+
+    const alpha = makeSummary({ sourceId: "skillhub", slug: "alpha", locator: "alpha" });
+    const beta = makeSummary({ sourceId: "skillhub", slug: "beta", locator: "beta" });
+    const alphaDup = makeSummary({ sourceId: "skillhub", slug: "alpha", locator: "alpha" });
+    const alphaOtherSource = makeSummary({
+      sourceId: "clawhub",
+      slug: "alpha",
+      locator: "alpha",
+      kind: "clawhub",
+    });
+    const gitSubskill = makeSummary({
+      sourceId: "custom-team",
+      slug: "alpha",
+      locator: "https://github.com/org/skills.git",
+      requestedSkill: "sub-a",
+      kind: "git",
+    });
+
+    expect(marketplaceItemKey(gitSubskill)).toBe(
+      "custom-team:git:https://github.com/org/skills.git:sub-a:alpha",
+    );
+
+    const page1 = mergeMarketplaceSearchPages([], [alpha, beta, alphaDup]);
+    expect(page1.map(marketplaceItemKey)).toEqual([
+      marketplaceItemKey(alpha),
+      marketplaceItemKey(beta),
+    ]);
+
+    const merged = mergeMarketplaceSearchPages(page1, [
+      alphaDup,
+      alphaOtherSource,
+      gitSubskill,
+      alphaOtherSource,
+    ]);
+    expect(merged.map(marketplaceItemKey)).toEqual([
+      marketplaceItemKey(alpha),
+      marketplaceItemKey(beta),
+      marketplaceItemKey(alphaOtherSource),
+      marketplaceItemKey(gitSubskill),
+    ]);
+
+    // No new items returns original array reference.
+    expect(mergeMarketplaceSearchPages(merged, [alphaDup])).toBe(merged);
+  });
+
+  it("initializes marketplace propagation environments with least privilege for local-only sources and all connected environments for public sources", () => {
+    const connected = [
+      { environmentId: ENV_MAC, label: "MacBook Pro", connected: true },
+      { environmentId: ENV_LINUX, label: "GM3Pro", connected: true },
+    ];
+
+    // Private/custom sources default to local-only -> preselect only the target environment.
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("git", ENV_MAC),
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_MAC]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("marketplace", ENV_LINUX),
+        ENV_LINUX,
+        connected,
+      ),
+    ).toEqual([ENV_LINUX]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("mtskills", ENV_MAC),
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_MAC]);
+
+    // Public sources default to trusted-all -> preselect all connected environments, ensuring target env is included.
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("skillhub", ENV_MAC),
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_MAC, ENV_LINUX]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("skills", ENV_MAC),
+        ENV_MAC,
+        [{ environmentId: ENV_LINUX, label: "GM3Pro", connected: true }],
+      ),
+    ).toEqual([ENV_MAC, ENV_LINUX]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("clawhub", ENV_MAC),
+        ENV_MAC,
+        [],
+      ),
+    ).toEqual([ENV_MAC]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("skillhub", ENV_MAC),
+        ENV_MAC,
+        [
+          { environmentId: ENV_MAC, label: "MacBook Pro", connected: true },
+          { environmentId: ENV_MAC, label: "MacBook Pro", connected: true },
+          { environmentId: ENV_LINUX, label: "GM3Pro", connected: true },
+        ],
+      ),
+    ).toEqual([ENV_MAC, ENV_LINUX]);
+
+    // Explicit selected-environments preserves its list (or falls back to target environment if empty).
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        { mode: "selected-environments", environmentIds: [ENV_LINUX, ENV_LINUX] },
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_LINUX]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        { mode: "selected-environments", environmentIds: [] },
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_MAC]);
+  });
+
+  it("validates external marketplace URLs allowing only http and https", () => {
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org/demo")).toBe(
+      "https://skills.sh/org/demo",
+    );
+    expect(toSafeMarketplaceExternalUrl("  http://localhost:8080/skill  ")).toBe(
+      "http://localhost:8080/skill",
+    );
+    expect(toSafeMarketplaceExternalUrl("https:///")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("http:///")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\ndemo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\rdemo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\u0000demo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\tdemo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\u007fdemo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("javascript:alert(1)")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("file:///etc/passwd")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("ftp://example.com/skill.zip")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("not a url")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl(undefined)).toBeNull();
+  });
+
+  it("detects candidate-changed failures from SkillManagerError, nested causes, and fallback text", () => {
+    const tagged = new SkillManagerError({
+      operation: "marketplaceInstall",
+      reason: "candidate-changed",
+    });
+    expect(isMarketplaceCandidateChangedError(tagged)).toBe(true);
+
+    const plainObject = { _tag: "SkillManagerError", reason: "candidate-changed" };
+    expect(isMarketplaceCandidateChangedError(plainObject)).toBe(true);
+
+    const wrapped = { cause: plainObject };
+    expect(isMarketplaceCandidateChangedError(wrapped)).toBe(true);
+
+    expect(
+      isMarketplaceCandidateChangedError(
+        new Error("The reviewed content has changed. Refresh and review it again."),
+      ),
+    ).toBe(true);
+    expect(
+      isMarketplaceCandidateChangedError(null, "Expected skill digest does not match preview"),
+    ).toBe(true);
+
+    const networkErr = new SkillManagerError({
+      operation: "marketplaceInstall",
+      reason: "network",
+    });
+    expect(isMarketplaceCandidateChangedError(networkErr, "Network error")).toBe(false);
+  });
+
+  it("maps all 7 SkillSourceKind values and marketplace formatting helpers", () => {
+    const allKinds: ReadonlyArray<SkillSourceKind> = [
+      "local",
+      "skills",
+      "mtskills",
+      "skillhub",
+      "clawhub",
+      "marketplace",
+      "git",
+    ];
+    expect(allKinds.map((kind) => formatSkillSourceKindLabel(kind, resolveMessage))).toEqual([
+      "Local directory",
+      "Vercel skills",
+      "Meituan mtskills",
+      "Tencent SkillHub",
+      "ClawHub",
+      "Marketplace catalog",
+      "Git repository",
+    ]);
+
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "skillhub", label: "skillhub", builtIn: true },
+        resolveMessage,
+      ),
+    ).toBe("Tencent SkillHub");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "Meituan Skills", builtIn: true },
+        resolveMessage,
+      ),
+    ).toBe("Meituan mtskills");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "mtskills", builtIn: true },
+        resolveMessage,
+      ),
+    ).toBe("Meituan mtskills");
+    expect(
+      formatMarketplaceSourceLabel({ kind: "mtskills", label: "", builtIn: true }, resolveMessage),
+    ).toBe("Meituan mtskills");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "Internal Team mtskills", builtIn: false },
+        resolveMessage,
+      ),
+    ).toBe("Internal Team mtskills");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "Custom Enterprise Catalog", builtIn: true },
+        resolveMessage,
+      ),
+    ).toBe("Custom Enterprise Catalog");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "mtskills", builtIn: false },
+        resolveMessage,
+      ),
+    ).toBe("mtskills");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "skills", label: "skills", builtIn: true },
+        resolveMessage,
+      ),
+    ).toBe("skills.sh");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "clawhub", label: "clawhub", builtIn: true },
+        resolveMessage,
+      ),
+    ).toBe("ClawHub");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "git", label: "Team Skills", builtIn: false },
+        resolveMessage,
+      ),
+    ).toBe("Team Skills");
+
+    expect(shortMarketplaceDigest("abcdef0123456789")).toBe("abcdef012345");
+    expect(shortMarketplaceDigest(null)).toBe("-");
+    expect(formatMarketplaceByteSize(0)).toBe("0 B");
+    expect(formatMarketplaceByteSize(512)).toBe("512 B");
+    expect(formatMarketplaceByteSize(2048)).toBe("2.0 KB");
+    expect(formatMarketplaceByteSize(3 * 1024 * 1024)).toBe("3.0 MB");
+    expect(formatMarketplaceVersionLabel("1.2.3")).toBe("v1.2.3");
+    expect(formatMarketplaceVersionLabel("v2.0.0")).toBe("v2.0.0");
+    expect(formatMarketplaceVersionLabel("  ")).toBeNull();
+    expect(formatMarketplaceEvaluationScore(4.8)).toBe("4.8 / 5");
+    expect(formatMarketplaceEvaluationScore(5)).toBe("5 / 5");
+    expect(formatMarketplaceEvaluationScore(92)).toBe("92");
   });
 });

@@ -402,7 +402,7 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
 const ListSkillsTool = Tool.make("list_managed_skills", {
-  description: "List managed skills, sources, versions, and targets here.",
+  description: "List managed skills, sources, versions, targets.",
   parameters: Tool.EmptyParams,
   success: SkillSnapshot,
   failure: OrchestratorMcpFailure,
@@ -412,7 +412,7 @@ const ListSkillsTool = Tool.make("list_managed_skills", {
 
 const InspectSkillsTool = Tool.make("inspect_skill", {
   description:
-    "Preview adopt/diff or `type:'view'` (`id`/`path`, default SKILL.md, `startLine`/`maxLines`). Returns `digest` for edit/adopt/resolve. Local paths; full access.",
+    "Preview adopt/diff or `type:'view'` (`id`/`path`, default SKILL.md, `startLine`/`maxLines`); returns `digest` for edit/adopt/resolve. Local; full access.",
   parameters: Schema.Struct({ inspection: SkillAgentInspect }),
   success: SkillInspection,
   failure: OrchestratorMcpFailure,
@@ -425,7 +425,7 @@ const InspectSkillsTool = Tool.make("inspect_skill", {
 }).annotate(Tool.Readonly, true);
 const ManageSkillsTool = Tool.make("manage_skills", {
   description:
-    "Manage skills/sources/targets here; full access. Policies: automatic=apply, notify=check, pinned=block, legacy manual=off. IDs/jobs: list_managed_skills; queued is not done. Adopt needs inspect_skill digest (copy keeps originals, takeover backs up; external ineligible). Local changes block updates. Unmanage keeps/restores, remove uninstalls, rollback pins. `type:'edit'`: one file (default SKILL.md) at `digest` via `content`, `oldText`+`newText` (+`replaceAll`), or `delete` (non-SKILL.md); immediate, pins, returns new digest.",
+    "Manage skills/sources/targets; full access. Policies: automatic=apply, notify=check, pinned=block, legacy manual=off. IDs/jobs: list_managed_skills; queued!=done. Adopt needs inspect_skill digest (copy keeps, takeover backs up; external ineligible). Local edits block updates. Unmanage keeps/restores, remove uninstalls, rollback pins. `type:'edit'`: 1 file (default SKILL.md) at `digest` via `content`, `oldText`+`newText` (+`replaceAll`), or `delete` (non-SKILL.md); immediate, pins, returns digest.",
   parameters: Schema.Struct({ operation: SkillAgentMutation }),
   success: Schema.Struct({ queued: Schema.Boolean, digest: Schema.optionalKey(Schema.String) }),
   failure: OrchestratorMcpFailure,
