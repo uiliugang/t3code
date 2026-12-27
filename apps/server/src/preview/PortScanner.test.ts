@@ -2072,6 +2072,7 @@ effectIt.effect(
     const activeThread = ThreadId.make("active-session-thread");
     const agentCliPid = 4300;
     let lsofRuns = 0;
+    let lsofExitCode = 0;
     const layer = layerScanner().pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -2081,7 +2082,9 @@ effectIt.effect(
               Effect.sync(() => {
                 if (input.command === "lsof") {
                   lsofRuns += 1;
-                  return processOutput(`p${agentCliPid}\ncclaude\nn127.0.0.1:43207\n`);
+                  return lsofExitCode === 0
+                    ? processOutput(`p${agentCliPid}\ncclaude\nn127.0.0.1:43207\n`)
+                    : { ...processOutput(""), code: ChildProcessSpawner.ExitCode(lsofExitCode) };
                 }
                 return processOutput(
                   `  ${agentCliPid} ${process.pid} ${agentCliPid} claude ${PortScanner.AGENT_THREAD_ENV}=${activeThread} T3CODE_RESOURCE_OWNER=scanner-state\n`,
@@ -2112,23 +2115,34 @@ effectIt.effect(
       ).toEqual([]);
       expect(lsofRuns).toBe(1);
 
-      // Once the backoff window expires, a fresh empty hasAgentServerForThreads check satisfies the window.
+      // A non-zero lsof exit during hasAgentServerForThreads must not advance recovery backoff.
       yield* TestClock.adjust(Duration.seconds(1));
+      lsofExitCode = 2;
       expect(yield* scanner.hasAgentServerForThreads(new Set([activeThread]))).toBe(false);
       expect(lsofRuns).toBe(2);
+      lsofExitCode = 0;
       expect(
         yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
       ).toEqual([]);
-      expect(lsofRuns).toBe(2);
-
-      // Explicit refresh and session exit still trigger immediate fresh scans.
-      expect(yield* scanner.scan([], { refreshAgents: true, includeTerminals: false })).toEqual([]);
       expect(lsofRuns).toBe(3);
-      releaseSecond();
+
+      // Once the next backoff window expires, a fresh empty hasAgentServerForThreads check satisfies it.
+      yield* TestClock.adjust(Duration.seconds(120));
+      expect(yield* scanner.hasAgentServerForThreads(new Set([activeThread]))).toBe(false);
+      expect(lsofRuns).toBe(4);
       expect(
         yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
       ).toEqual([]);
       expect(lsofRuns).toBe(4);
+
+      // Explicit refresh and session exit still trigger immediate fresh scans.
+      expect(yield* scanner.scan([], { refreshAgents: true, includeTerminals: false })).toEqual([]);
+      expect(lsofRuns).toBe(5);
+      releaseSecond();
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toEqual([]);
+      expect(lsofRuns).toBe(6);
       releaseFirst();
     }).pipe(Effect.provide(layer));
   },

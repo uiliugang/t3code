@@ -92,38 +92,51 @@ class PortForwardLocalityError extends Schema.TaggedError<PortForwardLocalityErr
 const LOCALITY_RETRY_TIMES = 5;
 const LOCALITY_RETRY_SCHEDULE = Schedule.exponential("1 second");
 
-const localityResultAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => {
-    // Each established connection probes anew, so a failed probe never outlives a reconnect.
-    const connection = AsyncResult.getOrElse(
-      get(environmentSession.transportSessionAtom(environmentId)),
-      () => Option.none(),
-    );
-    const bridge = previewBridge();
-    if (Option.isNone(connection) || bridge === undefined) return Effect.never;
-    // The first probe on a newly established connection bypasses any stale desktop failure backoff;
-    // subsequent retries reuse backoff so persistent offline failures do not churn IPC.
-    let firstAttempt = true;
-    return Effect.suspend(() => {
-      const bypassFailureCache = firstAttempt;
-      firstAttempt = false;
-      return Effect.tryPromise({
-        try: () =>
-          bridge.sharesLoopback(
-            environmentId,
-            bypassFailureCache ? { bypassFailureCache: true } : undefined,
-          ),
-        catch: (cause) => new PortForwardLocalityError({ environmentId, cause }),
-      });
+export function createLocalityResultAtom(input: {
+  readonly transportSessionAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<Option.Option<unknown>, unknown>>;
+  readonly getPreviewBridge: () =>
+    | Pick<NonNullable<NonNullable<Window["desktopBridge"]>["preview"]>, "sharesLoopback">
+    | undefined;
+}) {
+  return Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      // Each established connection probes anew, so a failed probe never outlives a reconnect.
+      const connection = AsyncResult.getOrElse(get(input.transportSessionAtom(environmentId)), () =>
+        Option.none(),
+      );
+      const bridge = input.getPreviewBridge();
+      if (Option.isNone(connection) || bridge === undefined) return Effect.never;
+      // The first probe on a newly established connection bypasses any stale desktop failure backoff;
+      // subsequent retries reuse backoff so persistent offline failures do not churn IPC.
+      let firstAttempt = true;
+      return Effect.suspend(() => {
+        const bypassFailureCache = firstAttempt;
+        firstAttempt = false;
+        return Effect.tryPromise({
+          try: () =>
+            bridge.sharesLoopback(
+              environmentId,
+              bypassFailureCache ? { bypassFailureCache: true } : undefined,
+            ),
+          catch: (cause) => new PortForwardLocalityError({ environmentId, cause }),
+        });
+      }).pipe(
+        Effect.retry({ schedule: LOCALITY_RETRY_SCHEDULE, times: LOCALITY_RETRY_TIMES }),
+        Effect.map((shares): ForwardLocality => (shares ? "local" : "remote")),
+      );
     }).pipe(
-      Effect.retry({ schedule: LOCALITY_RETRY_SCHEDULE, times: LOCALITY_RETRY_TIMES }),
-      Effect.map((shares): ForwardLocality => (shares ? "local" : "remote")),
-    );
-  }).pipe(
-    Atom.setIdleTTL(10 * 60_000),
-    Atom.withLabel(`desktop:port-forward-locality-probe:${environmentId}`),
-  ),
-);
+      Atom.setIdleTTL(10 * 60_000),
+      Atom.withLabel(`desktop:port-forward-locality-probe:${environmentId}`),
+    ),
+  );
+}
+
+const localityResultAtom = createLocalityResultAtom({
+  transportSessionAtom: (environmentId) => environmentSession.transportSessionAtom(environmentId),
+  getPreviewBridge: previewBridge,
+});
 
 const localityAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get): ForwardLocality => {

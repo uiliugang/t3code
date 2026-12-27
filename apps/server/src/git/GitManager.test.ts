@@ -9367,4 +9367,81 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(listed(providerCalls)).toHaveLength(2);
       }),
   );
+
+  it.effect(
+    "foreground refreshMissingPullRequest does not block on a sibling worktree's in-flight background lookup",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const branch = "feature/nonblocking-missing-refresh";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const worktreeB = `${yield* makeTempDir("t3code-git-worktree-nonblock-")}/wt`;
+        yield* runGit(repoDir, ["worktree", "add", worktreeB, branch]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:owner/repo.git",
+          remoteDir,
+        );
+
+        const openPr: FakeChangeRequest = {
+          number: 960,
+          title: "Freshly opened PR",
+          url: "https://github.com/owner/repo/pull/960",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "open",
+          updatedAt: "2026-04-06T12:10:00Z",
+        };
+        const bgEntered = yield* Deferred.make<void>();
+        const releaseBg = yield* Deferred.make<void>();
+        let callIndex = 0;
+        const { manager, providerCalls } = yield* makeManager({
+          providerScenario: {
+            kind: "github",
+            prListGate: () => {
+              callIndex += 1;
+              if (callIndex === 2) {
+                return Deferred.succeed(bgEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseBg)),
+                );
+              }
+              return Effect.void;
+            },
+            prListSequence: [[], [], [openPr]],
+          },
+        });
+
+        // 1. Track repoDir's outer lookup key under the branch, then expire its 5-minute negative TTL.
+        expect(
+          yield* manager.branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false }),
+        ).toBeNull();
+        yield* TestClock.adjust("5 minutes");
+
+        // 2. Start a stalled background lookup for the same tracked outer key on repoDir.
+        const bgFiber = yield* manager
+          .branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false })
+          .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
+        yield* Deferred.await(bgEntered);
+
+        // 3. Foreground refreshMissingPullRequest on worktreeB must complete immediately without
+        // waiting for repoDir's in-flight background lookup.
+        const refreshed = yield* manager.remoteStatus(
+          { cwd: worktreeB },
+          { refreshUpstream: false, refreshMissingPullRequest: true },
+        );
+        expect(refreshed?.pr?.number).toBe(960);
+        expect(listed(providerCalls)).toHaveLength(3);
+
+        // 4. Release the stalled background lookup; it adopts the newer open PR cleanly.
+        yield* Deferred.succeed(releaseBg, undefined);
+        expect(yield* Fiber.join(bgFiber)).toMatchObject({ number: 960, state: "open" });
+      }),
+  );
 });

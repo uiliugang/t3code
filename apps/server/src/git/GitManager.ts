@@ -2746,12 +2746,15 @@ export const make = Effect.gen(function* () {
         }
         if (onlyWhenMissing) {
           return Effect.forEach([...trackedKeys], (cacheKey) =>
-            Cache.getOption(prLookupCache, cacheKey).pipe(
-              Effect.orElseSucceed(() => Option.none()),
+            Cache.getSuccess(prLookupCache, cacheKey).pipe(
               Effect.flatMap((cached) => {
                 if (Option.isNone(cached)) {
-                  trackedKeys.delete(cacheKey);
-                  return Effect.succeed(false);
+                  return Cache.has(prLookupCache, cacheKey).pipe(
+                    Effect.tap((present) =>
+                      present ? Effect.void : Effect.sync(() => trackedKeys.delete(cacheKey)),
+                    ),
+                    Effect.as(false),
+                  );
                 }
                 if (cached.value.latest === null) {
                   return Cache.invalidate(prLookupCache, cacheKey).pipe(

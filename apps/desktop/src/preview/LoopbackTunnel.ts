@@ -586,13 +586,13 @@ const make = Effect.gen(function* () {
   );
 
   const clearFailedSharesLoopbackCache = (environmentId: string) =>
-    Effect.exit(Cache.getOption(sharesLoopbackCache, environmentId)).pipe(
-      Effect.flatMap((exit) =>
-        Exit.isFailure(exit)
-          ? Effect.sync(() => {
+    Cache.getSuccess(sharesLoopbackCache, environmentId).pipe(
+      Effect.flatMap((cached) =>
+        Option.isSome(cached)
+          ? Effect.void
+          : Effect.sync(() => {
               sharesLoopbackFailureStreakByEnv.delete(environmentId);
-            }).pipe(Effect.andThen(Cache.invalidate(sharesLoopbackCache, environmentId)))
-          : Effect.void,
+            }).pipe(Effect.andThen(Cache.invalidate(sharesLoopbackCache, environmentId))),
       ),
     );
 

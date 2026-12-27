@@ -8,8 +8,10 @@ import * as NetService from "@t3tools/shared/Net";
 import { expect, it } from "@effect/vitest";
 import * as NodeNet from "node:net";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -96,7 +98,7 @@ type HostLayer =
 /** The tunnel service, with every access request answered with `tunnelUrl`. */
 const makeTunnel = (
   /** A function answers each access request with its current value. */
-  tunnelUrl: string | null | (() => string | null),
+  tunnelUrl: string | null | (() => string | null | Effect.Effect<string | null>),
   host?: HostLayer,
   tracer?: Tracer.Tracer,
 ) =>
@@ -128,9 +130,10 @@ const makeTunnel = (
     const tunnel = Context.get(services, LoopbackTunnel.LoopbackTunnel);
     yield* Queue.take(accessRequests).pipe(
       Effect.flatMap((requestId) =>
-        tunnel.resolveAccess({
-          requestId,
-          url: typeof tunnelUrl === "function" ? tunnelUrl() : tunnelUrl,
+        Effect.gen(function* () {
+          const resolved = typeof tunnelUrl === "function" ? tunnelUrl() : tunnelUrl;
+          const url = Effect.isEffect(resolved) ? yield* resolved : resolved;
+          yield* tunnel.resolveAccess({ requestId, url });
         }),
       ),
       Effect.forever,
@@ -688,7 +691,68 @@ it.effect(
       access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
       expect(yield* tunnel.sharesLoopback(environmentId, { bypassFailureCache: true })).toBe(false);
       expect(accessCalls).toBe(11);
+
+      // Even after an exponential failure TTL expires naturally, bypassFailureCache resets the
+      // accumulated streak so a transient post-reconnect failure backs off 15s instead of 60s+.
+      access = null;
+      yield* TestClock.adjust(Duration.minutes(30));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      yield* TestClock.adjust(Duration.seconds(15));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      // Let the 30s (streak=2) failure entry expire naturally, then bypass and fail once more.
+      yield* TestClock.adjust(Duration.seconds(30));
+      expect(
+        (yield* tunnel
+          .sharesLoopback(environmentId, { bypassFailureCache: true })
+          .pipe(Effect.flip))._tag,
+      ).toBe("LoopbackTunnelUnavailableError");
+      expect(accessCalls).toBe(14);
+      access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+      yield* TestClock.adjust(Duration.seconds(15));
+      expect(yield* tunnel.sharesLoopback(environmentId)).toBe(false);
+      expect(accessCalls).toBe(15);
     }),
+);
+
+it.effect("route does not block on an in-flight sharesLoopback probe", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenEndpoint;
+    const probeEntered = yield* Deferred.make<void>();
+    const releaseProbe = yield* Deferred.make<void>();
+    const tunnelUrl = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+    const tunnel = yield* makeTunnel(() =>
+      Deferred.succeed(probeEntered, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseProbe)),
+        Effect.as(tunnelUrl),
+      ),
+    );
+    const environmentId = EnvironmentId.make("routing-nonblocking-remote");
+
+    const probeFiber = yield* tunnel.sharesLoopback(environmentId).pipe(Effect.forkChild);
+    yield* Deferred.await(probeEntered);
+
+    let proxyRules = "";
+    const session = {
+      setProxy: async (config: Electron.ProxyConfig) => {
+        proxyRules = config.proxyRules ?? "";
+      },
+      closeAllConnections: async () => undefined,
+      webRequest: { onBeforeRequest: () => undefined },
+    };
+    yield* tunnel.route({
+      environmentId,
+      session: session as unknown as Electron.Session,
+      tunnelled: true,
+    });
+    expect(proxyRules).toMatch(/^socks5:\/\/127\.0\.0\.1:\d+$/u);
+
+    yield* Deferred.succeed(releaseProbe, undefined);
+    expect(yield* Fiber.join(probeFiber)).toBe(false);
+  }),
 );
 
 /** Records the exit status of every ended span, so a test can tell an answer from a failure. */

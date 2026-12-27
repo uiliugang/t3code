@@ -1763,7 +1763,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
   const stopServer: PortDiscovery["Service"]["stopServer"] = (input) =>
     // Subscribers see the server leave now rather than on the next poll.
     signalUntilStopped(input).pipe(
-      Effect.tap(() => Effect.sync(invalidateAgentScanSnapshot)),
+      Effect.ensuring(Effect.sync(invalidateAgentScanSnapshot)),
       Effect.andThen(pollIfRetained),
     );
 

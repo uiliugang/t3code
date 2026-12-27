@@ -5614,13 +5614,26 @@ function makeWatchdogTestLayer(input: {
           if (records === null) return Effect.succeed(null as never);
           const subagentRunIds = (filter as { subagentRunIds?: ReadonlyArray<RunId> } | undefined)
             ?.subagentRunIds;
-          if (subagentRunIds === undefined) return Effect.succeed(records as never);
-          // Mirror the projection's run filter so history from earlier runs cannot leak in.
+          const turnItemRunId = (filter as { turnItemRunId?: RunId } | undefined)?.turnItemRunId;
+          if (subagentRunIds === undefined && turnItemRunId === undefined) {
+            return Effect.succeed(records as never);
+          }
+          // Mirror the projection's run filters so history from earlier runs cannot leak in.
           return Effect.succeed({
             ...records,
-            subagents: records.subagents.filter(
-              (subagent) => subagent.runId !== null && subagentRunIds.includes(subagent.runId),
-            ),
+            ...(subagentRunIds === undefined
+              ? {}
+              : {
+                  subagents: records.subagents.filter(
+                    (subagent) =>
+                      subagent.runId !== null && subagentRunIds.includes(subagent.runId),
+                  ),
+                }),
+            ...(turnItemRunId === undefined
+              ? {}
+              : {
+                  turnItems: records.turnItems.filter((item) => item.runId === turnItemRunId),
+                }),
           } as never);
         },
         getThread: (threadId) =>
@@ -19168,6 +19181,9 @@ function makeTier2Fixture(input: {
   readonly laneTargetThreadId?: ThreadId;
   /** Report a run that started just now, exercising the cheap no-records short-circuit. */
   readonly recentRunStart?: boolean;
+  readonly shellLatestRunId?: RunId | null;
+  readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+  readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly recordsReadCounts?: Map<ThreadId, number>;
   readonly recordFilters?: Array<{ readonly threadId: ThreadId; readonly filter: unknown }>;
 }) {
@@ -19195,10 +19211,11 @@ function makeTier2Fixture(input: {
     updatedAt: WATCHDOG_NOW,
     activityRunStartedAt: input.recentRunStart === true ? WATCHDOG_NOW : runStart,
     latestRunStartedAt: input.recentRunStart === true ? WATCHDOG_NOW : runStart,
-    latestRunId: run.id,
+    latestRunId: input.shellLatestRunId === undefined ? run.id : input.shellLatestRunId,
   });
   const turnItems =
-    input.toolUpdatedAt === undefined
+    input.turnItems ??
+    (input.toolUpdatedAt === undefined
       ? []
       : [
           {
@@ -19209,7 +19226,8 @@ function makeTier2Fixture(input: {
             completedAt: input.toolUpdatedAt,
             updatedAt: input.toolUpdatedAt,
           } as unknown as OrchestrationV2TurnItem,
-        ];
+        ]);
+  const runs = input.runs ?? [run];
   const message = {
     role: "assistant",
     text: "still working on the same command",
@@ -19245,7 +19263,7 @@ function makeTier2Fixture(input: {
       shell,
     ],
     recordsByThread: new Map([
-      [threadId, makeWatchdogRecords(shell, { runs: [run], messages: [message], turnItems })],
+      [threadId, makeWatchdogRecords(shell, { runs, messages: [message], turnItems })],
     ]),
     semanticInspectorLayer: input.inspectorLayer,
     ...(input.laneServiceLayer === undefined ? {} : { laneServiceLayer: input.laneServiceLayer }),
@@ -19319,6 +19337,129 @@ describe("BotWatchdogService Tier-2 semantic inspection", () => {
                 RunId.make("run:tier2"),
           ),
         );
+        const snapshot = yield* watchdog.getSnapshot();
+        const target = snapshot.targets.find((entry) => entry.threadId === fixture.threadId);
+        assert.equal(target?.tier2Status, "healthy");
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "refetches turnItems for the real latest run and enforces cooldown on effectiveRunKey when the shell hint is stale",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-tier2-stale-hint-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const callsRef = yield* Ref.make(0);
+        const resultRef = yield* Ref.make<BotSemanticInspector.BotSemanticInspectionResult>({
+          status: "stagnant",
+          confidence: "high",
+          summary: "stuck on new run",
+          suggestedAction: "nudge_lane",
+        });
+        const recordFilters: Array<{ readonly threadId: ThreadId; readonly filter: unknown }> = [];
+        const staleRunId = RunId.make("run:stale");
+        const realRunId = RunId.make("run:real");
+        const runStart = DateTime.makeUnsafe("2026-08-19T23:30:00.000Z");
+        const realRun = {
+          id: realRunId,
+          ordinal: 2,
+          status: "running",
+          requestedAt: runStart,
+          startedAt: runStart,
+          activeAttemptId: null,
+        } as unknown as OrchestrationV2Run;
+
+        // First: recent tool progress on the real run prevents a false stagnation call even when
+        // the shell still points to the stale run hint.
+        const healthyFixture = makeTier2Fixture({
+          baseDir,
+          semanticInspection: true,
+          inspectorLayer: makeTier2InspectorLayer({ callsRef, resultRef }),
+          shellLatestRunId: staleRunId,
+          runs: [realRun],
+          turnItems: [
+            {
+              type: "command_execution",
+              runId: realRunId,
+              status: "completed",
+              startedAt: WATCHDOG_NOW,
+              completedAt: WATCHDOG_NOW,
+              updatedAt: WATCHDOG_NOW,
+            } as unknown as OrchestrationV2TurnItem,
+          ],
+          recordFilters,
+        });
+        yield* Effect.gen(function* () {
+          const watchdog = yield* BotWatchdogService.BotWatchdogService;
+          yield* watchdog.probeOnce();
+          assert.equal(yield* Ref.get(callsRef), 0);
+          assert.isTrue(
+            recordFilters.some(
+              (entry) =>
+                (entry.filter as { turnItemRunId?: RunId } | undefined)?.turnItemRunId ===
+                realRunId,
+            ),
+          );
+        }).pipe(Effect.provide(healthyFixture.layer));
+
+        // Second: when stagnant with a stale hint, effectiveRunKey enforces cooldown across probes.
+        const stagnantFixture = makeTier2Fixture({
+          baseDir: yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "bot-tier2-stale-cooldown-",
+          }),
+          semanticInspection: true,
+          inspectorLayer: makeTier2InspectorLayer({ callsRef, resultRef }),
+          shellLatestRunId: staleRunId,
+          runs: [realRun],
+          turnItems: [],
+        });
+        yield* Effect.gen(function* () {
+          const watchdog = yield* BotWatchdogService.BotWatchdogService;
+          yield* watchdog.probeOnce();
+          assert.equal(yield* Ref.get(callsRef), 1);
+          yield* watchdog.probeOnce();
+          assert.equal(yield* Ref.get(callsRef), 1);
+        }).pipe(Effect.provide(stagnantFixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("falls back to all turnItems when no latest run projection exists", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-tier2-no-run-" });
+      yield* TestClock.setTime(WATCHDOG_NOW_MS);
+      const callsRef = yield* Ref.make(0);
+      const resultRef = yield* Ref.make<BotSemanticInspector.BotSemanticInspectionResult>({
+        status: "stagnant",
+        confidence: "high",
+        summary: "stuck",
+        suggestedAction: "nudge_lane",
+      });
+      const fixture = makeTier2Fixture({
+        baseDir,
+        semanticInspection: true,
+        inspectorLayer: makeTier2InspectorLayer({ callsRef, resultRef }),
+        shellLatestRunId: null,
+        runs: [],
+        turnItems: [
+          {
+            type: "command_execution",
+            runId: RunId.make("run:orphaned"),
+            status: "completed",
+            startedAt: WATCHDOG_NOW,
+            completedAt: WATCHDOG_NOW,
+            updatedAt: WATCHDOG_NOW,
+          } as unknown as OrchestrationV2TurnItem,
+        ],
+      });
+      yield* Effect.gen(function* () {
+        const watchdog = yield* BotWatchdogService.BotWatchdogService;
+        yield* watchdog.probeOnce();
+        assert.equal(yield* Ref.get(callsRef), 0);
         const snapshot = yield* watchdog.getSnapshot();
         const target = snapshot.targets.find((entry) => entry.threadId === fixture.threadId);
         assert.equal(target?.tier2Status, "healthy");
