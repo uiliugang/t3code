@@ -236,12 +236,12 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
       >
         <div
           data-thread-find-ignore=""
-          className="pointer-events-none sticky top-0 z-10 flex h-0 justify-end pe-1.5 pt-1.5 select-none in-[.messages-timeline-scroll.topbar-scroll-fade]:top-(--workspace-titlebar-scroll-fade-height)"
+          className="pointer-events-none sticky top-0 z-10 flex h-0 items-start justify-end pe-1.5 select-none in-[.messages-timeline-scroll.topbar-scroll-fade]:top-(--workspace-titlebar-scroll-fade-height)"
         >
           <div
             role="toolbar"
             aria-label={gt`Table actions`}
-            className="pointer-events-auto inline-flex items-center gap-0.5 rounded-md border border-border/50 bg-background/88 p-0.5 backdrop-blur-xs"
+            className="chat-markdown-table-toolbar pointer-events-auto mt-1.5 inline-flex items-center gap-0.5 rounded-md p-0.5"
           >
             {canExpandInline ? (
               <SharedTooltipTrigger

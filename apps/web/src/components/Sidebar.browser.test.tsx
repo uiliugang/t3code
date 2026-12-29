@@ -1077,6 +1077,7 @@ it("clears both project and environment scopes from the archived empty state wit
     vi.mocked(useQuietThreadShells).mockRestore();
   });
 
+  localStorage.setItem("t3code:sidebar:archived-expanded", "true");
   await using screen = await render(
     <SidebarProvider>
       <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
@@ -1093,9 +1094,11 @@ it("clears both project and environment scopes from the archived empty state wit
   await archivedFilter.click();
   await userEvent.keyboard("{Escape}");
 
-  const archivedToggle = screen.getByTestId("sidebar-archived-shelf-toggle");
-  await expect.element(archivedToggle).toBeVisible();
-  await archivedToggle.click();
+  // Count 0 hides the collapse toggle button, matching Settled and Snoozed.
+  expect(screen.container.querySelector('[data-testid="sidebar-archived-header"]')).not.toBeNull();
+  expect(
+    screen.container.querySelector('[data-testid="sidebar-archived-shelf-toggle"]'),
+  ).toBeNull();
   await screen.getByRole("button", { name: "Show all archived threads" }).click();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);

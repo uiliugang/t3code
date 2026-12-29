@@ -2629,6 +2629,10 @@ code {
   max-width: none;
 }
 
+.chat-markdown-table-toolbar {
+  background-color: color-mix(in srgb, var(--muted) 45%, var(--background));
+}
+
 .chat-markdown-table-dialog thead th {
   position: sticky;
   top: 0;

@@ -5159,10 +5159,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           )}
                         >
                           <CollapsibleSectionHeader
-                            data-sidebar-row="shelf:archived"
-                            data-testid="sidebar-archived-shelf-toggle"
-                            expanded={archivedShelfExpanded}
-                            onClick={() => setArchivedShelfExpanded((value) => !value)}
+                            data-sidebar-row={
+                              archivedShelf.count !== 0 ? "shelf:archived" : undefined
+                            }
+                            data-testid={
+                              archivedShelf.count !== 0
+                                ? "sidebar-archived-shelf-toggle"
+                                : undefined
+                            }
+                            expanded={archivedShelf.count !== 0 ? archivedShelfExpanded : undefined}
+                            onClick={
+                              archivedShelf.count !== 0
+                                ? () => setArchivedShelfExpanded((value) => !value)
+                                : undefined
+                            }
                             accessory={
                               archivedShelf.count !== undefined ? (
                                 <span className="font-normal tabular-nums">
@@ -5173,7 +5183,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           >
                             {gt({ context: "sidebar section" })`Archived`}
                           </CollapsibleSectionHeader>
-                          {archivedShelfExpanded ? (
+                          {archivedShelfExpanded &&
+                          (archivedShelf.count !== 0 ||
+                            scopedProjectKeys !== null ||
+                            hasActiveEnvironmentFilter ||
+                            threadSearchQuery.trim().length > 0) ? (
                             <div data-testid="sidebar-archived-shelf" className="pt-0.5">
                               {archivedShelf.content}
                             </div>
