@@ -58,6 +58,7 @@ import {
   marketplaceItemKey,
   MarketplacePreviewDrawer,
 } from "./MarketplacePreviewDrawer";
+import { skillChoiceChipClass } from "./SkillWorkbenchControls";
 import {
   useSkillsWorkbenchOverrides,
   type SkillWorkbenchEnvironment,
@@ -607,236 +608,256 @@ function SkillsDiscoverEnvironmentPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
-        {marketplaceEnvironments.length > 1 ? (
-          <div className="w-44 shrink-0">
-            <Select
-              value={environmentId}
-              onValueChange={(next) => {
-                if (next) onSelectEnvironment(next as EnvironmentId);
-              }}
-            >
-              <SelectTrigger aria-label={gt`Target environment`}>
-                <SelectValue>{activeEnvironment.label}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup alignItemWithTrigger={false}>
-                {marketplaceEnvironments.map((env) => (
-                  <SelectItem key={env.environmentId} value={env.environmentId}>
-                    {env.label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          </div>
-        ) : null}
-
-        <div className="min-w-48 flex-1">
-          <InputGroup>
-            <InputGroupAddon>
-              <SearchIcon aria-hidden="true" />
-            </InputGroupAddon>
-            <InputGroupInput
-              size="sm"
-              aria-label={gt`Search marketplace skills`}
-              placeholder={gt`Search marketplace skills`}
-              value={queryInput}
-              disabled={!canUseMarketplace}
-              onChange={(event) => handleQueryChange(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  handleImmediateSearch();
-                }
-              }}
-            />
-            {queryInput.length > 0 ? (
-              <InputGroupAddon align="inline-end">
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={gt`Clear search`}
-                  disabled={!canUseMarketplace}
-                  onClick={handleClearQuery}
-                >
-                  <XIcon />
-                </Button>
-              </InputGroupAddon>
-            ) : null}
-          </InputGroup>
-        </div>
-
-        <div className="w-36 shrink-0">
-          <Select
-            value={sort}
-            disabled={!canUseMarketplace}
-            onValueChange={(next) => {
-              if (next === "popular" || next === "recent") {
-                setSort(next);
-              }
-            }}
-          >
-            <SelectTrigger aria-label={gt`Sort skills`}>
-              <SelectValue>{sortLabels[sort]}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup alignItemWithTrigger={false}>
-              {(["popular", "recent"] as const).map((option) => (
-                <SelectItem key={option} value={option}>
-                  {sortLabels[option]}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-
-        <label
-          htmlFor={verifiedSwitchId}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-2 px-1 text-xs text-muted-foreground select-none"
-        >
-          <Switch
-            id={verifiedSwitchId}
-            size="sm"
-            aria-label={gt`Verified only`}
-            checked={verifiedOnly}
-            disabled={!canUseMarketplace}
-            onCheckedChange={(checked) => setVerifiedOnly(checked)}
-          />
-          <span>{gt`Verified only`}</span>
-        </label>
-
-        <Button
-          size="sm"
-          variant="outline"
-          aria-label={gt`Refresh marketplace`}
-          disabled={!canUseMarketplace || catalogLoading || searchLoading}
-          onClick={handleRefresh}
-        >
-          <RefreshIcon refreshing={catalogLoading || searchLoading} />
-          <span>{gt`Refresh`}</span>
-        </Button>
-
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!canUseMarketplace}
-          onClick={() => setAddSourceOpen(true)}
-        >
-          <PlusIcon />
-          <span>{gt`Add source`}</span>
-        </Button>
-      </div>
-
       {!canUseMarketplace ? (
-        <div className="p-4 sm:p-6">
-          <Alert variant="warning">
-            <AlertTriangleIcon aria-hidden="true" />
-            <AlertDescription>
-              {gt`Provider management permission is required on ${{ environment: activeEnvironment.label }} to browse, add sources, or install skills from the marketplace.`}
-            </AlertDescription>
-          </Alert>
+        <div className="flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3 sm:px-6">
+            {marketplaceEnvironments.length > 1 ? (
+              <div className="w-48">
+                <Select
+                  value={environmentId}
+                  onValueChange={(next) => {
+                    if (next) onSelectEnvironment(next as EnvironmentId);
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Target environment`}>
+                    <SelectValue>{activeEnvironment.label}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup alignItemWithTrigger={false}>
+                    {marketplaceEnvironments.map((env) => (
+                      <SelectItem key={env.environmentId} value={env.environmentId}>
+                        {env.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : (
+              <span className="text-xs text-muted-foreground">{activeEnvironment.label}</span>
+            )}
+            <Button size="sm" variant="outline" disabled onClick={() => setAddSourceOpen(true)}>
+              <PlusIcon />
+              <span>{gt`Add source`}</span>
+            </Button>
+          </div>
+          <div className="mx-auto w-full max-w-3xl p-6 sm:p-8">
+            <Alert variant="warning">
+              <AlertTriangleIcon aria-hidden="true" />
+              <AlertDescription>
+                {gt`Provider management permission is required on ${{ environment: activeEnvironment.label }} to browse, add sources, or install skills from the marketplace.`}
+              </AlertDescription>
+            </Alert>
+          </div>
         </div>
       ) : (
-        <>
-          <div
-            role="group"
-            aria-label={gt`Marketplace sources`}
-            className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2"
-          >
-            <button
-              type="button"
-              aria-pressed={selectedSourceId === null}
-              onClick={() => setSelectedSourceId(null)}
-              className={cn(
-                "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                selectedSourceId === null
-                  ? "border-foreground bg-foreground text-background"
-                  : "border-border bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
-              )}
-            >
-              {gt`All`}
-            </button>
-
-            {catalogSources.map((source) => {
-              const active = selectedSourceId === source.id;
-              const displayLabel = formatMarketplaceSourceLabel(source, resolve);
-              const isRemoving = removingSourceId === source.id;
-              return (
-                <div key={source.id} className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    aria-pressed={active}
-                    disabled={isRemoving}
-                    data-marketplace-source={source.id}
-                    onClick={() => setSelectedSourceId(source.id)}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50",
-                      active
-                        ? "border-foreground bg-foreground text-background"
-                        : "border-border bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
-                      !source.enabled && !active && "opacity-60",
-                    )}
-                  >
-                    <span>
-                      {source.enabled ? displayLabel : gt`${{ source: displayLabel }} (Disabled)`}
-                    </span>
-                  </button>
-                  {!source.builtIn && source.capabilities.removable ? (
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={gt`Remove source ${{ name: source.label }}`}
-                      disabled={isRemoving}
-                      onClick={() => void handleRemoveCustomSource(source)}
-                    >
-                      <Trash2Icon />
-                    </Button>
-                  ) : null}
+        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[380px_minmax(0,1fr)] xl:grid-cols-[416px_minmax(0,1fr)]">
+          <div className="flex min-h-0 flex-col bg-sidebar/30 dark:bg-sidebar/20 lg:border-e lg:border-border/70">
+            <div className="flex shrink-0 flex-col gap-2.5 border-b border-border/60 px-4 pt-4 pb-3">
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <InputGroup>
+                    <InputGroupAddon>
+                      <SearchIcon aria-hidden="true" />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      size="sm"
+                      aria-label={gt`Search marketplace skills`}
+                      placeholder={gt`Search marketplace skills`}
+                      value={queryInput}
+                      onChange={(event) => handleQueryChange(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          handleImmediateSearch();
+                        }
+                      }}
+                    />
+                    {queryInput.length > 0 ? (
+                      <InputGroupAddon align="inline-end">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Clear search`}
+                          onClick={handleClearQuery}
+                        >
+                          <XIcon />
+                        </Button>
+                      </InputGroupAddon>
+                    ) : null}
+                  </InputGroup>
                 </div>
-              );
-            })}
-          </div>
 
-          {catalogError !== null ? (
-            <div className="border-b border-border px-4 py-2">
-              <Alert variant="error" size="compact">
-                <AlertTriangleIcon aria-hidden="true" />
-                <AlertDescription>{catalogError}</AlertDescription>
-                <AlertAction>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => setCatalogNonce((current) => current + 1)}
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={gt`Refresh marketplace`}
+                  disabled={catalogLoading || searchLoading}
+                  onClick={handleRefresh}
+                >
+                  <RefreshIcon refreshing={catalogLoading || searchLoading} />
+                </Button>
+
+                <Button size="sm" variant="outline" onClick={() => setAddSourceOpen(true)}>
+                  <PlusIcon />
+                  <span>{gt`Add source`}</span>
+                </Button>
+              </div>
+
+              <div
+                role="group"
+                aria-label={gt`Marketplace sources`}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={selectedSourceId === null}
+                  onClick={() => setSelectedSourceId(null)}
+                  className={cn(skillChoiceChipClass(selectedSourceId === null), "h-7 px-2.5")}
+                >
+                  {gt`All`}
+                </button>
+
+                {catalogSources.map((source) => {
+                  const active = selectedSourceId === source.id;
+                  const displayLabel = formatMarketplaceSourceLabel(source, resolve);
+                  const isRemoving = removingSourceId === source.id;
+                  return (
+                    <div key={source.id} className="inline-flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        disabled={isRemoving}
+                        data-marketplace-source={source.id}
+                        onClick={() => setSelectedSourceId(source.id)}
+                        className={cn(
+                          skillChoiceChipClass(active),
+                          "h-7 px-2.5",
+                          !source.enabled && !active && "opacity-60",
+                        )}
+                      >
+                        <span>
+                          {source.enabled
+                            ? displayLabel
+                            : gt`${{ source: displayLabel }} (Disabled)`}
+                        </span>
+                      </button>
+                      {!source.builtIn && source.capabilities.removable ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={gt`Remove source ${{ name: source.label }}`}
+                          disabled={isRemoving}
+                          onClick={() => void handleRemoveCustomSource(source)}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {marketplaceEnvironments.length > 1 ? (
+                  <div className="min-w-0 flex-1">
+                    <Select
+                      value={environmentId}
+                      onValueChange={(next) => {
+                        if (next) onSelectEnvironment(next as EnvironmentId);
+                      }}
+                    >
+                      <SelectTrigger size="compact" aria-label={gt`Target environment`}>
+                        <SelectValue>{activeEnvironment.label}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup alignItemWithTrigger={false}>
+                        {marketplaceEnvironments.map((env) => (
+                          <SelectItem key={env.environmentId} value={env.environmentId}>
+                            {env.label}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                ) : null}
+
+                <div className="w-28 shrink-0">
+                  <Select
+                    value={sort}
+                    onValueChange={(next) => {
+                      if (next === "popular" || next === "recent") {
+                        setSort(next);
+                      }
+                    }}
                   >
-                    {gt`Retry`}
-                  </Button>
-                </AlertAction>
-              </Alert>
-            </div>
-          ) : null}
+                    <SelectTrigger size="compact" aria-label={gt`Sort skills`}>
+                      <SelectValue>{sortLabels[sort]}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup alignItemWithTrigger={false}>
+                      {(["popular", "recent"] as const).map((option) => (
+                        <SelectItem key={option} value={option}>
+                          {sortLabels[option]}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
 
-          {warnings.length > 0 ? (
-            <div className="border-b border-border px-4 py-2">
-              <Alert variant="warning" size="compact">
-                <AlertTriangleIcon aria-hidden="true" />
-                <AlertDescription>
-                  <p className="font-medium text-warning-foreground">
-                    {gt`Some marketplace sources returned partial errors:`}
-                  </p>
-                  <ul className="flex flex-col gap-0.5">
-                    {warnings.map((warning) => (
-                      <li key={`${warning.sourceId}:${warning.reason}`}>
-                        {gt`${{ source: warning.sourceLabel }}: ${{ message: warning.message || skillFailureMessage(warning.reason) }}`}
-                      </li>
-                    ))}
-                  </ul>
-                </AlertDescription>
-              </Alert>
+                <label
+                  htmlFor={verifiedSwitchId}
+                  className="ms-auto inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+                >
+                  <Switch
+                    id={verifiedSwitchId}
+                    size="sm"
+                    aria-label={gt`Verified only`}
+                    checked={verifiedOnly}
+                    onCheckedChange={(checked) => setVerifiedOnly(checked)}
+                  />
+                  <span>{gt`Verified only`}</span>
+                </label>
+              </div>
             </div>
-          ) : null}
 
-          <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(280px,0.92fr)_minmax(0,1.28fr)]">
-            <div className="flex min-h-0 flex-col overflow-y-auto lg:border-e lg:border-border">
-              <div className="flex items-center justify-between px-4 py-2 text-xs text-muted-foreground">
-                <span>
+            {catalogError !== null ? (
+              <div className="shrink-0 border-b border-border/60 px-4 py-2.5">
+                <Alert variant="error" size="compact">
+                  <AlertTriangleIcon aria-hidden="true" />
+                  <AlertDescription>{catalogError}</AlertDescription>
+                  <AlertAction>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setCatalogNonce((current) => current + 1)}
+                    >
+                      {gt`Retry`}
+                    </Button>
+                  </AlertAction>
+                </Alert>
+              </div>
+            ) : null}
+
+            {warnings.length > 0 ? (
+              <div className="shrink-0 border-b border-border/60 px-4 py-2.5">
+                <Alert variant="warning" size="compact">
+                  <AlertTriangleIcon aria-hidden="true" />
+                  <AlertDescription>
+                    <p className="font-medium text-warning-foreground">
+                      {gt`Some marketplace sources returned partial errors:`}
+                    </p>
+                    <ul className="flex flex-col gap-0.5">
+                      {warnings.map((warning) => (
+                        <li key={`${warning.sourceId}:${warning.reason}`}>
+                          {gt`${{ source: warning.sourceLabel }}: ${{ message: warning.message || skillFailureMessage(warning.reason) }}`}
+                        </li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              </div>
+            ) : null}
+
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <div className="flex items-center justify-between px-4 py-2.5 text-xs text-muted-foreground">
+                <span className="tabular-nums">
                   {searchLoading
                     ? gt`Searching marketplace...`
                     : gt`${plural({ count: items.length }, { one: part`${{ count: items.length }} skill`, other: part`${{ count: items.length }} skills` })}`}
@@ -862,18 +883,18 @@ function SkillsDiscoverEnvironmentPane({
               ) : searchLoading && items.length === 0 ? (
                 <div
                   role="status"
-                  className="flex flex-1 items-center justify-center px-6 py-12 text-sm text-muted-foreground"
+                  className="flex flex-1 items-center justify-center px-6 py-14 text-sm text-muted-foreground"
                 >
                   {gt`Loading marketplace skills...`}
                 </div>
               ) : items.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-14 text-center">
                   <p className="text-sm font-medium text-foreground">
                     {trimmedSubmittedQuery.length > 0 || verifiedOnly || selectedSourceId !== null
                       ? gt`No matching marketplace skills`
                       : gt`No marketplace skills available`}
                   </p>
-                  <p className="max-w-xs text-xs text-muted-foreground">
+                  <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
                     {trimmedSubmittedQuery.length > 0 || verifiedOnly || selectedSourceId !== null
                       ? gt`Try another keyword, source, or turn off Verified only.`
                       : gt`Refresh or add a custom Git repository or marketplace.json source.`}
@@ -893,7 +914,7 @@ function SkillsDiscoverEnvironmentPane({
                   ) : null}
                 </div>
               ) : (
-                <div className="flex flex-col gap-1 px-2 pb-4">
+                <div className="flex flex-col gap-1 px-4 pb-6">
                   <div
                     role="listbox"
                     aria-label={gt`Marketplace skills`}
@@ -931,13 +952,15 @@ function SkillsDiscoverEnvironmentPane({
                             if (isCompactViewport) setMobilePreviewOpen(true);
                           }}
                           className={cn(
-                            "flex w-full cursor-pointer flex-col gap-2 rounded-lg px-3 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50",
-                            selected ? "bg-secondary text-foreground" : "hover:bg-secondary/60",
+                            "flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50",
+                            selected
+                              ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70 dark:bg-foreground/[0.07] dark:ring-foreground/15"
+                              : "hover:bg-foreground/[0.04]",
                           )}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="truncate font-mono text-sm font-medium text-foreground">
+                              <span className="truncate text-sm leading-snug font-medium text-foreground">
                                 {item.name}
                               </span>
                               {item.slug !== item.name ? (
@@ -968,15 +991,17 @@ function SkillsDiscoverEnvironmentPane({
                           </div>
 
                           {description ? (
-                            <p className="truncate text-xs text-muted-foreground">{description}</p>
+                            <p className="truncate text-xs leading-relaxed text-muted-foreground">
+                              {description}
+                            </p>
                           ) : null}
 
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                            <Badge variant="outline" size="sm">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs text-muted-foreground/90">
+                            <span className="rounded bg-foreground/[0.05] px-1.5 py-0.5 text-2xs leading-none text-muted-foreground">
                               {sourceDisplayLabel}
-                            </Badge>
+                            </span>
                             {versionText !== null ? (
-                              <span className="font-mono">{versionText}</span>
+                              <span className="font-mono tabular-nums">{versionText}</span>
                             ) : null}
                             {downloadsCount !== undefined && downloadsCount > 0 ? (
                               <span className="inline-flex items-center gap-1 tabular-nums">
@@ -1012,64 +1037,64 @@ function SkillsDiscoverEnvironmentPane({
                 </div>
               )}
             </div>
-
-            {!isCompactViewport ? (
-              <div className="flex h-full min-h-0 flex-col overflow-hidden">
-                {selectedSummary !== null && selectedInstalledMatch !== null ? (
-                  <MarketplacePreviewDrawer
-                    key={`${environmentId}:${marketplaceItemKey(selectedSummary)}`}
-                    environmentId={environmentId}
-                    environmentLabel={activeEnvironment.label}
-                    summary={selectedSummary}
-                    connectedEnvironments={connectedEnvironments}
-                    environmentLabels={environmentLabels}
-                    tagRegistry={tagRegistry}
-                    installedMatch={selectedInstalledMatch}
-                    canInstall={canUseMarketplace}
-                    onViewInstalledSkill={onInstalledSkill}
-                  />
-                ) : (
-                  <div className="flex h-full items-center justify-center p-8 text-center text-sm text-muted-foreground">
-                    {gt`Select a marketplace skill to inspect its digest-locked preview, security report, and install scope.`}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <Sheet
-                open={mobilePreviewOpen && selectedSummary !== null}
-                onOpenChange={(open) => setMobilePreviewOpen(open)}
-              >
-                <SheetPopup side="right">
-                  {selectedSummary !== null && selectedInstalledMatch !== null ? (
-                    <>
-                      <SheetHeader>
-                        <SheetTitle>{selectedSummary.name}</SheetTitle>
-                      </SheetHeader>
-                      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                        <MarketplacePreviewDrawer
-                          key={`${environmentId}:${marketplaceItemKey(selectedSummary)}`}
-                          environmentId={environmentId}
-                          environmentLabel={activeEnvironment.label}
-                          summary={selectedSummary}
-                          connectedEnvironments={connectedEnvironments}
-                          environmentLabels={environmentLabels}
-                          tagRegistry={tagRegistry}
-                          installedMatch={selectedInstalledMatch}
-                          canInstall={canUseMarketplace}
-                          hideTitle
-                          onViewInstalledSkill={(skillKey) => {
-                            setMobilePreviewOpen(false);
-                            onInstalledSkill(skillKey);
-                          }}
-                        />
-                      </div>
-                    </>
-                  ) : null}
-                </SheetPopup>
-              </Sheet>
-            )}
           </div>
-        </>
+
+          {!isCompactViewport ? (
+            <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
+              {selectedSummary !== null && selectedInstalledMatch !== null ? (
+                <MarketplacePreviewDrawer
+                  key={`${environmentId}:${marketplaceItemKey(selectedSummary)}`}
+                  environmentId={environmentId}
+                  environmentLabel={activeEnvironment.label}
+                  summary={selectedSummary}
+                  connectedEnvironments={connectedEnvironments}
+                  environmentLabels={environmentLabels}
+                  tagRegistry={tagRegistry}
+                  installedMatch={selectedInstalledMatch}
+                  canInstall={canUseMarketplace}
+                  onViewInstalledSkill={onInstalledSkill}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center p-8 text-center text-sm text-muted-foreground">
+                  {gt`Select a marketplace skill to inspect its digest-locked preview, security report, and install scope.`}
+                </div>
+              )}
+            </div>
+          ) : (
+            <Sheet
+              open={mobilePreviewOpen && selectedSummary !== null}
+              onOpenChange={(open) => setMobilePreviewOpen(open)}
+            >
+              <SheetPopup side="right">
+                {selectedSummary !== null && selectedInstalledMatch !== null ? (
+                  <>
+                    <SheetHeader>
+                      <SheetTitle>{selectedSummary.name}</SheetTitle>
+                    </SheetHeader>
+                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                      <MarketplacePreviewDrawer
+                        key={`${environmentId}:${marketplaceItemKey(selectedSummary)}`}
+                        environmentId={environmentId}
+                        environmentLabel={activeEnvironment.label}
+                        summary={selectedSummary}
+                        connectedEnvironments={connectedEnvironments}
+                        environmentLabels={environmentLabels}
+                        tagRegistry={tagRegistry}
+                        installedMatch={selectedInstalledMatch}
+                        canInstall={canUseMarketplace}
+                        hideTitle
+                        onViewInstalledSkill={(skillKey) => {
+                          setMobilePreviewOpen(false);
+                          onInstalledSkill(skillKey);
+                        }}
+                      />
+                    </div>
+                  </>
+                ) : null}
+              </SheetPopup>
+            </Sheet>
+          )}
+        </div>
       )}
 
       {addSourceOpen ? (
@@ -1145,10 +1170,10 @@ export function SkillsDiscoverView({
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-12">
         <div className="flex w-full max-w-md flex-col items-start gap-3">
-          <h2 className="text-base font-semibold text-foreground">
+          <h2 className="text-lg font-semibold tracking-tight text-foreground">
             {gt`Marketplace discovery requires a newer server`}
           </h2>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm leading-relaxed text-muted-foreground">
             {gt`Connect or upgrade an environment server with skill marketplace support to browse sources, inspect digest-locked previews, and install skills.`}
           </p>
           <div className="pt-1">

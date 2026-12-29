@@ -1958,6 +1958,7 @@
   "1a8f76b3aee18b3c": "Checking current installation",
   "1ab7245a1a413ac2": "Context merged back. Your next message will include it.",
   "1ab7c97e1b849090": "Unable to read package file from this environment.",
+  "c4ddda52c61c03de": ["Copied ", ["file"]],
   "1ab7dd271817a331": "Reset delete confirmation to default",
   "1ad453f8658db1fe": "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.",
   "1ae0f59f32d82ff4": "Reset to default",
@@ -7972,7 +7973,6 @@
   "6736fa884520a914": "Projects · after your first agent is ready",
   "6742274b2a6874d7": "Open parent agent in this chat",
   "67470327cb21eb7f": "new worktrees start remote origin latest fetched branch local",
-  "674a06a6b0479a5a": "Toggle sidebar",
   "674a29fb4e5363b0": [
     "Check the environment's network connection to ",
     ["providerName"],

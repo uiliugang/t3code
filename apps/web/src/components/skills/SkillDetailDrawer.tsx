@@ -18,7 +18,14 @@ import {
 import { skillPolicies, skillTargetGroups } from "@t3tools/shared/skillsUi";
 import { Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
-import { AlertTriangleIcon, FileTextIcon, RefreshCwIcon, RotateCcwIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  CopyIcon,
+  FileTextIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+} from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -39,6 +46,14 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import {
+  SKILL_SEGMENT_TRACK_CLASS,
+  SkillPropertyRow,
+  SkillTagChipContent,
+  skillChoiceChipClass,
+  skillSegmentClass,
+} from "./SkillWorkbenchControls";
+import {
+  classifyWorkbenchSkillStatus,
   isCliExportBlockedByTagScope,
   pickPreferredSkillEnvironmentId,
   type WorkbenchSkillItem,
@@ -190,31 +205,33 @@ function SkillScopePropagationSection({
         : (connectedEnvironments.find((env) => isEligibleLocalOnlyOrigin(env.environmentId))
             ?.environmentId ?? null);
 
-  const [propagationMode, setPropagationMode] = useState<SkillPropagationPolicy["mode"]>(
-    initialPropagation.mode,
-  );
-  const [propagationEnvIds, setPropagationEnvIds] = useState<ReadonlyArray<EnvironmentId>>(() =>
+  const initialPropagationEnvIds: ReadonlyArray<EnvironmentId> =
     initialPropagation.mode === "selected-environments"
       ? [...initialPropagation.environmentIds]
       : initialPropagation.mode === "local-only"
         ? [initialPropagation.originEnvironmentId]
-        : connectedEnvironments.map((env) => env.environmentId),
+        : connectedEnvironments.map((env) => env.environmentId);
+  const initialEnvScopeIds: ReadonlyArray<EnvironmentId> =
+    initialScope.environments.mode === "selected" ? [...initialScope.environments.ids] : [];
+  const initialTagScopeIds: ReadonlyArray<TagId> =
+    initialScope.tags.mode === "selected"
+      ? normalizeCanonicalTagIds(initialScope.tags.ids, tagRegistry)
+      : [];
+
+  const [propagationMode, setPropagationMode] = useState<SkillPropagationPolicy["mode"]>(
+    initialPropagation.mode,
   );
+  const [propagationEnvIds, setPropagationEnvIds] =
+    useState<ReadonlyArray<EnvironmentId>>(initialPropagationEnvIds);
   const [localOnlyOriginEnvId, setLocalOnlyOriginEnvId] = useState<EnvironmentId | null>(
     defaultLocalOnlyOriginEnvId,
   );
   const [envScopeMode, setEnvScopeMode] = useState<"all" | "selected">(
     initialScope.environments.mode,
   );
-  const [envScopeIds, setEnvScopeIds] = useState<ReadonlyArray<EnvironmentId>>(() =>
-    initialScope.environments.mode === "selected" ? [...initialScope.environments.ids] : [],
-  );
+  const [envScopeIds, setEnvScopeIds] = useState<ReadonlyArray<EnvironmentId>>(initialEnvScopeIds);
   const [tagScopeMode, setTagScopeMode] = useState<"all" | "selected">(initialScope.tags.mode);
-  const [tagScopeIds, setTagScopeIds] = useState<ReadonlyArray<TagId>>(() =>
-    initialScope.tags.mode === "selected"
-      ? normalizeCanonicalTagIds(initialScope.tags.ids, tagRegistry)
-      : [],
-  );
+  const [tagScopeIds, setTagScopeIds] = useState<ReadonlyArray<TagId>>(initialTagScopeIds);
   const [policy, setPolicy] = useState<SkillUpdatePolicy>(initialPolicy);
   const [saving, setSaving] = useState(false);
 
@@ -297,6 +314,17 @@ function SkillScopePropagationSection({
     ) ||
     policy !== initialPolicy;
 
+  const handleReset = () => {
+    setPropagationMode(initialPropagation.mode);
+    setPropagationEnvIds(initialPropagationEnvIds);
+    setLocalOnlyOriginEnvId(defaultLocalOnlyOriginEnvId);
+    setEnvScopeMode(initialScope.environments.mode);
+    setEnvScopeIds(initialEnvScopeIds);
+    setTagScopeMode(initialScope.tags.mode);
+    setTagScopeIds(initialTagScopeIds);
+    setPolicy(initialPolicy);
+  };
+
   const handleSave = async () => {
     if (saveEnvironmentId === null || !canUpdatePolicy || saving || hasEmptySelectedPropagation) {
       return;
@@ -350,300 +378,302 @@ function SkillScopePropagationSection({
   };
 
   return (
-    <div className="flex flex-col gap-5">
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Propagation policy`}
-        </h3>
-        <div className="flex flex-wrap gap-2">
-          {(
-            [
-              { value: "local-only", label: gt`Local only` },
-              { value: "selected-environments", label: gt`Selected environments` },
-              { value: "trusted-all", label: gt`All trusted` },
-            ] as const
-          ).map((option) => {
-            const active = propagationMode === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={active}
-                disabled={!canUpdatePolicy || saving}
-                onClick={() => setPropagationMode(option.value)}
-                className={cn(
-                  "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                  active
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
-                )}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-        {propagationMode === "selected-environments" ? (
-          <div className="flex flex-col gap-2 pt-1">
-            <div className="flex flex-wrap gap-2">
-              {propagationEnvOptions.map((env) => {
-                const selected = propagationEnvIds.includes(env.environmentId);
-                return (
-                  <button
-                    key={env.environmentId}
-                    type="button"
-                    aria-pressed={selected}
-                    disabled={!canUpdatePolicy || saving}
-                    data-privacy="project"
-                    onClick={() =>
-                      setPropagationEnvIds((current) => toggleIdInList(current, env.environmentId))
-                    }
-                    className={cn(
-                      "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                      selected
-                        ? "border-primary bg-primary/12 font-medium text-foreground"
-                        : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                    )}
-                  >
-                    {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
-                  </button>
-                );
-              })}
-            </div>
-            {hasEmptySelectedPropagation ? (
-              <p role="alert" className="text-xs text-warning-foreground">
-                {gt`Select at least one environment for selected-environments propagation.`}
-              </p>
-            ) : null}
+    <div className="flex flex-col">
+      <div className="divide-y divide-border/60">
+        <SkillPropertyRow label={gt`Propagation policy`}>
+          <div className={SKILL_SEGMENT_TRACK_CLASS}>
+            {(
+              [
+                { value: "local-only", label: gt`Local only` },
+                { value: "selected-environments", label: gt`Selected environments` },
+                { value: "trusted-all", label: gt`All trusted` },
+              ] as const
+            ).map((option) => {
+              const active = propagationMode === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={!canUpdatePolicy || saving}
+                  onClick={() => setPropagationMode(option.value)}
+                  className={skillSegmentClass(active)}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
           </div>
-        ) : null}
-        {propagationMode === "local-only" ? (
-          item.kind === "shared" && localOnlyEnvOptions.length > 1 ? (
+
+          {propagationMode === "selected-environments" ? (
             <div className="flex flex-col gap-2 pt-1">
-              <span className="text-xs font-medium text-muted-foreground">
-                {gt`Origin environment`}
-              </span>
-              <div
-                role="radiogroup"
-                aria-label={gt`Origin environment`}
-                className="flex flex-wrap gap-2"
-              >
-                {localOnlyEnvOptions.map((env) => {
-                  const selected = effectiveLocalOnlyOriginEnvId === env.environmentId;
-                  const selectable = isEligibleLocalOnlyOrigin(env.environmentId);
+              <div className="flex flex-wrap gap-2">
+                {propagationEnvOptions.map((env) => {
+                  const selected = propagationEnvIds.includes(env.environmentId);
                   return (
                     <button
                       key={env.environmentId}
                       type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      disabled={!canUpdatePolicy || saving || !selectable}
+                      aria-pressed={selected}
+                      disabled={!canUpdatePolicy || saving}
                       data-privacy="project"
-                      onClick={() => setLocalOnlyOriginEnvId(env.environmentId)}
-                      className={cn(
-                        "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                        selected
-                          ? "border-primary bg-primary/12 font-medium text-foreground"
-                          : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                      )}
+                      onClick={() =>
+                        setPropagationEnvIds((current) =>
+                          toggleIdInList(current, env.environmentId),
+                        )
+                      }
+                      className={skillChoiceChipClass(selected)}
                     >
-                      {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
+                      {selected ? (
+                        <CheckIcon
+                          className="size-3 shrink-0 text-foreground/75"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                      <span>
+                        {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
+                      </span>
                     </button>
                   );
                 })}
               </div>
-              {hasInvalidLocalOnlyOrigin ? (
+              {hasEmptySelectedPropagation ? (
                 <p role="alert" className="text-xs text-warning-foreground">
-                  {gt`Select an online environment with write access that already has this skill.`}
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
-                </p>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1 pt-1">
-              {originEnvName !== null ? (
-                <p data-privacy="project" className="text-xs text-muted-foreground">
-                  {gt`Origin environment: ${{ environment: originEnvName }}`}
-                </p>
-              ) : null}
-              {hasInvalidLocalOnlyOrigin ? (
-                <p role="alert" className="text-xs text-warning-foreground">
-                  {gt`Select an online environment with write access that already has this skill.`}
-                </p>
-              ) : item.kind === "shared" ? (
-                <p className="text-xs text-muted-foreground">
-                  {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+                  {gt`Select at least one environment for selected-environments propagation.`}
                 </p>
               ) : null}
             </div>
-          )
-        ) : null}
-      </section>
+          ) : null}
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Environment scope`}
-        </h3>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            aria-pressed={envScopeMode === "all"}
-            disabled={!canUpdatePolicy || saving}
-            onClick={() => setEnvScopeMode("all")}
-            className={cn(
-              "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-              envScopeMode === "all"
-                ? "border-foreground bg-foreground text-background"
-                : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-            )}
-          >
-            {gt`All environments`}
-          </button>
-          {envScopeOptions.map((env) => {
-            const selected = envScopeMode === "selected" && envScopeIds.includes(env.environmentId);
-            return (
-              <button
-                key={env.environmentId}
-                type="button"
-                aria-pressed={selected}
-                disabled={!canUpdatePolicy || saving}
-                data-privacy="project"
-                onClick={() => {
-                  if (envScopeMode === "all") {
-                    setEnvScopeMode("selected");
-                    setEnvScopeIds([env.environmentId]);
-                    return;
-                  }
-                  setEnvScopeIds((current) => toggleIdInList(current, env.environmentId));
-                }}
-                className={cn(
-                  "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                  selected
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
+          {propagationMode === "local-only" ? (
+            item.kind === "shared" && localOnlyEnvOptions.length > 1 ? (
+              <div className="flex flex-col gap-2 pt-1">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {gt`Origin environment`}
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label={gt`Origin environment`}
+                  className="flex flex-wrap gap-2"
+                >
+                  {localOnlyEnvOptions.map((env) => {
+                    const selected = effectiveLocalOnlyOriginEnvId === env.environmentId;
+                    const selectable = isEligibleLocalOnlyOrigin(env.environmentId);
+                    return (
+                      <button
+                        key={env.environmentId}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={!canUpdatePolicy || saving || !selectable}
+                        data-privacy="project"
+                        onClick={() => setLocalOnlyOriginEnvId(env.environmentId)}
+                        className={skillChoiceChipClass(selected)}
+                      >
+                        {selected ? (
+                          <CheckIcon
+                            className="size-3 shrink-0 text-foreground/75"
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        <span>
+                          {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {hasInvalidLocalOnlyOrigin ? (
+                  <p role="alert" className="text-xs text-warning-foreground">
+                    {gt`Select an online environment with write access that already has this skill.`}
+                  </p>
+                ) : (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+                  </p>
                 )}
-              >
-                {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
-              </button>
-            );
-          })}
-        </div>
-        {envScopeMode === "selected" && envScopeIds.length === 0 ? (
-          <p className="text-xs text-warning-foreground">
-            {gt`No environments selected; this skill will stay inactive until at least one environment is chosen.`}
-          </p>
-        ) : null}
-      </section>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1 pt-0.5">
+                {originEnvName !== null ? (
+                  <p data-privacy="project" className="text-xs text-muted-foreground">
+                    {gt`Origin environment: ${{ environment: originEnvName }}`}
+                  </p>
+                ) : null}
+                {hasInvalidLocalOnlyOrigin ? (
+                  <p role="alert" className="text-xs text-warning-foreground">
+                    {gt`Select an online environment with write access that already has this skill.`}
+                  </p>
+                ) : item.kind === "shared" ? (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+                  </p>
+                ) : null}
+              </div>
+            )
+          ) : null}
+        </SkillPropertyRow>
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Tag group scope`}
-        </h3>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            aria-pressed={tagScopeMode === "all"}
-            disabled={!canUpdatePolicy || saving}
-            onClick={() => setTagScopeMode("all")}
-            className={cn(
-              "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-              tagScopeMode === "all"
-                ? "border-foreground bg-foreground text-background"
-                : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-            )}
-          >
-            {gt`All tags`}
-          </button>
-          {tagOptions.map((tag) => {
-            const selected = tagScopeMode === "selected" && normalizedTagScopeIds.includes(tag.id);
-            return (
-              <button
-                key={tag.id}
-                type="button"
-                aria-pressed={selected}
-                disabled={!canUpdatePolicy || saving}
-                onClick={() => {
-                  if (tagScopeMode === "all") {
-                    setTagScopeMode("selected");
-                    setTagScopeIds([tag.id]);
-                    return;
-                  }
-                  setTagScopeIds(toggleIdInList(normalizedTagScopeIds, tag.id));
-                }}
-                className={cn(
-                  "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                  selected
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                )}
-              >
-                {tag.label}
-              </button>
-            );
-          })}
-        </div>
-        {tagScopeMode === "selected" && normalizedTagScopeIds.length === 0 ? (
-          <p className="text-xs text-warning-foreground">
-            {gt`No tag groups selected; this skill fails closed and will not activate in any session.`}
-          </p>
-        ) : null}
-      </section>
+        <SkillPropertyRow label={gt`Environment scope`}>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              aria-pressed={envScopeMode === "all"}
+              disabled={!canUpdatePolicy || saving}
+              onClick={() => setEnvScopeMode("all")}
+              className={skillChoiceChipClass(envScopeMode === "all")}
+            >
+              {envScopeMode === "all" ? (
+                <CheckIcon className="size-3 shrink-0 text-foreground/75" aria-hidden="true" />
+              ) : null}
+              <span>{gt`All environments`}</span>
+            </button>
+            {envScopeOptions.map((env) => {
+              const selected =
+                envScopeMode === "selected" && envScopeIds.includes(env.environmentId);
+              return (
+                <button
+                  key={env.environmentId}
+                  type="button"
+                  aria-pressed={selected}
+                  disabled={!canUpdatePolicy || saving}
+                  data-privacy="project"
+                  onClick={() => {
+                    if (envScopeMode === "all") {
+                      setEnvScopeMode("selected");
+                      setEnvScopeIds([env.environmentId]);
+                      return;
+                    }
+                    setEnvScopeIds((current) => toggleIdInList(current, env.environmentId));
+                  }}
+                  className={skillChoiceChipClass(selected)}
+                >
+                  {selected ? (
+                    <CheckIcon className="size-3 shrink-0 text-foreground/75" aria-hidden="true" />
+                  ) : null}
+                  <span>
+                    {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {envScopeMode === "selected" && envScopeIds.length === 0 ? (
+            <p className="text-xs text-warning-foreground">
+              {gt`No environments selected; this skill will stay inactive until at least one environment is chosen.`}
+            </p>
+          ) : null}
+        </SkillPropertyRow>
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Update policy`}
-        </h3>
-        <div className="w-48">
-          <Select
-            value={policy === "manual" ? "pinned" : policy}
-            disabled={!canUpdatePolicy || saving}
-            onValueChange={(next) => {
-              if (next === "automatic" || next === "notify" || next === "pinned") {
-                setPolicy(next);
-              }
-            }}
-          >
-            <SelectTrigger aria-label={gt`Update policy`}>
-              <SelectValue>{t(skillPolicies[policy])}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup alignItemWithTrigger={false}>
-              {(["automatic", "notify", "pinned"] as const).map((option) => (
-                <SelectItem key={option} value={option}>
-                  {t(skillPolicies[option])}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-      </section>
+        <SkillPropertyRow label={gt`Tag group scope`}>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              aria-pressed={tagScopeMode === "all"}
+              disabled={!canUpdatePolicy || saving}
+              onClick={() => setTagScopeMode("all")}
+              className={skillChoiceChipClass(tagScopeMode === "all")}
+            >
+              {tagScopeMode === "all" ? (
+                <CheckIcon className="size-3 shrink-0 text-foreground/75" aria-hidden="true" />
+              ) : null}
+              <span>{gt`All tags`}</span>
+            </button>
+            {tagOptions.map((tag) => {
+              const selected =
+                tagScopeMode === "selected" && normalizedTagScopeIds.includes(tag.id);
+              const tagEntity = tagRegistry.activeTagsById.get(tag.id);
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  aria-pressed={selected}
+                  disabled={!canUpdatePolicy || saving}
+                  onClick={() => {
+                    if (tagScopeMode === "all") {
+                      setTagScopeMode("selected");
+                      setTagScopeIds([tag.id]);
+                      return;
+                    }
+                    setTagScopeIds(toggleIdInList(normalizedTagScopeIds, tag.id));
+                  }}
+                  className={skillChoiceChipClass(selected)}
+                >
+                  {selected ? (
+                    <CheckIcon className="size-3 shrink-0 text-foreground/75" aria-hidden="true" />
+                  ) : null}
+                  <SkillTagChipContent label={tag.label} icon={tagEntity?.icon} />
+                </button>
+              );
+            })}
+          </div>
+          {tagScopeMode === "selected" && normalizedTagScopeIds.length === 0 ? (
+            <p className="text-xs text-warning-foreground">
+              {gt`No tag groups selected; this skill fails closed and will not activate in any session.`}
+            </p>
+          ) : null}
+        </SkillPropertyRow>
 
-      <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
+        <SkillPropertyRow label={gt`Update policy`}>
+          <div className="w-52">
+            <Select
+              value={policy === "manual" ? "pinned" : policy}
+              disabled={!canUpdatePolicy || saving}
+              onValueChange={(next) => {
+                if (next === "automatic" || next === "notify" || next === "pinned") {
+                  setPolicy(next);
+                }
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Update policy`}>
+                <SelectValue>{t(skillPolicies[policy])}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup alignItemWithTrigger={false}>
+                {(["automatic", "notify", "pinned"] as const).map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {t(skillPolicies[option])}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+        </SkillPropertyRow>
+      </div>
+
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-5">
         {!canUpdatePolicy ? (
           <p className="text-xs text-muted-foreground">
             {gt`Full provider management access is required to change scope or propagation.`}
           </p>
-        ) : (
-          <span className="text-xs text-muted-foreground">
-            {isDirty ? gt`Unsaved changes` : gt`Scope is up to date`}
+        ) : isDirty ? (
+          <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
+            <span>{gt`Unsaved changes`}</span>
           </span>
+        ) : (
+          <span className="text-xs text-muted-foreground">{gt`Scope is up to date`}</span>
         )}
-        <Button
-          size="sm"
-          variant="default"
-          disabled={
-            !canUpdatePolicy ||
-            !isDirty ||
-            saving ||
-            saveEnvironmentId === null ||
-            hasEmptySelectedPropagation
-          }
-          onClick={() => void handleSave()}
-        >
-          {saving ? gt`Saving...` : gt`Save scope`}
-        </Button>
+        <div className="flex items-center gap-2">
+          {isDirty && canUpdatePolicy && !saving ? (
+            <Button size="sm" variant="ghost" onClick={handleReset}>
+              {gt`Reset`}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant={isDirty ? "default" : "secondary"}
+            disabled={
+              !canUpdatePolicy ||
+              !isDirty ||
+              saving ||
+              saveEnvironmentId === null ||
+              hasEmptySelectedPropagation
+            }
+            onClick={() => void handleSave()}
+          >
+            {saving ? gt`Saving...` : gt`Save scope`}
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -660,7 +690,12 @@ function EnvironmentInstallationStatus({
   }
   switch (installation.status) {
     case "installed":
-      return <span className="text-xs text-muted-foreground">{gt`Installed`}</span>;
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+          <span>{gt`Installed`}</span>
+        </span>
+      );
     case "not-in-scope":
       return <span className="text-xs text-muted-foreground">{gt`Not in scope`}</span>;
     case "metadata-only":
@@ -932,24 +967,21 @@ function SkillEnvironmentSyncRow({
         : gt`Copy this skill to external terminal CLI directories while keeping T3 sessions deduplicated.`;
 
   return (
-    <div
-      data-sync-env={environment.environmentId}
-      className="flex flex-col gap-3 border-b border-border py-4"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+    <div data-sync-env={environment.environmentId} className="flex flex-col gap-4 py-5 first:pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
           <span data-privacy="project" className="truncate text-sm font-medium text-foreground">
             {environment.label}
           </span>
-          <span className="font-mono text-xs text-muted-foreground">
-            {gt`Installed ${{ installed: shortDigest(installedDigest) }} · Desired ${{ desired: shortDigest(desiredDigest) }}`}
-          </span>
+          <EnvironmentInstallationStatus installation={installation} />
         </div>
-        <EnvironmentInstallationStatus installation={installation} />
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          {gt`Installed ${{ installed: shortDigest(installedDigest) }} · Desired ${{ desired: shortDigest(desiredDigest) }}`}
+        </span>
       </div>
 
       {hasConflict ? (
-        <div className="flex flex-col gap-2 rounded-lg bg-warning/8 px-3 py-3">
+        <div className="flex flex-col gap-3 rounded-xl border border-warning/30 bg-warning-surface px-4 py-3.5">
           <div className="flex items-center gap-2 text-xs font-medium text-warning-foreground">
             <AlertTriangleIcon className="size-4 shrink-0" aria-hidden="true" />
             <span>
@@ -988,7 +1020,7 @@ function SkillEnvironmentSyncRow({
             </Button>
           </div>
           {copyFormOpen ? (
-            <div className="flex flex-col gap-2 border-t border-border/60 pt-2">
+            <div className="flex flex-col gap-2 border-t border-warning/20 pt-3">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-44 flex-1">
                   <Input
@@ -1032,76 +1064,85 @@ function SkillEnvironmentSyncRow({
         </div>
       ) : null}
 
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-foreground">{gt`Client-bridge sync opt-in`}</p>
-          <p className="text-xs text-muted-foreground">
-            {gt`Include this environment in trusted-all sync across non-peered hosts.`}
-          </p>
-        </div>
-        <Switch
-          aria-label={gt`Participate in client-bridge sync on ${{ environment: environment.label }}`}
-          checked={bridgeOptIn}
-          disabled={!canSetBridgeOptIn || !environment.connected || busyAction !== null}
-          onCheckedChange={(checked) => void handleBridgeOptIn(checked)}
-        />
-      </div>
-
-      <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
-        <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-col divide-y divide-border/50">
+        <div className="flex items-center justify-between gap-4 pb-3.5">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-foreground">{gt`Local CLI export`}</p>
-            <p className="text-xs text-muted-foreground">{cliExportDescription}</p>
+            <p className="text-sm font-medium text-foreground">{gt`Client-bridge sync opt-in`}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              {gt`Include this environment in trusted-all sync across non-peered hosts.`}
+            </p>
           </div>
-          {tagScoped || (cliExportDisabledByStatus && exportTargets.length === 0) ? (
-            <Switch
-              aria-label={gt`CLI export disabled on ${{ environment: environment.label }}`}
-              checked={false}
-              disabled
-            />
+          <Switch
+            size="sm"
+            aria-label={gt`Participate in client-bridge sync on ${{ environment: environment.label }}`}
+            checked={bridgeOptIn}
+            disabled={!canSetBridgeOptIn || !environment.connected || busyAction !== null}
+            onCheckedChange={(checked) => void handleBridgeOptIn(checked)}
+          />
+        </div>
+
+        <div className="flex flex-col gap-3 pt-3.5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-foreground">{gt`Local CLI export`}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                {cliExportDescription}
+              </p>
+            </div>
+            {tagScoped || (cliExportDisabledByStatus && exportTargets.length === 0) ? (
+              <Switch
+                size="sm"
+                aria-label={gt`CLI export disabled on ${{ environment: environment.label }}`}
+                checked={false}
+                disabled
+              />
+            ) : null}
+          </div>
+
+          {!tagScoped && exportTargets.length > 0 ? (
+            <div className="flex flex-col divide-y divide-border/40">
+              {exportTargets.map((target) => (
+                <div
+                  key={target.targetId}
+                  className="flex items-center justify-between gap-4 py-2 first:pt-0.5 last:pb-0 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-medium text-foreground">{target.label}</span>
+                      {target.conflict ? (
+                        <Badge variant="warning" size="sm">
+                          {gt`Conflict`}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                      {target.directory}
+                    </p>
+                  </div>
+                  <Switch
+                    size="sm"
+                    aria-label={gt`Export to ${{ target: target.label }} on ${{ environment: environment.label }}`}
+                    checked={target.exported}
+                    disabled={
+                      cliExportDisabledByStatus ||
+                      !canSetCliExport ||
+                      !environment.connected ||
+                      installedDigest === null ||
+                      busyAction !== null
+                    }
+                    onCheckedChange={(checked) =>
+                      void handleCliExportToggle(target.targetId, checked)
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          ) : !tagScoped && !cliExportDisabledByStatus ? (
+            <p className="text-xs text-muted-foreground">
+              {gt`No local CLI export targets configured on this environment.`}
+            </p>
           ) : null}
         </div>
-
-        {!tagScoped && exportTargets.length > 0 ? (
-          <div className="flex flex-col gap-2 pt-1">
-            {exportTargets.map((target) => (
-              <div
-                key={target.targetId}
-                className="flex items-center justify-between gap-3 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate font-medium text-foreground">{target.label}</span>
-                    {target.conflict ? (
-                      <Badge variant="warning" size="sm">
-                        {gt`Conflict`}
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <p className="truncate font-mono text-muted-foreground">{target.directory}</p>
-                </div>
-                <Switch
-                  aria-label={gt`Export to ${{ target: target.label }} on ${{ environment: environment.label }}`}
-                  checked={target.exported}
-                  disabled={
-                    cliExportDisabledByStatus ||
-                    !canSetCliExport ||
-                    !environment.connected ||
-                    installedDigest === null ||
-                    busyAction !== null
-                  }
-                  onCheckedChange={(checked) =>
-                    void handleCliExportToggle(target.targetId, checked)
-                  }
-                />
-              </div>
-            ))}
-          </div>
-        ) : !tagScoped && !cliExportDisabledByStatus ? (
-          <p className="text-xs text-muted-foreground">
-            {gt`No local CLI export targets configured on this environment.`}
-          </p>
-        ) : null}
       </div>
     </div>
   );
@@ -1136,6 +1177,7 @@ function SkillContentVersionsSection({
   const [loadingFile, setLoadingFile] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rollingBackDigest, setRollingBackDigest] = useState<SkillDigest | null>(null);
+  const [copiedFile, setCopiedFile] = useState(false);
   const requestSeqRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -1174,6 +1216,7 @@ function SkillContentVersionsSection({
     setSelectedFile(fileName);
     setLoadingFile(fileName);
     setLoadError(null);
+    setCopiedFile(false);
     const result = await actions.readPackageFile(
       {
         environmentId: previewEnvId,
@@ -1251,6 +1294,16 @@ function SkillContentVersionsSection({
     };
   }, [actions, activeDigest, canReadFile, gt, item.skillId, previewEnvId, resolve]);
 
+  const handleCopyFile = async () => {
+    if (text === null || !navigator.clipboard) return;
+    await navigator.clipboard.writeText(text);
+    setCopiedFile(true);
+    toastManager.add({
+      type: "success",
+      title: gt`Copied ${{ file: selectedFile }}`,
+    });
+  };
+
   const handleRollback = async (digest: SkillDigest) => {
     if (previewEnvId === null || !canRollback || rollingBackDigest !== null) return;
     setRollingBackDigest(digest);
@@ -1278,12 +1331,9 @@ function SkillContentVersionsSection({
   };
 
   return (
-    <div className="flex flex-col gap-5">
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Capabilities`}
-        </h3>
-        <div className="flex flex-wrap gap-2">
+    <div className="flex flex-col divide-y divide-border/60">
+      <SkillPropertyRow label={gt`Capabilities`}>
+        <div className="flex flex-wrap items-center gap-2 sm:pt-1">
           {capabilities?.hasScripts ? (
             <Badge variant="warning" size="sm">
               {gt`Scripts`}
@@ -1318,23 +1368,29 @@ function SkillContentVersionsSection({
             <span className="text-xs text-muted-foreground">{gt`Standard prompt instructions`}</span>
           ) : null}
         </div>
-      </section>
+      </SkillPropertyRow>
 
-      <section className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            {gt`Package files`}
-          </h3>
+      <section className="flex flex-col gap-3 py-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium text-foreground">{gt`Package files`}</h3>
           {previewEnvId !== null && canReadFile ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={loading}
-              onClick={() => void fetchFile(selectedFile)}
-            >
-              <RefreshCwIcon />
-              {gt`Reload`}
-            </Button>
+            <div className="flex items-center gap-1">
+              {text !== null ? (
+                <Button size="xs" variant="ghost" onClick={() => void handleCopyFile()}>
+                  {copiedFile ? <CheckIcon /> : <CopyIcon />}
+                  <span>{gt`Copy`}</span>
+                </Button>
+              ) : null}
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={loading}
+                onClick={() => void fetchFile(selectedFile)}
+              >
+                <RefreshCwIcon />
+                <span>{gt`Reload`}</span>
+              </Button>
+            </div>
           ) : null}
         </div>
 
@@ -1349,7 +1405,7 @@ function SkillContentVersionsSection({
         ) : (
           <>
             {files.length > 0 ? (
-              <div role="listbox" aria-label={gt`Package files`} className="flex flex-wrap gap-2">
+              <div role="listbox" aria-label={gt`Package files`} className="flex flex-wrap gap-1.5">
                 {files.map((fileName) => {
                   const active = fileName === selectedFile;
                   return (
@@ -1359,14 +1415,9 @@ function SkillContentVersionsSection({
                       role="option"
                       aria-selected={active}
                       onClick={() => void fetchFile(fileName)}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition-colors",
-                        active
-                          ? "border-foreground bg-foreground text-background"
-                          : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                      )}
+                      className={cn(skillChoiceChipClass(active), "h-7 px-2.5 font-mono")}
                     >
-                      <FileTextIcon className="size-3 shrink-0" aria-hidden="true" />
+                      <FileTextIcon className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
                       <span>{fileName}</span>
                     </button>
                   );
@@ -1375,7 +1426,7 @@ function SkillContentVersionsSection({
             ) : null}
 
             {loading ? (
-              <p role="status" className="text-xs text-muted-foreground">
+              <p role="status" className="py-4 text-xs text-muted-foreground">
                 {gt`Loading package file...`}
               </p>
             ) : loadError !== null ? (
@@ -1384,7 +1435,7 @@ function SkillContentVersionsSection({
               </p>
             ) : text !== null ? (
               <div className="flex flex-col gap-2">
-                <pre className="max-h-80 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
+                <pre className="max-h-112 overflow-auto rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
                   {text}
                 </pre>
                 {truncated ? (
@@ -1398,11 +1449,9 @@ function SkillContentVersionsSection({
         )}
       </section>
 
-      <section className="flex flex-col gap-2 border-t border-border pt-4">
+      <section className="flex flex-col gap-3 py-5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            {gt`Local versions`}
-          </h3>
+          <h3 className="text-sm font-medium text-foreground">{gt`Local versions`}</h3>
           {previewEnvLabel ? (
             <span data-privacy="project" className="text-xs text-muted-foreground">
               {previewEnvLabel}
@@ -1415,13 +1464,18 @@ function SkillContentVersionsSection({
             {gt`No local version history recorded yet.`}
           </p>
         ) : (
-          <div className="divide-y divide-border border-t border-border">
+          <div className="divide-y divide-border/60 border-t border-border/60">
             {localVersions.map((digest) => {
               const isCurrent = digest === previewInstallation?.installedDigest;
               return (
-                <div key={digest} className="flex items-center justify-between gap-3 py-2 text-xs">
+                <div
+                  key={digest}
+                  className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                >
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-foreground">{shortDigest(digest)}</span>
+                    <span className="font-mono tabular-nums text-foreground">
+                      {shortDigest(digest)}
+                    </span>
                     {isCurrent ? (
                       <Badge variant="secondary" size="sm">
                         {gt`Current`}
@@ -1529,6 +1583,8 @@ export function SkillDetailDrawer({
       : previewLocalVersions.at(-1)) ??
     previewDesiredDigest;
   const tagScoped = isCliExportBlockedByTagScope(item.definition);
+  const status = classifyWorkbenchSkillStatus(item);
+  const hasSyncAlert = status.conflictCount + status.localModifiedCount + status.failedCount > 0;
 
   const visibleSyncEnvironments =
     item.kind === "local-only"
@@ -1546,153 +1602,163 @@ export function SkillDetailDrawer({
   return (
     <div
       className={cn(
-        "flex min-h-0 flex-1 flex-col gap-4",
-        hideTitle ? "px-4 pt-2 pb-4 sm:px-6 sm:pb-6" : "p-4 sm:p-6",
+        "flex min-h-0 flex-1 flex-col",
+        hideTitle ? "px-5 pt-2 pb-6 sm:px-6" : "px-6 py-6 sm:px-8 sm:py-7",
       )}
     >
-      <header className="flex flex-col gap-2 border-b border-border pb-4">
-        {!hideTitle ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-mono text-base font-semibold text-foreground wrap-anywhere">
-              {item.definition.meta.value.name}
-            </h2>
-            <Badge variant="outline" size="sm">
-              {shortDigest(item.definition.desiredRelease.value.digest)}
-            </Badge>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+        <header className="flex flex-col gap-2.5">
+          {!hideTitle ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-lg leading-snug font-semibold tracking-tight text-foreground wrap-anywhere">
+                {item.definition.meta.value.name}
+              </h2>
+              <span className="shrink-0 rounded-md bg-secondary/75 px-2 py-1 font-mono text-xs leading-none tabular-nums text-muted-foreground">
+                {shortDigest(item.definition.desiredRelease.value.digest)}
+              </span>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            {hideTitle ? (
+              <span className="shrink-0 rounded-md bg-secondary/75 px-2 py-0.5 font-mono text-xs leading-none tabular-nums text-muted-foreground">
+                {shortDigest(item.definition.desiredRelease.value.digest)}
+              </span>
+            ) : null}
+            <span>{item.definition.meta.value.source.sourceId}</span>
+            {item.definition.meta.value.source.locator ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono wrap-anywhere">
+                  {item.definition.meta.value.source.locator}
+                </span>
+              </>
+            ) : null}
+          </div>
+
+          {item.definition.meta.value.description ? (
+            <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+              {item.definition.meta.value.description}
+            </p>
+          ) : null}
+        </header>
+
+        <div
+          role="tablist"
+          aria-label={gt`Skill details`}
+          className="flex shrink-0 items-center gap-4 overflow-x-auto border-b border-border/70 [scrollbar-width:none] sm:gap-6 [&::-webkit-scrollbar]:hidden"
+        >
+          {tabs.map((tab, index) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`${tabsId}-${tab.id}`}
+                aria-selected={selected}
+                aria-controls={`${tabsId}-${tab.id}-panel`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(event) => {
+                  const offset =
+                    event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+                  if (!offset) return;
+                  event.preventDefault();
+                  const next = tabs[(index + offset + tabs.length) % tabs.length]!;
+                  setActiveTab(next.id);
+                  (
+                    event.currentTarget.parentElement?.children[
+                      (index + offset + tabs.length) % tabs.length
+                    ] as HTMLElement | undefined
+                  )?.focus();
+                }}
+                className={cn(
+                  "-mb-px inline-flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 pt-1 pb-3 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  selected
+                    ? "border-foreground text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span>{tab.label}</span>
+                {tab.id === "sync" && hasSyncAlert ? (
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTab === "scope" ? (
+          <div
+            role="tabpanel"
+            id={`${tabsId}-scope-panel`}
+            aria-labelledby={`${tabsId}-scope`}
+            className="min-w-0"
+          >
+            <SkillScopePropagationSection
+              key={scopeDraftKey}
+              item={item}
+              connectedEnvironments={connectedEnvironments}
+              environmentLabels={environmentLabels}
+              tagRegistry={tagRegistry}
+              primaryActionEnvId={policyActionEnvId}
+              writablePolicyEnvIds={writablePolicyEnvIds}
+              canUpdatePolicy={canUpdatePolicy}
+            />
           </div>
         ) : null}
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {hideTitle ? (
-            <Badge variant="outline" size="sm">
-              {shortDigest(item.definition.desiredRelease.value.digest)}
-            </Badge>
-          ) : null}
-          <span>{item.definition.meta.value.source.sourceId}</span>
-          {item.definition.meta.value.source.locator ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono wrap-anywhere">
-                {item.definition.meta.value.source.locator}
-              </span>
-            </>
-          ) : null}
-        </div>
-        {item.definition.meta.value.description ? (
-          <p className="pt-1 text-sm text-foreground">{item.definition.meta.value.description}</p>
+
+        {activeTab === "sync" ? (
+          <div
+            role="tabpanel"
+            id={`${tabsId}-sync-panel`}
+            aria-labelledby={`${tabsId}-sync`}
+            className="flex min-w-0 flex-col"
+          >
+            {item.kind === "local-only" ? (
+              <p className="pb-3 text-xs leading-relaxed text-muted-foreground">
+                {gt`This skill is set to local-only and stays isolated on its origin environment.`}
+              </p>
+            ) : null}
+            {visibleSyncEnvironments.length === 0 ? (
+              <p className="py-4 text-xs text-muted-foreground">
+                {gt`No skill-sync capable environments are currently connected.`}
+              </p>
+            ) : (
+              <div className="divide-y divide-border/70">
+                {visibleSyncEnvironments.map((environment) => (
+                  <SkillEnvironmentSyncRow
+                    key={environment.environmentId}
+                    item={item}
+                    environment={environment}
+                    installation={item.installations.get(environment.environmentId)}
+                    tagScoped={tagScoped}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         ) : null}
-      </header>
 
-      <div
-        role="tablist"
-        aria-label={gt`Skill details`}
-        className="flex shrink-0 items-center gap-4 overflow-x-auto border-b border-border"
-      >
-        {tabs.map((tab, index) => {
-          const selected = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              id={`${tabsId}-${tab.id}`}
-              aria-selected={selected}
-              aria-controls={`${tabsId}-${tab.id}-panel`}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => setActiveTab(tab.id)}
-              onKeyDown={(event) => {
-                const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-                if (!offset) return;
-                event.preventDefault();
-                const next = tabs[(index + offset + tabs.length) % tabs.length]!;
-                setActiveTab(next.id);
-                (
-                  event.currentTarget.parentElement?.children[
-                    (index + offset + tabs.length) % tabs.length
-                  ] as HTMLElement | undefined
-                )?.focus();
-              }}
-              className={cn(
-                "-mb-px shrink-0 cursor-pointer border-b-2 pb-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                selected
-                  ? "border-foreground text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+        {activeTab === "content" ? (
+          <div
+            role="tabpanel"
+            id={`${tabsId}-content-panel`}
+            aria-labelledby={`${tabsId}-content`}
+            className="min-w-0"
+          >
+            <SkillContentVersionsSection
+              key={`${item.key}:${previewEnvId ?? ""}:${previewActiveDigest}`}
+              item={item}
+              previewEnvId={previewEnvId}
+              previewEnvLabel={previewEnv?.label ?? null}
+              previewInstallation={previewInstallation}
+              canReadFile={canReadPreviewFile}
+            />
+          </div>
+        ) : null}
       </div>
-
-      {activeTab === "scope" ? (
-        <div
-          role="tabpanel"
-          id={`${tabsId}-scope-panel`}
-          aria-labelledby={`${tabsId}-scope`}
-          className="min-w-0"
-        >
-          <SkillScopePropagationSection
-            key={scopeDraftKey}
-            item={item}
-            connectedEnvironments={connectedEnvironments}
-            environmentLabels={environmentLabels}
-            tagRegistry={tagRegistry}
-            primaryActionEnvId={policyActionEnvId}
-            writablePolicyEnvIds={writablePolicyEnvIds}
-            canUpdatePolicy={canUpdatePolicy}
-          />
-        </div>
-      ) : null}
-
-      {activeTab === "sync" ? (
-        <div
-          role="tabpanel"
-          id={`${tabsId}-sync-panel`}
-          aria-labelledby={`${tabsId}-sync`}
-          className="flex min-w-0 flex-col"
-        >
-          {item.kind === "local-only" ? (
-            <p className="pb-2 text-xs text-muted-foreground">
-              {gt`This skill is set to local-only and stays isolated on its origin environment.`}
-            </p>
-          ) : null}
-          {visibleSyncEnvironments.length === 0 ? (
-            <p className="py-4 text-xs text-muted-foreground">
-              {gt`No skill-sync capable environments are currently connected.`}
-            </p>
-          ) : (
-            <div className="border-t border-border">
-              {visibleSyncEnvironments.map((environment) => (
-                <SkillEnvironmentSyncRow
-                  key={environment.environmentId}
-                  item={item}
-                  environment={environment}
-                  installation={item.installations.get(environment.environmentId)}
-                  tagScoped={tagScoped}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      ) : null}
-
-      {activeTab === "content" ? (
-        <div
-          role="tabpanel"
-          id={`${tabsId}-content-panel`}
-          aria-labelledby={`${tabsId}-content`}
-          className="min-w-0"
-        >
-          <SkillContentVersionsSection
-            key={`${item.key}:${previewEnvId ?? ""}:${previewActiveDigest}`}
-            item={item}
-            previewEnvId={previewEnvId}
-            previewEnvLabel={previewEnv?.label ?? null}
-            previewInstallation={previewInstallation}
-            canReadFile={canReadPreviewFile}
-          />
-        </div>
-      ) : null}
     </div>
   );
 }

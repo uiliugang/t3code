@@ -1,14 +1,19 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, SkillMutation, TagId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { useGT } from "gt-react";
-import { AlertTriangleIcon, PlusIcon, SearchIcon, SlidersHorizontalIcon } from "lucide-react";
+import { part, plural, useGT } from "gt-react";
+import {
+  AlertTriangleIcon,
+  PlusIcon,
+  SearchIcon,
+  SlidersHorizontalIcon,
+  XIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { isElectron } from "../../env";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
-import { cn } from "../../lib/utils";
 import {
   filterVisibleEnvironments,
   useGlobalEnvironmentFilter,
@@ -24,6 +29,7 @@ import {
   useSkillSyncBridgeStatus,
 } from "../../state/skills";
 import { useMergedTagRegistry } from "../../state/tags";
+import { TagGlyph } from "../TagGlyph";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { InstallDialog } from "../settings/SkillsSettings";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
@@ -41,8 +47,9 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group"
 import { RefreshIcon } from "../ui/refresh-icon";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
-import { SidebarInset, SidebarTrigger } from "../ui/sidebar";
+import { SidebarInset } from "../ui/sidebar";
 import { SkillDetailDrawer } from "./SkillDetailDrawer";
+import { SKILL_SEGMENT_TRACK_CLASS, skillSegmentClass } from "./SkillWorkbenchControls";
 import { SkillsDiscoverView } from "./SkillsDiscoverView";
 import { SkillsList } from "./SkillsList";
 import { SkillsManageView } from "./SkillsManageView";
@@ -233,6 +240,38 @@ function WorkbenchInstallForEnvironment({
   );
 }
 
+function SkillsViewSwitcher({
+  activeTab,
+  onSelectTab,
+}: {
+  readonly activeTab: WorkbenchTab;
+  readonly onSelectTab: (tab: WorkbenchTab) => void;
+}) {
+  const gt = useGT();
+  return (
+    <div role="tablist" aria-label={gt`Skills views`} className={SKILL_SEGMENT_TRACK_CLASS}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "installed"}
+        onClick={() => onSelectTab("installed")}
+        className={skillSegmentClass(activeTab === "installed")}
+      >
+        {gt`My Skills`}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "discover"}
+        onClick={() => onSelectTab("discover")}
+        className={skillSegmentClass(activeTab === "discover")}
+      >
+        {gt`Discover`}
+      </button>
+    </div>
+  );
+}
+
 export function SkillsPage(props?: { readonly overrides?: SkillsWorkbenchOverrides }) {
   const overrides = props?.overrides ?? null;
   if (overrides !== null) {
@@ -249,6 +288,7 @@ function SkillsPageContent() {
   const gt = useGT();
   const overrides = useSkillsWorkbenchOverrides();
   const isCompactViewport = useMediaQuery("max-lg");
+  const isNarrowViewport = useMediaQuery("max-sm");
   const { environments } = useEnvironments();
   const liveRegistry = useMergedSkillsRegistry();
   const liveBridgeStatus = useSkillSyncBridgeStatus();
@@ -395,6 +435,8 @@ function SkillsPageContent() {
     }
   };
 
+  const selectedTagEntity = tagFilter !== null ? tagRegistry.activeTagsById.get(tagFilter) : null;
+
   if (mode === "manage") {
     return (
       <SidebarInset className="flex h-(--app-viewport-height) min-w-0 flex-col overflow-hidden">
@@ -411,29 +453,38 @@ function SkillsPageContent() {
 
   return (
     <SidebarInset className="flex h-(--app-viewport-height) min-w-0 flex-col overflow-hidden">
-      <WorkspacePageHeader electron={isElectron} className="justify-between border-b border-border">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="md:hidden">
-            <SidebarTrigger variant="ghost" aria-label={gt`Toggle sidebar`} />
-          </div>
-          <h1 className="truncate text-base font-semibold tracking-tight text-foreground">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="justify-between border-b border-border/70 bg-background"
+      >
+        <div className="flex min-w-0 items-center gap-3 sm:gap-5">
+          <h1 className="truncate text-lg leading-tight font-semibold tracking-tight text-foreground">
             {gt`Skills`}
           </h1>
+          {!isNarrowViewport ? (
+            <SkillsViewSwitcher activeTab={activeTab} onSelectTab={setActiveTab} />
+          ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <Button
-            size="sm"
-            variant="outline"
+            size={isNarrowViewport ? "icon-sm" : "sm"}
+            variant="ghost"
+            aria-label={gt`Sync`}
             disabled={bridgeStatus.running}
             onClick={() => void actions.reconcileNow(undefined)}
           >
             <RefreshIcon refreshing={bridgeStatus.running} />
-            <span>{gt`Sync`}</span>
+            {!isNarrowViewport ? <span>{gt`Sync`}</span> : null}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setMode("manage")}>
+          <Button
+            size={isNarrowViewport ? "icon-sm" : "sm"}
+            variant="ghost"
+            aria-label={gt`Manage`}
+            onClick={() => setMode("manage")}
+          >
             <SlidersHorizontalIcon />
-            <span>{gt`Manage`}</span>
+            {!isNarrowViewport ? <span>{gt`Manage`}</span> : null}
           </Button>
           <Button
             size="sm"
@@ -447,46 +498,15 @@ function SkillsPageContent() {
         </div>
       </WorkspacePageHeader>
 
-      <div className="flex shrink-0 items-center border-b border-border px-4 py-2">
-        <div
-          role="tablist"
-          aria-label={gt`Skills views`}
-          className="inline-flex items-center gap-1 rounded-lg bg-secondary p-1"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "installed"}
-            onClick={() => setActiveTab("installed")}
-            className={cn(
-              "cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-              activeTab === "installed"
-                ? "bg-background text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {gt`My Skills`}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "discover"}
-            onClick={() => setActiveTab("discover")}
-            className={cn(
-              "cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-              activeTab === "discover"
-                ? "bg-background text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {gt`Discover`}
-          </button>
+      {isNarrowViewport ? (
+        <div className="flex shrink-0 items-center border-b border-border/70 bg-background px-4 py-2">
+          <SkillsViewSwitcher activeTab={activeTab} onSelectTab={setActiveTab} />
         </div>
-      </div>
+      ) : null}
 
       {legacyEnvironmentLabels.length > 0 ? (
-        <div className="border-b border-border px-4 py-3">
-          <Alert variant="info">
+        <div className="shrink-0 border-b border-border/70 bg-background px-4 py-2.5 sm:px-5">
+          <Alert variant="info" size="compact">
             <AlertTriangleIcon aria-hidden="true" />
             <AlertDescription>
               {gt`Upgrade server on ${{ environments: legacyEnvironmentLabels.join(", ") }} to enable cross-environment skill sync.`}
@@ -514,9 +534,9 @@ function SkillsPageContent() {
           }}
         />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
-            <div className="min-w-44 flex-1">
+        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[392px_minmax(0,1fr)]">
+          <div className="flex min-h-0 flex-col bg-sidebar/30 dark:bg-sidebar/20 lg:border-e lg:border-border/70">
+            <div className="flex shrink-0 flex-col gap-2.5 border-b border-border/60 px-4 pt-4 pb-3">
               <InputGroup>
                 <InputGroupAddon>
                   <SearchIcon aria-hidden="true" />
@@ -528,79 +548,111 @@ function SkillsPageContent() {
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                 />
+                {search.length > 0 ? (
+                  <InputGroupAddon align="inline-end">
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={gt`Clear search`}
+                      onClick={() => setSearch("")}
+                    >
+                      <XIcon />
+                    </Button>
+                  </InputGroupAddon>
+                ) : null}
               </InputGroup>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="min-w-0">
+                  <Select
+                    value={effectiveEnvironmentFilter ?? "__all__"}
+                    onValueChange={(value) =>
+                      setEnvironmentFilter(
+                        !value || value === "__all__" ? null : (value as EnvironmentId),
+                      )
+                    }
+                  >
+                    <SelectTrigger size="compact" aria-label={gt`Filter by environment`}>
+                      <SelectValue>
+                        {effectiveEnvironmentFilter === null
+                          ? gt`All environments`
+                          : (environmentLabels.get(effectiveEnvironmentFilter) ??
+                            effectiveEnvironmentFilter)}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup alignItemWithTrigger={false}>
+                      <SelectItem value="__all__">{gt`All environments`}</SelectItem>
+                      {fallbackRegistryEnvironments.map((env) => (
+                        <SelectItem key={env.environmentId} value={env.environmentId}>
+                          {env.label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+
+                <div className="min-w-0">
+                  <Select
+                    value={tagFilter ?? "__all__"}
+                    onValueChange={(value) =>
+                      setTagFilter(!value || value === "__all__" ? null : (value as TagId))
+                    }
+                  >
+                    <SelectTrigger size="compact" aria-label={gt`Filter by tag group`}>
+                      <SelectValue>
+                        {tagFilter === null
+                          ? gt`All tags`
+                          : `#${selectedTagEntity?.name ?? tagFilter}`}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup alignItemWithTrigger={false}>
+                      <SelectItem value="__all__">{gt`All tags`}</SelectItem>
+                      {tagRegistry.tags.map((tag) => (
+                        <SelectItem key={tag.id} value={tag.id}>
+                          <span className="inline-flex items-center gap-1.5">
+                            <TagGlyph icon={tag.icon} className="size-3.5 opacity-75" />
+                            <span>{tag.name}</span>
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                  <span className="tabular-nums">
+                    {gt`${plural({ count: filteredItems.length }, { one: part`${{ count: filteredItems.length }} skill`, other: part`${{ count: filteredItems.length }} skills` })}`}
+                  </span>
+                  {hasActiveFilters && filteredItems.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="cursor-pointer text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      {gt`Clear filters`}
+                    </button>
+                  ) : null}
+                </div>
+
+                <Button
+                  size="xs"
+                  variant={onlyAttention ? "warning-outline" : "ghost-muted"}
+                  aria-pressed={onlyAttention}
+                  onClick={() => setOnlyAttention((current) => !current)}
+                >
+                  <span>{gt`Needs attention`}</span>
+                  {attentionCount > 0 ? (
+                    <Badge variant="warning" size="sm">
+                      {attentionCount}
+                    </Badge>
+                  ) : null}
+                </Button>
+              </div>
             </div>
 
-            <div className="w-40 shrink-0">
-              <Select
-                value={effectiveEnvironmentFilter ?? "__all__"}
-                onValueChange={(value) =>
-                  setEnvironmentFilter(
-                    !value || value === "__all__" ? null : (value as EnvironmentId),
-                  )
-                }
-              >
-                <SelectTrigger aria-label={gt`Filter by environment`}>
-                  <SelectValue>
-                    {effectiveEnvironmentFilter === null
-                      ? gt`All environments`
-                      : (environmentLabels.get(effectiveEnvironmentFilter) ??
-                        effectiveEnvironmentFilter)}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup alignItemWithTrigger={false}>
-                  <SelectItem value="__all__">{gt`All environments`}</SelectItem>
-                  {fallbackRegistryEnvironments.map((env) => (
-                    <SelectItem key={env.environmentId} value={env.environmentId}>
-                      {env.label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-
-            <div className="w-40 shrink-0">
-              <Select
-                value={tagFilter ?? "__all__"}
-                onValueChange={(value) =>
-                  setTagFilter(!value || value === "__all__" ? null : (value as TagId))
-                }
-              >
-                <SelectTrigger aria-label={gt`Filter by tag group`}>
-                  <SelectValue>
-                    {tagFilter === null
-                      ? gt`All tags`
-                      : `#${tagRegistry.activeTagsById.get(tagFilter)?.name ?? tagFilter}`}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup alignItemWithTrigger={false}>
-                  <SelectItem value="__all__">{gt`All tags`}</SelectItem>
-                  {tagRegistry.tags.map((tag) => (
-                    <SelectItem key={tag.id} value={tag.id}>
-                      #{tag.name}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-
-            <Button
-              size="sm"
-              variant={onlyAttention ? "secondary" : "outline"}
-              aria-pressed={onlyAttention}
-              onClick={() => setOnlyAttention((current) => !current)}
-            >
-              <span>{gt`Needs attention`}</span>
-              {attentionCount > 0 ? (
-                <Badge variant="warning" size="sm">
-                  {attentionCount}
-                </Badge>
-              ) : null}
-            </Button>
-          </div>
-
-          <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(280px,0.92fr)_minmax(0,1.28fr)]">
-            <div className="min-h-0 overflow-y-auto lg:border-e lg:border-border">
+            <div className="min-h-0 flex-1 overflow-y-auto">
               <SkillsList
                 items={filteredItems}
                 totalCount={allItems.length}
@@ -617,50 +669,50 @@ function SkillsPageContent() {
                 onOpenInstall={() => setInstallOpen(true)}
               />
             </div>
-
-            {!isCompactViewport ? (
-              <div className="min-h-0 overflow-y-auto">
-                {effectiveSelectedItem !== null ? (
-                  <SkillDetailDrawer
-                    key={effectiveSelectedItem.key}
-                    item={effectiveSelectedItem}
-                    connectedEnvironments={fallbackRegistryEnvironments}
-                    environmentLabels={environmentLabels}
-                    tagRegistry={tagRegistry}
-                  />
-                ) : (
-                  <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-                    {gt`Select a skill to inspect its scope, sync status, and files.`}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <Sheet
-                open={mobileDetailOpen && effectiveSelectedItem !== null}
-                onOpenChange={(open) => setMobileDetailOpen(open)}
-              >
-                <SheetPopup side="right">
-                  {effectiveSelectedItem !== null ? (
-                    <>
-                      <SheetHeader>
-                        <SheetTitle>{effectiveSelectedItem.definition.meta.value.name}</SheetTitle>
-                      </SheetHeader>
-                      <div className="min-h-0 flex-1 overflow-y-auto">
-                        <SkillDetailDrawer
-                          key={effectiveSelectedItem.key}
-                          item={effectiveSelectedItem}
-                          connectedEnvironments={fallbackRegistryEnvironments}
-                          environmentLabels={environmentLabels}
-                          tagRegistry={tagRegistry}
-                          hideTitle
-                        />
-                      </div>
-                    </>
-                  ) : null}
-                </SheetPopup>
-              </Sheet>
-            )}
           </div>
+
+          {!isCompactViewport ? (
+            <div className="min-h-0 overflow-y-auto scrollbar-gutter-both bg-background">
+              {effectiveSelectedItem !== null ? (
+                <SkillDetailDrawer
+                  key={effectiveSelectedItem.key}
+                  item={effectiveSelectedItem}
+                  connectedEnvironments={fallbackRegistryEnvironments}
+                  environmentLabels={environmentLabels}
+                  tagRegistry={tagRegistry}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
+                  {gt`Select a skill to inspect its scope, sync status, and files.`}
+                </div>
+              )}
+            </div>
+          ) : (
+            <Sheet
+              open={mobileDetailOpen && effectiveSelectedItem !== null}
+              onOpenChange={(open) => setMobileDetailOpen(open)}
+            >
+              <SheetPopup side="right">
+                {effectiveSelectedItem !== null ? (
+                  <>
+                    <SheetHeader>
+                      <SheetTitle>{effectiveSelectedItem.definition.meta.value.name}</SheetTitle>
+                    </SheetHeader>
+                    <div className="min-h-0 flex-1 overflow-y-auto">
+                      <SkillDetailDrawer
+                        key={effectiveSelectedItem.key}
+                        item={effectiveSelectedItem}
+                        connectedEnvironments={fallbackRegistryEnvironments}
+                        environmentLabels={environmentLabels}
+                        tagRegistry={tagRegistry}
+                        hideTitle
+                      />
+                    </div>
+                  </>
+                ) : null}
+              </SheetPopup>
+            </Sheet>
+          )}
         </div>
       )}
 

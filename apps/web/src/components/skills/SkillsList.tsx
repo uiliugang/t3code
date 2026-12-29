@@ -1,6 +1,6 @@
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { part, plural, useGT, useMessages } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { PlusIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
@@ -13,7 +13,7 @@ import {
   type WorkbenchSkillItem,
 } from "./skillsWorkbench.logic";
 
-function SkillStatusBadge({ kind }: { readonly kind: Exclude<WorkbenchSkillBadgeKind, null> }) {
+function SkillStatusIndicator({ kind }: { readonly kind: Exclude<WorkbenchSkillBadgeKind, null> }) {
   const gt = useGT();
   switch (kind) {
     case "version-conflict":
@@ -60,9 +60,9 @@ function SkillStatusBadge({ kind }: { readonly kind: Exclude<WorkbenchSkillBadge
       );
     case "local-only":
       return (
-        <Badge variant="outline" size="sm">
+        <span className="shrink-0 rounded-md bg-foreground/[0.05] px-1.5 py-0.5 text-2xs leading-none text-muted-foreground">
           {gt`Local only`}
-        </Badge>
+        </span>
       );
   }
 }
@@ -92,21 +92,21 @@ export function SkillsList({
 }) {
   const gt = useGT();
   const resolve = useMessages();
-  const count = items.length;
+
+  const nameCounts = new Map<string, number>();
+  for (const item of items) {
+    const normalized = item.definition.meta.value.name.toLowerCase();
+    nameCounts.set(normalized, (nameCounts.get(normalized) ?? 0) + 1);
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between px-4 py-2 text-xs text-muted-foreground">
-        <span>
-          {gt`${plural({ count }, { one: part`${{ count }} skill`, other: part`${{ count }} skills` })}`}
-        </span>
-      </div>
       {items.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-14 text-center">
           <p className="text-sm font-medium text-foreground">
             {totalCount > 0 ? gt`No matching skills` : gt`No synced skills yet`}
           </p>
-          <p className="max-w-xs text-xs text-muted-foreground">
+          <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
             {totalCount > 0
               ? gt`Adjust your search or filters to see other skills.`
               : gt`Install a skill or adopt local discoveries from Manage to get started.`}
@@ -123,14 +123,21 @@ export function SkillsList({
           )}
         </div>
       ) : (
-        <div role="listbox" aria-label={gt`Skills list`} className="flex flex-col gap-1 px-2 pb-4">
+        <div
+          role="listbox"
+          aria-label={gt`Skills list`}
+          className="flex flex-col gap-1 px-4 pt-3 pb-6"
+        >
           {items.map((item) => {
             const selected = item.key === selectedKey;
             const status = classifyWorkbenchSkillStatus(item);
+            const isDuplicateName =
+              (nameCounts.get(item.definition.meta.value.name.toLowerCase()) ?? 0) > 1;
             const scopeSummary = formatWorkbenchScopeSummary(item, {
               environmentLabels,
               tagRegistry,
               resolve,
+              omitLocalOnlyPrefix: status.badge === "local-only",
             });
             return (
               <button
@@ -142,27 +149,37 @@ export function SkillsList({
                 data-skill-badge={status.badge ?? "healthy"}
                 onClick={() => onSelect(item.key)}
                 className={cn(
-                  "flex w-full cursor-pointer flex-col gap-2 rounded-lg px-3 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                  selected ? "bg-secondary text-foreground" : "hover:bg-secondary/60",
+                  "flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  selected
+                    ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70 dark:bg-foreground/[0.07] dark:ring-foreground/15"
+                    : "hover:bg-foreground/[0.04]",
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-mono text-sm font-medium text-foreground">
+                  <span className="min-w-0 truncate text-sm leading-snug font-medium text-foreground">
                     {item.definition.meta.value.name}
                   </span>
-                  {status.badge !== null ? <SkillStatusBadge kind={status.badge} /> : null}
+                  {status.badge !== null ? <SkillStatusIndicator kind={status.badge} /> : null}
                 </div>
                 {item.definition.meta.value.description ? (
-                  <p className="truncate text-xs text-muted-foreground">
+                  <p className="truncate text-xs leading-relaxed text-muted-foreground">
                     {item.definition.meta.value.description}
                   </p>
                 ) : null}
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span className="truncate">{scopeSummary}</span>
+                <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground/90">
+                  <span
+                    data-privacy="project"
+                    className={cn(
+                      "min-w-0 truncate",
+                      isDuplicateName && "font-medium text-foreground/80",
+                    )}
+                  >
+                    {scopeSummary}
+                  </span>
                   {status.hasCliExport ? (
-                    <Badge variant="secondary" size="sm">
+                    <span className="shrink-0 rounded bg-foreground/[0.05] px-1.5 py-0.5 font-mono text-3xs leading-none text-muted-foreground">
                       {gt`CLI`}
-                    </Badge>
+                    </span>
                   ) : null}
                 </div>
               </button>

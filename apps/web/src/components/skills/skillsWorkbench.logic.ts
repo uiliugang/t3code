@@ -274,15 +274,18 @@ export function formatWorkbenchScopeSummary(
     readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
     readonly tagRegistry: Pick<MergedTagRegistry, "tagsById" | "activeTagsById">;
     readonly resolve: MessageResolver;
+    readonly omitLocalOnlyPrefix?: boolean | undefined;
   },
 ): string {
-  const { environmentLabels, tagRegistry, resolve } = options;
+  const { environmentLabels, tagRegistry, resolve, omitLocalOnlyPrefix = false } = options;
   const { environments, tags } = item.definition.scope.value;
 
   let envPart: string;
   if (item.kind === "local-only") {
     const envName = environmentLabels.get(item.originEnvironmentId) ?? item.originEnvironmentId;
-    envPart = resolve(msg`Local only · ${{ environment: envName }}`);
+    envPart = omitLocalOnlyPrefix
+      ? envName
+      : resolve(msg`Local only · ${{ environment: envName }}`);
   } else if (environments.mode === "all") {
     envPart = resolve(msg("All environments"));
   } else if (environments.ids.length === 0) {
