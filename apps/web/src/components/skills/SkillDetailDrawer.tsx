@@ -1,3 +1,4 @@
+import { Tabs } from "@base-ui/react/tabs";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -18,8 +19,23 @@ import {
 import { skillPolicies, skillTargetGroups } from "@t3tools/shared/skillsUi";
 import { Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
-import { AlertTriangleIcon, FileTextIcon, RefreshCwIcon, RotateCcwIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  AlertTriangleIcon,
+  BookOpenIcon,
+  CheckIcon,
+  CircleCheckIcon,
+  FileTextIcon,
+  HistoryIcon,
+  MonitorIcon,
+  PackageIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  Share2Icon,
+  SlidersHorizontalIcon,
+  TagsIcon,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { cn } from "../../lib/utils";
@@ -49,8 +65,6 @@ import {
 } from "./skillsWorkbenchOverrides";
 
 export type { SkillWorkbenchEnvironment };
-
-type DetailTab = "scope" | "sync" | "content";
 
 const NO_PERMISSION_ATOM = Atom.make(false);
 const ALLOW_PERMISSION_ATOM = Atom.make(true);
@@ -146,6 +160,65 @@ function scopeDraftEquals(
     saved.tags.mode === tagMode &&
     (saved.tags.mode === "all" || sameStringSet(savedTagIds, draftTagIds));
   return envsEqual && tagsEqual;
+}
+
+function ScopeSetting({
+  icon: Icon,
+  title,
+  description,
+  children,
+}: {
+  readonly icon: LucideIcon;
+  readonly title: string;
+  readonly description: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section className="grid gap-3 py-4 @min-[34rem]:py-5 @min-[34rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)] @min-[34rem]:gap-6">
+      <div className="flex flex-col gap-1">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Icon className="size-4 text-muted-foreground" aria-hidden="true" />
+          {title}
+        </h3>
+        <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+      </div>
+      <div className="flex min-w-0 flex-col gap-2">{children}</div>
+    </section>
+  );
+}
+
+function ScopeOption({
+  selected,
+  disabled,
+  onClick,
+  children,
+  environment = false,
+  radio = false,
+}: {
+  readonly selected: boolean;
+  readonly disabled: boolean;
+  readonly onClick: () => void;
+  readonly children: string;
+  readonly environment?: boolean;
+  readonly radio?: boolean;
+}) {
+  return (
+    <Button
+      size="sm-multiline"
+      variant={selected ? "selected-outline" : "outline"}
+      role={radio ? "radio" : undefined}
+      aria-checked={radio ? selected : undefined}
+      aria-pressed={radio ? undefined : selected}
+      disabled={disabled}
+      onClick={onClick}
+      className="max-w-full"
+    >
+      {selected ? <CheckIcon aria-hidden="true" className="size-3.5 text-primary" /> : null}
+      <span className="wrap-anywhere" data-privacy={environment ? "project" : undefined}>
+        {children}
+      </span>
+    </Button>
+  );
 }
 
 function SkillScopePropagationSection({
@@ -350,11 +423,12 @@ function SkillScopePropagationSection({
   };
 
   return (
-    <div className="flex flex-col gap-5">
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Propagation policy`}
-        </h3>
+    <div className="@container divide-y divide-border">
+      <ScopeSetting
+        icon={Share2Icon}
+        title={gt`Propagation policy`}
+        description={gt`Choose which environments can receive a copy of this skill.`}
+      >
         <div className="flex flex-wrap gap-2">
           {(
             [
@@ -365,21 +439,14 @@ function SkillScopePropagationSection({
           ).map((option) => {
             const active = propagationMode === option.value;
             return (
-              <button
+              <ScopeOption
                 key={option.value}
-                type="button"
-                aria-pressed={active}
+                selected={active}
                 disabled={!canUpdatePolicy || saving}
                 onClick={() => setPropagationMode(option.value)}
-                className={cn(
-                  "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                  active
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
-                )}
               >
                 {option.label}
-              </button>
+              </ScopeOption>
             );
           })}
         </div>
@@ -389,24 +456,17 @@ function SkillScopePropagationSection({
               {propagationEnvOptions.map((env) => {
                 const selected = propagationEnvIds.includes(env.environmentId);
                 return (
-                  <button
+                  <ScopeOption
                     key={env.environmentId}
-                    type="button"
-                    aria-pressed={selected}
+                    selected={selected}
                     disabled={!canUpdatePolicy || saving}
-                    data-privacy="project"
+                    environment
                     onClick={() =>
                       setPropagationEnvIds((current) => toggleIdInList(current, env.environmentId))
                     }
-                    className={cn(
-                      "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                      selected
-                        ? "border-primary bg-primary/12 font-medium text-foreground"
-                        : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                    )}
                   >
                     {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
-                  </button>
+                  </ScopeOption>
                 );
               })}
             </div>
@@ -432,23 +492,16 @@ function SkillScopePropagationSection({
                   const selected = effectiveLocalOnlyOriginEnvId === env.environmentId;
                   const selectable = isEligibleLocalOnlyOrigin(env.environmentId);
                   return (
-                    <button
+                    <ScopeOption
                       key={env.environmentId}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
+                      radio
+                      selected={selected}
                       disabled={!canUpdatePolicy || saving || !selectable}
-                      data-privacy="project"
+                      environment
                       onClick={() => setLocalOnlyOriginEnvId(env.environmentId)}
-                      className={cn(
-                        "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                        selected
-                          ? "border-primary bg-primary/12 font-medium text-foreground"
-                          : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                      )}
                     >
                       {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
-                    </button>
+                    </ScopeOption>
                   );
                 })}
               </div>
@@ -481,36 +534,29 @@ function SkillScopePropagationSection({
             </div>
           )
         ) : null}
-      </section>
+      </ScopeSetting>
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Environment scope`}
-        </h3>
+      <ScopeSetting
+        icon={MonitorIcon}
+        title={gt`Environment scope`}
+        description={gt`Choose where agents can use this skill.`}
+      >
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            aria-pressed={envScopeMode === "all"}
+          <ScopeOption
+            selected={envScopeMode === "all"}
             disabled={!canUpdatePolicy || saving}
             onClick={() => setEnvScopeMode("all")}
-            className={cn(
-              "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-              envScopeMode === "all"
-                ? "border-foreground bg-foreground text-background"
-                : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-            )}
           >
             {gt`All environments`}
-          </button>
+          </ScopeOption>
           {envScopeOptions.map((env) => {
             const selected = envScopeMode === "selected" && envScopeIds.includes(env.environmentId);
             return (
-              <button
+              <ScopeOption
                 key={env.environmentId}
-                type="button"
-                aria-pressed={selected}
+                selected={selected}
                 disabled={!canUpdatePolicy || saving}
-                data-privacy="project"
+                environment
                 onClick={() => {
                   if (envScopeMode === "all") {
                     setEnvScopeMode("selected");
@@ -519,15 +565,9 @@ function SkillScopePropagationSection({
                   }
                   setEnvScopeIds((current) => toggleIdInList(current, env.environmentId));
                 }}
-                className={cn(
-                  "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                  selected
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                )}
               >
                 {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
-              </button>
+              </ScopeOption>
             );
           })}
         </div>
@@ -536,34 +576,27 @@ function SkillScopePropagationSection({
             {gt`No environments selected; this skill will stay inactive until at least one environment is chosen.`}
           </p>
         ) : null}
-      </section>
+      </ScopeSetting>
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Tag group scope`}
-        </h3>
+      <ScopeSetting
+        icon={TagsIcon}
+        title={gt`Tag group scope`}
+        description={gt`Limit this skill to sessions with matching tags.`}
+      >
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            aria-pressed={tagScopeMode === "all"}
+          <ScopeOption
+            selected={tagScopeMode === "all"}
             disabled={!canUpdatePolicy || saving}
             onClick={() => setTagScopeMode("all")}
-            className={cn(
-              "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-              tagScopeMode === "all"
-                ? "border-foreground bg-foreground text-background"
-                : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-            )}
           >
             {gt`All tags`}
-          </button>
+          </ScopeOption>
           {tagOptions.map((tag) => {
             const selected = tagScopeMode === "selected" && normalizedTagScopeIds.includes(tag.id);
             return (
-              <button
+              <ScopeOption
                 key={tag.id}
-                type="button"
-                aria-pressed={selected}
+                selected={selected}
                 disabled={!canUpdatePolicy || saving}
                 onClick={() => {
                   if (tagScopeMode === "all") {
@@ -573,15 +606,9 @@ function SkillScopePropagationSection({
                   }
                   setTagScopeIds(toggleIdInList(normalizedTagScopeIds, tag.id));
                 }}
-                className={cn(
-                  "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                  selected
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                )}
               >
                 {tag.label}
-              </button>
+              </ScopeOption>
             );
           })}
         </div>
@@ -590,13 +617,14 @@ function SkillScopePropagationSection({
             {gt`No tag groups selected; this skill fails closed and will not activate in any session.`}
           </p>
         ) : null}
-      </section>
+      </ScopeSetting>
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {gt`Update policy`}
-        </h3>
-        <div className="w-48">
+      <ScopeSetting
+        icon={HistoryIcon}
+        title={gt`Update policy`}
+        description={gt`Choose how to handle new versions.`}
+      >
+        <div className="w-48 max-w-full">
           <Select
             value={policy === "manual" ? "pinned" : policy}
             disabled={!canUpdatePolicy || saving}
@@ -618,15 +646,20 @@ function SkillScopePropagationSection({
             </SelectPopup>
           </Select>
         </div>
-      </section>
+      </ScopeSetting>
 
-      <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-4">
         {!canUpdatePolicy ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="min-w-36 flex-1 text-xs text-muted-foreground">
             {gt`Full provider management access is required to change scope or propagation.`}
           </p>
         ) : (
-          <span className="text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+            {isDirty ? (
+              <span className="size-2 rounded-full bg-warning" />
+            ) : (
+              <CircleCheckIcon className="size-4 text-success" aria-hidden="true" />
+            )}
             {isDirty ? gt`Unsaved changes` : gt`Scope is up to date`}
           </span>
         )}
@@ -1464,8 +1497,6 @@ export function SkillDetailDrawer({
 }) {
   const gt = useGT();
   const overrides = useSkillsWorkbenchOverrides();
-  const tabsId = useId();
-  const [activeTab, setActiveTab] = useState<DetailTab>("scope");
 
   const connectedEnvIds = connectedEnvironments.map((env) => env.environmentId);
   const envIdsKey = environmentIdsKey(connectedEnvIds);
@@ -1537,100 +1568,85 @@ export function SkillDetailDrawer({
 
   const scopeDraftKey = `${item.key}:${item.definition.propagation.clock.physicalMs}:${item.definition.propagation.clock.logical}:${item.definition.scope.clock.physicalMs}:${item.definition.scope.clock.logical}:${item.definition.meta.clock.physicalMs}:${item.definition.meta.clock.logical}`;
 
-  const tabs: ReadonlyArray<{ readonly id: DetailTab; readonly label: string }> = [
-    { id: "scope", label: gt`Scope & Propagation` },
-    { id: "sync", label: gt`Environment Sync & CLI Export` },
-    { id: "content", label: gt`Content & Versions` },
+  const { name, description, source } = item.definition.meta.value;
+  const tabs = [
+    { id: "scope", label: gt`Scope & Propagation`, short: gt`Scope`, icon: SlidersHorizontalIcon },
+    {
+      id: "sync",
+      label: gt`Environment Sync & CLI Export`,
+      short: gt`Sync & CLI`,
+      icon: RefreshCwIcon,
+    },
+    {
+      id: "content",
+      label: gt`Content & Versions`,
+      short: gt`Files & versions`,
+      icon: FileTextIcon,
+    },
   ];
 
   return (
     <div
       className={cn(
-        "flex min-h-0 flex-1 flex-col gap-4",
-        hideTitle ? "px-4 pt-2 pb-4 sm:px-6 sm:pb-6" : "p-4 sm:p-6",
+        "mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-4",
+        hideTitle ? "px-4 pt-1 pb-6 sm:px-6" : "px-6 pt-6 pb-4 xl:px-8 xl:pt-8",
       )}
     >
-      <header className="flex flex-col gap-2 border-b border-border pb-4">
-        {!hideTitle ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-mono text-base font-semibold text-foreground wrap-anywhere">
-              {item.definition.meta.value.name}
-            </h2>
-            <Badge variant="outline" size="sm">
-              {shortDigest(item.definition.desiredRelease.value.digest)}
-            </Badge>
-          </div>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {hideTitle ? (
-            <Badge variant="outline" size="sm">
-              {shortDigest(item.definition.desiredRelease.value.digest)}
-            </Badge>
+      <header className="flex flex-col gap-3">
+        <div className="flex items-center gap-3">
+          {!hideTitle ? (
+            <div className="rounded-xl bg-primary/10 p-3 text-primary">
+              <BookOpenIcon className="size-6" aria-hidden="true" />
+            </div>
           ) : null}
-          <span>{item.definition.meta.value.source.sourceId}</span>
-          {item.definition.meta.value.source.locator ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono wrap-anywhere">
-                {item.definition.meta.value.source.locator}
+          <div className="flex min-w-0 flex-col gap-1">
+            {!hideTitle ? (
+              <h2 className="text-xl font-semibold tracking-tight text-foreground wrap-anywhere">
+                {name}
+              </h2>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span className="inline-flex min-w-0 items-center gap-1.5 wrap-anywhere">
+                <PackageIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                {source.sourceId}
               </span>
-            </>
-          ) : null}
+              <Badge variant="outline" size="sm">
+                <span className="font-mono">{shortDigest(previewDesiredDigest)}</span>
+              </Badge>
+              {source.locator ? (
+                <span className="font-mono wrap-anywhere" data-privacy="project">
+                  {source.locator}
+                </span>
+              ) : null}
+            </div>
+          </div>
         </div>
-        {item.definition.meta.value.description ? (
-          <p className="pt-1 text-sm text-foreground">{item.definition.meta.value.description}</p>
+        {description ? (
+          <p className="text-sm leading-relaxed text-foreground/85 wrap-anywhere">{description}</p>
         ) : null}
       </header>
 
-      <div
-        role="tablist"
-        aria-label={gt`Skill details`}
-        className="flex shrink-0 items-center gap-4 overflow-x-auto border-b border-border"
-      >
-        {tabs.map((tab, index) => {
-          const selected = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              id={`${tabsId}-${tab.id}`}
-              aria-selected={selected}
-              aria-controls={`${tabsId}-${tab.id}-panel`}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => setActiveTab(tab.id)}
-              onKeyDown={(event) => {
-                const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-                if (!offset) return;
-                event.preventDefault();
-                const next = tabs[(index + offset + tabs.length) % tabs.length]!;
-                setActiveTab(next.id);
-                (
-                  event.currentTarget.parentElement?.children[
-                    (index + offset + tabs.length) % tabs.length
-                  ] as HTMLElement | undefined
-                )?.focus();
-              }}
-              className={cn(
-                "-mb-px shrink-0 cursor-pointer border-b-2 pb-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                selected
-                  ? "border-foreground text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {activeTab === "scope" ? (
-        <div
-          role="tabpanel"
-          id={`${tabsId}-scope-panel`}
-          aria-labelledby={`${tabsId}-scope`}
-          className="min-w-0"
+      <Tabs.Root defaultValue="scope" className="@container">
+        <Tabs.List
+          activateOnFocus
+          aria-label={gt`Skill details`}
+          className="flex items-stretch gap-4 border-b border-border @lg:gap-6"
         >
+          {tabs.map(({ id, label, short, icon: Icon }) => (
+            <Tabs.Tab
+              key={id}
+              value={id}
+              aria-label={label}
+              className="flex cursor-pointer items-center justify-center gap-2 border-b-2 border-transparent py-3 text-sm font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-active:border-primary data-active:text-foreground"
+            >
+              <Icon className="hidden size-4 shrink-0 @sm:block" aria-hidden="true" />
+              <span className="@min-[35rem]:hidden">{short}</span>
+              <span className="hidden @min-[35rem]:inline">{label}</span>
+            </Tabs.Tab>
+          ))}
+        </Tabs.List>
+
+        <Tabs.Panel value="scope" keepMounted>
           <SkillScopePropagationSection
             key={scopeDraftKey}
             item={item}
@@ -1641,16 +1657,8 @@ export function SkillDetailDrawer({
             writablePolicyEnvIds={writablePolicyEnvIds}
             canUpdatePolicy={canUpdatePolicy}
           />
-        </div>
-      ) : null}
-
-      {activeTab === "sync" ? (
-        <div
-          role="tabpanel"
-          id={`${tabsId}-sync-panel`}
-          aria-labelledby={`${tabsId}-sync`}
-          className="flex min-w-0 flex-col"
-        >
+        </Tabs.Panel>
+        <Tabs.Panel value="sync" className="min-w-0 pt-4">
           {item.kind === "local-only" ? (
             <p className="pb-2 text-xs text-muted-foreground">
               {gt`This skill is set to local-only and stays isolated on its origin environment.`}
@@ -1673,16 +1681,8 @@ export function SkillDetailDrawer({
               ))}
             </div>
           )}
-        </div>
-      ) : null}
-
-      {activeTab === "content" ? (
-        <div
-          role="tabpanel"
-          id={`${tabsId}-content-panel`}
-          aria-labelledby={`${tabsId}-content`}
-          className="min-w-0"
-        >
+        </Tabs.Panel>
+        <Tabs.Panel value="content" className="min-w-0 pt-4">
           <SkillContentVersionsSection
             key={`${item.key}:${previewEnvId ?? ""}:${previewActiveDigest}`}
             item={item}
@@ -1691,8 +1691,8 @@ export function SkillDetailDrawer({
             previewInstallation={previewInstallation}
             canReadFile={canReadPreviewFile}
           />
-        </div>
-      ) : null}
+        </Tabs.Panel>
+      </Tabs.Root>
     </div>
   );
 }

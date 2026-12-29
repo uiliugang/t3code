@@ -1,7 +1,7 @@
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { part, plural, useGT, useMessages } from "gt-react";
-import { PlusIcon } from "lucide-react";
+import { useGT, useMessages } from "gt-react";
+import { BookOpenIcon, MonitorIcon, PlusIcon, SearchXIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
@@ -92,17 +92,17 @@ export function SkillsList({
 }) {
   const gt = useGT();
   const resolve = useMessages();
-  const count = items.length;
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between px-4 py-2 text-xs text-muted-foreground">
-        <span>
-          {gt`${plural({ count }, { one: part`${{ count }} skill`, other: part`${{ count }} skills` })}`}
-        </span>
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       {items.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+          <div className="rounded-xl bg-muted p-3 text-muted-foreground">
+            {totalCount > 0 ? (
+              <SearchXIcon aria-hidden="true" />
+            ) : (
+              <BookOpenIcon aria-hidden="true" />
+            )}
+          </div>
           <p className="text-sm font-medium text-foreground">
             {totalCount > 0 ? gt`No matching skills` : gt`No synced skills yet`}
           </p>
@@ -123,7 +123,7 @@ export function SkillsList({
           )}
         </div>
       ) : (
-        <div role="listbox" aria-label={gt`Skills list`} className="flex flex-col gap-1 px-2 pb-4">
+        <div role="listbox" aria-label={gt`Skills list`} className="flex flex-col gap-0.5 p-2">
           {items.map((item) => {
             const selected = item.key === selectedKey;
             const status = classifyWorkbenchSkillStatus(item);
@@ -142,12 +142,12 @@ export function SkillsList({
                 data-skill-badge={status.badge ?? "healthy"}
                 onClick={() => onSelect(item.key)}
                 className={cn(
-                  "flex w-full cursor-pointer flex-col gap-2 rounded-lg px-3 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                  selected ? "bg-secondary text-foreground" : "hover:bg-secondary/60",
+                  "flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2.5 text-start transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  selected ? "border-primary/25 bg-primary/8" : "border-transparent hover:bg-muted",
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-mono text-sm font-medium text-foreground">
+                  <span className="min-w-0 truncate text-sm font-semibold text-foreground">
                     {item.definition.meta.value.name}
                   </span>
                   {status.badge !== null ? <SkillStatusBadge kind={status.badge} /> : null}
@@ -157,8 +157,16 @@ export function SkillsList({
                     {item.definition.meta.value.description}
                   </p>
                 ) : null}
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span className="truncate">{scopeSummary}</span>
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <MonitorIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate" data-privacy="project">
+                    {scopeSummary}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate">{item.definition.meta.value.source.sourceId}</span>
+                  {item.kind === "local-only" && status.badge !== "local-only" ? (
+                    <SkillStatusBadge kind="local-only" />
+                  ) : null}
                   {status.hasCliExport ? (
                     <Badge variant="secondary" size="sm">
                       {gt`CLI`}

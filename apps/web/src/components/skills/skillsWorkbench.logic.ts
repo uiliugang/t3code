@@ -68,7 +68,6 @@ export interface WorkbenchSkillFilters {
   readonly environmentId: EnvironmentId | null;
   readonly allowedEnvironmentIds?: ReadonlySet<EnvironmentId> | null | undefined;
   readonly tagId: TagId | null;
-  readonly onlyAttention: boolean;
 }
 
 const compareStrings = (left: string, right: string): number =>
@@ -216,9 +215,6 @@ export function filterWorkbenchSkillItems(
       : (resolveCanonicalTagId(filters.tagId, tagRegistry.tagsById) ?? filters.tagId);
 
   return items.filter((item) => {
-    if (filters.onlyAttention && !classifyWorkbenchSkillStatus(item).needsAttention) {
-      return false;
-    }
     if (filters.allowedEnvironmentIds != null) {
       if (item.kind === "local-only") {
         if (!filters.allowedEnvironmentIds.has(item.originEnvironmentId)) return false;
@@ -281,8 +277,7 @@ export function formatWorkbenchScopeSummary(
 
   let envPart: string;
   if (item.kind === "local-only") {
-    const envName = environmentLabels.get(item.originEnvironmentId) ?? item.originEnvironmentId;
-    envPart = resolve(msg`Local only · ${{ environment: envName }}`);
+    envPart = environmentLabels.get(item.originEnvironmentId) ?? item.originEnvironmentId;
   } else if (environments.mode === "all") {
     envPart = resolve(msg("All environments"));
   } else if (environments.ids.length === 0) {
