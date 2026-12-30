@@ -250,7 +250,7 @@ function DraftContextChip(props: {
         <SymbolView
           name={props.chevronDirection === "down" ? "chevron.down" : "chevron.right"}
           size={10}
-          tintColorClassName={props.active ? "accent-screen" : "accent-icon-muted"}
+          tintColorClassName={props.active ? "accent-primary-text" : "accent-icon-muted"}
           type="monochrome"
         />
       )}

@@ -92,10 +92,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveNewTaskBranchLabel } from "../threads/new-task-context-presentation";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField";
-import {
-  useSettingsEnvironmentMenu,
-  useSettingsScopeOptions,
-} from "./components/SettingsEnvironmentFilterHeader";
+import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
@@ -476,7 +473,7 @@ export function SettingsScheduledTasksRouteScreen() {
       subscription.remove();
     };
   });
-  const { availableTargets, selectedTargets, selectedProjectKey, projectGroups } =
+  const { availableTargets, selectedTargets, selectedProjectKey, projectGroups, selectProject } =
     useSettingsEnvironmentFilter();
   const isAndroid = Platform.OS === "android";
   const globalEnvFilter = useGlobalEnvironmentFilter(
@@ -496,16 +493,38 @@ export function SettingsScheduledTasksRouteScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
   const environmentMenu = useSettingsEnvironmentMenu();
-  const { projects: projectScopeSection } = useSettingsScopeOptions();
+  const androidSelectableProjectGroups = projectGroups.filter(
+    (group) =>
+      group.key === selectedProjectKey ||
+      group.members.some((member) =>
+        scopedTargets.some((target) => target.environmentId === member.project.environmentId),
+      ),
+  );
   const androidProjectMenu =
-    projectGroups.length > 0
+    androidSelectableProjectGroups.length > 0 || selectedProjectKey !== null
       ? {
           title: gt`Projects`,
           icon:
             selectedProjectKey !== null
               ? ("line.3.horizontal.decrease.circle.fill" as const)
               : ("line.3.horizontal.decrease" as const),
-          items: projectScopeSection.items,
+          items: [
+            {
+              id: "project:all",
+              title: gt`All projects`,
+              icon: "folder" as const,
+              selected: selectedProjectKey === null,
+              onPress: () => selectProject(null),
+            },
+            ...androidSelectableProjectGroups.map((group) => ({
+              id: `project:${group.key}`,
+              title: group.label,
+              icon: group.archived ? ("archivebox" as const) : ("folder" as const),
+              subtitle: group.archived ? gt`Archived` : undefined,
+              selected: selectedProjectKey === group.key,
+              onPress: () => selectProject(group.key),
+            })),
+          ],
         }
       : undefined;
   const newTask = () => {

@@ -440,6 +440,7 @@ function CustomThemeCollectionCard({
   activeModesFor,
   onUse,
   onUseMode,
+  onAssignMode,
   onDuplicate,
   onEdit,
   onDownload,
@@ -449,6 +450,7 @@ function CustomThemeCollectionCard({
   activeModesFor: (themeId: string) => ReadonlyArray<ThemeMode>;
   onUse: (theme: ThemeDefinition) => void;
   onUseMode: (theme: ThemeDefinition, mode: ThemeMode) => void;
+  onAssignMode: (theme: ThemeDefinition, mode: ThemeAppearance) => void;
   onDuplicate: (theme: ThemeDefinition) => void;
   onEdit: (theme: ThemeDefinition) => void;
   onDownload: (theme: ThemeDefinition) => void;
@@ -473,8 +475,14 @@ function CustomThemeCollectionCard({
       onUse(theme);
       return;
     }
-    if (defaultLightTheme) onUseMode(defaultLightTheme, "light");
-    if (defaultDarkTheme) onUseMode(defaultDarkTheme, "dark");
+    if (defaultLightTheme && defaultDarkTheme) {
+      onAssignMode(defaultLightTheme, "light");
+      onAssignMode(defaultDarkTheme, "dark");
+    } else if (defaultLightTheme) {
+      onUseMode(defaultLightTheme, "light");
+    } else if (defaultDarkTheme) {
+      onUseMode(defaultDarkTheme, "dark");
+    }
     setVariantIndex(0);
   };
 
@@ -820,7 +828,7 @@ export function ThemeLibrary({
               onUse={() => {
                 const half = singleAppearanceOf(environmentTheme);
                 if (half === null) persistTheme(environmentTheme.id);
-                else assignHalf(half, environmentTheme.id);
+                else handlePairPick(environmentTheme.id)(half);
               }}
               onUseMode={handlePairPick(environmentTheme.id)}
               theme={getThemeCardDefinition(environmentTheme, m)}
@@ -853,10 +861,11 @@ export function ThemeLibrary({
           onRemove={(customTheme) => handleRemoveTheme(customTheme, themes)}
           onUse={(customTheme) => {
             const modes = getThemeModes(customTheme);
-            if (modes.length === 1) assignHalf(modes[0]!, customTheme.id);
+            if (modes.length === 1) handlePairPick(customTheme.id)(modes[0]!);
             else persistTheme(customTheme.id);
           }}
           onUseMode={(customTheme, mode) => handlePairPick(customTheme.id)(mode)}
+          onAssignMode={(customTheme, mode) => assignHalf(mode, customTheme.id)}
           themes={themes}
         />
       ))}

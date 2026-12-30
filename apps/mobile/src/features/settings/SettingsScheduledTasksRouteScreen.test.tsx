@@ -88,7 +88,6 @@ vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
 vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
   useSettingsEnvironmentMenu: () => null,
-  useSettingsScopeOptions: () => ({ projects: { items: [] } }),
 }));
 vi.mock("./components/ScheduledTaskPromptField", () => ({ ScheduledTaskPromptField: () => null }));
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
@@ -145,6 +144,7 @@ vi.mock("./settings-environment-filter", () => ({
     ],
     selectedProjectKey: null,
     projectGroups: [],
+    selectProject: vi.fn(),
   }),
 }));
 vi.mock("../../lib/modelOptions", () => ({
