@@ -273,6 +273,8 @@ function translateToolChoice(
   return undefined;
 }
 
+const DEFAULT_THINKING_FAMILY_MAX_TOKENS = 8_192;
+
 export function toChatCompletions(input: unknown) {
   const request = CodexResponsesRequest.parse(input);
   const modelName = request.model.slice(request.model.lastIndexOf("/") + 1);
@@ -454,8 +456,11 @@ export function toChatCompletions(input: unknown) {
       messages,
       stream: request.stream,
       ...(request.stream ? { stream_options: { include_usage: true } } : {}),
+      // Codex CLI omits max_output_tokens; thinking-family gateways often default omitted max_tokens to 1024.
       ...(request.max_output_tokens == null
-        ? {}
+        ? usesThinkingExtension
+          ? { max_tokens: DEFAULT_THINKING_FAMILY_MAX_TOKENS }
+          : {}
         : usesOpenAiCompletionLimit
           ? { max_completion_tokens: request.max_output_tokens }
           : { max_tokens: request.max_output_tokens }),

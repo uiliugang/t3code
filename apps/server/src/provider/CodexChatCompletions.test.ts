@@ -274,10 +274,18 @@ it("keeps reasoning fields off when effort is unset and applies model-family map
     tool_choice: "none",
     input: "hi",
   });
+  expect(defaultDeepSeek.body).toHaveProperty("max_tokens", 8_192);
   expect(defaultDeepSeek.body).not.toHaveProperty("thinking");
   expect(defaultDeepSeek.body).not.toHaveProperty("reasoning_effort");
   expect(defaultDeepSeek.body).not.toHaveProperty("tools");
   expect(defaultDeepSeek.body).not.toHaveProperty("tool_choice");
+
+  const defaultOpenAi = toChatCompletions({
+    model: "gpt-5.2",
+    input: "hi",
+  });
+  expect(defaultOpenAi.body).not.toHaveProperty("max_tokens");
+  expect(defaultOpenAi.body).not.toHaveProperty("max_completion_tokens");
 
   const disabledDeepSeek = toChatCompletions({
     model: "deepseek-v4.1-flash",
