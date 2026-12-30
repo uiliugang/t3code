@@ -58,6 +58,17 @@ vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: () => null,
   ENVIRONMENT_MACHINE_SYMBOLS: {},
 }));
+vi.mock("../../components/GlobalEnvironmentPickerSheet", () => ({
+  GlobalEnvironmentPill: () => null,
+}));
+vi.mock("../../state/global-environment-filter", () => ({
+  useGlobalEnvironmentFilter: () => ({
+    excludedEnvironmentIds: new Set<string>(),
+    isFiltered: false,
+    toggleEnvironmentId: vi.fn(),
+    clearEnvironmentFilter: vi.fn(),
+  }),
+}));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: ({
     actions,
@@ -77,6 +88,7 @@ vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
 vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
   useSettingsEnvironmentMenu: () => null,
+  useSettingsScopeOptions: () => ({ projects: { items: [] } }),
 }));
 vi.mock("./components/ScheduledTaskPromptField", () => ({ ScheduledTaskPromptField: () => null }));
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({

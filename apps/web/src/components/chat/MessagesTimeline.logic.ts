@@ -203,7 +203,9 @@ export function workEntryDisplayLabel(
   const compactDetail = entry.detail?.trim();
   const detailIsSearchOutput = isSearch && /[\r\n]/.test(compactDetail ?? "");
   if (compactDetail && !providerRetry && action !== "read" && !detailIsSearchOutput) {
-    return compactDetail;
+    return workspaceRoot && isHostPath(compactDetail)
+      ? formatWorkspaceRelativePath(compactDetail, workspaceRoot)
+      : compactDetail;
   }
   const [firstPath] = entry.changedFiles ?? [];
   if (firstPath) {

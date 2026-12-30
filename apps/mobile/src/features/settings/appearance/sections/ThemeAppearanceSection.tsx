@@ -25,8 +25,8 @@ import { useAppearancePreferences } from "../AppearancePreferencesProvider";
 const THEME_NAMES: Readonly<Record<string, string | Msg>> = {
   grove: msg({ context: "color theme name" })`Grove`,
   ocean: msg({ context: "color theme name" })`Ocean`,
-  ember: msg({ context: "color theme name" })`Ember`,
   iris: msg({ context: "color theme name" })`Iris`,
+  "artifact-wall": msg({ context: "color theme name" })`Artifact Wall`,
 };
 
 function themeName(
@@ -173,15 +173,21 @@ function ThemeCard(props: {
     </Pressable>
   );
 
+  const cardSelected = props.lightSelected || props.darkSelected;
   return (
-    <View className="min-w-36 flex-1 basis-[47%] gap-3 rounded-[24px] border border-border bg-grouped-card px-2 py-4">
+    <View
+      className={cn(
+        "min-w-36 flex-1 basis-[47%] gap-3 rounded-[24px] px-2 py-4",
+        cardSelected ? "border-2 border-primary bg-subtle" : "border border-border bg-grouped-card",
+      )}
+    >
       <Pressable
         accessibilityHint={t("Sets both light and dark appearances")}
         accessibilityLabel={t("{name} theme", { name: props.label })}
         accessibilityRole="button"
         accessibilityState={{
           disabled: props.disabled,
-          selected: props.lightSelected && props.darkSelected,
+          selected: cardSelected,
         }}
         className="absolute inset-0 rounded-[24px] active:bg-subtle"
         disabled={props.disabled}
@@ -350,9 +356,14 @@ export function ThemeAppearanceSection() {
               disabled={!isReady}
               key={theme.id}
               label={themeName(theme, m)}
-              darkSelected={theme.id === themeIds.dark}
-              lightSelected={theme.id === themeIds.light}
-              onSelect={(appearance) => setThemeIdForAppearance(appearance, theme.id)}
+              darkSelected={themeMode !== "light" && theme.id === themeIds.dark}
+              lightSelected={themeMode !== "dark" && theme.id === themeIds.light}
+              onSelect={(appearance) => {
+                setThemeIdForAppearance(appearance, theme.id);
+                if (themeMode !== "system" && themeMode !== appearance) {
+                  setThemeMode(appearance);
+                }
+              }}
               onSelectCard={() => setThemeIdForBothAppearances(theme.id)}
               themeId={theme.id}
             />

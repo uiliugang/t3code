@@ -602,6 +602,18 @@
   ],
   "0cfebee8b40cdf6e": "Archived thread",
   "0d152217ba893473": "Stopped by the provider",
+  "c89d03ca6e331752": "Cancelled because the server shut down before the provider work completed.",
+  "e7bb9555dc4e98ef": "Cancelled because the server restarted before the provider work completed.",
+  "4e4c2c8b6be56956": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH."
+  ],
+  "c9459b804254bc70": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run."
+  ],
   "f8f6f073d678ce29": "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.",
   "0d15945149507ad6": [
     [
@@ -1102,7 +1114,7 @@
   ],
   "18cbbfcdac8c0c40": "Bot settings",
   "42f3b5236551e3c3": "Chat",
-  "539d38c5988b2c26": "More Bot options",
+  "c66d0dd3bbf43997": ["More ", ["name"], " options"],
   "18f7f54dec798575": "Could not dismiss",
   "192eaedcd8d0b221": [
     [
@@ -1464,6 +1476,9 @@
   "1eda8f0046341481": ["Read ", ["path"]],
   "1eeeba74738311e6": "show usage consumed",
   "1f04bb13e0cc55da": "Tool",
+  "277a89ea6c784080": "Stopped, no diff recorded.",
+  "3dac32233574305e": "Applying changes…",
+  "de5c9102065b7da8": "No diff recorded.",
   "1f0bc13704e0a537": [
     "Merge ",
     ["layers"],
@@ -2478,6 +2493,7 @@
   "31339673e5f0d894": "Show more",
   "31451e5eb9f7d327": "Search repositories or #tags…",
   "3156e97be5954f86": "Current worktree",
+  "beb2286a4d9c291d": "Local checkout",
   "3166aac59e03e6b1": "Commit changes",
   "316902c450bb7c62": "Could not revoke other clients",
   "3175535cfc53fc61": "Open the link again after the clone to get the prompt.",
@@ -2505,7 +2521,6 @@
   "31e93d3950dd4548": "Metadata only",
   "31f9b9adac633168": "No reset credit left.",
   "32021d835fb856bd": "Font",
-  "321d46bc167be951": ["Local only · ", ["environment"]],
   "3230b4dad06dff84": "Usage",
   "323911d52a848a99": "New scheduled task",
   "323f1084062c25e2": [
@@ -3773,8 +3788,6 @@
   "4ab721c333742f36": "Auto-merge pending",
   "4ab74e5b04bcbbdb": "Sign in to T3 Connect before loading relay data.",
   "4ac409f8bf70ce6e": "Other",
-  "059c9551d0476b32": "Board",
-  "96b1850ffae3d756": "PR",
   "4ade356cf0d939f4": "Browser viewer could not start. Reconnect to try again.",
   "4ae4eca99dafb0dc": "This device is waiting for approval on the host.",
   "4ae5ac137a95b084": "Could not update goal",
@@ -9324,6 +9337,7 @@
   "7ea18c17b46bdc9b": "Daily tools",
   "b05d25f8fb96c6f5": "Quotas · Tokens · Trends",
   "6893caa8ba45e8dd": "Cross-environment sync & discovery",
+  "2d5ab12c1abba813": [["count"], " installed"],
   "8a4f9c07fad482fa": "Recurring runs & history",
   "3ef2f40a87c9dfca": "Archived threads",
   "aae037241dd84063": "Customize quick actions",
@@ -9332,6 +9346,7 @@
   "58998345a4706f2a": "Pin frequently used settings into Workbench quick actions.",
   "80cd3498537b75c5": "Command palette",
   "e75840a768e0b06d": ["Remove ", ["label"], " from Quick actions"],
+  "5cfb3481080d61b4": ["Removed “", ["label"], "” from Quick actions"],
   "783fb82a881d9fc5": "System",
   "bf6853ca05095355": "Environments · Appearance · Providers · Integrations",
   "ab3eb29c2afd79f9": "Needs input",
@@ -9344,6 +9359,7 @@
   "ab8c13ed56c1c28b": "Suggest next prompt",
   "ab976ceff43cea22": "Outdated",
   "aba29d437ae25c42": "Preferences",
+  "6cc80e231e32f6d3": "Keybindings",
   "a9de8bd204a54e03": "Agents & chat",
   "6d2537bcb225589c": "Conversations",
   "aba2fe3ecdb4e1ed": [
@@ -10089,6 +10105,7 @@
   "bb5a5ea74c0d66a4": "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
   "bb67adcdbe3e9627": ["Confirm creating ", ["tracker"], " issue: ", ["title"]],
   "bb794d9162d42d48": "Iris",
+  "e8c518aff3c81c1f": "Artifact Wall",
   "bb79a7ca8beeecaf": "Add Secret",
   "bb92b468263bf828": "Could not load the environment authorization key.",
   "bba28cfada090552": "A step failed.",
@@ -11259,7 +11276,6 @@
     " once their requirements are met. This may happen immediately."
   ],
   "d24ff457f6193230": "The shared content is already reserved for another project draft.",
-  "d25a9db990248157": "Ember",
   "d2667c3defa9c14a": "the interrupted task could not be resumed automatically",
   "d26940b4c84bc412": "Could not pair directly",
   "d27dc4544061a91e": "Show every workspace as its own project.",
@@ -11423,7 +11439,7 @@
     ]
   ],
   "d5a4d22466b43d86": "Quick task handoff",
-  "8b5cf2ddc5d68775": "Hand off a task or attach an image…",
+  "09cb01b705623a18": ["Hand off a task or attach an image to ", ["name"], "…"],
   "53756aed2ba6b289": "Send",
   "d5b0e09ba936e07b": "Working",
   "d5bd9f385954e282": [
@@ -11593,6 +11609,7 @@
   "d84e696bb1658803": "login",
   "d8506254b2ca66a2": "Secret",
   "d86785f65e61d31d": ["incl. ", ["tokens"], " reasoning"],
+  "298b2617d9a169db": [["share"], " of total"],
   "d87189f4efe88d9a": "Try again in a moment.",
   "d880dd7789e809a9": "Diff unavailable",
   "d8865a052fc68f70": [
@@ -12553,8 +12570,6 @@
   "e61b60a9b8bfc3c8": "Pause supervision",
   "e629567149ce1724": "T3 Account",
   "f14e083ec93e5e10": "Environments & security",
-  "e430b078c0e4b45f": ["Remove ", ["label"], " from Workbench quick actions"],
-  "a0f9240b52ff6fdd": ["Add ", ["label"], " to Workbench quick actions"],
   "e636ebfc847ff8c6": "That model is already built in.",
   "e638c560cb338127": "No authorized clients.",
   "e64431d59b1605cf": ["Found in ", ["agents"]],

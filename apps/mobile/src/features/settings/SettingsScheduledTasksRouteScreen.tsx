@@ -58,6 +58,8 @@ import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { GlobalEnvironmentPill } from "../../components/GlobalEnvironmentPickerSheet";
+import { useGlobalEnvironmentFilter } from "../../state/global-environment-filter";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "../../components/ui/listMetrics.android";
@@ -90,7 +92,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveNewTaskBranchLabel } from "../threads/new-task-context-presentation";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField";
-import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
+import {
+  useSettingsEnvironmentMenu,
+  useSettingsScopeOptions,
+} from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
@@ -473,15 +478,36 @@ export function SettingsScheduledTasksRouteScreen() {
   });
   const { availableTargets, selectedTargets, selectedProjectKey, projectGroups } =
     useSettingsEnvironmentFilter();
+  const isAndroid = Platform.OS === "android";
+  const globalEnvFilter = useGlobalEnvironmentFilter(
+    availableTargets.map((entry) => entry.environmentId),
+  );
+  const scopedTargets = isAndroid
+    ? availableTargets.filter(
+        (entry) => !globalEnvFilter.excludedEnvironmentIds.has(entry.environmentId),
+      )
+    : selectedTargets;
   const selectedGroup = projectGroups.find((group) => group.key === selectedProjectKey);
   const visibleEnvironments = settingsTargetsForProject(
-    selectedTargets,
+    scopedTargets,
     selectedProjectKey === null ? null : selectedGroup,
   );
   const { startEditor, resetEditor, draftForEnvironment } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
   const environmentMenu = useSettingsEnvironmentMenu();
+  const { projects: projectScopeSection } = useSettingsScopeOptions();
+  const androidProjectMenu =
+    projectGroups.length > 0
+      ? {
+          title: gt`Projects`,
+          icon:
+            selectedProjectKey !== null
+              ? ("line.3.horizontal.decrease.circle.fill" as const)
+              : ("line.3.horizontal.decrease" as const),
+          items: projectScopeSection.items,
+        }
+      : undefined;
   const newTask = () => {
     if (visibleEnvironments.length === 0) return;
     resetEditor();
@@ -491,6 +517,23 @@ export function SettingsScheduledTasksRouteScreen() {
   return (
     <SettingsScreen
       title={t("Scheduled tasks")}
+      titleContent={
+        isAndroid ? (
+          <View className="min-w-0 flex-1 flex-row items-center gap-2">
+            <Text
+              textRole="title"
+              numberOfLines={1}
+              className="shrink font-t3-semibold text-foreground"
+            >
+              {t("Scheduled tasks")}
+            </Text>
+            <GlobalEnvironmentPill
+              compact
+              onManageEnvironments={() => navigation.navigate("SettingsEnvironments" as never)}
+            />
+          </View>
+        ) : undefined
+      }
       actions={[
         {
           accessibilityLabel: t("New task"),
@@ -499,7 +542,9 @@ export function SettingsScheduledTasksRouteScreen() {
           onPress: newTask,
         },
       ]}
-      menus={[environmentMenu]}
+      menus={
+        isAndroid ? (androidProjectMenu ? [androidProjectMenu] : undefined) : [environmentMenu]
+      }
     >
       <ScrollView
         keyboardShouldPersistTaps="handled"

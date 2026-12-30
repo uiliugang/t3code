@@ -40,6 +40,7 @@ export function notifyThemeSaveFailure(m: MessageResolver): void {
 // Reads its own source hooks so the compiler caches the cards on them. Taking the
 // sources as arguments would leave it hook-free, and the compiler would cache nothing.
 function useThemeCards() {
+  const m = useMessages();
   const customThemes = useCustomThemes();
   const environmentThemes = useEnvironmentThemeDefinitions();
   const seen = new Set<string>();
@@ -51,7 +52,7 @@ function useThemeCards() {
         seen.add(definition.id);
         return true;
       })
-      .map(getThemeCardDefinition),
+      .map((definition) => getThemeCardDefinition(definition, m)),
   ];
 }
 

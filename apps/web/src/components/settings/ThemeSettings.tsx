@@ -50,7 +50,7 @@ import {
   type ThemeMode,
 } from "./ThemePreviewCircles";
 import { ThemeWireframe } from "./ThemeWireframe";
-import { useGT, plural, part } from "gt-react";
+import { useGT, useMessages, plural, part } from "gt-react";
 
 const MAINTAINER_THEMES = BUILT_IN_THEMES;
 
@@ -481,7 +481,7 @@ function CustomThemeCollectionCard({
   return (
     <ThemeLibraryCard
       activeModes={activeModesFor(theme.id)}
-      isActive={false}
+      isActive={themes.some((variant) => activeModesFor(variant.id).length > 0)}
       onDownload={() => onDownload(theme)}
       onDuplicate={() => onDuplicate(theme)}
       onEdit={() => onEdit(theme)}
@@ -542,6 +542,7 @@ export function ThemeLibrary({
   const t = useUiTranslation();
   const setting = useSearchableSetting();
   const gt = useGT();
+  const m = useMessages();
   const openThemeEditor = useThemeEditorStore((store) => store.openThemeEditor);
   const environmentThemes = useEnvironmentThemeDefinitions();
   const [themeRemovalTarget, setThemeRemovalTarget] = useState<{
@@ -665,12 +666,15 @@ export function ThemeLibrary({
   const handlePairPick = (cardId: string | null) => (mode: ThemeMode) => {
     if (mode === "system") return;
     assignHalf(mode, cardId);
+    if (appearanceMode !== "system" && appearanceMode !== mode) {
+      setMode(mode);
+    }
   };
 
   const pickedModesFor = (cardId: string | null): ThemeMode[] => {
     const rings: ThemeMode[] = [];
-    if (lightOwner === cardId) rings.push("light");
-    if (darkOwner === cardId) rings.push("dark");
+    if (appearanceMode !== "dark" && lightOwner === cardId) rings.push("light");
+    if (appearanceMode !== "light" && darkOwner === cardId) rings.push("dark");
     return rings;
   };
 
@@ -679,7 +683,7 @@ export function ThemeLibrary({
 
   const renderWireframe = (mode: ThemeMode) => (
     <ThemeWireframe
-      className="h-[8.75rem]"
+      className="h-[7.25rem]"
       panes={
         mode === "system"
           ? [
@@ -748,38 +752,42 @@ export function ThemeLibrary({
   const renderPairGrid = () => (
     <div
       className="grid w-full gap-2"
-      style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 16rem), 1fr))" }}
+      style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr))" }}
     >
-      {STANDARD_THEME_CARDS.map((standardTheme) => (
-        <ThemeLibraryCard
-          activeModes={pickedModesFor(null)}
-          isActive={false}
-          key={standardTheme.id}
-          onDuplicate={() =>
-            openThemeEditor({
-              editingThemeId: null,
-              seedThemeId: null,
-              seedName: gt`${{ label: standardTheme.label }} copy`,
-              initialAppearance,
-            })
-          }
-          onUse={() => persistTheme(appearanceMode === "system" ? "system" : appearanceMode)}
-          onUseMode={handlePairPick(null)}
-          theme={standardTheme}
-        />
-      ))}
-      {MAINTAINER_THEMES.map((maintainerTheme) => {
-        const card = getThemeCardDefinition(maintainerTheme);
+      {STANDARD_THEME_CARDS.map((standardTheme) => {
+        const activeModes = pickedModesFor(null);
         return (
           <ThemeLibraryCard
-            activeModes={pickedModesFor(maintainerTheme.id)}
-            isActive={false}
+            activeModes={activeModes}
+            isActive={activeModes.length > 0}
+            key={standardTheme.id}
+            onDuplicate={() =>
+              openThemeEditor({
+                editingThemeId: null,
+                seedThemeId: null,
+                seedName: gt`${{ label: standardTheme.label }} copy`,
+                initialAppearance,
+              })
+            }
+            onUse={() => persistTheme(appearanceMode === "system" ? "system" : appearanceMode)}
+            onUseMode={handlePairPick(null)}
+            theme={standardTheme}
+          />
+        );
+      })}
+      {MAINTAINER_THEMES.map((maintainerTheme) => {
+        const card = getThemeCardDefinition(maintainerTheme, m);
+        const activeModes = pickedModesFor(maintainerTheme.id);
+        return (
+          <ThemeLibraryCard
+            activeModes={activeModes}
+            isActive={activeModes.length > 0}
             key={maintainerTheme.id}
             onDuplicate={() =>
               openThemeEditor({
                 editingThemeId: null,
                 seedThemeId: maintainerTheme.id,
-                seedName: gt`${{ label: maintainerTheme.label }} copy`,
+                seedName: gt`${{ label: card.label }} copy`,
                 initialAppearance,
               })
             }
@@ -794,28 +802,31 @@ export function ThemeLibrary({
           // Saved themes win id resolution; show only their card to avoid duplicate keys.
           (environmentTheme) => !customThemes.some((theme) => theme.id === environmentTheme.id),
         )
-        .map((environmentTheme) => (
-          <ThemeLibraryCard
-            activeModes={pickedModesFor(environmentTheme.id)}
-            isActive={false}
-            key={environmentTheme.id}
-            onDuplicate={() =>
-              openThemeEditor({
-                editingThemeId: null,
-                seedThemeId: environmentTheme.id,
-                seedName: gt`${{ label: environmentTheme.label }} copy`,
-                initialAppearance,
-              })
-            }
-            onUse={() => {
-              const half = singleAppearanceOf(environmentTheme);
-              if (half === null) persistTheme(environmentTheme.id);
-              else assignHalf(half, environmentTheme.id);
-            }}
-            onUseMode={handlePairPick(environmentTheme.id)}
-            theme={getThemeCardDefinition(environmentTheme)}
-          />
-        ))}
+        .map((environmentTheme) => {
+          const activeModes = pickedModesFor(environmentTheme.id);
+          return (
+            <ThemeLibraryCard
+              activeModes={activeModes}
+              isActive={activeModes.length > 0}
+              key={environmentTheme.id}
+              onDuplicate={() =>
+                openThemeEditor({
+                  editingThemeId: null,
+                  seedThemeId: environmentTheme.id,
+                  seedName: gt`${{ label: environmentTheme.label }} copy`,
+                  initialAppearance,
+                })
+              }
+              onUse={() => {
+                const half = singleAppearanceOf(environmentTheme);
+                if (half === null) persistTheme(environmentTheme.id);
+                else assignHalf(half, environmentTheme.id);
+              }}
+              onUseMode={handlePairPick(environmentTheme.id)}
+              theme={getThemeCardDefinition(environmentTheme, m)}
+            />
+          );
+        })}
       {customThemeCollections.map(([collectionId, themes]) => (
         <CustomThemeCollectionCard
           activeModesFor={pickedModesFor}

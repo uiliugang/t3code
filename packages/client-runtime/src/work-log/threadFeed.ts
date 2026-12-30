@@ -84,6 +84,7 @@ import {
 } from "@t3tools/shared/toolActivityCopy";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { isHostPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { truncate } from "@t3tools/shared/String";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
@@ -332,10 +333,24 @@ function compactWorkEntryText(value: string): string {
   return truncate(value.replace(/\s+/gu, " "), WORK_LOG_LABEL_MAX_LENGTH);
 }
 
+function formatFeedFilePath(path: string, workspaceRoot?: string | null): string {
+  const relative = workspaceRelativeFilePath(path, workspaceRoot);
+  if (relative !== null) return relative;
+  if (isHostPath(path)) {
+    const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+    const segments = normalized.split("/").filter(Boolean);
+    if (segments.length > 3) {
+      return `…/${segments.slice(-3).join("/")}`;
+    }
+  }
+  return path;
+}
+
 export function workEntryRowLabel(
   entry: WorkLogPresentationEntry,
   expanded = false,
   resolve: M = mSource,
+  workspaceRoot?: string | null,
 ): string {
   if (entry.itemType === "fork") return entry.label;
   // A retry's message outlives its outcome, so the collapsed row shows its lifecycle instead.
@@ -359,7 +374,12 @@ export function workEntryRowLabel(
     resolve,
   );
   if (commandless) return commandless;
-  const fileLabel = workEntryFileLabel(entry, resolve);
+  const rawFilePath = entry.changedFiles?.[0];
+  const fileLabel = workEntryFileLabel(
+    entry,
+    resolve,
+    rawFilePath ? formatFeedFilePath(rawFilePath, workspaceRoot) : undefined,
+  );
   if (fileLabel) return compactWorkEntryText(fileLabel);
   const action = toolGroupAction(entry);
   const isToolRead = action === "read" && entry.itemType === "dynamic_tool";
@@ -379,21 +399,25 @@ export function workEntryRowLabel(
     const [firstPath] = entry.changedFiles ?? collectToolFilePaths(entry.toolData);
     if (firstPath) {
       return formatReadToolLabel(
-        firstPath,
+        formatFeedFilePath(firstPath, workspaceRoot),
         Math.max(0, (entry.changedFiles?.length ?? 1) - 1),
         resolve,
       );
     }
     if (!expanded) return resolve(msg("Read file"));
   }
+  const normalizedDetail =
+    entry.detail && isHostPath(entry.detail.trim())
+      ? formatFeedFilePath(entry.detail.trim(), workspaceRoot)
+      : entry.detail;
   const preview =
     entry.command ??
-    (isToolRead || (!expanded && isSearch) ? null : entry.detail) ??
+    (isToolRead || (!expanded && isSearch) ? null : normalizedDetail) ??
     (entry.changedFiles?.length
       ? entry.changedFiles.length === 1
-        ? entry.changedFiles[0]!
+        ? formatFeedFilePath(entry.changedFiles[0]!, workspaceRoot)
         : resolve(
-            msg`${{ path: entry.changedFiles[0]! }} +${{ count: String(entry.changedFiles.length - 1) }} more`,
+            msg`${{ path: formatFeedFilePath(entry.changedFiles[0]!, workspaceRoot) }} +${{ count: String(entry.changedFiles.length - 1) }} more`,
           )
       : null);
   if (expanded) return preview?.trim() ? truncate(preview, WORK_LOG_LABEL_MAX_LENGTH) : entry.label;
@@ -936,6 +960,7 @@ export function formatItemFullDetail(
   row: OrchestrationV2ProjectedTurnItem,
   item: OrchestrationV2TurnItem,
   resolve: M = mSource,
+  workspaceRoot?: string | null,
 ): string {
   if (item.type === "user_input_request" && item.questionAnswer) {
     return getQuestionAnswerHistory(item.questionAnswer, item.questions, resolve)
@@ -946,6 +971,61 @@ export function formatItemFullDetail(
       .join("\n\n");
   }
   if (item.type === "system_notice") return systemNoticeLabel(item.message, resolve);
+  if (item.type === "run_interrupt_result") {
+    return item.message
+      ? runStopReasonLabel(item.message, resolve)
+      : resolve(msg("Run interrupted"));
+  }
+  if (item.type === "error") {
+    return providerErrorPresentation(item, resolve).detail;
+  }
+  if (item.type === "file_change") {
+    const lines: string[] = [];
+    const changes = item.changes ?? [];
+    if (changes.length > 1) {
+      for (const change of changes) {
+        const displayPath = formatFeedFilePath(change.path, workspaceRoot);
+        lines.push(
+          change.oldPath
+            ? `${change.operation} ${formatFeedFilePath(change.oldPath, workspaceRoot)} → ${displayPath}`
+            : `${change.operation} ${displayPath}`,
+        );
+      }
+    } else if (changes.length === 1 && changes[0]!.oldPath) {
+      const change = changes[0]!;
+      const oldPath = change.oldPath;
+      if (oldPath) {
+        lines.push(
+          `${change.operation} ${formatFeedFilePath(oldPath, workspaceRoot)} → ${formatFeedFilePath(change.path, workspaceRoot)}`,
+        );
+      }
+    }
+    if (item.additions !== undefined || item.deletions !== undefined) {
+      lines.push(`+${item.additions ?? 0} -${item.deletions ?? 0}`);
+    }
+    if (item.status === "failed" && item.diffStr?.trim()) {
+      lines.push(item.diffStr.trim());
+    }
+    if (lines.length === 0) {
+      const primaryPath = item.fileName?.trim() || changes[0]?.path?.trim();
+      if (item.status !== "failed" && item.diffStr?.trim() && primaryPath) {
+        lines.push(formatFeedFilePath(primaryPath, workspaceRoot));
+      } else {
+        const statusSummary =
+          item.status === "interrupted" || item.status === "cancelled"
+            ? resolve(msg("Stopped, no diff recorded."))
+            : item.status === "running" || item.status === "pending" || item.status === "waiting"
+              ? resolve(msg("Applying changes…"))
+              : resolve(msg("No diff recorded."));
+        lines.push(statusSummary);
+      }
+    }
+    return lines.join("\n");
+  }
+  if (item.type === "approval_request") {
+    const prompt = item.prompt?.trim();
+    return prompt ? formatFeedFilePath(prompt, workspaceRoot) : item.requestKind;
+  }
   return JSON.stringify(
     {
       visibility: row.visibility,
@@ -1147,7 +1227,12 @@ function toFeedActivity(
     if (item.type === "proposed_plan") return item.markdown;
     if (readPaths) return readPaths.join("\n") || null;
     if (item.type === "notification") return item.detail?.trim() || null;
-    if (item.type === "error" && item.retry !== undefined) return null;
+    if (
+      item.type === "error" ||
+      item.type === "run_interrupt_result" ||
+      item.type === "system_notice"
+    )
+      return null;
     return formatItemFullDetail(row, item, resolve);
   });
   const getCopyText = memoizeValue(() => {
@@ -1168,7 +1253,9 @@ function toFeedActivity(
     summary,
     detail,
     canExpand:
-      !(item.type === "error" && item.status === "failed") &&
+      item.type !== "system_notice" &&
+      item.type !== "run_interrupt_result" &&
+      !(item.type === "error" && (item.status === "failed" || item.retry === undefined)) &&
       (readPaths
         ? readPaths.length > 0 || turnItemNeedsDetailFetch(item)
         : turnItemHasDetail(item) || workEntry.questionAnswer !== undefined),
@@ -1196,7 +1283,12 @@ function singleToolCallLabel(activity: ThreadFeedActivity, expanded: boolean, re
     return expanded
       ? resolve(msg("Thought"))
       : compactWorkEntryText(activity.workEntry.detail ?? "") || resolve(msg("Thought"));
-  const fileLabel = workEntryFileLabel(activity.workEntry, resolve);
+  const primaryFilePath = activity.workEntry.changedFiles?.[0];
+  const fileLabel = workEntryFileLabel(
+    activity.workEntry,
+    resolve,
+    primaryFilePath ? formatFeedFilePath(primaryFilePath) : undefined,
+  );
   if (fileLabel) return compactWorkEntryText(fileLabel);
   const presentation = resolveWorkEntryToolPresentation(activity.workEntry, "completed", resolve);
   if (presentation) return presentation.displayName;
@@ -3202,7 +3294,12 @@ function liveToolActivitySummary(
         (status === "inProgress" ? resolve(msg("Thinking")) : resolve(msg("Thought"))),
     );
   }
-  const fileLabel = workEntryFileLabel(activity.workEntry, resolve);
+  const primaryFilePath = activity.workEntry.changedFiles?.[0];
+  const fileLabel = workEntryFileLabel(
+    activity.workEntry,
+    resolve,
+    primaryFilePath ? formatFeedFilePath(primaryFilePath) : undefined,
+  );
   if (fileLabel) return compactWorkEntryText(fileLabel);
   const presentation = resolveWorkEntryToolPresentation(
     { ...activity.workEntry, toolLifecycleStatus: status },

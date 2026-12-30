@@ -639,11 +639,25 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
               ))}
             </ul>
           ) : null}
-          {/* Skipped only when the row's label names the file and the panel shows something else. */}
-          {filePaths.filePath &&
-          !(rowNamesFile && (showFileChangeCounts || props.onOpenToolDiff)) ? (
+          {/* Skip repeating the path when the row label already names the same file. */}
+          {filePaths.filePath && !rowNamesFile ? (
             <div className={cn("wrap-anywhere text-foreground", monoClassName)}>
               {filePaths.filePath}
+            </div>
+          ) : null}
+          {rowNamesFile &&
+          filePaths.lines.length === 0 &&
+          !showFileChangeCounts &&
+          !props.onOpenToolDiff &&
+          !(item.status === "failed" && item.diffStr?.trim()) ? (
+            <div className="text-muted-foreground">
+              {item.status === "interrupted" || item.status === "cancelled"
+                ? gt`Stopped, no diff recorded.`
+                : item.status === "running" ||
+                    item.status === "pending" ||
+                    item.status === "waiting"
+                  ? gt`Applying changes…`
+                  : gt`No diff recorded.`}
             </div>
           ) : null}
           {showFileChangeCounts || props.onOpenToolDiff ? (

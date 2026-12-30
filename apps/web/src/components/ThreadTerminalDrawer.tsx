@@ -1776,6 +1776,15 @@ function TerminalSidebarGroup({
   );
 }
 
+function formatTerminalHeaderCwd(cwd: string): string {
+  const normalized = cwd.replaceAll("\\", "/").replace(/\/+$/, "");
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length <= 3 || normalized.length <= 36) {
+    return cwd;
+  }
+  return `…/${segments.slice(-2).join("/")}`;
+}
+
 export default function ThreadTerminalDrawer({
   mode = "drawer",
   threadRef,
@@ -2215,12 +2224,23 @@ export default function ThreadTerminalDrawer({
               "in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7",
           )}
         >
-          <span
-            data-privacy="project"
-            className="min-w-0 truncate font-mono text-2xs text-muted-foreground"
-          >
-            {resolveTerminalLaunchLocation(resolvedActiveTerminalId).cwd}
-          </span>
+          {(() => {
+            const fullCwd = resolveTerminalLaunchLocation(resolvedActiveTerminalId).cwd;
+            return (
+              <SharedTooltipTrigger
+                label={<span data-privacy="project">{fullCwd}</span>}
+                side="bottom"
+                render={
+                  <span
+                    data-privacy="project"
+                    className="min-w-0 truncate font-mono text-2xs text-muted-foreground"
+                  >
+                    {formatTerminalHeaderCwd(fullCwd)}
+                  </span>
+                }
+              />
+            );
+          })()}
           <div className="inline-flex shrink-0 items-center gap-0.5 any-pointer-coarse:relative any-pointer-coarse:z-30">
             <TerminalActionButton
               disabled={!canOperateTerminal}

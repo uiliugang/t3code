@@ -3131,7 +3131,7 @@ it.each([false, true])(
       row.type === "activity-group" ? row.activities : [],
     )[0]!;
     expect(activity.detail).toBe(prompt);
-    expect(JSON.parse(activity.getFullDetail()!).item).toMatchObject({ prompt });
+    expect(activity.getFullDetail()).toBe(prompt);
     expect(activity.getCopyText()).toContain(prompt);
   },
 );

@@ -41,7 +41,7 @@ export function resolveNewTaskWorkspaceLabel(
   if (input.workspaceMode === "worktree") {
     return resolve(msg("New worktree"));
   }
-  return input.worktreePath ? resolve(msg("Current worktree")) : resolve(msg("Current checkout"));
+  return input.worktreePath ? resolve(msg("Current worktree")) : resolve(msg("Local checkout"));
 }
 
 export function resolveNewTaskBranchWorktreePath(input: {

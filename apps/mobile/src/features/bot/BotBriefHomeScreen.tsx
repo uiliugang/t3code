@@ -336,7 +336,7 @@ export function BotBriefHomeScreen() {
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt`More Bot options`}
+            accessibilityLabel={gt`More ${{ name: botName }} options`}
             className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-70 android:min-h-[48px] android:min-w-[48px]"
           >
             <View className="size-8 items-center justify-center rounded-lg border border-border bg-screen">

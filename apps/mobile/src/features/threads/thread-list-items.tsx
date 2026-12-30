@@ -2245,24 +2245,15 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const canUseMenu = canOperateThread || triageOnly || onOpenInSidePanel !== undefined;
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
-  const muteTitle =
-    status === "ready" &&
-    recede &&
-    !multiSelected &&
-    !syncing &&
-    !pendingSync &&
-    !isRegeneratingTitle;
   const titleColor = selected
     ? selectedThreadRowColors.foregroundClassName
-    : muteTitle
-      ? rowAppearance.mutedForegroundClassName
-      : rowAppearance.foregroundClassName;
+    : rowAppearance.foregroundClassName;
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
     titleClassName: cn(
       "text-base",
-      !recede && "font-t3-medium",
+      recede ? "font-t3-regular" : "font-t3-semibold",
       titleColor,
       isRegeneratingTitle && "opacity-55",
     ),

@@ -485,16 +485,6 @@
     ". Threads on other environments can't be linked here."
   ],
   "06ab0a44be26644b": "Explicit error (default)",
-  "06ad953103373329": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " definition"],
-        "other": [["count"], " definitions"]
-      }
-    ]
-  ],
   "06b27eebdd3f33be": "Couldn't open the folder picker",
   "06b52c7c27f85367": "Slack template",
   "06bd129e80b77a63": "No environments selected; this skill will stay inactive until at least one environment is chosen.",
@@ -1025,6 +1015,18 @@
   "0d1065ad89bd06ba": "Close selected tabs",
   "0d10fae8b000d03a": ["Assignees: ", ["names"]],
   "0d152217ba893473": "Stopped by the provider",
+  "c89d03ca6e331752": "Cancelled because the server shut down before the provider work completed.",
+  "e7bb9555dc4e98ef": "Cancelled because the server restarted before the provider work completed.",
+  "4e4c2c8b6be56956": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH."
+  ],
+  "c9459b804254bc70": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run."
+  ],
   "0d15945149507ad6": [
     [
       "count",
@@ -1763,7 +1765,6 @@
   "17705d2a5c2f4986": "refresh availability versions auth state models background probes seconds off",
   "1772cf06f647b1bf": "Voice recording was interrupted.",
   "1775821f0139c131": "Could not update supervision",
-  "17764599aa65a78c": ["Sentinel scope for ", ["name"], " on this machine."],
   "177c6502c9d19566": "Add todo (Ctrl or ⌘ + Enter)",
   "177da5784383d339": "Summarize your review or add line comments",
   "1781e62a22258800": "Overlay",
@@ -2406,6 +2407,9 @@
   "1ef45e053fb91fd5": "Testing…",
   "1ef62094cb3f667b": "Could not switch backend off",
   "1f04bb13e0cc55da": "Tool",
+  "277a89ea6c784080": "Stopped, no diff recorded.",
+  "3dac32233574305e": "Applying changes…",
+  "de5c9102065b7da8": "No diff recorded.",
   "1f05d83c5885d069": "Choose file",
   "1f0b4e11d0f21fc5": "Failed to pin project",
   "1f0fe4c400e5f57d": ["Turn on: ", ["agent"]],
@@ -5211,6 +5215,10 @@
   "40c8e225eed10ca7": "Update a scheduled task",
   "40d1fbb1d4441fae": "address bar duckduckgo google bing brave kagi ecosia custom url",
   "40db74a7474e7f34": "Supervise all active threads",
+  "0e2556489fc9f24e": [["name"], " watches all active threads automatically."],
+  "8f0c823914557315": ["Currently watching all active threads for ", ["name"], " on this machine."],
+  "ec2ef62ac3be907a": "Currently supervising only threads you @-mention.",
+  "d00a205d951d891f": "Currently supervising only threads you @-mention on this machine.",
   "40dbbd6107c419b3": "T3 Connect tunnels in use",
   "40e87b26054f143d": "Close panel",
   "40f2237f3d34185f": "Sign-in refused",
@@ -5471,7 +5479,6 @@
   ],
   "44f68ce47f8eaa20": "Encrypted activity wakes are preferred. If the official relay requires compatibility mode, it can read environment and thread IDs, project and thread titles, model names, activity status, timestamps, and notification links without end-to-end encryption. Push providers can read notification content. Notification metadata does not include chat messages, tool output, files, or provider credentials. Private relays keep encrypted wake delivery.",
   "44f7c61f6dae5296": "Search commands, projects, and threads...",
-  "44fee0d3b1200ea5": "Automatically recover stalled runs within safe retry limits.",
   "44ffe89f0d8b4186": [
     [
       "count",
@@ -9032,7 +9039,6 @@
   ],
   "7172eeffaee089bc": "Disable auto-expand wide tables",
   "717fd012104018c8": "Archived",
-  "7184197a7f542d22": "Allow background recovery on stalled runs before escalating.",
   "71891fc6045ccfaf": "Toggle",
   "7189314b73d9fe61": "Unassigned",
   "7190e762ca0ec658": [
@@ -9831,6 +9837,10 @@
   "7a011c17a2c1423b": "Fast mode",
   "7a04546cd84a02fd": "The model reloads the next time you transcribe.",
   "7a0519cb192a9918": "Reading…",
+  "bec46ffe0214885b": "Grove",
+  "5c29fd4f1c06394c": "Ocean",
+  "bb794d9162d42d48": "Iris",
+  "e8c518aff3c81c1f": "Artifact Wall",
   "7a05b13179a956f4": "Without write access, your approval is visible but doesn't count toward required reviews.",
   "7a065a0adc81854f": "Your instructions shape commit messages and pull request titles and descriptions.",
   "7a06c344a44a1337": "Select none",
@@ -10321,6 +10331,7 @@
   "8093a166374c3111": "Panel animations",
   "809440738e384f2e": "The browser's cookie database could not be read.",
   "809a44f7d19a7a67": "Manage usage",
+  "11fa5e584de01eaf": "Manage providers & usage sources",
   "809ad4bcb44ffae0": "Rewrite guide",
   "809d0e3585ae77f9": "Subagent threads cannot start side chats.",
   "809d9fc88a15e7e0": "Loading inbox…",
@@ -10339,6 +10350,8 @@
   "80d7f39019e4e48e": "Resource timeline",
   "80de5b45f1bfe113": "Failed to resume goal.",
   "80e5560a0128bca9": "Auto-remediate",
+  "95255ada40877088": "Automatically recovers stalled runs within safe retry limits.",
+  "f8665266f07a1da2": "Asks you before attempting recovery on stalled runs.",
   "80eea8bf570080ab": "Review",
   "80f2e896f90df81a": "The environment is not connected.",
   "80f4072d6a200117": "Checking out...",
@@ -10516,7 +10529,6 @@
     ]
   ],
   "839eb1474e4df07b": "No marketplace skills available",
-  "83a00a8b00f571db": "Current checkout",
   "83a7ec0c25191300": ["Option ", ["position"], ": id \"", ["id"], "\" is used twice."],
   "83ab911c96bdbe78": "Opening the link...",
   "83afa97c0af23107": [
@@ -20457,7 +20469,6 @@
   "ff97ee611373f57a": "completions",
   "ff98175d9ea0ed3b": ["Failed to edit ", ["label"]],
   "ff9d14c71cfe9ba0": "Agent device",
-  "ffa63d98daac97da": ["Controls which threads ", ["name"], " watches automatically."],
   "ffa97dd5c4bd21b8": "Region for Gemini Enterprise or Agent Platform.",
   "ffa99661c1bed786": "Reset monospace font to default",
   "ffabe82493bb2edc": "Selection is too long to cite",

@@ -8,14 +8,7 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tabs";
-import { BotPetIcon } from "../bot/BotPetIcon";
-import {
-  resolveEffectiveBotPetStyle,
-  useActiveBotName,
-  useActiveBotPetStyle,
-  useBotPetStyleOverride,
-  useBotPetStyleOverridesByEnv,
-} from "../../state/bot";
+import { useActiveBotName } from "../../state/bot";
 import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
@@ -26,7 +19,6 @@ import {
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useAuth, useUser } from "@clerk/expo";
-import * as Haptics from "expo-haptics";
 import { useNavigationState } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
@@ -37,10 +29,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
-import {
-  isWorkbenchPinnableSetting,
-  useWorkbenchPinnedSettings,
-} from "../../state/workbench-shortcuts";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -51,7 +39,6 @@ import { filterSettingsSections } from "./settings-search";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useGT, useMessages } from "gt-react-native";
 import { useUiTranslation } from "../../lib/useUiTranslation";
-import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 import { openAccount } from "../layout/account-presentation";
 
 export function SettingsRouteScreen() {
@@ -150,6 +137,7 @@ function ConfiguredSettingsRouteScreen() {
           label: gt`T3 Account`,
           value: accountLabel,
           disabled: !isLoaded,
+          showNavigationChevron: true,
           onPress: openAccount,
         },
         environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
@@ -192,7 +180,6 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   const bottomSafeArea = useNativeColumnLayoutMetrics()?.safeArea.bottom ?? insets.bottom;
   const workspace = useWorkspaceTabControls();
   const query = useWorkspaceTabsSelector((state) => state.tabs.settings.query) ?? "";
-  const pinnedShortcuts = useWorkbenchPinnedSettings();
   const overflowRows = useOverflowRows();
   const indexSections = useSettingsIndexSections();
   const sections = filterSettingsSections(
@@ -243,31 +230,9 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
               title={section.title}
               plain={Platform.OS === "android"}
             >
-              {section.rows.map(({ id, ...row }) => {
-                const pinnableTarget = isWorkbenchPinnableSetting(row.target) ? row.target : null;
-                const pinned = pinnableTarget !== null && pinnedShortcuts.isPinned(pinnableTarget);
-                return (
-                  <SettingsRow
-                    key={id}
-                    {...row}
-                    plain={Platform.OS === "android"}
-                    workbenchPin={
-                      pinnableTarget !== null
-                        ? {
-                            pinned,
-                            accessibilityLabel: pinned
-                              ? gt`Remove ${{ label: t(row.label) }} from Workbench quick actions`
-                              : gt`Add ${{ label: t(row.label) }} to Workbench quick actions`,
-                            onToggle: () => {
-                              void Haptics.selectionAsync();
-                              pinnedShortcuts.togglePin(pinnableTarget);
-                            },
-                          }
-                        : undefined
-                    }
-                  />
-                );
-              })}
+              {section.rows.map(({ id, ...row }) => (
+                <SettingsRow key={id} {...row} plain={Platform.OS === "android"} />
+              ))}
             </SettingsSection>
           ))
         ) : (
@@ -287,11 +252,8 @@ function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const m = useMessages();
   const t = useUiTranslation();
-  const { themeVariables } = useAppearancePreferences();
   const { availableTargets, selectedTargets, projectGroups, selectedProjectKey } =
     useSettingsEnvironmentFilter();
-  const petStyleOverride = useBotPetStyleOverride();
-  const petStyleOverridesByEnv = useBotPetStyleOverridesByEnv();
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -328,7 +290,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
       rows: [
         page("SettingsOrganization", "gearshape", gt`General`),
         page("SettingsAppearance", "paintbrush", gt`Appearance & layout`),
-        page("SettingsKeyboard", "keyboard", gt`Keyboard`),
+        page("SettingsKeyboard", "keyboard", gt`Keybindings`),
         page("SettingsVoice", "mic", gt`Voice`),
       ],
     },
@@ -340,18 +302,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
           ? [
               {
                 id: "SettingsBot",
-                leading: (
-                  <BotPetIcon
-                    petStyle={resolveEffectiveBotPetStyle(
-                      petStyleOverride,
-                      botTarget.serverConfig.settings.botPetStyle,
-                      petStyleOverridesByEnv,
-                      botTarget.environmentId,
-                    )}
-                    size={20}
-                    color={themeVariables["--color-icon"]}
-                  />
-                ),
+                icon: "cat",
                 label: localizedBotName(botTarget.serverConfig.settings.botName, m),
                 target: "SettingsBot",
                 disabled: noServerTargets,
@@ -403,9 +354,7 @@ function useOverflowRows(): SettingsListRow[] {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const botName = useActiveBotName();
-  const botPetStyle = useActiveBotPetStyle();
   const { layout } = useAdaptiveWorkspaceLayout();
-  const { themeVariables } = useAppearancePreferences();
   // Both Material and One UI Android navigation bars (and the split-view rail) hold all five primary tabs.
   const capacity = Platform.OS === "android" ? 5 : 4;
   const tabs =
@@ -415,14 +364,9 @@ function useOverflowRows(): SettingsListRow[] {
   const selectTab = useSelectWorkspaceTab();
   return tabs.map((tab) => ({
     id: tab,
-    ...(tab === "bot"
-      ? {
-          leading: (
-            <BotPetIcon petStyle={botPetStyle} size={20} color={themeVariables["--color-icon"]} />
-          ),
-        }
-      : { icon: NAVIGATION_TAB_ICONS[tab] }),
+    icon: NAVIGATION_TAB_ICONS[tab],
     label: tab === "bot" ? botName : m(WORKSPACE_TAB_LABELS[tab]),
+    showNavigationChevron: true,
     onPress: () => selectTab(tab),
   }));
 }

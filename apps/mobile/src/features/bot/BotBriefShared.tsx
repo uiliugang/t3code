@@ -1022,7 +1022,7 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
             multiline
             scrollEnabled
             textAlignVertical="center"
-            placeholder={gt`Hand off a task or attach an image…`}
+            placeholder={gt`Hand off a task or attach an image to ${{ name: localizedBotName(dispatchTarget.settings.botName, m) }}…`}
             className="min-h-[44px] min-w-0 flex-1 rounded-none border-0 bg-transparent px-1 py-2 text-sm leading-5 text-foreground android:min-h-[48px]"
             style={{ maxHeight: 96 }}
           />
@@ -1038,8 +1038,8 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
         >
           <View
             className={cn(
-              "size-10 items-center justify-center rounded-xl",
-              canSubmit ? "bg-foreground" : "bg-foreground/12",
+              "size-10 items-center justify-center rounded-full",
+              canSubmit ? "bg-primary" : "bg-foreground/12",
             )}
           >
             {handoffBusy ? (
@@ -1048,7 +1048,9 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
               <SymbolView
                 name="arrow.up"
                 size={18}
-                tintColorClassName={canSubmit ? "accent-screen" : "accent-foreground-muted"}
+                tintColorClassName={
+                  canSubmit ? "accent-primary-foreground" : "accent-foreground-muted"
+                }
                 type="monochrome"
               />
             )}

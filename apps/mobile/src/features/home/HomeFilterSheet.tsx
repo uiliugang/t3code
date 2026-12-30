@@ -157,11 +157,11 @@ export function HomeFilterSheet(props: HomeFilterSheetProps) {
   };
 
   return (
-    <Sheet open={props.open} title={gt`Filters`} onClose={handleClose}>
+    <Sheet open={props.open} expanded title={gt`Filters`} onClose={handleClose}>
       <SheetScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerClassName="gap-5 px-4 pt-3"
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 20 }}
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 20) + 32 }}
       >
         <View className="gap-2">
           <View className="flex-row items-center justify-between px-1">

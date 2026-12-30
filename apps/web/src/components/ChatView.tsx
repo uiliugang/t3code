@@ -2762,7 +2762,7 @@ export default function ChatView(props: ChatViewProps) {
   const botDetailsVisibility = resolveBotDetailsVisibility(settings);
   const inlineDetailsPanelOpen = threadPanelPresentation === "inline" && threadPanelOpen;
   const detailsPanelCoversControls =
-    threadPanelOpen &&
+    inlineDetailsPanelOpen &&
     (!isGitRepo || threadDetailsVisibility.branch) &&
     (!showComposerEnvironmentIndicator || threadDetailsVisibility.environment);
   const isReadOnlySideChat =
@@ -4897,6 +4897,7 @@ export default function ChatView(props: ChatViewProps) {
               <PanelShortcutsFloatingDock
                 shortcuts={panelToggleControlProps.shortcuts}
                 inlineDetailsPanelOpen={inlineDetailsPanelOpen}
+                detailsPopoverOpen={threadPanelPresentation === "popover" && threadPanelOpen}
               />
             ) : null}
             {!embedded && !botPage && !poppedOut ? (

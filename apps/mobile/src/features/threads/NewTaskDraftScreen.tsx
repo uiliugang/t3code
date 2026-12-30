@@ -128,9 +128,6 @@ import { vcsEnvironment } from "../../state/vcs";
 import { mobilePreferencesAtom } from "../../state/preferences";
 
 import { cn } from "../../lib/cn";
-import { BotPetIcon } from "../bot/BotPetIcon";
-import { useEffectiveBotPetStyle } from "../../state/bot";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
 // Below this (keyboard up on iPad, phone landscape) the hero cannot fit above the composer,
@@ -199,7 +196,7 @@ function DraftContextChip(props: {
 }) {
   const iconSize = 14;
   const iconTintClassName = props.active
-    ? "accent-screen"
+    ? "accent-primary-text"
     : props.tone === "warning"
       ? "accent-warning-foreground"
       : "accent-icon";
@@ -213,9 +210,9 @@ function DraftContextChip(props: {
       hitSlop={4}
       onPress={props.onPress}
       className={cn(
-        "min-h-[34px] max-w-full flex-row items-center gap-1.5 rounded-lg border px-2.5 py-1.5 active:opacity-70",
+        "min-h-[40px] max-w-full flex-row items-center gap-1.5 rounded-lg border px-2.5 py-2 active:opacity-70 android:min-h-[44px]",
         props.active
-          ? "border-foreground bg-foreground"
+          ? "border-primary bg-primary/15"
           : props.tone === "warning"
             ? "border-warning-border bg-warning"
             : "border-border-subtle bg-subtle",
@@ -236,7 +233,7 @@ function DraftContextChip(props: {
         className={cn(
           "min-w-0 shrink text-xs font-t3-medium",
           props.active
-            ? "text-screen"
+            ? "text-primary-text"
             : props.tone === "warning"
               ? "text-warning-foreground"
               : "text-foreground",
@@ -312,10 +309,6 @@ export function NewTaskDraftScreen(props: {
   const selectedEnvironmentServerConfig = useEnvironmentServerConfig(
     selectedProject?.environmentId ?? null,
   );
-  const botPetStyle = useEffectiveBotPetStyle(
-    selectedEnvironmentServerConfig?.settings.botPetStyle,
-    selectedProject?.environmentId ?? null,
-  );
   const environmentConnected = connectionState === "connected";
   const showsOffline =
     useAtomValue(
@@ -331,7 +324,6 @@ export function NewTaskDraftScreen(props: {
     selectedProject?.environmentId ?? null,
     AuthSettingsWriteScope,
   );
-  const { themeVariables } = useAppearancePreferences();
   const projectCloneState = useProjectClone(
     selectedProject
       ? { environmentId: selectedProject.environmentId, projectId: selectedProject.id }
@@ -1227,15 +1219,7 @@ export function NewTaskDraftScreen(props: {
                 accessibilityLabel={accessibilityLabel}
                 active={supervised}
                 disabled={isComposerInteractionLocked || !canUpdateBotSettings}
-                renderIcon={(size) => (
-                  <BotPetIcon
-                    petStyle={botPetStyle}
-                    size={size}
-                    color={
-                      supervised ? themeVariables["--color-screen"] : themeVariables["--color-icon"]
-                    }
-                  />
-                )}
+                icon="cat"
                 label={gt({ context: "draft thread bot supervision toggle" })`Supervise`}
                 showChevron={false}
                 suffix={
