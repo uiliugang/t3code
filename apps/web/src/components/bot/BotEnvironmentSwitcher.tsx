@@ -18,10 +18,22 @@ export interface BotEnvironmentSwitcherItem {
   readonly status: BotEnvironmentSwitcherStatus;
 }
 
+interface SwitcherOption {
+  readonly key: string;
+  readonly environmentId: EnvironmentId | null;
+  readonly label: string;
+  readonly isPrivacyProtected: boolean;
+  readonly machineKind: EnvironmentMachineKind;
+  readonly status: BotEnvironmentSwitcherStatus;
+  readonly tooltipLabel: string;
+}
+
 interface ScheduledTimer {
   readonly win: Window;
   readonly id: number;
 }
+
+const ALL_ENVIRONMENTS_KEY = "__all__";
 
 const DOT_CLASS: Readonly<Record<Exclude<BotEnvironmentSwitcherTone, "idle">, string>> = {
   danger: "bg-destructive",
@@ -66,20 +78,27 @@ function clearTimerRef(timerRef: RefObject<ScheduledTimer | null>): void {
   timerRef.current = null;
 }
 
+type BotEnvironmentSwitcherProps =
+  | {
+      readonly allowAll?: false | undefined;
+      readonly items: ReadonlyArray<BotEnvironmentSwitcherItem>;
+      readonly activeEnvironmentId: EnvironmentId;
+      readonly onSelectEnvironment: (environmentId: EnvironmentId) => void;
+    }
+  | {
+      readonly allowAll: true;
+      readonly items: ReadonlyArray<BotEnvironmentSwitcherItem>;
+      readonly activeEnvironmentId: EnvironmentId | null;
+      readonly onSelectEnvironment: (environmentId: EnvironmentId | null) => void;
+    };
+
 /**
  * Single-row inline horizontal expand/collapse Bot machine switcher. Stays collapsed to the
  * active machine pill (with an aggregated badge for other machines' pending/error states) and
  * slides sibling machines open horizontally on hover or click.
  */
-export function BotEnvironmentSwitcher({
-  items,
-  activeEnvironmentId,
-  onSelectEnvironment,
-}: {
-  readonly items: ReadonlyArray<BotEnvironmentSwitcherItem>;
-  readonly activeEnvironmentId: EnvironmentId;
-  readonly onSelectEnvironment: (environmentId: EnvironmentId) => void;
-}) {
+export function BotEnvironmentSwitcher(props: BotEnvironmentSwitcherProps) {
+  const { items } = props;
   const gt = useGT();
   const panelId = useId();
   const [pinnedOpen, setPinnedOpen] = useState(false);
@@ -166,17 +185,72 @@ export function BotEnvironmentSwitcher({
   }, [expanded]);
 
   if (items.length <= 1) return null;
-  const activeItem =
-    items.find((item) => item.environmentId === activeEnvironmentId) ?? items[0] ?? null;
-  if (activeItem === null) return null;
 
-  const otherItems = items.filter((item) => item.environmentId !== activeItem.environmentId);
+  const allowAll = props.allowAll === true;
+  let totalPendingCount = 0;
+  let anyDanger = false;
+  let anyAttention = false;
+  let anyWorking = false;
+  let allOffline = true;
+  for (const item of items) {
+    totalPendingCount += item.status.pendingCount;
+    if (item.status.tone === "danger") anyDanger = true;
+    if (item.status.tone === "attention") anyAttention = true;
+    if (item.status.tone === "working") anyWorking = true;
+    if (item.status.tone !== "offline") allOffline = false;
+  }
+  const aggregatedTone: BotEnvironmentSwitcherTone = anyDanger
+    ? "danger"
+    : anyAttention
+      ? "attention"
+      : anyWorking
+        ? "working"
+        : allOffline
+          ? "offline"
+          : "idle";
+
+  const allMachinesLabel = gt`All machines`;
+  const allOption: SwitcherOption = {
+    key: ALL_ENVIRONMENTS_KEY,
+    environmentId: null,
+    label: allMachinesLabel,
+    isPrivacyProtected: false,
+    machineKind: "server",
+    status: { tone: aggregatedTone, pendingCount: totalPendingCount },
+    tooltipLabel: gt`Filter by machine`,
+  };
+  const machineOptions: SwitcherOption[] = items.map((item) => ({
+    key: item.environmentId,
+    environmentId: item.environmentId,
+    label: item.label,
+    isPrivacyProtected: true,
+    machineKind: item.machineKind ?? "server",
+    status: item.status,
+    tooltipLabel: formatEnvironmentStatusTooltip(item.status, gt),
+  }));
+
+  const options = allowAll ? [allOption, ...machineOptions] : machineOptions;
+  const activeOption =
+    props.activeEnvironmentId !== null
+      ? (machineOptions.find((option) => option.environmentId === props.activeEnvironmentId) ??
+        (allowAll ? allOption : (machineOptions[0] ?? null)))
+      : allowAll
+        ? allOption
+        : (machineOptions[0] ?? null);
+  if (activeOption === null) return null;
+
+  const otherOptions = options.filter((option) => option.key !== activeOption.key);
   let otherPendingCount = 0;
   let otherHasDanger = false;
-  for (const item of otherItems) {
-    otherPendingCount += item.status.pendingCount;
-    if (item.status.tone === "danger") otherHasDanger = true;
+  for (const option of otherOptions) {
+    if (option.environmentId === null) continue;
+    otherPendingCount += option.status.pendingCount;
+    if (option.status.tone === "danger") otherHasDanger = true;
   }
+
+  const collapsedBadgeCount =
+    activeOption.environmentId === null ? totalPendingCount : otherPendingCount;
+  const collapsedBadgeDanger = activeOption.environmentId === null ? anyDanger : otherHasDanger;
 
   const clearTimers = () => {
     clearTimerRef(openTimerRef);
@@ -187,6 +261,17 @@ export function BotEnvironmentSwitcher({
     clearTimers();
     setPinnedOpen(false);
     setHoveredOpen(false);
+  };
+
+  const selectOption = (option: SwitcherOption) => {
+    collapse();
+    if (option.environmentId === null) {
+      if (props.allowAll === true) {
+        props.onSelectEnvironment(null);
+      }
+      return;
+    }
+    props.onSelectEnvironment(option.environmentId);
   };
 
   const handlePointerEnter = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -239,13 +324,15 @@ export function BotEnvironmentSwitcher({
   };
 
   const activeLabel =
-    otherPendingCount > 0 && otherHasDanger
-      ? gt`Switch Bot machine, ${{ label: activeItem.label }}, ${{ count: otherPendingCount }} pending and error elsewhere`
-      : otherPendingCount > 0
-        ? gt`Switch Bot machine, ${{ label: activeItem.label }}, ${{ count: otherPendingCount }} pending elsewhere`
-        : otherHasDanger
-          ? gt`Switch Bot machine, ${{ label: activeItem.label }}, error elsewhere`
-          : gt`Switch Bot machine, ${{ label: activeItem.label }}`;
+    activeOption.environmentId === null
+      ? gt`Switch Bot machine, ${{ label: activeOption.label }}`
+      : otherPendingCount > 0 && otherHasDanger
+        ? gt`Switch Bot machine, ${{ label: activeOption.label }}, ${{ count: otherPendingCount }} pending and error elsewhere`
+        : otherPendingCount > 0
+          ? gt`Switch Bot machine, ${{ label: activeOption.label }}, ${{ count: otherPendingCount }} pending elsewhere`
+          : otherHasDanger
+            ? gt`Switch Bot machine, ${{ label: activeOption.label }}, error elsewhere`
+            : gt`Switch Bot machine, ${{ label: activeOption.label }}`;
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape" && expanded) {
@@ -313,7 +400,7 @@ export function BotEnvironmentSwitcher({
     >
       <SharedTooltipTrigger
         side="bottom"
-        label={formatEnvironmentStatusTooltip(activeItem.status, gt)}
+        label={activeOption.tooltipLabel}
         render={
           <button
             ref={activeButtonRef}
@@ -327,34 +414,37 @@ export function BotEnvironmentSwitcher({
           />
         }
       >
-        {activeItem.status.tone !== "idle" ? (
+        {activeOption.status.tone !== "idle" ? (
           <span
             aria-hidden
-            className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[activeItem.status.tone])}
+            className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[activeOption.status.tone])}
           />
         ) : null}
         <EnvironmentMachineIcon
           aria-hidden
-          kind={activeItem.machineKind ?? "server"}
+          kind={activeOption.machineKind}
           strokeWidth={1.5}
           className="size-3 shrink-0 text-muted-foreground"
         />
-        <span data-privacy="project" className="min-w-0 max-w-28 truncate">
-          {activeItem.label}
+        <span
+          data-privacy={activeOption.isPrivacyProtected ? "project" : undefined}
+          className="min-w-0 max-w-28 truncate"
+        >
+          {activeOption.label}
         </span>
-        {!expanded && otherPendingCount > 0 ? (
+        {!expanded && collapsedBadgeCount > 0 ? (
           <span
             aria-hidden
             className={cn(
               "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-3xs leading-none font-semibold tabular-nums",
-              otherHasDanger
+              collapsedBadgeDanger
                 ? "bg-error-surface text-destructive-foreground"
                 : "bg-warning-surface text-warning-foreground",
             )}
           >
-            {formatPendingBadge(otherPendingCount)}
+            {formatPendingBadge(collapsedBadgeCount)}
           </span>
-        ) : !expanded && otherHasDanger ? (
+        ) : !expanded && activeOption.environmentId !== null && otherHasDanger ? (
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
         ) : null}
       </SharedTooltipTrigger>
@@ -378,59 +468,61 @@ export function BotEnvironmentSwitcher({
             expanded && "ps-0.5",
           )}
         >
-          {otherItems.map((item) => {
-            const pending = item.status.pendingCount;
-            const optionLabel =
-              item.status.tone === "offline"
-                ? gt`${{ label: item.label }}, offline`
-                : pending > 0 && item.status.tone === "danger"
-                  ? gt`${{ label: item.label }}, ${{ count: pending }} pending, error`
+          {otherOptions.map((option) => {
+            const isAllOption = option.environmentId === null;
+            const pending = isAllOption ? 0 : option.status.pendingCount;
+            const optionLabel = isAllOption
+              ? option.label
+              : option.status.tone === "offline"
+                ? gt`${{ label: option.label }}, offline`
+                : pending > 0 && option.status.tone === "danger"
+                  ? gt`${{ label: option.label }}, ${{ count: pending }} pending, error`
                   : pending > 0
-                    ? gt`${{ label: item.label }}, ${{ count: pending }} pending`
-                    : item.status.tone === "danger"
-                      ? gt`${{ label: item.label }}, error`
-                      : item.label;
+                    ? gt`${{ label: option.label }}, ${{ count: pending }} pending`
+                    : option.status.tone === "danger"
+                      ? gt`${{ label: option.label }}, error`
+                      : option.label;
             return (
               <SharedTooltipTrigger
-                key={item.environmentId}
+                key={option.key}
                 side="bottom"
                 disabled={!expanded}
-                label={formatEnvironmentStatusTooltip(item.status, gt)}
+                label={option.tooltipLabel}
                 render={
                   <button
                     type="button"
                     data-bot-machine-option
                     tabIndex={expanded ? 0 : -1}
                     aria-label={optionLabel}
-                    onClick={() => {
-                      collapse();
-                      onSelectEnvironment(item.environmentId);
-                    }}
+                    onClick={() => selectOption(option)}
                     className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-background/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   />
                 }
               >
-                {item.status.tone !== "idle" ? (
+                {!isAllOption && option.status.tone !== "idle" ? (
                   <span
                     aria-hidden
-                    className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[item.status.tone])}
+                    className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[option.status.tone])}
                   />
                 ) : null}
                 <EnvironmentMachineIcon
                   aria-hidden
-                  kind={item.machineKind ?? "server"}
+                  kind={option.machineKind}
                   strokeWidth={1.5}
                   className="size-3 shrink-0 text-muted-foreground"
                 />
-                <span data-privacy="project" className="max-w-28 truncate">
-                  {item.label}
+                <span
+                  data-privacy={option.isPrivacyProtected ? "project" : undefined}
+                  className="max-w-28 truncate"
+                >
+                  {option.label}
                 </span>
                 {pending > 0 ? (
                   <span
                     aria-hidden
                     className={cn(
                       "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-3xs leading-none font-semibold tabular-nums",
-                      item.status.tone === "danger"
+                      option.status.tone === "danger"
                         ? "bg-error-surface text-destructive-foreground"
                         : "bg-warning-surface text-warning-foreground",
                     )}

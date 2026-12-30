@@ -74,6 +74,8 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import {
   formatManagedSkillsIndexForPlan,
   resolveExplicitManagedSkillPrompt,
+  resolveInstructionDeliveryMode,
+  resolveInstructionRole,
   t3OrchestrationSystemPrompt,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1346,12 +1348,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               Effect.orElseSucceed(() => false),
             )
           : false;
-        const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
-          hasT3Mcp,
-          mcpSession?.capabilities?.has("device") === true,
-          mcpSession?.capabilities?.has("preview") === true,
-          nativeSubagents,
-        );
+        const hasDeviceTools = mcpSession?.capabilities?.has("device") === true;
+        const hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
@@ -4098,6 +4096,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
             (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined);
           const variant = OpenCodeRuntime.openCodeVariant(turn.modelSelection);
+          const role = resolveInstructionRole(turn.appThread, mcpSession);
+          const delivery = resolveInstructionDeliveryMode(turn.appThread);
+          const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
+            hasT3Mcp,
+            hasDeviceTools,
+            hasBrowserTools,
+            nativeSubagents,
+            { role, delivery },
+          );
           return {
             ...(agent === undefined ? {} : { agent }),
             ...(variant === undefined ? {} : { variant }),
@@ -4107,6 +4114,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 harness: "OpenCode",
                 model: turn.modelSelection.model,
                 runtimePolicy: turn.runtimePolicy,
+                role,
               }),
               hasT3Mcp ? managedSkillsIndex : null,
             ]

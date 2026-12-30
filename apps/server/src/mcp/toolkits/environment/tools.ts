@@ -69,7 +69,7 @@ const Machine = Schema.Struct({
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
   description:
-    "Read this server's identity, preferences and current machine load. To pick the least loaded machine, read each linked environment and compare `machine`. Providers and models: `orchestrator_capabilities`.",
+    "Read server identity, preferences & `machine` load (compare across linked environments; models: `orchestrator_capabilities`).",
   parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
   success: Schema.Struct({
     environmentId: ExecutionEnvironmentDescriptor.fields.environmentId,
@@ -85,8 +85,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
   .annotate(Tool.Destructive, false);
 const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update", {
   ...shared,
-  description:
-    "Update environment preferences. Live full-access or default caller only. Omitted fields stay; `''` clears.",
+  description: "Update environment preferences (full-access/default; omitted stay, `''` clears).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     environmentName: ServerSettingsPatch.fields.environmentName,
@@ -127,8 +126,7 @@ const mcpShared = {
 };
 const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
   ...mcpShared,
-  description:
-    "List the environment's MCP servers, or with `projectId` that project's own. A secret shows as `{ stored }`.",
+  description: "List environment (or `projectId`) MCP servers; secrets show as `{ stored }`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -142,7 +140,7 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an MCP server (live full-access/default caller). `command` (+`args`,`env`) or `url` (+`headers`,`oauth`). `eager`: start `command` per session, not on first use. Secrets: `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }`. With `projectId`, that project only (`{ enabled }` switches environment's).",
+    "Add/update/remove (`server:null`) T3 MCP server (never settings.json; full-access/default). `command` (+`args`,`env`) or `url` (+`headers`,`oauth`); `eager` starts per session. Secrets: `${ENV}`, `{secretRef,prefix?}` from `request_secret`, or `{stored:true}`. With `projectId`, that project only (`{enabled}` switches environment's).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),

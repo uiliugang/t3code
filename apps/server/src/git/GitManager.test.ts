@@ -1200,6 +1200,38 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         );
       }),
   );
+  it.effect("claims an ahead worktree without deadlocking on the repository workspace lease", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-worktree-ahead-");
+      const worktreesDirectory = yield* makeTempDir("t3code-worktree-ahead-root-");
+      yield* initRepo(repoDir);
+      const { manager } = yield* makeManager({
+        serverSettings: { worktreesDirectory, newWorktreesMainBranchOnly: false },
+      });
+      const ready = yield* Deferred.make<string>();
+      const aheadFiber = yield* manager
+        .createWorktree(
+          { cwd: repoDir, refName: "main", path: null, ahead: true },
+          {
+            progress: { onWorktreeClaimed: (claimedPath) => Deferred.succeed(ready, claimedPath) },
+          },
+        )
+        .pipe(Effect.forkChild);
+      const earlyPath = yield* Deferred.await(ready);
+      expect(NodeFS.existsSync(earlyPath)).toBe(true);
+
+      const created = yield* manager.createWorktree({
+        cwd: repoDir,
+        refName: "main",
+        newRefName: "claimed-from-ahead",
+        path: null,
+      });
+      expect(created.worktree.refName).toBe("claimed-from-ahead");
+      expect(NodeFS.existsSync(earlyPath)).toBe(false);
+      expect(NodeFS.existsSync(created.worktree.path)).toBe(true);
+      yield* Fiber.join(aheadFiber);
+    }),
+  );
   it.effect(
     "publishes local Git changes during a held PR lookup without caching its old branch",
     () =>

@@ -205,7 +205,9 @@ export function buildRootsFromSelectedProjects(
   return { roots };
 }
 
-function deriveAutoGroupTitle(roots: readonly Pick<ProjectWorkspaceRoot, "alias">[]): string {
+export function deriveAutoGroupTitle(
+  roots: readonly Pick<ProjectWorkspaceRoot, "alias">[],
+): string {
   if (roots.length === 0) return "";
   if (roots.length === 1) return clampText(roots[0]!.alias.trim(), MAX_GROUP_TITLE_LENGTH);
   if (roots.length === 2) {
@@ -246,7 +248,7 @@ export function deriveAdhocGroupLogicalKey(
   return `${environmentId}:adhoc-group:${JSON.stringify(sortedPaths)}`;
 }
 
-function findMatchingGroupProject<T extends GroupableProject>(
+export function findMatchingGroupProject<T extends GroupableProject>(
   projects: readonly T[],
   environmentId: EnvironmentId,
   flattened: FlattenedProjectRoots,

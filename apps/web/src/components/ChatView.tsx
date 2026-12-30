@@ -1813,8 +1813,9 @@ export default function ChatView(props: ChatViewProps) {
     activeProject,
     activeProjectIsScratch && draftId !== null,
     draftId !== null,
+    isAdhocGroupDraft ? draftThread?.selectedProjectIds : undefined,
   );
-  const hasMultipleEnvironments = !isAdhocGroupDraft && logicalProjectEnvironments.length > 1;
+  const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
   const canAutoBalanceEnvironments = hasMultipleEnvironments && !activeProjectIsScratch;
   const activeEnvironmentOption =
     logicalProjectEnvironments.find(
@@ -3165,7 +3166,9 @@ export default function ChatView(props: ChatViewProps) {
       !isLocalDraftThread ||
       sendEnvMode !== "worktree" ||
       activeWorktreePath ||
-      worktreeRepositoryChoices.tracksGitRepositories
+      worktreeRepositoryChoices.tracksGitRepositories ||
+      draftRequiresMultipleRoots ||
+      (activeProject !== null && isMultiRootProject(activeProject))
     )
       return;
     createWorktreeWhileTyping(
@@ -4786,7 +4789,7 @@ export default function ChatView(props: ChatViewProps) {
                             : "idle"
                       }
                     />
-                    <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
+                    <h2 className="sr-only min-w-0 truncate text-sm font-semibold text-foreground @[480px]/chat-header:not-sr-only">
                       {botDisplayName}
                     </h2>
                     {typeof botHeaderAddon === "function"

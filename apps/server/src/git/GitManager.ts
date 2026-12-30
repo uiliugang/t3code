@@ -1459,6 +1459,13 @@ export const make = Effect.gen(function* () {
     "GitManager.createWorktree",
   )(
     function* (input, options) {
+      if (input.ahead) {
+        return yield* gitCore.createWorktree(input, {
+          ...(yield* readWorktreeCreationSettings),
+          ...options,
+          submodules: "none",
+        });
+      }
       const { settings } = yield* projectSettingsFor({
         cwd: input.cwd,
         projectId: options?.projectId,
@@ -1551,7 +1558,9 @@ export const make = Effect.gen(function* () {
       }
       return result;
     },
-    (effect, input) => Effect.scoped(withWorkspaceLease(input.cwd, effect)),
+    // `ahead` holds the request open for up to 5 minutes waiting to be claimed; taking the
+    // exclusive workspace lease here deadlocks the real createWorktree call that claims it.
+    (effect, input) => Effect.scoped(input.ahead ? effect : withWorkspaceLease(input.cwd, effect)),
   );
 
   const prepareWorktreeCheckout: GitManager["Service"]["prepareWorktreeCheckout"] = Effect.fn(

@@ -292,3 +292,93 @@ it.effect("lets the Bot read tasks across projects while a coding thread stays c
     }).pipe(Effect.provide(layer));
   }),
 );
+
+it.effect("work_item_associate_issue returns tracked delivery next-step guidance", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server.callTool({
+      name: "work_item_associate_issue",
+      arguments: {
+        issue: {
+          provider: "github",
+          id: "42",
+          url: "https://github.com/acme/app/issues/42",
+          repository: "acme/app",
+        },
+        title: "Ship fix",
+      },
+    });
+    expect(result.isError).not.toBe(true);
+    const text = result.content
+      .filter(
+        (entry): entry is { readonly type: "text"; readonly text: string } => entry.type === "text",
+      )
+      .map((entry) => entry.text)
+      .join("\n");
+    expect(text).toContain("work_item_update_delivery_scope");
+    expect(text).toContain("work_item_confirm_delivery_scope");
+    expect(text).toContain("work_item_report_release");
+    expect(text).toContain("work_item_report_delivery_exception");
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerWorkItemToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(
+          Layer.succeed(WorkItems.WorkItemService, {
+            associateIssue: () =>
+              Effect.succeed({
+                id: "task-delivery-1",
+                projectId: ProjectId.make("project:mcp-test"),
+                title: "Ship fix",
+                description: "",
+                constraints: [],
+                acceptanceCriteria: [],
+                specRevision: 1,
+                version: 1,
+                status: "in_progress",
+                priority: "P2",
+                archived: false,
+                sources: [{ threadId: ThreadId.make("caller-associate"), title: "Ship fix" }],
+                executions: [],
+                submission: null,
+                acceptedAt: null,
+                createdAt: "2026-12-30T00:00:00.000Z",
+                updatedAt: "2026-12-30T00:00:00.000Z",
+              }),
+          } as never),
+        ),
+        Layer.provide(
+          Layer.succeed(Threads.ThreadManagementService, {
+            getThreadShell: (id: ThreadId) => Effect.succeed(liveThreadShell(id)),
+          } as never),
+        ),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(Layer.succeed(DeliveryAutomation.DeliveryAutomationService, {} as never)),
+      ),
+    ),
+    Effect.provideService(Invocation.McpInvocationContext, {
+      environmentId: EnvironmentId.make("test-environment"),
+      requestNamespace: "test-session",
+      issuedAt: 0,
+      thread: {
+        threadId: ThreadId.make("caller-associate"),
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"] as const),
+    }),
+    Effect.provideService(McpSchema.McpServerClient, {
+      clientId: 1,
+      protocolVersion: "2025-06-18",
+      clientCapabilities: {},
+      clientInfo: { name: "test", version: "1" },
+      initializePayload: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      },
+      getClient: Effect.die("unused"),
+    }),
+  ),
+);

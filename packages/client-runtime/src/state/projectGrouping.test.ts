@@ -145,6 +145,58 @@ describe("buildProjectGroups", () => {
     }
   });
 
+  it("groups single-root workspaceConfig projects with the same repository across machines", () => {
+    const remoteEnvironmentId = EnvironmentId.make("remote");
+    const local = makeProject("local-t3code", "/Users/a/repos/t3code", {
+      workspaceConfig: {
+        version: 3,
+        primaryRootId: WorkspaceRootId.make("root-a"),
+        roots: [
+          {
+            id: WorkspaceRootId.make("root-a"),
+            alias: "t3code",
+            description: "Local repo notes",
+            sourcePath: "/Users/a/repos/t3code",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+        ],
+      },
+    });
+    const remote = makeProject("remote-t3code", "/Users/b/Codebase/t3code", {
+      environmentId: remoteEnvironmentId,
+      workspaceConfig: {
+        version: 1,
+        primaryRootId: WorkspaceRootId.make("root-b"),
+        roots: [
+          {
+            id: WorkspaceRootId.make("root-b"),
+            alias: "t3code",
+            description: "",
+            sourcePath: "/Users/b/Codebase/t3code",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+        ],
+      },
+    });
+
+    const groups = buildProjectGroups({
+      projects: [local, remote],
+      settings: settings("repository"),
+    });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.members.map((member) => member.project.id)).toEqual([
+      "local-t3code",
+      "remote-t3code",
+    ]);
+    expect(
+      selectGroupProjectPerEnvironment(local, [local, remote], settings("repository"), {
+        sameFolder: false,
+      }).map((project) => project.id),
+    ).toEqual(["local-t3code", "remote-t3code"]);
+  });
+
   it.each(["repository", "repository_path", "separate"] as const)(
     "keeps scratch project ownership separate by default in %s mode",
     (mode) => {

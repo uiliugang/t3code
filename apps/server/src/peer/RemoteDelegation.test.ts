@@ -2324,6 +2324,8 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUp = sent.structuredContent as { taskId?: NodeId };
       expect(followUp.taskId, JSON.stringify(followUp)).toBeDefined();
+      expect(followUp.taskId).not.toContain("%25");
+      expect(followUp.taskId!.length).toBeLessThan(100);
       const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
       expect(tasks.find((task) => task.id === followUp.taskId)).toMatchObject({
         runId: parentRunId,

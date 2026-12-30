@@ -907,8 +907,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "Show a predicted next message after a Claude or Codex turn. Uses native suggestions instead of the text generation model. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.":
     "Claude 或 Codex 每轮结束后显示下一条消息建议，使用原生建议替代文本生成模型。每次建议都会额外发起一次计入套餐用量的缓存请求。需要 Codex 0.165 或更新版本；Claude 会话重启后生效。",
   "Fast worktree checkout": "快速检出工作树",
-  "On Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.":
-    "在 Linux 上，输入消息时会预先准备新会话的工作树；如果未发送，五分钟后会自动删除。在 Mac 上，会从缓存的检出副本克隆新工作树，关闭此选项时会删除缓存。",
+  "Prepares a new thread’s worktree while you type (deleted after five minutes if unsent). On a Mac, also clones new worktrees from a cached checkout, which is deleted when you turn this off.":
+    "输入消息时会预先准备新会话的工作树（若未发送，五分钟后会自动删除）。在 Mac 上还会从缓存的检出副本克隆新工作树，关闭此选项时会删除缓存。",
   "Show folder threads on two lines: the title, then the branch, pull request, and agent.":
     "将文件夹内的会话显示为两行：第一行是标题，第二行是分支、拉取请求和智能体。",
   "tool calls in chat": "聊天中的工具调用",

@@ -8788,7 +8788,6 @@
     ". Files on disk are not touched."
   ],
   "a1578428b5f6df44": "File comment",
-  "a1670d4aec17f2a1": "On Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.",
   "a1959ad320a84f28": "Commands",
   "a1a649d4ccc2fbc1": [["passed"], " of ", ["total"]],
   "a1a79b14515e8dba": "Could not load this video. Check the connection and try again.",
@@ -12811,6 +12810,7 @@
   "ea920c951eb5d3d8": "Resolve conflicts",
   "ea98529d84a23270": "Repository already added",
   "eaa192350a5a77de": "Fast worktree checkout",
+  "74d6b9ca562dc3a8": "Prepares a new thread’s worktree while you type (deleted after five minutes if unsent). On a Mac, also clones new worktrees from a cached checkout, which is deleted when you turn this off.",
   "ead55509946ea5e7": "Choose a project for what you shared",
   "eaddaf7b04ab7acf": "This diff is too large to show in full.",
   "eae1124565a84f49": ["Paired ", ["date"]],

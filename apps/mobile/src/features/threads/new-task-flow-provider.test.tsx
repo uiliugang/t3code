@@ -7,9 +7,12 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  SourceControlProviderKind,
   ThreadId,
+  WorkspaceRootId,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -41,6 +44,14 @@ const mocks = vi.hoisted(() => ({
   writeText: vi.fn(),
   serverConfig: vi.fn(),
   openScratch: vi.fn(),
+  createProject: vi.fn(),
+  waitForProject: vi.fn(),
+  savedConnections: vi.fn(),
+  connectedEnvironments: vi.fn(),
+  openScratchCmd: { kind: "openScratch" },
+  createProjectCmd: { kind: "createProject" },
+  environmentsWithScope: vi.fn(),
+  uuidSeq: 0,
   prepareTriage: vi.fn(),
   repositoryChoices: vi.fn(),
   refreshRepositoryChoices: vi.fn(),
@@ -53,21 +64,31 @@ vi.mock("../../state/atom-registry", () => ({
       mocks.registry().set(atom, value),
   },
 }));
+vi.mock("../../lib/uuid", () => ({
+  uuidv4: () => `00000000-0000-4000-8000-${String(++mocks.uuidSeq).padStart(12, "0")}`,
+}));
 vi.mock("../../state/entities", () => ({
   useProjects: mocks.projects,
   useThreadShells: () => mocks.threads(),
   useEnvironmentServerConfig: () => mocks.serverConfig() ?? null,
   useServerConfigs: () => mocks.serverConfigs(),
+  waitForProject: (...args: unknown[]) => mocks.waitForProject(...args),
 }));
 vi.mock("../../state/vcs", () => ({
   vcsEnvironment: { status: mocks.status, listRefs: mocks.refs },
 }));
 vi.mock("../../state/filesystem", () => ({ filesystemEnvironment: {} }));
 vi.mock("../../state/projects", () => ({
-  projectEnvironment: { readFile: mocks.readFile, openScratch: {} },
+  projectEnvironment: {
+    readFile: mocks.readFile,
+    openScratch: mocks.openScratchCmd,
+    create: mocks.createProjectCmd,
+  },
 }));
 vi.mock("../../state/session", () => ({
   environmentSession: { sessionStateAtom: mocks.session },
+  readEnvironmentScope: () => true,
+  useEnvironmentsWithScope: () => mocks.environmentsWithScope(),
 }));
 vi.mock("../../state/presentation", () => ({
   useEnvironmentPresentation: mocks.presentation,
@@ -79,11 +100,14 @@ vi.mock("../../state/project-grouping", () => ({
   useMobileProjectGroupingSettings: () => ({ sidebarProjectGroupingMode: "none" }),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.openScratch }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: unknown) =>
+    cmd === mocks.createProjectCmd ? mocks.createProject : mocks.openScratch,
+}));
 vi.mock("../triage/usePrepareTriage", () => ({ usePrepareTriage: () => mocks.prepareTriage }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
-  useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
-  useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
+  useSavedRemoteConnections: () => ({ savedConnectionsById: mocks.savedConnections() }),
+  useRemoteConnectionStatus: () => ({ connectedEnvironments: mocks.connectedEnvironments() }),
   setPendingConnectionError: vi.fn(),
 }));
 vi.mock("../../state/use-model-option-memory", () => ({
@@ -166,6 +190,15 @@ function setup() {
   mocks.projects.mockReturnValue(projects);
   mocks.threads.mockReturnValue([]);
   mocks.serverConfigs.mockReturnValue(new Map());
+  mocks.savedConnections.mockReturnValue({});
+  mocks.connectedEnvironments.mockReturnValue([]);
+  mocks.environmentsWithScope.mockReturnValue(new Set());
+  mocks.createProject.mockResolvedValue({
+    _tag: "Failure",
+    cause: Cause.fail(new Error("unconfigured")),
+  });
+  mocks.waitForProject.mockResolvedValue(null);
+  mocks.uuidSeq = 0;
   mocks.presentation.mockReturnValue({
     isReady: true,
     presentation: { connection: { phase: "connected", error: null } },
@@ -839,4 +872,197 @@ it("never defaults to, resolves a stamped draft onto, or allows selecting an int
   // Calling setProject with the internal Bot project is ignored.
   act(() => screen.current.setProject(internalBot));
   expect(screen.current.selectedProject).toEqual(regular);
+});
+
+it("lists and switches multi-repo tasks across machines by reusing or composing tagrepo workspaces with retry idempotency", async () => {
+  using screen = setup();
+  const envA = EnvironmentId.make("gm3pro");
+  const envB = EnvironmentId.make("gm5pro");
+  const envC = EnvironmentId.make("gm7pro");
+  const makeRepo = (slug: string, rootPath: string) => {
+    const [owner = "org", name = slug] = slug.split("/");
+    return {
+      canonicalKey: `github.com/${owner}/${name}`,
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: `https://github.com/${owner}/${name}.git`,
+      },
+      displayName: `${owner}/${name}`,
+      provider: SourceControlProviderKind.make("github"),
+      owner,
+      name,
+      rootPath,
+    };
+  };
+  const aApi: EnvironmentProject = {
+    ...project(envA, "a-api"),
+    workspaceRoot: "/a/api",
+    repositoryIdentity: makeRepo("org/api", "/a/api"),
+  };
+  const aDocs: EnvironmentProject = {
+    ...project(envA, "a-docs"),
+    workspaceRoot: "/a/docs",
+    repositoryIdentity: makeRepo("org/docs", "/a/docs"),
+  };
+  const aGroup: EnvironmentProject = {
+    ...project(envA, "a-group"),
+    workspaceRoot: "/a/.t3/workspaces/g1",
+    workspaceConfig: {
+      version: 1,
+      roots: [
+        {
+          id: WorkspaceRootId.make("r1"),
+          alias: "api",
+          sourcePath: "/a/api",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+        {
+          id: WorkspaceRootId.make("r2"),
+          alias: "docs",
+          sourcePath: "/a/docs",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "read_only",
+        },
+      ],
+    },
+  };
+  const bApi: EnvironmentProject = {
+    ...project(envB, "b-api"),
+    workspaceRoot: "/b/api",
+    repositoryIdentity: makeRepo("org/api", "/b/api"),
+  };
+  const bDocs: EnvironmentProject = {
+    ...project(envB, "b-docs"),
+    workspaceRoot: "/b/docs",
+    repositoryIdentity: makeRepo("org/docs", "/b/docs"),
+  };
+  const cApi: EnvironmentProject = {
+    ...project(envC, "c-api"),
+    workspaceRoot: "/c/api",
+    repositoryIdentity: makeRepo("org/api", "/c/api"),
+  };
+  const cDocs: EnvironmentProject = {
+    ...project(envC, "c-docs"),
+    workspaceRoot: "/c/docs",
+    repositoryIdentity: makeRepo("org/docs", "/c/docs"),
+  };
+  const cGroup: EnvironmentProject = {
+    ...project(envC, "c-group"),
+    workspaceRoot: "/c/.t3/workspaces/g3",
+    workspaceConfig: {
+      version: 1,
+      roots: [
+        {
+          id: WorkspaceRootId.make("r3"),
+          alias: "api",
+          sourcePath: "/c/api",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+        {
+          id: WorkspaceRootId.make("r4"),
+          alias: "docs",
+          sourcePath: "/c/docs",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "read_only",
+        },
+      ],
+    },
+  };
+
+  mocks.projects.mockReturnValue([aApi, aDocs, aGroup, bApi, bDocs, cApi, cDocs, cGroup]);
+  mocks.savedConnections.mockReturnValue({
+    [envA]: { environmentId: envA, environmentLabel: "GM3Pro" },
+    [envB]: { environmentId: envB, environmentLabel: "GM5pro" },
+    [envC]: { environmentId: envC, environmentLabel: "GM7pro" },
+  });
+  mocks.connectedEnvironments.mockReturnValue([
+    { environmentId: envA, environmentLabel: "GM3Pro", isPinned: false },
+    { environmentId: envB, environmentLabel: "GM5pro", isPinned: false },
+    { environmentId: envC, environmentLabel: "GM7pro", isPinned: false },
+  ]);
+  mocks.environmentsWithScope.mockReturnValue(new Set([envA, envB, envC]));
+  const multiRepoConfig = {
+    settings: DEFAULT_SERVER_SETTINGS,
+    environment: { capabilities: { multiRepositoryWorkspaces: true, repositoryTags: true } },
+  };
+  mocks.serverConfigs.mockReturnValue(
+    new Map([
+      [envA, multiRepoConfig],
+      [envB, multiRepoConfig],
+      [envC, multiRepoConfig],
+    ]),
+  );
+
+  await screen.render(true, aGroup);
+  expect(screen.current.environments.map((env) => env.environmentId)).toEqual([envA, envB, envC]);
+
+  // First attempt to compose on envB fails; second attempt reuses the same projectId/commandId.
+  const bCreated: EnvironmentProject = {
+    ...project(envB, "b-created"),
+    workspaceRoot: "/b/.t3/workspaces/g2",
+    workspaceConfig: {
+      version: 1,
+      roots: [
+        {
+          id: WorkspaceRootId.make("r5"),
+          alias: "api",
+          sourcePath: "/b/api",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+        {
+          id: WorkspaceRootId.make("r6"),
+          alias: "docs",
+          sourcePath: "/b/docs",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "read_only",
+        },
+      ],
+    },
+  };
+  mocks.createProject.mockResolvedValueOnce({
+    _tag: "Failure",
+    cause: Cause.fail(new Error("timeout")),
+  });
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(envB)).toBe(false);
+  });
+  expect(screen.current.switchingToEnvironmentId).toBeNull();
+
+  mocks.createProject.mockResolvedValueOnce({ _tag: "Success", value: { id: bCreated.id } });
+  mocks.waitForProject.mockResolvedValueOnce(bCreated);
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(envB)).toBe(true);
+  });
+  expect(mocks.createProject).toHaveBeenCalledTimes(2);
+  const firstInput = mocks.createProject.mock.calls[0]?.[0]?.input;
+  const secondInput = mocks.createProject.mock.calls[1]?.[0]?.input;
+  expect(secondInput.projectId).toBe(firstInput.projectId);
+  expect(secondInput.commandId).toBe(firstInput.commandId);
+  expect(
+    secondInput.workspaceConfig.roots.map((root: { accessIntent: string }) => root.accessIntent),
+  ).toEqual(["write", "read_only"]);
+  expect(mocks.retargetDraft).toHaveBeenLastCalledWith(
+    screen.current.draftKey,
+    { environmentId: envB, projectId: bCreated.id },
+    undefined,
+  );
+
+  // Switching to envC reuses cGroup directly without calling createProject again.
+  mocks.projects.mockReturnValue([aApi, aDocs, aGroup, bApi, bDocs, bCreated, cApi, cDocs, cGroup]);
+  await screen.render(true);
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(envC)).toBe(true);
+  });
+  expect(mocks.createProject).toHaveBeenCalledTimes(2);
+  expect(screen.current.selectedProject?.id).toBe(cGroup.id);
 });

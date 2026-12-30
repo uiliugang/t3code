@@ -930,7 +930,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                         label={gt`Fast worktree checkout`}
                         subtitle={
                           managed("fastWorktreeCheckout") ??
-                          gt`On Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.`
+                          gt`Prepares a new thread’s worktree while you type (deleted after five minutes if unsent). On a Mac, also clones new worktrees from a cached checkout, which is deleted when you turn this off.`
                         }
                         value={uniform("fastWorktreeCheckout")}
                         disabled={disabledFor("fastWorktreeCheckout")}

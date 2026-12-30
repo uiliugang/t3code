@@ -1026,9 +1026,76 @@ it.effect("hands a worktree created ahead to the next thread, or deletes it", ()
     yield* git(paused, ["rebase", "--abort"]);
     assert.equal(NodeFS.readFileSync(NodePath.join(paused, "README.md"), "utf8"), "keep\n");
 
-    const unused = yield* createAhead;
-    yield* Fiber.interrupt(unused.fiber);
-    assert.isFalse(NodeFS.existsSync(unused.path));
+    const symlinkCwd = NodePath.join(yield* makeTmpDir(), "repo-link");
+    NodeFS.symlinkSync(cwd, symlinkCwd, "junction");
+    const linkedReady = yield* Deferred.make<string>();
+    const linkedAhead = yield* driver
+      .createWorktree(
+        { cwd: symlinkCwd, refName, path: null, ahead: true },
+        {
+          ...options,
+          progress: { onWorktreeClaimed: (claimed) => Deferred.succeed(linkedReady, claimed) },
+        },
+      )
+      .pipe(Effect.forkChild);
+    const linkedEarlyPath = yield* Deferred.await(linkedReady);
+    // An existing empty explicit directory must not nest `.early-*` via `git worktree move`.
+    const existingEmptyPath = NodePath.join(options.worktreesDirectory, "existing-empty");
+    NodeFS.mkdirSync(existingEmptyPath, { recursive: true });
+    const emptyDirCreated = yield* driver.createWorktree(
+      { cwd, refName, newRefName: "existing-empty-topic", path: existingEmptyPath },
+      options,
+    );
+    assert.isTrue(NodeFS.existsSync(linkedEarlyPath));
+    assert.equal(emptyDirCreated.worktree.path, existingEmptyPath);
+    assert.equal(
+      yield* git(emptyDirCreated.worktree.path, ["status", "--porcelain", "--branch"]),
+      "## existing-empty-topic",
+    );
+    const explicitParent = NodePath.join(options.worktreesDirectory, "workspace-explicit");
+    const explicitPath = NodePath.join(explicitParent, NodePath.basename(cwd));
+    const explicitCreated = yield* driver.createWorktree(
+      { cwd, refName, newRefName: "explicit-topic", path: explicitPath },
+      options,
+    );
+    assert.isFalse(NodeFS.existsSync(linkedEarlyPath));
+    assert.equal(explicitCreated.worktree.path, explicitPath);
+    assert.equal(
+      yield* git(explicitCreated.worktree.path, ["status", "--porcelain", "--branch"]),
+      "## explicit-topic",
+    );
+    yield* Fiber.join(linkedAhead);
+
+    // Claiming across differing basenames into a fresh worktreesDirectory must create parent dirs.
+    const freshWorktrees = { worktreesDirectory: yield* makeTmpDir() };
+    const freshReady = yield* Deferred.make<string>();
+    const freshAhead = yield* driver
+      .createWorktree(
+        { cwd: symlinkCwd, refName, path: null, ahead: true },
+        {
+          ...freshWorktrees,
+          progress: { onWorktreeClaimed: (claimed) => Deferred.succeed(freshReady, claimed) },
+        },
+      )
+      .pipe(Effect.forkChild);
+    const freshEarlyPath = yield* Deferred.await(freshReady);
+    const freshCreated = yield* driver.createWorktree(
+      { cwd, refName, newRefName: "fresh-basename-topic", path: null },
+      freshWorktrees,
+    );
+    assert.isFalse(NodeFS.existsSync(freshEarlyPath));
+    assert.equal(
+      yield* git(freshCreated.worktree.path, ["status", "--porcelain", "--branch"]),
+      "## fresh-basename-topic",
+    );
+    yield* Fiber.join(freshAhead);
+
+    const displaced = yield* createAhead;
+    const replacement = yield* createAhead;
+    yield* Fiber.join(displaced.fiber);
+    assert.isFalse(NodeFS.existsSync(displaced.path));
+    yield* Fiber.interrupt(replacement.fiber);
+    assert.isFalse(NodeFS.existsSync(replacement.path));
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 

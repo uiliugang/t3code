@@ -188,11 +188,17 @@ export function derivePhysicalProjectKeyFromPath(environmentId: string, cwd: str
   return `${environmentId}:${normalizeProjectPathForComparison(cwd)}`;
 }
 
+function isMultiRootWorkspace(
+  project: Partial<Pick<EnvironmentProject, "workspaceConfig">>,
+): boolean {
+  return project.workspaceConfig !== undefined && project.workspaceConfig.roots.length >= 2;
+}
+
 export function derivePhysicalProjectKey(
   project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> &
     Partial<Pick<EnvironmentProject, "id" | "workspaceConfig">>,
 ): string {
-  return project.workspaceConfig !== undefined && project.id !== undefined
+  return isMultiRootWorkspace(project) && project.id !== undefined
     ? `${project.environmentId}:workspace:${project.id}`
     : derivePhysicalProjectKeyFromPath(project.environmentId, project.workspaceRoot);
 }
@@ -259,7 +265,7 @@ function deriveLogicalProjectKey(
     readonly groupScratchProjects?: boolean;
   },
 ): string {
-  if (project.workspaceConfig !== undefined) return derivePhysicalProjectKey(project);
+  if (isMultiRootWorkspace(project)) return derivePhysicalProjectKey(project);
   if (options?.groupScratchProjects && project.isScratch) return SCRATCH_PROJECT_SCOPE_KEY;
   const groupingMode = options?.groupingMode ?? "repository";
   if (groupingMode === "separate") {

@@ -31,6 +31,7 @@ export function toBranchActionErrorMessage(error: unknown, m: M): string {
 export interface EnvironmentOption {
   environmentId: EnvironmentId;
   projectId: ProjectId | null;
+  selectedProjectIds?: readonly ProjectId[] | undefined;
   label: string;
   isPrimary: boolean;
   pinned?: boolean;

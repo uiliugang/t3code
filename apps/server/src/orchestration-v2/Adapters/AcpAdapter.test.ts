@@ -3157,7 +3157,7 @@ describe("AcpAdapter", () => {
       };
       const prompt = `${"x".repeat(79_997)}END`;
       const envelope = t3AcpPromptWithInstructions({ prompt, state });
-      const runtimeBlock = `\n${buildRuntimeInstructions({ harness: "acp", model: "default" })}`;
+      const runtimeBlock = `\n${buildRuntimeInstructions({ harness: "acp", model: "default", role: "parent" })}`;
       const replayed = (
         chunks: ReadonlyArray<string | EffectAcpSchema.ContentBlock>,
         whole = false,
@@ -3382,6 +3382,188 @@ describe("AcpAdapter", () => {
       const resent = promptText(afterCompaction.controller().prompts().at(-1));
       assert.include(resent, "<t3_code_instructions>");
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "delivers incremental ACP section deltas, explicit revocations, and one-time legacy refresh without instructionSections",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-test-incremental-deltas");
+        const threadId = ThreadId.make("thread-acp-incremental-deltas");
+        const setAccess = (capabilities: ReadonlySet<string>) =>
+          setMcpSession({
+            id: "incremental-deltas",
+            threadId,
+            instanceId,
+            browserToolsAvailable: capabilities.has("preview"),
+            capabilities,
+          });
+        yield* setAccess(new Set());
+
+        const open = (
+          initialNativeThreadId?: string,
+          interactionMode: "default" | "plan" = "default",
+        ) =>
+          openAcpHarness({
+            instanceId,
+            threadId,
+            interactionMode,
+            ensureThread: initialNativeThreadId === undefined,
+            ...(initialNativeThreadId === undefined ? {} : { initialNativeThreadId }),
+            runtime: { onResumeSession: (id) => Effect.succeed(acpStartResult(id)) },
+          });
+
+        const persisted = yield* Effect.gen(function* () {
+          const acp = yield* open();
+          const send = (text: string, opts: AdapterHarness.StartTurnOptions = {}) =>
+            acp.thread
+              .turn(text, opts)
+              .pipe(Effect.map(() => promptText(acp.controller().prompts().at(-1))));
+
+          const turn1 = yield* send("Turn 1 default");
+          assert.include(turn1, "## T3 Code orchestration");
+          assert.include(turn1, "T3 Code interaction mode: Default");
+
+          // Identical state -> 0 B instructions
+          assert.equal(yield* send("Turn 2 same"), "Turn 2 same");
+
+          // Plan switch sends only interaction_mode delta
+          const turn3 = yield* send("Turn 3 plan", { runtimePolicy: { interactionMode: "plan" } });
+          assert.include(turn3, "T3 Code interaction mode: Plan");
+          assert.notInclude(turn3, "## T3 Code orchestration");
+
+          // Browser enabled sends only browser delta
+          yield* setAccess(new Set(["preview"]));
+          const turn4 = yield* send("Turn 4 browser on", {
+            runtimePolicy: { interactionMode: "plan" },
+          });
+          assert.include(turn4, "## T3 Code browser");
+          assert.notInclude(turn4, "## T3 Code orchestration");
+          assert.notInclude(turn4, "T3 Code interaction mode:");
+
+          // Browser disabled sends explicit revocation without browser guide
+          yield* setAccess(new Set());
+          const turn5 = yield* send("Turn 5 browser off", {
+            runtimePolicy: { interactionMode: "plan" },
+          });
+          assert.include(turn5, "Browser update:");
+          assert.notInclude(turn5, "## T3 Code browser");
+          assert.notInclude(turn5, "## T3 Code orchestration");
+
+          // Device enabled then disabled sends delta then explicit revocation
+          yield* setAccess(new Set(["device"]));
+          const turn6 = yield* send("Turn 6 device on", {
+            runtimePolicy: { interactionMode: "plan" },
+          });
+          assert.include(turn6, "## T3 Code devices");
+          assert.notInclude(turn6, "## T3 Code orchestration");
+
+          yield* setAccess(new Set());
+          const turn7 = yield* send("Turn 7 device off", {
+            runtimePolicy: { interactionMode: "plan" },
+          });
+          assert.include(turn7, "Device update:");
+          assert.notInclude(turn7, "## T3 Code devices");
+
+          const thread = acp.thread.currentProviderThread();
+          assert.isDefined(thread.nativeMetadata?.deliveredInstructions?.instructionSections);
+          return thread;
+        }).pipe(Effect.scoped);
+
+        // Simulate legacy persisted metadata without `instructionSections`: reopen must resend full
+        // instructions once, persist `instructionSections`, and skip resend on the next turn.
+        const legacyThread = {
+          ...persisted,
+          nativeMetadata: {
+            ...persisted.nativeMetadata,
+            deliveredInstructions: {
+              nativeThreadId: persisted.nativeThreadRef!.nativeId!,
+              instructions: persisted.nativeMetadata!.deliveredInstructions!.instructions,
+              runtimeInstructions:
+                persisted.nativeMetadata!.deliveredInstructions!.runtimeInstructions,
+            },
+          },
+        };
+        const reopened = yield* open(legacyThread.nativeThreadRef!.nativeId!, "plan");
+        const resumed = yield* reopened.harness.session.resumeThread({
+          providerThread: legacyThread,
+          modelSelection: reopened.modelSelection,
+          runtimePolicy: reopened.runtimePolicy,
+        });
+        yield* reopened.harness.session.startTurn(
+          yield* reopened.turnInputFor(resumed, "Legacy resume turn", 8),
+        );
+        yield* reopened.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 8);
+        const legacyResent = promptText(reopened.controller().prompts().at(-1));
+        assert.include(legacyResent, "## T3 Code orchestration");
+        assert.include(legacyResent, "T3 Code interaction mode: Plan");
+
+        yield* reopened.harness.session.startTurn(
+          yield* reopened.turnInputFor(resumed, "Post-legacy steady turn", 9),
+        );
+        yield* reopened.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 9);
+        assert.equal(promptText(reopened.controller().prompts().at(-1)), "Post-legacy steady turn");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "rolls back ACP instruction delta state when a turn fails so the next turn resends only the same delta",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-test-delta-rollback");
+        const threadId = ThreadId.make("thread-acp-delta-rollback");
+        yield* setMcpSession({
+          id: "delta-rollback",
+          threadId,
+          instanceId,
+          browserToolsAvailable: false,
+          capabilities: new Set(),
+        });
+
+        let shouldFailNext = false;
+        const acp = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          runtime: {
+            onPrompt: () => {
+              if (shouldFailNext) {
+                shouldFailNext = false;
+                return Effect.fail(acpRequestError({ code: -32000, message: "transient error" }));
+              }
+              return Effect.succeed({ stopReason: "end_turn" as const });
+            },
+          },
+        });
+
+        // Turn 1 lands initial full instructions.
+        yield* acp.thread.turn("Turn 1 baseline");
+        assert.include(promptText(acp.controller().prompts().at(-1)), "## T3 Code orchestration");
+
+        // Turn 2 switches to plan mode (delta only) and fails before landing.
+        shouldFailNext = true;
+        const failed = yield* acp.thread.turn("Turn 2 failed plan delta", {
+          runtimePolicy: { interactionMode: "plan" },
+        });
+        assert.equal(failed.terminal.status, "failed");
+        const failedPrompt = promptText(acp.controller().prompts().at(-1));
+        assert.include(failedPrompt, "T3 Code interaction mode: Plan");
+        assert.notInclude(failedPrompt, "## T3 Code orchestration");
+
+        // Turn 3 retries in plan mode: must resend the same plan delta, neither 0 B nor full core.
+        const retried = yield* acp.thread.turn("Turn 3 retry plan delta", {
+          runtimePolicy: { interactionMode: "plan" },
+        });
+        assert.equal(retried.terminal.status, "completed");
+        const retriedPrompt = promptText(acp.controller().prompts().at(-1));
+        assert.include(retriedPrompt, "T3 Code interaction mode: Plan");
+        assert.notInclude(retriedPrompt, "## T3 Code orchestration");
+
+        // Turn 4 stays in plan mode after landing: 0 B delta.
+        yield* acp.thread.turn("Turn 4 steady plan", {
+          runtimePolicy: { interactionMode: "plan" },
+        });
+        assert.equal(promptText(acp.controller().prompts().at(-1)), "Turn 4 steady plan");
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("[#64835] opening a required session fails instead of starting another one", () =>

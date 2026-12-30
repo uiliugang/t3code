@@ -9,12 +9,14 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import {
   type EnvironmentId,
+  type ProjectId,
   type ProviderDriverKind,
   ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
   type ScopedProjectRef,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -100,6 +102,21 @@ function changesProject(draft: DraftSessionState, projectRef: ScopedProjectRef) 
   return (
     draft.environmentId !== projectRef.environmentId || draft.projectId !== projectRef.projectId
   );
+}
+
+function sameProjectIds(
+  left: readonly ProjectId[] | undefined,
+  right: readonly ProjectId[] | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((id, index) => id === right[index]);
+}
+
+function hasComposeSelectedProjects(
+  target: Pick<ReturnType<typeof useLogicalProjectEnvironments>[number], "selectedProjectIds">,
+): target is { readonly selectedProjectIds: readonly ProjectId[] } {
+  return (target.selectedProjectIds?.length ?? 0) >= 2;
 }
 
 /**
@@ -302,8 +319,21 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         return false;
       }
       const projectRef = scopeProjectRef(target.environmentId, target.projectId);
-      const moved = changesProject(originalDraft, projectRef);
-      const workspace = moved ? await readDestinationWorkspace(originalDraft, projectRef) : {};
+      const isComposeGroup = hasComposeSelectedProjects(target);
+      const destination = readProject(projectRef);
+      const forcesWorktree =
+        isComposeGroup || (destination !== null && isMultiRootProject(destination));
+      const moved =
+        changesProject(originalDraft, projectRef) ||
+        !sameProjectIds(
+          originalDraft.selectedProjectIds,
+          isComposeGroup ? target.selectedProjectIds : undefined,
+        );
+      const workspace = forcesWorktree
+        ? { envMode: "worktree" as const }
+        : moved
+          ? await readDestinationWorkspace(originalDraft, projectRef)
+          : {};
       const isWorktree = (workspace.envMode ?? originalDraft.envMode) === "worktree";
       const branch =
         isWorktree && (moved || originalDraft.branch === null)
@@ -315,7 +345,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       if (
         !readCurrentRouting()?.input.logicalProjectEnvironments.some(
           (candidate) =>
-            candidate.environmentId === environmentId && candidate.projectId === target.projectId,
+            candidate.environmentId === environmentId &&
+            candidate.projectId === target.projectId &&
+            sameProjectIds(candidate.selectedProjectIds, target.selectedProjectIds),
         )
       )
         return "changed";
@@ -327,6 +359,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           projectRef,
           environmentSelection: "auto",
           loadBalancedEnvironmentId: target.environmentId,
+          selectedProjectIds: isComposeGroup ? target.selectedProjectIds : null,
+          groupTitle: null,
           ...workspace,
           branch,
         }),
@@ -360,23 +394,34 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     const draft = getDraftSession(draftId);
     if (!draft) return;
     const projectRef = scopeProjectRef(target.environmentId, target.projectId);
+    const isComposeGroup = hasComposeSelectedProjects(target);
+    const destination = readProject(projectRef);
+    const forcesWorktree =
+      isComposeGroup || (destination !== null && isMultiRootProject(destination));
     const base = worktreeBase(draft);
     carryFanoutSelections(draft, target.environmentId);
     setDraftThreadContext(draftId, {
       projectRef,
       environmentSelection: "auto",
       loadBalancedEnvironmentId: target.environmentId,
+      selectedProjectIds: isComposeGroup ? target.selectedProjectIds : null,
+      groupTitle: null,
+      ...(forcesWorktree ? { envMode: "worktree" as const } : {}),
       ...(base === null ? {} : { branch: base }),
     });
     if (changesProject(draft, projectRef)) {
       const current = { envMode: draft.envMode, startFromOrigin: draft.startFromOrigin };
-      const workspace = readDestinationWorkspace(draft, projectRef);
-      trackPendingWorkspaceDefault(
-        draftId,
-        projectRef,
-        current,
-        workspace.then((resolved) => ({ ...current, ...resolved })),
-      );
+      const workspace = forcesWorktree
+        ? Promise.resolve({ envMode: "worktree" as const })
+        : readDestinationWorkspace(draft, projectRef);
+      if (!forcesWorktree) {
+        trackPendingWorkspaceDefault(
+          draftId,
+          projectRef,
+          current,
+          workspace.then((resolved) => ({ ...current, ...resolved })),
+        );
+      }
       if (base !== null) {
         // The base stays only while the destination keeps the draft a worktree and has the branch.
         void Promise.all([workspace, readWorktreeBaseStable(projectRef, base)]).then(
@@ -507,11 +552,13 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         !currentDraft ||
         currentDraft.promotedTo ||
         currentDraft.environmentId !== originalDraft.environmentId ||
-        currentDraft.projectId !== originalDraft.projectId
+        currentDraft.projectId !== originalDraft.projectId ||
+        !sameProjectIds(currentDraft.selectedProjectIds, originalDraft.selectedProjectIds)
       )
         return null;
       return currentDraft;
     };
+    const isComposeGroup = hasComposeSelectedProjects(target);
     // `triagePrompt` is the prompt the target machine prepared for a triage draft.
     const retarget = async (
       project: (typeof allProjects)[number],
@@ -527,13 +574,17 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             candidate.environmentId === projectRef.environmentId &&
             candidate.id === projectRef.projectId,
         );
-      const workspaceRoot = findDestination(readProjects())?.workspaceRoot;
+      const initialDestination = findDestination(readProjects());
+      const workspaceRoot = initialDestination?.workspaceRoot;
+      const initialForcesWorktree =
+        isComposeGroup ||
+        (initialDestination !== undefined && isMultiRootProject(initialDestination));
       const controller = new AbortController();
       const unsubscribe = subscribeProjects((projects) => {
         if (findDestination(projects)?.workspaceRoot !== workspaceRoot) controller.abort();
       });
       const workspaceRead =
-        workspaceRoot === undefined
+        initialForcesWorktree || workspaceRoot === undefined
           ? Promise.resolve({})
           : retargetDraftWorkspace(
               draft,
@@ -547,8 +598,19 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       ]);
       const currentDraft = readSwitchingDraft();
       if (!currentDraft) return;
-      const destination = findDestination(readProjects());
-      if (!destination) {
+      const latestProjects = readProjects();
+      const destination = findDestination(latestProjects);
+      const composeGroupAvailable =
+        !isComposeGroup ||
+        target.selectedProjectIds.every((id) =>
+          latestProjects.some(
+            (candidate) =>
+              candidate.environmentId === target.environmentId &&
+              candidate.id === id &&
+              candidate.archivedAt == null,
+          ),
+        );
+      if (!destination || !composeGroupAvailable) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
@@ -561,17 +623,25 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       if (controller.signal.aborted || destination.workspaceRoot !== workspaceRoot) {
         return retarget(destination, triagePrompt);
       }
+      const forcesWorktree = isComposeGroup || isMultiRootProject(destination);
       const workspace: Partial<Pick<DraftSessionState, "envMode" | "startFromOrigin">> =
-        currentDraft.workspaceExplicit || currentDraft.worktreePath !== null
-          ? {}
-          : defaultWorkspace;
+        forcesWorktree
+          ? { envMode: "worktree" }
+          : currentDraft.workspaceExplicit || currentDraft.worktreePath !== null
+            ? {}
+            : defaultWorkspace;
       if (triagePrompt !== undefined) {
         // Read now, so text typed while the machine prepared the session is kept.
         const prompt = getComposerDraft(draftId)?.prompt ?? "";
         const nextPrompt = replaceTriagePlaybookLink(prompt, triagePrompt);
         if (nextPrompt !== prompt) setPrompt(draftId, nextPrompt);
       }
-      const moved = changesProject(currentDraft, projectRef);
+      const moved =
+        changesProject(currentDraft, projectRef) ||
+        !sameProjectIds(
+          currentDraft.selectedProjectIds,
+          isComposeGroup ? target.selectedProjectIds : undefined,
+        );
       const keptBase =
         moved &&
         base !== null &&
@@ -609,6 +679,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           projectRef,
           environmentSelection: "manual",
           loadBalancedEnvironmentId: null,
+          selectedProjectIds: isComposeGroup ? target.selectedProjectIds : null,
+          groupTitle: null,
           ...workspace,
           ...keptBase,
         });

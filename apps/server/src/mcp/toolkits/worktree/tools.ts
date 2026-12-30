@@ -27,7 +27,7 @@ const WorktreeToolFailure = Schema.Union([WorktreeMcpFailure, OrchestratorMcpFai
 
 const WorktreeHandoffTool = Tool.make("t3_worktree_handoff", {
   description:
-    "Move THIS thread to a new git worktree and branch (`git worktree add` does not). Call last in turn; next resumes there. Separate agent: `t3_thread_launch` with `workspaceStrategy`. Already in worktree: use `git worktree add`. Deleting thread keeps worktree.",
+    "Move THIS thread to a new git worktree (call last in turn; already in worktree: `git worktree add`; new thread: `t3_thread_launch`).",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,
@@ -43,7 +43,7 @@ const WorktreeHandoffTool = Tool.make("t3_worktree_handoff", {
 
 const WorktreeStatusTool = Tool.make("t3_worktree_status", {
   description:
-    "Report this thread's worktree (attached, path, branch, project root, `startFromOrigin` default). Check before `t3_worktree_handoff`.",
+    "Report this thread's worktree & branch status (check before `t3_worktree_handoff`).",
   // No `parameters`: Tool.make defaults to Tool.EmptyParams, which serializes
   // to a top-level `type: "object"` JSON Schema. An explicit empty
   // Schema.Struct({}) serializes to `anyOf: [object, array]`, which is not a
@@ -61,8 +61,7 @@ const WorktreeStatusTool = Tool.make("t3_worktree_status", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const WorktreeListTool = Tool.make("t3_worktree_list", {
-  description:
-    "List branch refs/checkout paths in a thread's workspace; omit `threadId` for this thread. Excludes detached branchless worktrees.",
+  description: "List branch refs & checkout paths (default: this thread).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),

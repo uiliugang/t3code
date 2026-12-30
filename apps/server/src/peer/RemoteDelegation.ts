@@ -30,7 +30,9 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -203,6 +205,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+  const crypto = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
@@ -671,9 +674,17 @@ const make = Effect.gen(function* () {
       )
         return sent;
       // The message id there is the send's, so a retry that reached the same send records once.
-      const commandId = CommandId.make(
-        `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
-      );
+      // Hash the tuple so nested percent-encoded message/thread IDs do not inflate taskId.
+      const followUpDigest = yield* crypto
+        .digest(
+          Digest.sha256,
+          new TextEncoder().encode(`${parentThreadId}\0${environmentId}\0${sent.messageId}`),
+        )
+        .pipe(
+          Effect.map((digest) => Hex.encode(digest).slice(0, 32)),
+          Effect.orDie,
+        );
+      const commandId = CommandId.make(`command:remote-followup:${followUpDigest}`);
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",

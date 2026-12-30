@@ -1498,6 +1498,8 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
     Schema.Struct({
       nativeThreadId: TrimmedNonEmptyString,
       instructions: Schema.optional(Schema.String),
+      /** Per-section digests of delivered ACP instructions; absent in legacy persisted records. */
+      instructionSections: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       runtimeInstructions: Schema.optional(Schema.String),
     }),
   ),

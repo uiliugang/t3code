@@ -1740,7 +1740,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
 
   it.effect("gives native subagents T3 Code's instructions without the thread's model", () =>
     Effect.gen(function* () {
-      const forSubagents = buildRuntimeInstructions({ harness: "OpenCode" });
+      const forSubagents = buildRuntimeInstructions({ harness: "OpenCode", role: "child" });
       const { thread } = yield* openResumed([
         ...promptSeq(),
         execStart(),
@@ -3930,7 +3930,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         // It was never announced here, so the call that names it instructs it.
         ...callAgain(
           "call-again",
-          instructionsPut(CHILD, buildRuntimeInstructions({ harness: "OpenCode" })),
+          instructionsPut(CHILD, buildRuntimeInstructions({ harness: "OpenCode", role: "child" })),
         ),
         execStart(CHILD),
         ev("session.step.started", {
@@ -4362,7 +4362,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...req("session.instructions.entry.put", {
               sessionID: SESSION,
               key: "t3-code",
-              value: buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+              value: buildRuntimeInstructions({
+                harness: "OpenCode",
+                model: bigPickle.model,
+                role: "parent",
+              }),
             }),
             ...promptSeq(),
             execOk(),
@@ -4419,7 +4423,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...req("session.instructions.entry.put", {
             sessionID: SESSION,
             key: "t3-code",
-            value: buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+            value: buildRuntimeInstructions({
+              harness: "OpenCode",
+              model: bigPickle.model,
+              role: "parent",
+            }),
           }),
           ...promptSeq(),
           execOk(),

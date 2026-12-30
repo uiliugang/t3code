@@ -346,6 +346,37 @@ describe("CodexAdapter runtime policy", () => {
         value: "Filtered to overdue",
       });
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
+
+      const childParams = yield* CodexAdapter.buildCodexTurnStartParams({
+        nativeThreadId: "native-child-context",
+        codexInput: [{ type: "text", text: "audit file" }],
+        runtimePolicy: policy,
+        modelSelection,
+        hasT3Mcp: true,
+        browserToolsAvailable: false,
+        deviceToolsAvailable: false,
+        role: "child",
+      });
+      assert.isUndefined(childParams.additionalContext?.["t3_code_orchestration_02"]);
+      assert.include(
+        childParams.additionalContext?.["t3_code_orchestration_01"]?.value ?? "",
+        "## T3 Code delegated child",
+      );
+
+      const trackedParams = yield* CodexAdapter.buildCodexTurnStartParams({
+        nativeThreadId: "native-tracked-context",
+        codexInput: [{ type: "text", text: "ship issue" }],
+        runtimePolicy: policy,
+        modelSelection,
+        hasT3Mcp: true,
+        browserToolsAvailable: false,
+        deviceToolsAvailable: false,
+        delivery: "tracked",
+      });
+      assert.include(
+        trackedParams.additionalContext?.["t3_code_orchestration_03"]?.value ?? "",
+        "work_item_update_delivery_scope",
+      );
     }),
   );
 });
@@ -4312,6 +4343,74 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
           );
           assert.equal(backfilled.turnItem.type, "error");
         }
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "skips account/rateLimits/read on custom endpoints and suppresses repeat reads after auth-required errors",
+    () =>
+      Effect.gen(function* () {
+        const customRoute = yield* openCodexHarness({
+          scenario: "rate-limit-custom-route",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              controller.completeTurn({
+                threadId,
+                turnId,
+                status: "failed",
+                error: { message: "Rate limited", codexErrorInfo: "usageLimitExceeded" },
+              }),
+            onRequest: (method, _params, _ctrl, fallback) => {
+              if (method === "config/read") {
+                return Effect.succeed({
+                  config: {
+                    model_provider: "t3_byok",
+                    model_providers: { t3_byok: { base_url: "https://proxy.example.com/v1" } },
+                  },
+                  origins: {},
+                });
+              }
+              return fallback();
+            },
+          },
+        });
+        const customTerminal = (yield* customRoute.thread.turn("Continue.")).terminal;
+        assert.equal(customTerminal.status, "failed");
+        assert.equal(
+          customRoute.controller.requests().filter((r) => r.method === "account/rateLimits/read")
+            .length,
+          0,
+        );
+
+        const apiKeyRoute = yield* openCodexHarness({
+          scenario: "rate-limit-auth-required-once",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              controller.completeTurn({
+                threadId,
+                turnId,
+                status: "failed",
+                error: { message: "Rate limited", codexErrorInfo: "usageLimitExceeded" },
+              }),
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "account/rateLimits/read"
+                ? Effect.fail(
+                    codexRpcError(
+                      method,
+                      -32600,
+                      "codex account authentication required to read rate limits",
+                    ),
+                  )
+                : fallback(),
+          },
+        });
+        assert.equal((yield* apiKeyRoute.thread.turn("First.")).terminal.status, "failed");
+        assert.equal((yield* apiKeyRoute.thread.turn("Second.")).terminal.status, "failed");
+        assert.equal(
+          apiKeyRoute.controller.requests().filter((r) => r.method === "account/rateLimits/read")
+            .length,
+          1,
+        );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

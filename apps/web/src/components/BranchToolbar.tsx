@@ -940,7 +940,14 @@ export const BranchToolbar = memo(function BranchToolbar({
     ],
   );
 
-  const cloneTargets = useAddProjectTargets(activeProject, availableEnvironments);
+  const draftSelectedProjectIds = useComposerDraftStore((store) =>
+    !isServerThread && draftId ? store.getDraftSession(draftId)?.selectedProjectIds : undefined,
+  );
+  const cloneTargets = useAddProjectTargets(
+    activeProject,
+    availableEnvironments,
+    draftSelectedProjectIds,
+  );
   const addTargets = machineLocked ? [] : cloneTargets;
   const onAddToMachine = (targetEnvironmentId: EnvironmentId | null) =>
     openAddProjectToMachine({ projectRef: activeProjectRef, targetEnvironmentId });

@@ -5,29 +5,60 @@ import { describe, it } from "vite-plus/test";
 import {
   buildCodexAdditionalContext,
   CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+  type T3CodeToolAvailability,
 } from "./CodexDeveloperInstructions.ts";
 
-describe("buildCodexAdditionalContext", () => {
-  describe.each([
-    { model: "custom-model", modelName: "Custom 🦊 Model", reasoningEffort: "xhigh" },
-  ])("with runtime $model", (runtime) => {
-    it.each([{ browser: true, device: true }])(
-      "keeps every entry within Codex's per-entry cap with tools %j",
-      (availability) => {
-        const context = buildCodexAdditionalContext(runtime, availability);
+const RECOMMENDED_ENTRY_SOFT_CAP_BYTES = 3_600;
 
-        for (const [key, entry] of Object.entries(context)) {
-          // Codex counts ceil(UTF-8 bytes / 4) tokens, excluding keys and wrappers.
-          const bytes = Buffer.byteLength(entry.value, "utf8");
-          const limit = CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES;
-          NodeAssert.ok(
-            bytes <= limit,
-            `${key}: ${bytes} UTF-8 bytes exceeds Codex's ${limit}-byte per-entry cap by ${bytes - limit} bytes; split the instructions into separate entries to avoid silent truncation`,
-          );
-        }
-      },
-    );
-  });
+const allJoined = (context: ReturnType<typeof buildCodexAdditionalContext>) =>
+  Object.values(context)
+    .map((entry) => entry.value)
+    .join("\n\n");
+
+describe("buildCodexAdditionalContext", () => {
+  const scenarios: ReadonlyArray<T3CodeToolAvailability> = (["parent", "child"] as const).flatMap(
+    (role) =>
+      ([true, false] as const).flatMap((nativeSubagents) =>
+        ([false, true] as const).flatMap((browser) =>
+          ([false, true] as const).flatMap((device) =>
+            (role === "parent" ? (["ordinary", "tracked"] as const) : (["ordinary"] as const)).map(
+              (delivery) => ({
+                role,
+                nativeSubagents,
+                browser,
+                device,
+                delivery,
+              }),
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.each(scenarios)(
+    "keeps every entry well below Codex's 4KB cap and preserves stable key order (%j)",
+    (availability) => {
+      const context = buildCodexAdditionalContext(
+        { model: "custom-model", modelName: "Custom 🦊 Model", reasoningEffort: "xhigh" },
+        availability,
+      );
+      const keys = Object.keys(context);
+      NodeAssert.deepEqual(keys, [...keys].toSorted());
+
+      for (const [key, entry] of Object.entries(context)) {
+        // Codex counts ceil(UTF-8 bytes / 4) tokens, excluding keys and wrappers.
+        const bytes = Buffer.byteLength(entry.value, "utf8");
+        NodeAssert.ok(
+          bytes <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+          `${key}: ${bytes} UTF-8 bytes exceeds Codex's ${CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES}-byte per-entry cap`,
+        );
+        NodeAssert.ok(
+          bytes <= RECOMMENDED_ENTRY_SOFT_CAP_BYTES,
+          `${key}: ${bytes} UTF-8 bytes exceeds the ${RECOMMENDED_ENTRY_SOFT_CAP_BYTES}-byte recommended headroom cap`,
+        );
+      }
+    },
+  );
 });
 
 describe("Codex runtime context", () => {
@@ -43,40 +74,122 @@ describe("Codex runtime context", () => {
 });
 
 describe("Codex orchestration context", () => {
-  it("routes subagents native first, delegate_task for the rest", () => {
-    const orchestration = Object.entries(buildCodexAdditionalContext({ model: "gpt-6.1-sol" }))
+  it("routes subagents native first, preserves Codex terms, and isolates Claude/ACP terminology", () => {
+    const context = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      { browser: true, device: true, nativeSubagents: true, role: "parent", delivery: "ordinary" },
+    );
+    const full = allJoined(context);
+    const orchestration = Object.entries(context)
       .filter(([key]) => key.startsWith("t3_code_orchestration_"))
       .map(([, entry]) => entry.value)
       .join("\n");
 
-    NodeAssert.ok(orchestration.includes("use your native tool for a child on your provider"));
-    NodeAssert.ok(orchestration.includes("`run_in_background:false`"));
+    // Positive Codex assertions
+    NodeAssert.ok(orchestration.includes("use your native tool (`spawn_agent`, then wait)"));
     NodeAssert.ok(orchestration.includes("for another provider's model (native types too)"));
     NodeAssert.ok(orchestration.includes("children past native slots"));
-    NodeAssert.ok(
-      orchestration.includes("Background agent: `delegate_task`, never a background `Agent`."),
-    );
-    NodeAssert.ok(
-      orchestration.includes("Send async `delegate_task`s before any blocking `Agent`."),
-    );
     NodeAssert.ok(orchestration.includes("Reviews/re-checks: new `delegate_task`"));
     NodeAssert.ok(orchestration.includes("never `t3_thread_send`"));
-    NodeAssert.ok(!orchestration.includes("inheritedOptions"));
-    NodeAssert.ok(!orchestration.includes("Prefer native"));
-    // The ACP terminal fallback is ACP-only; Codex agents never need it.
-    NodeAssert.ok(!orchestration.includes("acp-mcp-call"));
+    NodeAssert.ok(orchestration.includes("`t3_theme_read`, then `t3_theme_set`"));
+
+    // Strict negative harness isolation across the entire Codex additionalContext
+    NodeAssert.ok(!full.includes("`Agent`"));
+    NodeAssert.ok(!full.includes("run_in_background"));
+    NodeAssert.ok(!full.includes("Monitor"));
+    NodeAssert.ok(!full.includes("ScheduleWakeup"));
+    NodeAssert.ok(!full.includes("ToolSearch"));
+    NodeAssert.ok(!full.includes("acp-mcp-call"));
+    NodeAssert.ok(!full.includes("inheritedOptions"));
+    NodeAssert.ok(!full.includes("Prefer native"));
+  });
+
+  it("separates delegated child prompts from parent orchestration while keeping safety boundaries", () => {
+    const parent = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      { browser: false, device: false, role: "parent" },
+    );
+    const child = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      { browser: false, device: false, role: "child" },
+    );
+    const childText = allJoined(child);
+
+    NodeAssert.ok(parent.t3_code_orchestration_02 !== undefined);
+    NodeAssert.equal(child.t3_code_orchestration_02, undefined);
+    NodeAssert.ok(childText.includes("## T3 Code delegated child"));
+    NodeAssert.ok(childText.includes("Do this task yourself"));
+    NodeAssert.ok(childText.includes("`request_secret`"));
+    NodeAssert.ok(childText.includes("PR <full URL>, head <SHA>, checks and reviews <state>"));
+    NodeAssert.ok(childText.includes("Delegated children never watch or poll PRs"));
+    NodeAssert.ok(!childText.includes("`t3_thread_launch`"));
+    NodeAssert.ok(!childText.includes("`t3_environment_links`"));
+    NodeAssert.ok(!childText.includes("`t3_theme_set`"));
+    NodeAssert.ok(!childText.includes("Reviews/re-checks:"));
+    NodeAssert.ok(!childText.includes("### Inline visuals"));
+    NodeAssert.ok(!childText.includes("Monitor"));
+    NodeAssert.ok(!childText.includes("ScheduleWakeup"));
+  });
+
+  it("separates ordinary coding from tracked Issue delivery", () => {
+    const ordinary = allJoined(
+      buildCodexAdditionalContext(
+        { model: "gpt-6.1-sol" },
+        { browser: false, device: false, delivery: "ordinary" },
+      ),
+    );
+    const tracked = allJoined(
+      buildCodexAdditionalContext(
+        { model: "gpt-6.1-sol" },
+        { browser: false, device: false, delivery: "tracked" },
+      ),
+    );
+
+    NodeAssert.ok(ordinary.includes("`work_item_associate_issue`"));
+    NodeAssert.ok(!ordinary.includes("`work_item_update_delivery_scope`"));
+    NodeAssert.ok(!ordinary.includes("`work_item_confirm_delivery_scope`"));
+    NodeAssert.ok(!ordinary.includes("`work_item_report_release`"));
+    NodeAssert.ok(!ordinary.includes("`work_item_report_delivery_exception`"));
+
+    NodeAssert.ok(tracked.includes("### Tracked delivery"));
+    NodeAssert.ok(tracked.includes("`work_item_update_delivery_scope`"));
+    NodeAssert.ok(tracked.includes("`work_item_confirm_delivery_scope`"));
+    NodeAssert.ok(tracked.includes("`work_item_report_release`"));
+    NodeAssert.ok(tracked.includes("`work_item_report_delivery_exception`"));
   });
 });
 
-describe("Codex device context", () => {
-  it("adds the shared device block only when the session holds device access", () => {
-    const tools = (device: boolean) =>
-      buildCodexAdditionalContext({ model: "gpt-6.1-sol" }, { browser: true, device }).t3_code_tools
-        ?.value ?? "";
+describe("Codex browser and device context", () => {
+  it("injects preview_* and verbatim device rules only when the session holds the capability", () => {
+    const withBoth = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      { browser: true, device: true },
+    );
+    const browserOnly = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      { browser: true, device: false },
+    );
+    const neither = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      { browser: false, device: false },
+    );
 
-    NodeAssert.ok(tools(true).includes(T3_CODE_DEVICE_TOOL_INSTRUCTIONS));
-    NodeAssert.ok(!tools(true).includes("ToolSearch"));
-    NodeAssert.ok(!tools(false).includes("## T3 Code devices"));
+    const bothTools = withBoth.t3_code_orchestration_04?.value ?? "";
+    NodeAssert.ok(bothTools.includes("## T3 Code browser"));
+    NodeAssert.ok(bothTools.includes("`preview_*`"));
+    NodeAssert.ok(bothTools.includes(T3_CODE_DEVICE_TOOL_INSTRUCTIONS));
+    NodeAssert.ok(!bothTools.includes("ToolSearch"));
+
+    NodeAssert.ok(
+      (browserOnly.t3_code_orchestration_04?.value ?? "").includes("## T3 Code browser"),
+    );
+    NodeAssert.ok(
+      !(browserOnly.t3_code_orchestration_04?.value ?? "").includes("## T3 Code devices"),
+    );
+
+    NodeAssert.equal(neither.t3_code_orchestration_04, undefined);
+    NodeAssert.ok(!allJoined(neither).includes("preview_"));
+    NodeAssert.ok(!allJoined(neither).includes("## T3 Code devices"));
   });
 });
 

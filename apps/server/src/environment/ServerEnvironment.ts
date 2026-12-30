@@ -270,8 +270,8 @@ export const make = Effect.gen(function* () {
       subagentSettledWorktreeCleanup: true,
       worktreesDirectory: true,
       fastWorktreeCheckout: true,
-      // A Mac clones its cached checkout instead, which is about as fast.
-      ...(hostPlatform === "darwin" ? { spotlightExclusion: true } : { createWorktreeAhead: true }),
+      createWorktreeAhead: true,
+      ...(hostPlatform === "darwin" ? { spotlightExclusion: true } : {}),
       threadAutoSettlementScope: true,
       threadRestartContinuation: true,
       projectSettingsOverrides: true,

@@ -74,22 +74,15 @@ export const OrchestratorMcpClientRequestId = TrimmedNonEmptyString.check(Schema
         : "clientRequestId must contain valid paired Unicode surrogates.",
     ),
   )
-  .annotate({ description: "Reuse it to retry the same call. A new call gets a new key." });
+  .annotate({ description: "Retry key." });
 
 // OpenCode 1.15 serializes nested MCP union objects as JSON strings; decode that form at the boundary.
-const OrchestratorMcpScheduleFromJsonString = Schema.fromJsonString(
-  ScheduledTaskUpsertSchedule,
-).annotate({
-  description: "JSON-text schedule. Prefer the object form.",
-});
+const OrchestratorMcpScheduleFromJsonString = Schema.fromJsonString(ScheduledTaskUpsertSchedule);
 
 const OrchestratorMcpSchedule = Schema.Union([
   ScheduledTaskUpsertSchedule,
   OrchestratorMcpScheduleFromJsonString,
-]).annotate({
-  description:
-    "Trigger: {type:'interval',everyMs}, {type:'fixed_time',timeOfDay,weekdays?}, {type:'once',runAt}, or {type:'webhook'}.",
-});
+]);
 
 const OrchestratorMcpTargetOptionsFromRecord = Schema.Record(
   Schema.String,
@@ -275,6 +268,12 @@ export const orchestratorMcpThreadReadOnly = (
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+
+export const ORCHESTRATOR_MCP_CAPABILITIES_NEXT =
+  'Pass user-asked settings in `target.options`. If a requested provider or model is unavailable, say so; never switch unasked or fall back to native tools, Workflow, or CLIs. For a separate checkout, pass `isolation:"worktree"` (never create a child checkout in shell or `task`).';
+
+export const SECRET_REQUEST_FILE_NOTE =
+  "Consume this file only inside its command; never print or copy it. For sudo: reuse a valid sudo file in this thread (<24h, same user@host), else run `sudo -S -p '' <cmd> < \"$file\"` (stdin holds the password, so pass other input as a file arg).";
 // A string, not a literal: linked environments on other versions send their own wording.
 const OrchestratorMcpRunningTaskNext = Schema.String;
 
@@ -707,14 +706,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+      description: "New session without prior context (/clear). Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description:
-        "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
+      description: "JSON Schema for structured `output` (read via `t3_thread_wait`). Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -760,14 +757,12 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   }),
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer.",
+      description: "Also wait for child/background tasks (`resultRun` = final answer).",
     }),
   ),
   untilOutput: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Also wait for the `output` the run was asked for, which a later turn may submit.",
+      description: "Wait for structured `output`.",
     }),
   ),
 });
@@ -824,16 +819,8 @@ export type OrchestratorMcpThreadForceStopInput = typeof OrchestratorMcpThreadFo
 
 export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
-  search: Schema.optional(
-    TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
-      description: "Match model ids and labels. Replaces the short list.",
-    }),
-  ),
-  refresh: Schema.optional(
-    Schema.Boolean.annotate({
-      description: "Re-probe provider model catalogs.",
-    }),
-  ),
+  search: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  refresh: Schema.optional(Schema.Boolean),
   includeLinkedEnvironments: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpCapabilitiesInput = typeof OrchestratorMcpCapabilitiesInput.Type;
@@ -1070,6 +1057,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     scheduledTasks: Schema.Boolean,
     maxBatchThreads: Schema.Number,
   }),
+  next: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpCapabilitiesResult = typeof OrchestratorMcpCapabilitiesResult.Type;
 
@@ -1079,23 +1067,14 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   prompt: OrchestratorMcpPrompt,
   schedule: OrchestratorMcpSchedule,
   title: Schema.optional(OrchestratorMcpTitle),
-  enabled: Schema.optional(Schema.Boolean.annotate({ description: "Default true." })),
+  enabled: Schema.optional(Schema.Boolean),
   bindToCurrentThread: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Post here, else new thread per run. Unset: true in own project; updates keep it.",
+      description: "Post here (default in own project), else new thread per run.",
     }),
   ),
-  freshSession: Schema.optional(
-    Schema.Boolean.annotate({
-      description: "Runs share one thread, each in a fresh session.",
-    }),
-  ),
-  sendMode: Schema.optional(
-    Schema.Literals(["queue", "auto"]).annotate({
-      description: "Use `auto` when the bound thread's agent waits in one long turn.",
-    }),
-  ),
+  freshSession: Schema.optional(Schema.Boolean),
+  sendMode: Schema.optional(Schema.Literals(["queue", "auto"])),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -1141,11 +1120,7 @@ export type OrchestratorMcpScheduleTaskResult = typeof OrchestratorMcpScheduleTa
 
 export const OrchestratorMcpListScheduledTasksInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
-  projectId: Schema.optional(
-    ProjectId.annotate({
-      description: "Default: your thread's project, or all outside a thread.",
-    }),
-  ),
+  projectId: Schema.optional(ProjectId),
   scheduledTaskId: Schema.optional(ScheduledTaskId),
 });
 export type OrchestratorMcpListScheduledTasksInput =
@@ -1229,9 +1204,7 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
   timeoutMs: Schema.optional(
     Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 60 * 60 * 1_000 })),
   ),
-  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId).annotate({
-    description: "Retry key.",
-  }),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpRequestSecretInput = typeof OrchestratorMcpRequestSecretInput.Type;
 
@@ -1248,12 +1221,14 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
       description:
         "Owner-only file with the value. Read it inside commands and never print it. Deleted after 24 hours.",
     }),
+    note: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     status: Schema.Literal("saved"),
     files: Schema.Record(Schema.String, Schema.String).annotate({
       description: "One file per field name, used like `file`.",
     }),
+    note: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     status: Schema.Literals(["declined", "cancelled", "timed_out"]).annotate({
@@ -1266,20 +1241,15 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
 export type OrchestratorMcpRequestSecretResult = typeof OrchestratorMcpRequestSecretResult.Type;
 
 export const OrchestratorMcpEnvironmentLinkInput = Schema.Struct({
-  environmentId: Schema.optional(EnvironmentId).annotate({
-    description:
-      "The machine, when known, e.g. from a mentioned machine. Otherwise the user picks it in the card.",
-  }),
+  environmentId: Schema.optional(EnvironmentId),
   url: Schema.optional(TrimmedNonEmptyString).annotate({
     description:
       "Only an address the user gave: https, Tailscale, LAN or loopback. Never guess one.",
   }),
   hint: Schema.optional(TrimmedNonEmptyString).annotate({
-    description: 'The user\'s words for the machine, e.g. "vps". Preselects it in the card.',
+    description: 'User\'s words for the machine (e.g. "vps").',
   }),
-  reason: Schema.optional(TrimmedNonEmptyString).annotate({
-    description: "One sentence for the card.",
-  }),
+  reason: Schema.optional(TrimmedNonEmptyString),
   requestedAccess: Schema.optional(AuthMcpClientAccess).annotate({
     description: "Suggested access. The user picks; default approval-required.",
   }),

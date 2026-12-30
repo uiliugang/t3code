@@ -60,6 +60,9 @@ const mutate = Effect.fn("WorkItemMcp.mutate")(function* (input: WorkItemCommand
     );
 });
 
+const WORK_ITEM_ASSOCIATE_ISSUE_NEXT =
+  "Delivery tracked: record all required PRs and changed services via `work_item_update_delivery_scope` (MEP revision = MCM delivery PR URL), clarify gaps, then call `work_item_confirm_delivery_scope` when complete. GitHub closes after PRs merge; MEP also needs MCM release. Report plans (`work_item_report_release`) and rollbacks (`work_item_report_delivery_exception`). Turn end isn't delivery; confirm reopening.";
+
 export const layer = McpToolAccess.toLayer(WorkItemToolkit, {
   work_item_issue: McpToolAccess.issueCreation((input) =>
     Effect.gen(function* () {
@@ -99,7 +102,7 @@ export const layer = McpToolAccess.toLayer(WorkItemToolkit, {
           message: "Conversation unavailable.",
         });
       const service = yield* WorkItems.WorkItemService;
-      return yield* service
+      const item = yield* service
         .associateIssue({
           projectId: thread.projectId,
           threadId,
@@ -107,6 +110,7 @@ export const layer = McpToolAccess.toLayer(WorkItemToolkit, {
           title: input.title,
         })
         .pipe(Effect.mapError(unavailable));
+      return { ...item, next: WORK_ITEM_ASSOCIATE_ISSUE_NEXT };
     }),
   ),
   work_item_update_delivery_scope: McpToolAccess.writes((input) =>

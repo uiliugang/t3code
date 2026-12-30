@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as CheckoutCloner from "./CheckoutCloner.ts";
-import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { indexEntryStat, parseIndex, restatIndex, type IndexEntryStat } from "./gitIndexStat.ts";
 
 const KEEP_PER_REPOSITORY = 3;
@@ -193,21 +193,27 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     cwd: string,
     rev: string,
   ) {
+    // `--path-format=absolute --git-path hooks/...` fails when hookLimits points hooksPath at /dev/null.
+    const hooksEnabled = (yield* GitVcsDriver.RepositoryHooks)._tag === "all";
     const stdout = yield* git("describe", cwd, [
       "rev-parse",
       "--path-format=absolute",
       "--git-common-dir",
       "--show-object-format",
-      "--git-path",
-      "hooks/post-index-change",
+      ...(hooksEnabled ? ["--git-path", "hooks/post-index-change"] : []),
       `${rev}^{commit}`,
       `${rev}^{tree}`,
     ]);
-    const [commonDir, objectFormat, indexHook, commit, tree] = stdout?.trim().split("\n") ?? [];
+    const lines = stdout?.trim().split("\n") ?? [];
+    const commonDir = lines[0];
+    const objectFormat = lines[1];
+    const indexHook = hooksEnabled ? lines[2] : undefined;
+    const commit = hooksEnabled ? lines[3] : lines[2];
+    const tree = hooksEnabled ? lines[4] : lines[3];
     if (
       !commonDir ||
       objectFormat !== "sha1" ||
-      !indexHook ||
+      (hooksEnabled && !indexHook) ||
       !commit ||
       !tree ||
       !TREE_ID.test(tree)
@@ -225,7 +231,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       commonDir,
       commit,
       tree,
-      indexHook: path.resolve(cwd, indexHook),
+      indexHook: indexHook === undefined ? null : path.resolve(cwd, indexHook),
       bucket: path.join(cacheDir, repositoryKey),
     };
   });
@@ -719,7 +725,12 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     const populate = Effect.gen(function* () {
       // What Git checked out, which can differ from `requested` when a tag shares the branch name.
       const target = yield* describe(worktreePath, "HEAD");
-      if (target === null || (yield* fileSystem.exists(target.indexHook))) return null;
+      if (
+        target === null ||
+        (target.indexHook !== null && (yield* fileSystem.exists(target.indexHook)))
+      ) {
+        return null;
+      }
       const worktreeFingerprint = yield* fingerprint(worktreePath, target.commonDir);
       if (worktreeFingerprint === null) return null;
       const prepared = input.prepared === undefined ? null : yield* input.prepared;
@@ -743,7 +754,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       if (staged === null) return null;
       yield* place(staged, worktreePath);
       // A tracked hooks folder only exists once the files do; Git would have run this hook.
-      if (yield* fileSystem.exists(target.indexHook)) return null;
+      if (target.indexHook !== null && (yield* fileSystem.exists(target.indexHook))) return null;
       if (changes === null) return { commit: target.commit, wroteFiles: false };
       if (changes.added.length > 0) {
         // On a case-insensitive volume an added path can land on a file the cached tree kept.
@@ -786,7 +797,12 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
         base.tree,
         target.tree,
       ]);
-      if (moved === null || (yield* fileSystem.exists(target.indexHook))) return null;
+      if (
+        moved === null ||
+        (target.indexHook !== null && (yield* fileSystem.exists(target.indexHook)))
+      ) {
+        return null;
+      }
       return { commit: target.commit, wroteFiles: true };
     }).pipe(Effect.scoped);
     const rollback = (
@@ -831,7 +847,9 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (target === null) return null;
 
     // `git worktree add --no-checkout` skips this hook; a normal add runs it.
-    yield* runPostCheckoutHook(execute, { cwd: input.cwd, worktreePath, commit: target.commit });
+    if ((yield* GitVcsDriver.RepositoryHooks)._tag === "all") {
+      yield* runPostCheckoutHook(execute, { cwd: input.cwd, worktreePath, commit: target.commit });
+    }
     return { wroteFiles: target.wroteFiles };
   });
 

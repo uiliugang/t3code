@@ -13,12 +13,18 @@ export function materializeReplayTranscriptRuntimeInstructions(
         ? "acpRegistry"
         : undefined;
   if (harness === undefined) return transcript;
-  const instructions = buildRuntimeInstructions({ harness, model: runtime.model });
+  const instructions = buildRuntimeInstructions({
+    harness,
+    model: runtime.model,
+    role: "parent",
+  });
   // The notes name the model, so each prompt expects the ones for its session's current model.
   const sessionModels = new Map<unknown, string>();
   const notesFor = (sessionId: unknown) => {
     const model = sessionModels.get(sessionId) ?? runtime.model;
-    return model === runtime.model ? instructions : buildRuntimeInstructions({ harness, model });
+    return model === runtime.model
+      ? instructions
+      : buildRuntimeInstructions({ harness, model, role: "parent" });
   };
   // Like the adapter: notes go out until a prompt carrying that text succeeds, and a new runtime
   // or compaction resets that. Not mirrored, as no recording has them: Copilot compaction events,
@@ -194,7 +200,9 @@ export function materializeReplayTranscriptRuntimeInstructions(
                 ? options.model.id
                 : runtime.model;
             const expected =
-              model === runtime.model ? instructions : buildRuntimeInstructions({ harness, model });
+              model === runtime.model
+                ? instructions
+                : buildRuntimeInstructions({ harness, model, role: "parent" });
             const recorded = frame.message.endsWith(expected);
             const resend = !recorded && deliveredNotes.get(cursorSessionKey) !== expected;
             interruptedCursorNotes = undefined;

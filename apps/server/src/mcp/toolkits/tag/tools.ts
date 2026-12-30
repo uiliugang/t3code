@@ -34,7 +34,7 @@ const shared = {
 
 const TagListTool = Tool.make("t3_tag_list", {
   ...shared,
-  description: "List active Repo Tags and bound repository keys.",
+  description: "List active Repo Tags & repository keys.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     includeEmpty: Schema.optional(Schema.Boolean),
@@ -69,7 +69,7 @@ const TagUpsertTool = Tool.make("t3_tag_upsert", {
 
 const TagDeleteTool = Tool.make("t3_tag_delete", {
   ...shared,
-  description: "Soft-delete a Repo Tag and unbind it from all repositories.",
+  description: "Soft-delete a Repo Tag and unbind it.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     tagId: TagId,
@@ -79,8 +79,7 @@ const TagDeleteTool = Tool.make("t3_tag_delete", {
 
 const TagSetRepositoryTagsTool = Tool.make("t3_tag_set_repository_tags", {
   ...shared,
-  description:
-    "Replace the active tag set for one single repository (by `repositoryKey` or single-repo `projectId`).",
+  description: "Replace tags for one repository (`repositoryKey` or `projectId`).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     repositoryKey: Schema.optional(TrimmedNonEmptyString),
@@ -100,8 +99,7 @@ const TagSetRepositoryTagsTool = Tool.make("t3_tag_set_repository_tags", {
 
 const TagSetScratchThreadTagsTool = Tool.make("t3_tag_set_scratch_thread_tags", {
   ...shared,
-  description:
-    "Manually set `scratchTags` on a scratch thread (0 repositories). Fails on repository-bound threads.",
+  description: "Set `scratchTags` on a scratch thread (0 repos).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: ThreadId,

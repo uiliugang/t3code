@@ -1462,3 +1462,134 @@ it.live(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
+
+it.effect(
+  "reuses a pre-created early worktree and overlaps prepareWorktreeCheckout with fetch",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const temp = yield* fs.makeTempDirectoryScoped({ prefix: "workspace-fast-checkout-" });
+      const repo = path.join(temp, "t3code");
+      const remoteDir = path.join(temp, "origin.git");
+      const worktreesDir = path.join(temp, "worktrees");
+      const stateBase = path.join(temp, "state");
+      yield* fs.makeDirectory(repo, { recursive: true });
+      yield* fs.makeDirectory(remoteDir, { recursive: true });
+      yield* git.execute({ operation: "test", cwd: remoteDir, args: ["init", "--bare"] });
+      for (const args of [
+        ["init", "-b", "main"],
+        ["config", "user.name", "Test"],
+        ["config", "user.email", "test@example.com"],
+        ["remote", "add", "origin", remoteDir],
+      ]) {
+        yield* git.execute({ operation: "test", cwd: repo, args });
+      }
+      yield* fs.writeFileString(path.join(repo, "file.txt"), "hello\n");
+      yield* git.execute({ operation: "test", cwd: repo, args: ["add", "."] });
+      yield* git.execute({ operation: "test", cwd: repo, args: ["commit", "-m", "initial"] });
+      yield* git.execute({ operation: "test", cwd: repo, args: ["push", "-u", "origin", "main"] });
+
+      const events: Array<string> = [];
+      let receivedPreparedCheckout = false;
+      const config = {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("repo"),
+            alias: "t3code",
+            description: "",
+            sourcePath: repo,
+            defaultSelected: true,
+            accessIntent: "write" as const,
+          },
+        ],
+      };
+      const layer = WorkspaceProvisioner.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            ProjectSetupScriptRunner.ProjectSetupScriptRunner,
+            ProjectSetupScriptRunner.ProjectSetupScriptRunner.of({
+              runForThread: () =>
+                Effect.succeed({
+                  started: false,
+                  terminalId: null,
+                  completion: Effect.succeed({ ok: true, exitCode: 0, timedOut: false }),
+                }),
+            } as unknown as ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]),
+          ),
+        ),
+        Layer.provide(
+          Layer.succeed(
+            CheckpointStore.CheckpointStore,
+            CheckpointStore.CheckpointStore.of({
+              captureCheckpoint: () => Effect.succeed(null),
+            } as unknown as CheckpointStore.CheckpointStore["Service"]),
+          ),
+        ),
+        Layer.provide(
+          Layer.succeed(GitVcsDriver.GitVcsDriver, {
+            ...git,
+            prepareWorktreeCheckout: (cwd, refName) =>
+              Effect.sync(() => {
+                events.push("prepare");
+              }).pipe(Effect.andThen(git.prepareWorktreeCheckout(cwd, refName))),
+            fetchWorktreeBaseCommit: (input) =>
+              Effect.sync(() => {
+                events.push("fetch");
+              }).pipe(Effect.andThen(git.fetchWorktreeBaseCommit(input))),
+            createWorktree: (input, options) =>
+              Effect.sync(() => {
+                if (options?.preparedCheckout !== undefined) receivedPreparedCheckout = true;
+              }).pipe(Effect.andThen(git.createWorktree(input, options))),
+          }),
+        ),
+        Layer.provide(
+          ServerSettings.layerTest({
+            ...DEFAULT_SERVER_SETTINGS,
+            fastWorktreeCheckout: true,
+            worktreesDirectory: worktreesDir,
+          }),
+        ),
+        Layer.provide(ServerConfig.layerTest(temp, stateBase)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provisioner = yield* WorkspaceProvisioner.WorkspaceProvisioner;
+        const ready = yield* Deferred.make<string>();
+        const aheadFiber = yield* git
+          .createWorktree(
+            { cwd: repo, refName: "main", startFromOrigin: true, path: null, ahead: true },
+            {
+              worktreesDirectory: worktreesDir,
+              progress: {
+                onWorktreeClaimed: (claimedPath) => Deferred.succeed(ready, claimedPath),
+              },
+            },
+          )
+          .pipe(Effect.forkChild);
+        const earlyPath = yield* Deferred.await(ready);
+        assert.isTrue(yield* fs.exists(earlyPath));
+
+        const prepared = yield* provisioner.prepare({
+          threadId: ThreadId.make("reuse-early-thread"),
+          projectId: ProjectId.make("project-fast-checkout"),
+          config,
+          strategy: {
+            type: "worktree",
+            branch: "feature/reused-early",
+            baseRef: "main",
+            startFromOrigin: true,
+          },
+        });
+        yield* prepared.completion;
+        yield* Fiber.join(aheadFiber);
+
+        assert.isFalse(yield* fs.exists(earlyPath));
+        assert.isTrue(yield* fs.exists(prepared.workspace.resources[0]!.checkoutRoot));
+        assert.deepStrictEqual(events, ["prepare", "fetch"]);
+        assert.isTrue(receivedPreparedCheckout);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);

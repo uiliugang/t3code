@@ -806,3 +806,121 @@ it("preserves scratch draft tags when switching to a tag-capable machine and dro
     .toMatchObject({ environmentId: c, projectId: scratchC.id });
   expect(store.getDraftSession(draftId)?.initialScratchTagIds).toBeUndefined();
 });
+
+it("switches a multi-repo draft to a machine that composes an ad-hoc tagrepo group and back to an existing group", async () => {
+  const { input, store, draftId, a, b } = setup();
+  const baseProject: Omit<EnvironmentProject, "id" | "environmentId" | "title" | "workspaceRoot"> =
+    {
+      repositoryIdentity: null,
+      scripts: [],
+      defaultModelSelection: null,
+      pinnedAt: null,
+      archivedAt: null,
+      createdAt: "2026-11-10T01:00:00.000Z",
+      updatedAt: "2026-11-10T01:00:00.000Z",
+    };
+  const projectBApi: EnvironmentProject = {
+    ...baseProject,
+    environmentId: b,
+    id: ProjectId.make("b-api"),
+    title: "api",
+    workspaceRoot: "/b/api",
+  };
+  const projectBWeb: EnvironmentProject = {
+    ...baseProject,
+    environmentId: b,
+    id: ProjectId.make("b-web"),
+    title: "web",
+    workspaceRoot: "/b/web",
+  };
+  const projectAGroup: EnvironmentProject = {
+    ...baseProject,
+    environmentId: a,
+    id: ProjectId.make("a-group"),
+    title: "api + web",
+    workspaceRoot: "/a/group",
+    workspaceConfig: {
+      version: 1,
+      roots: [
+        {
+          id: "r1" as never,
+          alias: "api",
+          sourcePath: "/a/api",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+        {
+          id: "r2" as never,
+          alias: "web",
+          sourcePath: "/a/web",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+      ],
+    },
+  };
+  resources.projects = [projectAGroup, projectBApi, projectBWeb];
+
+  store.clearDraftThread(draftId);
+  store.setLogicalProjectDraftThreadId(
+    `${a}:workspace:${projectAGroup.id}`,
+    scopeProjectRef(a, projectAGroup.id),
+    draftId,
+    { envMode: "worktree" },
+  );
+
+  const routingInput: Parameters<typeof useDraftEnvironmentRouting>[0] = {
+    ...input,
+    automaticEnvironment: false,
+    logicalProjectEnvironments: [
+      {
+        environmentId: a,
+        projectId: projectAGroup.id,
+        label: a,
+        isPrimary: true,
+        machine: "desktop",
+      },
+      {
+        environmentId: b,
+        projectId: projectBApi.id,
+        selectedProjectIds: [projectBApi.id, projectBWeb.id],
+        label: b,
+        isPrimary: false,
+        machine: "desktop",
+      },
+    ],
+    draftThread: store.getDraftSession(draftId),
+  };
+
+  await using screen = await render(<Harness input={routingInput} />);
+  await screen.getByRole("button", { name: `Switch to ${b}` }).click();
+  await expect
+    .poll(() => store.getDraftSession(draftId))
+    .toMatchObject({
+      environmentId: b,
+      projectId: projectBApi.id,
+      selectedProjectIds: [projectBApi.id, projectBWeb.id],
+      envMode: "worktree",
+    });
+
+  await screen.rerender(
+    <Harness
+      input={{
+        ...routingInput,
+        activeProjectKey: `${b}:${projectBApi.workspaceRoot}`,
+        draftThread: store.getDraftSession(draftId),
+      }}
+    />,
+  );
+  await screen.getByRole("button", { name: `Switch to ${a}` }).click();
+  await expect
+    .poll(() => store.getDraftSession(draftId))
+    .toMatchObject({
+      environmentId: a,
+      projectId: projectAGroup.id,
+      envMode: "worktree",
+    });
+  expect(store.getDraftSession(draftId)?.selectedProjectIds).toBeUndefined();
+});

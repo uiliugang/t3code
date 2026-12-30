@@ -33,10 +33,12 @@ import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -44,6 +46,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type { PreparedCheckout } from "../vcs/worktreeCheckoutCache.ts";
 import {
   isMainWorktreeBase,
   worktreeMainBranchError,
@@ -247,6 +250,9 @@ export const layer = Layer.effect(
                 projectSettings !== null &&
                 worktreeMainBranchOnly(projectSettings, input.childWorktree);
               const carryChangesByPath = new Map<string, CarriedCheckoutChanges>();
+              // Closed once checkouts finish so unused staged clones do not sit through setup scripts.
+              const checkoutScope = yield* Scope.fork(yield* Effect.scope);
+              const preparedCheckouts = new Map<string, PreparedCheckout>();
               let state: typeof Preparation.Type;
               if (rows[0]) {
                 state = yield* Schema.decodeEffect(json)(rows[0].payload_json);
@@ -494,6 +500,14 @@ export const layer = Layer.effect(
                       projectSettings?.newWorktreesStartFromOrigin ??
                       true)
                   ) {
+                    if (settings?.fastWorktreeCheckout === true) {
+                      preparedCheckouts.set(
+                        root.id,
+                        yield* git
+                          .prepareWorktreeCheckout(root.sourcePath, baseRef)
+                          .pipe(Scope.provide(checkoutScope)),
+                      );
+                    }
                     const remote = yield* git
                       .fetchWorktreeBaseCommit({
                         cwd: root.sourcePath,
@@ -728,6 +742,16 @@ export const layer = Layer.effect(
                           detail: `${item.source.checkoutRoot}: ${worktreeMainBranchError(input.childWorktree)}`,
                         });
                     }
+                    let preparedCheckout: PreparedCheckout | undefined;
+                    for (const binding of state.bindings) {
+                      if (binding.resourceId !== item.source.id) continue;
+                      const prepared = preparedCheckouts.get(binding.rootId);
+                      if (prepared !== undefined) {
+                        preparedCheckouts.delete(binding.rootId);
+                        preparedCheckout = prepared;
+                        break;
+                      }
+                    }
                     const created = yield* withWorkspaceLease(
                       item.source.identity.commonDir,
                       git.createWorktree(
@@ -741,6 +765,7 @@ export const layer = Layer.effect(
                         {
                           submodules: "none",
                           fastCheckout: settings?.fastWorktreeCheckout ?? false,
+                          ...(preparedCheckout === undefined ? {} : { preparedCheckout }),
                           ...(item.carryCheckoutRoot !== undefined
                             ? { refreshIndexBeforeReturning: true }
                             : {}),
@@ -884,6 +909,7 @@ export const layer = Layer.effect(
                 }
                 yield* resolver.verify(item.resource!.identity);
               }
+              yield* Scope.close(checkoutScope, Exit.void);
               yield* tracker.stageStatus(input.threadId, "checkout", "done");
               let initializedSubmodules = false;
               for (let index = 0; index < state.resources.length; index++) {

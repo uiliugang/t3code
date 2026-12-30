@@ -5447,6 +5447,8 @@ const layerWsRpc = (
                     () => gitWorkflow.createWorktree(input),
                   ),
                 ),
+                // `ahead` never mutates `input.cwd`; allow pre-creation alongside borrowed Local threads.
+                !input.ahead,
               )
               .pipe(Effect.tap(() => refreshStatus(input.cwd))),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>

@@ -75,7 +75,10 @@ import {
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { useMergedTagRegistry } from "../../state/tags";
-import { resolveProjectRepositoryKeys } from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  isMultiRootProject,
+  resolveProjectRepositoryKeys,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   compareTags,
   getTagsForRepositoryKeys,
@@ -766,7 +769,8 @@ export function NewTaskDraftScreen(props: {
     if (
       flow.workspaceMode !== "worktree" ||
       flow.pullRequestReference ||
-      flow.tracksGitRepositories
+      flow.tracksGitRepositories ||
+      (flow.selectedProject != null && isMultiRootProject(flow.selectedProject))
     )
       return;
     createWorktreeWhileTyping(

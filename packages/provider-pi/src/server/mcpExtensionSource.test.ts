@@ -136,12 +136,12 @@ describe("Pi orchestration prompt section", () => {
         { ui: { notify: assert.fail } },
       );
     assert.isUndefined(await start());
-    assert.include(sections.t3_code_orchestration, t3CodeOrchestrationSections(false)[0]!);
+    assert.include(sections.t3_code_orchestration, t3CodeOrchestrationSections(false)[1]!);
     assert.include(sections.t3_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
 
     bridge.restoreActiveTools([...bridge.getActiveTools(), "subagent"]);
     await start();
-    assert.include(sections.t3_code_orchestration, t3CodeOrchestrationSections(true)[0]!);
+    assert.include(sections.t3_code_orchestration, t3CodeOrchestrationSections(true)[1]!);
 
     const mcpForced = await loadMcpBridge({
       activatesOnRegistration: true,
@@ -153,7 +153,7 @@ describe("Pi orchestration prompt section", () => {
       { systemPrompt: "base", systemPromptOptions: { sections: mcpSections } },
       { ui: { notify: assert.fail } },
     );
-    assert.include(mcpSections.t3_code_orchestration, t3CodeOrchestrationSections(false)[0]!);
+    assert.include(mcpSections.t3_code_orchestration, t3CodeOrchestrationSections(false)[1]!);
   });
 });
 

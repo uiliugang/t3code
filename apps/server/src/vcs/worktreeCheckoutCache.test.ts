@@ -119,6 +119,9 @@ const setup = Effect.gen(function* () {
   return {
     root,
     repo,
+    driver,
+    provide,
+    spawned,
     create,
     prepare: provide(driver.prepareWorktreeCheckout(repo, "main")),
     cloneHooks,
@@ -412,5 +415,52 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
       assert.deepStrictEqual(snapshot(created), snapshot(stock));
       assert.equal(sh(created, ["status", "--porcelain"]), "");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "clones an ahead worktree from cache, skips redundant prepare, and avoids index refresh on claim",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setup;
+        yield* fixture.build(yield* fixture.create("base", "main", false));
+        const worktreesDirectory = NodePath.join(fixture.root, "worktrees");
+        fixture.cloneHooks.count = 0;
+
+        const ready = yield* Deferred.make<string>();
+        const aheadFiber = yield* fixture
+          .provide(
+            fixture.driver.createWorktree(
+              { cwd: fixture.repo, refName: "main", path: null, ahead: true },
+              {
+                worktreesDirectory,
+                fastCheckout: true,
+                progress: {
+                  onWorktreeClaimed: (claimedPath) => Deferred.succeed(ready, claimedPath),
+                },
+              },
+            ),
+          )
+          .pipe(Effect.forkChild);
+        const earlyPath = yield* Deferred.await(ready);
+        assert.equal(fixture.cloneHooks.count, 1);
+
+        // With an early worktree waiting, prepareWorktreeCheckout must not clone a second copy.
+        const skippedPrepared = yield* fixture.prepare;
+        assert.isNull(yield* skippedPrepared);
+        assert.equal(fixture.cloneHooks.count, 1);
+
+        fixture.spawned.length = 0;
+        const claimed = yield* fixture.create("claimed-ahead", "main", true, skippedPrepared);
+        yield* Fiber.join(aheadFiber);
+
+        assert.isFalse(NodeFS.existsSync(earlyPath));
+        assert.isFalse(fixture.checkedOutWithGit("claimed-ahead"));
+        assert.isFalse(
+          fixture.spawned.some(
+            (args) => args.includes("update-index") && args.includes("--refresh"),
+          ),
+        );
+        assert.equal(sh(claimed, ["status", "--porcelain"]), "");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

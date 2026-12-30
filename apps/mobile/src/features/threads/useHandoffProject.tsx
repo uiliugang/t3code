@@ -4,6 +4,11 @@ import {
   projectSubdirectory,
 } from "@t3tools/client-runtime/operations/projects";
 import {
+  isMultiRepoSession,
+  resolveRequiredSessionRepositories,
+  resolveTargetEnvironmentSessionMatch,
+} from "@t3tools/client-runtime/state/session-machine-targets";
+import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   type EnvironmentId,
@@ -61,11 +66,30 @@ export function useHandoffProject(
       source?.repositoryIdentity?.locator.remoteUrl ??
       "",
   );
+  const required =
+    needsProject && source !== null
+      ? resolveRequiredSessionRepositories({ activeProject: source, allProjects: projects })
+      : null;
+  const targetAlreadyHasRepos =
+    targetId !== undefined &&
+    required?.kind === "portable" &&
+    resolveTargetEnvironmentSessionMatch({
+      required: required.repositories,
+      targetEnvironmentId: targetId,
+      allProjects: projects,
+    }) !== null;
 
   return {
     projectId: project?.id,
     clone:
-      needsProject && project === undefined && targetId && mayClone && mayCreate && remoteUrl
+      needsProject &&
+      project === undefined &&
+      !isMultiRepoSession(source) &&
+      !targetAlreadyHasRepos &&
+      targetId &&
+      mayClone &&
+      mayCreate &&
+      remoteUrl
         ? () =>
             navigation.dispatch(
               StackActions.push("AddProjectDestination", {

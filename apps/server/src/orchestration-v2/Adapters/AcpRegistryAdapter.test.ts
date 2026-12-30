@@ -1191,7 +1191,11 @@ describe("AcpRegistryAdapter", () => {
       Effect.gen(function* () {
         const runtimeBlock = {
           type: "text",
-          text: buildRuntimeInstructions({ harness: "acpRegistry", model: "default" }),
+          text: buildRuntimeInstructions({
+            harness: "acpRegistry",
+            model: "default",
+            role: "parent",
+          }),
         };
         const blocks = (n: number) => [
           {
