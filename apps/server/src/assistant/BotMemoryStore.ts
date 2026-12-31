@@ -30,7 +30,7 @@ import {
   computeMemoryCjkBigrams,
   normalizeMemoryDetail,
   normalizeMemorySummary,
-  tokenizeMemoryQuery,
+  type MemoryQueryTerms,
 } from "./botMemoryScoring.ts";
 import type { StoredMemoryEmbedding } from "./botMemoryVector.ts";
 
@@ -278,7 +278,7 @@ export class BotMemoryStore extends Context.Service<
     }) => Effect.Effect<ReadonlyArray<BotMemoryItem>, BotMemoryError>;
     readonly countIndexedForModel: (activeModelId: string) => Effect.Effect<number, BotMemoryError>;
     readonly searchFtsCandidates: (input: {
-      readonly query: string;
+      readonly terms: MemoryQueryTerms;
       readonly scopes: ReadonlyArray<BotMemoryScopeSelector>;
       readonly kinds?: ReadonlyArray<BotMemoryKind> | undefined;
       readonly limit?: number | undefined;
@@ -723,7 +723,7 @@ const make = Effect.gen(function* () {
     "BotMemoryStore.searchFtsCandidates",
   )(function* (input) {
     if (input.scopes.length === 0) return [];
-    const terms = tokenizeMemoryQuery(input.query);
+    const { terms } = input;
     const candidateLimit = Math.min(120, Math.max(20, (input.limit ?? 10) * 6));
     const scopeKeys = Array.from(new Set(input.scopes.map((s) => s.scopeKey)));
 

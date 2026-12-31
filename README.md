@@ -78,9 +78,25 @@ cd t3code
 - **零写时 LLM 成本 + 五路第一端到端 QA**：`T3 Hybrid` 以 **`75.0%`** 总体 QA（正样本 `72.9%`、`single-session-preference` `46.7%` 反超 `Dense RAG` `40.0%`、`_abs` 拒答 `80.0%`）领先 `Dense RAG` +9.0 pts、领先 `OpenClaw-style` +11.0 pts；单题输入压缩 **99.2%**，端到端均耗时 **`1,626 ms`**（全场最快），且无需外置向量/图数据库或写时 LLM 抽取费用（`$0`）。
 - **中文短词、无截断毫秒级延迟与工程治理闭环**：`PerLTQA-zh` 2,179 行全量 0 截断扫描仅需 `9.2 ms`（`QA-300` R@5 `91.0%` 超 `Dense RAG` +7.0 pts，纯 2 字中文词 AnyHit@5 **`100.0%`**）；对比旧版 4 KB 截断 `MEMORY.md`，仓内 `evals/bot-memory` 离线集通过率由 `0/31 (0.0%)` 升至 **`31/31 (100.0%)`**、平均注入上下文由 `4,060` 字符降至 **`118` 字符（-97.1%）**，跨 `repo/tag/env` 泄漏由 `100.0%` 降至 **`0.0%`**，同时满足严格 `env > repo > tag > global` 优先级、写时与 Dream 冲突防误合并 **100%**、12 类密钥脱敏 **100%** 及 365 天置顶铁律 **100%** 存活。
 
+### Cloud IDE 同机对照基准（T3 Fork vs 官方版 vs 主流竞品）
+
+在无图形界面的 Linux Cloud IDE 容器（CentOS 7、`glibc 2.28`、64 vCPU / 48 GiB RAM）下以严格并发 = 1 串行实测 **T3 Fork（`uiliugang/t3code`）**、**T3 官方版（`pingdotgg/t3code@b2add2d6`）**与主流开源竞品。完整明细、Before/After 修复验证与可复现便携套件见 **[Cloud IDE 实测报告](./docs/benchmarks/cloudide-benchmark-report.md)** 与 **[Cloud IDE 便携测试套件](./benchmarks/cloudide/README.md)**。
+
+| 方案（Cloud IDE，严格并发 = 1）   | Browser Use L1 点击 / M5 工作流 / M3 Diff / M6 泄露                            | Browser Use L2（`deepseek-v4.1-flash`, T1-T6）                                | Bot Memory 标准 17 题 / 2k 压测 P95                                                                                                      |
+| :-------------------------------- | :----------------------------------------------------------------------------- | :---------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
+| **`T3 Fork`（本分支修复后）**     | **76.1 ms** / **479.6 ms**（批量 **406.8 ms**）/ **524 B (279 tok)** / **0/5** | 严格 **5/6**（DOM 6/6），**52 次 / 0 报错 / 4.18 s / 43,577 tok**             | Hybrid **16/17 (94.1%)**，Lexical **13/17**；2k P95 **11.97 ms**（Lexical）/ **38.66 ms**（Hybrid router）；脱敏 **12/12**、冲突 **5/5** |
+| `T3 官方版`（`pingdotgg/t3code`） | 281.5 ms / 3,304.8 ms / N/A / **0/5**                                          | 严格 4/6（DOM 6/6），85 次 / 5 报错 / 2.85 s / 209,245 tok                    | N/A（无内置 Bot Memory）                                                                                                                 |
+| `@playwright/mcp` `0.0.86`        | 542.5 ms / 2,201.9 ms / N/A / 4/5                                              | 严格 4/6（DOM 6/6），57 次 / 1 报错 / 13.16 s / 47,689 tok                    | -                                                                                                                                        |
+| `agent-browser` `0.45.1`          | 61.8 ms / 465.1 ms / 913 B (465 tok) / 0/5（HTML 4/5）                         | 严格 4/6（DOM 6/6），93 次 / 3 报错 / 5.41 s / 55,901 tok                     | -                                                                                                                                        |
+| `chrome-devtools-mcp` `1.17.0`    | 245.0 ms / 1,920.7 ms / N/A / 1/5                                              | 严格 4/6（DOM 6/6），63 次 / 3 报错 / 8.12 s / **32,318 tok**（清单 38.3 KB） | -                                                                                                                                        |
+| Memory 开源基线（同机离线）       | -                                                                              | -                                                                             | `dense-rag-e5` 9/17（泄漏 100% / 拒识 0%）、`bm25-fts5` 8/17、`openclaw-style` 6/17                                                      |
+
+- **相对 T3 官方版实测收益**：Browser Use Layer 1 点击快 **68.95%+**、10 步工作流快 **85.49%**、M4 图像体积缩 **83.79%**；Layer 2（`deepseek-v4.1-flash`）总调用减少 **-38.8%**（52 vs 85）、报错清零（0 vs 5）、累计返回 Token 降低 **-79.2%**（43.6K vs 209.2K）；Bot Memory 为本分支独有能力，标准集与 2k 压测均达 **16/17（94.12%）** 且 0% Scope 泄漏、100% 拒识。
+- **基于本轮实测落地的修复**：修复 `SnapshotPipeline` 根节点 `[active]` 焦点漂移导致 M3 差量快照回退全量树（**49,876 B -> 524 B，-98.95%**）、修复 Hybrid `router` 小语料 `q7` 作用域倒置（**15/17 -> 16/17**），并通过内存文本预处理缓存将 2,030 条规模查询 P95 压降 **17.5%-27.8%**。
+
 ## 文档与开发
 
-- **使用与基准**：[完整使用手册](./docs/USAGE.md) · [Browser Use 基准报告](./docs/benchmarks/browser-use-benchmark.md) · [Bot Memory 基准报告](./docs/benchmarks/bot-memory-benchmark.md)
+- **使用与基准**：[完整使用手册](./docs/USAGE.md) · [Browser Use 基准报告](./docs/benchmarks/browser-use-benchmark.md) · [Bot Memory 基准报告](./docs/benchmarks/bot-memory-benchmark.md) · [Cloud IDE 对照实测报告](./docs/benchmarks/cloudide-benchmark-report.md) · [Cloud IDE 便携测试套件](./benchmarks/cloudide/README.md)
 - **专题文档**：[文档总索引](./docs/README.md) · [英文用户指南](./docs/user/README.md) · [Bot 持久助理](./docs/user/bot.md) · [多仓库项目](./docs/user/multi-repo-projects.md) · [远程访问与 SSH 桥接](./docs/user/remote-access.md) · [内置浏览器](./docs/user/browser.md)
 - **架构与开发**：[架构概览](./docs/internals/01_architecture.md) · [开发指南](./docs/operations/00_development.md) · [AGENTS.md](./AGENTS.md) · [CONTRIBUTING.md](./CONTRIBUTING.md)
 

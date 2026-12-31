@@ -57,6 +57,7 @@ import { resolveBotWorkspaceDir } from "./botCharter.ts";
 import {
   applyMmr,
   buildCorpusTermStats,
+  createMemoryTextCache,
   extractHandoffSearchQuery,
   formatHandoffBlock,
   hasNearDuplicateConflict,
@@ -661,6 +662,7 @@ const make = Effect.gen(function* () {
     return scopes;
   });
 
+  const prepare = createMemoryTextCache();
   const search: BotMemoryService["Service"]["search"] = Effect.fn("BotMemoryService.search")(
     function* (input) {
       yield* requireBotEnabled();
@@ -684,7 +686,7 @@ const make = Effect.gen(function* () {
 
       // Combine FTS5 candidates with bounded in-scope scan so short tokens (<3 chars, e.g. "PR", "CI", "vp") never miss.
       const ftsCandidates = yield* store.searchFtsCandidates({
-        query: input.query,
+        terms,
         scopes,
         kinds: input.kinds,
         limit: limit * 4,
@@ -753,10 +755,11 @@ const make = Effect.gen(function* () {
           }
 
           const mergedCandidates = Array.from(candidateMap.values());
-          const corpusStats = buildCorpusTermStats(mergedCandidates, terms);
+          const corpusStats = buildCorpusTermStats(mergedCandidates, terms, prepare);
           const hybridCandidates: ReadonlyArray<HybridFusionCandidate> = mergedCandidates.map(
             (item) => {
               const lexical = scoreMemoryItemDetailed({
+                prepare,
                 item,
                 terms,
                 nowMs,
@@ -815,10 +818,11 @@ const make = Effect.gen(function* () {
       }
 
       const candidates = Array.from(candidateMap.values());
-      const corpusStats = buildCorpusTermStats(candidates, terms);
+      const corpusStats = buildCorpusTermStats(candidates, terms, prepare);
       const scored: Array<ScoredMemoryCandidate> = [];
       for (const item of candidates) {
         const score = scoreMemoryItem({
+          prepare,
           item,
           terms,
           nowMs,

@@ -358,6 +358,21 @@ describe("SnapshotPipeline structure", () => {
 });
 
 describe("SnapshotPipeline diff", () => {
+  it("reports focus moving off the root without replacing its unchanged descendants", () => {
+    const previous = [
+      "- generic [active] [ref=e1]:",
+      '  - button "Save" [ref=e2]',
+      ...Array.from({ length: 10 }, (_, index) => `  - text: unchanged ${index}`),
+    ].join("\n");
+    const current = previous
+      .replace(" [active] [ref=e1]", "")
+      .replace("[ref=e2]", "[active] [ref=e3]");
+    const diff = diffAccessibilityTree(previous, current);
+    expect(diff.isDiff).toBe(true);
+    expect(diff.tree).toContain('button "Save" [active]');
+    expect(diff.tree).not.toContain("unchanged");
+  });
+
   it("prints a shared ancestor once for consecutive sibling changes", () => {
     const previous = [
       `- list "Items" [ref=e1]:`,

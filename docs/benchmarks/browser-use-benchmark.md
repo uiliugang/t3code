@@ -256,3 +256,5 @@ cd apps/server && node benchmarks/browserMetricsDriver.ts --rounds 3 --label g1-
 # 2. 运行受影响文件的单元测试与上下文预算门禁
 ./vp run check:changed
 ```
+
+无图形界面 Linux Cloud IDE 下的 **T3 Fork vs T3 官方版 vs 主流竞品**全量同机对照实测（含 `deepseek-v4.1-flash` 端到端与 `SnapshotPipeline` diff 修复验证）见 [Cloud IDE 同机全量实测报告](./cloudide-benchmark-report.md)，便携依赖准备、执行脚本与清理脚本见 [benchmarks/cloudide/README.md](../../benchmarks/cloudide/README.md)。

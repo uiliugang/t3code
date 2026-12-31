@@ -1044,13 +1044,60 @@ export function tokenizeMemoryQuery(query: string): MemoryQueryTerms {
   };
 }
 
+function documentTokens(text: string) {
+  const seen = new Set<string>();
+  for (const match of text.matchAll(ASCII_TOKEN_RE)) {
+    const raw = stripTrailingTokenPunctuation(match[0]);
+    if (raw.length === 0) continue;
+    const subParts = raw.split(/[/:_-]+/).filter((part) => part.length > 0);
+    const candidates = subParts.length > 1 ? [raw, ...subParts] : [raw];
+    for (const token of candidates) {
+      if (token.length <= 1 || STOPWORDS.has(token)) continue;
+      seen.add(token);
+      const stem = stemEnglishToken(token);
+      if (stem.length >= 3) seen.add(stem);
+    }
+  }
+  return seen;
+}
+
+function prepareMemoryText({ summary, detail }: Pick<BotMemoryItem, "summary" | "detail">) {
+  const summaryLexicon = buildTextAsciiLexicon(summary.normalize("NFC").toLowerCase());
+  const detailLexicon = detail
+    ? buildTextAsciiLexicon(detail.normalize("NFC").toLowerCase())
+    : null;
+  const text = `${summaryLexicon.lower}\n${detailLexicon?.lower ?? ""}`;
+  return { summary, detail, summaryLexicon, detailLexicon, text, tokens: documentTokens(text) };
+}
+
+export function createMemoryTextCache() {
+  const entries = new Map<string, ReturnType<typeof prepareMemoryText>>();
+  return (item: BotMemoryItem) => {
+    const cached = entries.get(item.id);
+    if (cached?.summary === item.summary && cached.detail === item.detail) {
+      entries.delete(item.id);
+      entries.set(item.id, cached);
+      return cached;
+    }
+    const prepared = prepareMemoryText(item);
+    if (cached !== undefined) {
+      entries.delete(item.id);
+    } else if (entries.size >= 512) {
+      entries.delete(entries.keys().next().value!);
+    }
+    entries.set(item.id, prepared);
+    return prepared;
+  };
+}
+
 /**
  * Computes lightweight document frequencies across a bounded candidate pool for BM25-style IDF
  * weighting so ubiquitous entities/verbs never drown out rare discriminative terms.
  */
-export function buildCorpusTermStats(
-  items: ReadonlyArray<Pick<BotMemoryItem, "summary" | "detail">>,
+export function buildCorpusTermStats<Item extends Pick<BotMemoryItem, "summary" | "detail">>(
+  items: ReadonlyArray<Item>,
   terms?: MemoryQueryTerms,
+  prepare: (item: Item) => ReturnType<typeof prepareMemoryText> = prepareMemoryText,
 ): CorpusTermStats {
   const docFreq = new Map<string, number>();
   if (terms !== undefined) {
@@ -1069,9 +1116,8 @@ export function buildCorpusTermStats(
     }
     const cjkList = [...cjkTargets];
     const hasAscii = asciiTargets.size > 0;
-    const seen = new Set<string>();
     for (const item of items) {
-      const text = `${item.summary}\n${item.detail}`.normalize("NFC").toLowerCase();
+      const { text, tokens } = prepare(item);
       for (let i = 0; i < cjkList.length; i += 1) {
         const bg = cjkList[i]!;
         if (text.includes(bg)) {
@@ -1079,33 +1125,8 @@ export function buildCorpusTermStats(
         }
       }
       if (hasAscii) {
-        seen.clear();
-        for (const match of text.matchAll(ASCII_TOKEN_RE)) {
-          const raw = stripTrailingTokenPunctuation(match[0]);
-          if (raw.length <= 1) continue;
-          const hasDelim =
-            raw.includes("/") || raw.includes(":") || raw.includes("_") || raw.includes("-");
-          if (!hasDelim) {
-            if (STOPWORDS.has(raw)) continue;
-            if (asciiTargets.has(raw)) seen.add(raw);
-            if (raw.length >= 4) {
-              const stem = stemEnglishToken(raw);
-              if (stem.length >= 3 && asciiTargets.has(stem)) seen.add(stem);
-            }
-          } else {
-            const subParts = raw.split(/[/:_-]+/).filter((part) => part.length > 0);
-            const candidates = subParts.length > 1 ? [raw, ...subParts] : [raw];
-            for (const token of candidates) {
-              if (token.length <= 1 || STOPWORDS.has(token)) continue;
-              if (asciiTargets.has(token)) seen.add(token);
-              if (token.length >= 4) {
-                const stem = stemEnglishToken(token);
-                if (stem.length >= 3 && asciiTargets.has(stem)) seen.add(stem);
-              }
-            }
-          }
-        }
-        for (const term of seen) {
+        for (const term of tokens) {
+          if (!asciiTargets.has(term)) continue;
           docFreq.set(term, (docFreq.get(term) ?? 0) + 1);
         }
       }
@@ -1115,19 +1136,7 @@ export function buildCorpusTermStats(
 
   for (const item of items) {
     const text = `${item.summary}\n${item.detail}`.normalize("NFC").toLowerCase();
-    const seen = new Set<string>();
-    for (const match of text.matchAll(ASCII_TOKEN_RE)) {
-      const raw = stripTrailingTokenPunctuation(match[0]);
-      if (raw.length === 0) continue;
-      const subParts = raw.split(/[/:_-]+/).filter((part) => part.length > 0);
-      const candidates = subParts.length > 1 ? [raw, ...subParts] : [raw];
-      for (const token of candidates) {
-        if (token.length <= 1 || STOPWORDS.has(token)) continue;
-        seen.add(token);
-        const stem = stemEnglishToken(token);
-        if (stem.length >= 3) seen.add(stem);
-      }
-    }
+    const seen = documentTokens(text);
     const bigrams = cjkSearchPairs(text);
     if (bigrams !== null) {
       for (const pair of bigrams.split(" ")) {
@@ -1494,18 +1503,16 @@ export function hasNearDuplicateConflict(
  * combining exact/token/CJK coverage with an optional normalized FTS5 BM25 bonus.
  */
 function computeLexicalRelevance(input: {
-  readonly summary: string;
-  readonly detail: string;
+  readonly prepared: ReturnType<typeof prepareMemoryText>;
   readonly terms: MemoryQueryTerms;
   readonly ftsRankNormalized?: number | undefined;
   readonly corpusStats?: CorpusTermStats | undefined;
 }): { readonly relevance: number; readonly entityConflict: boolean } {
-  const { summary, detail, terms, ftsRankNormalized, corpusStats } = input;
-  const summaryLower = summary.normalize("NFC").toLowerCase();
-  const detailLower = detail.normalize("NFC").toLowerCase();
+  const { terms, ftsRankNormalized, corpusStats } = input;
+  const { summaryLexicon, detailLexicon } = input.prepared;
+  const summaryLower = summaryLexicon.lower;
+  const detailLower = detailLexicon?.lower ?? "";
   const fullLower = detailLower.length > 0 ? `${summaryLower}\n${detailLower}` : summaryLower;
-  const summaryLexicon = buildTextAsciiLexicon(summaryLower);
-  const detailLexicon = detailLower.length > 0 ? buildTextAsciiLexicon(detailLower) : null;
 
   const totalLiteralUnits =
     terms.asciiTokens.length + terms.cjkBigrams.length + terms.cjkSingleChars.length;
@@ -1778,6 +1785,7 @@ export interface MemoryLexicalScoreDetail {
 }
 
 export function scoreMemoryItemDetailed(input: {
+  readonly prepare?: ReturnType<typeof createMemoryTextCache>;
   readonly item: BotMemoryItem;
   readonly terms: MemoryQueryTerms;
   readonly nowMs: number;
@@ -1785,8 +1793,7 @@ export function scoreMemoryItemDetailed(input: {
   readonly corpusStats?: CorpusTermStats | undefined;
 }): MemoryLexicalScoreDetail {
   const { relevance: lexical, entityConflict } = computeLexicalRelevance({
-    summary: input.item.summary,
-    detail: input.item.detail,
+    prepared: (input.prepare ?? prepareMemoryText)(input.item),
     terms: input.terms,
     ftsRankNormalized: input.ftsRankNormalized,
     corpusStats: input.corpusStats,
@@ -1810,6 +1817,7 @@ export function scoreMemoryItemDetailed(input: {
 }
 
 export function scoreMemoryItem(input: {
+  readonly prepare?: ReturnType<typeof createMemoryTextCache>;
   readonly item: BotMemoryItem;
   readonly terms: MemoryQueryTerms;
   readonly nowMs: number;
@@ -2362,8 +2370,7 @@ export function isCorrectionRelevantToMemory(
   if (unitCount === 0) return false;
 
   const { relevance: lexical } = computeLexicalRelevance({
-    summary: item.summary,
-    detail: item.detail,
+    prepared: prepareMemoryText(item),
     terms,
   });
   return lexical >= 0.22;

@@ -473,8 +473,9 @@ export const layer: Layer.Layer<
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
-      // A shortened provider conversation cannot be put back, so a restore known to fail stops here.
-      if (restoreFiles) {
+      // WorkspaceRestore validates the whole checkpoint set before it calls finishRollback.
+      const restoreWithCheckpoints = restoreFiles && scope.workspace === undefined;
+      if (restoreWithCheckpoints) {
         yield* checkpoints.validateRestore({ targets: restoreTargets });
       }
 
@@ -573,7 +574,7 @@ export const layer: Layer.Layer<
             },
           };
         }
-        if (restoreFiles && scope.workspace === undefined)
+        if (restoreWithCheckpoints)
           yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
         // Lock against full-row thread writes that could restore the old native session after rollback.
         return yield* threadCommands.withLock(
@@ -740,7 +741,7 @@ export const layer: Layer.Layer<
         );
       });
       const committed =
-        input.restoreFiles !== false && scope.workspace !== undefined
+        restoreFiles && scope.workspace !== undefined
           ? Option.isNone(workspaceRestore)
             ? yield* new CheckpointRollbackExecutionError({
                 reason: "unexpected-failure",

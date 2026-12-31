@@ -101,6 +101,8 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
+import * as CheckpointService from "./CheckpointService.ts";
+import { workspaceFoldersTestLayer } from "../../testkit/CheckpointFixtures.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -1692,7 +1694,7 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
 );
 
 it.live(
-  "keeps the complete workspace checkpoint scope through preparation and follow-up turns",
+  "keeps the complete workspace checkpoint scope through preparation, follow-up turns and rollback",
   () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1764,7 +1766,19 @@ it.live(
       const started = yield* orchestrator.getThreadProjection(threadId);
       const run = started.runs[0]!;
       assert.equal(run.workspaceRevisionId, workspace.id);
-      assert.deepEqual(started.checkpointScopes[0]?.workspace, workspace);
+      const scope = started.checkpointScopes[0]!;
+      assert.deepEqual(scope.workspace, workspace);
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      for (const resource of resources) {
+        yield* fs.writeFileString(path.join(resource.checkoutRoot, "file.txt"), resource.name);
+      }
+      yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
+      const baseline = yield* checkpoints.materializeBaselineCheckpoint({
+        scope,
+        ordinalWithinScope: 0,
+        nodeId: scope.nodeId,
+        capturedAt: scope.createdAt,
+      });
       assert.isFalse(
         yield* isCheckpointRestoreIsolated(
           started.thread,
@@ -1781,17 +1795,24 @@ it.live(
           },
         ),
       );
-      const now = yield* DateTime.now;
+      const completedRun = (entry: OrchestrationV2Run) => ({
+        id: EventId.make(`workspace-checkpoints-complete-${entry.ordinal}`),
+        type: "run.updated" as const,
+        threadId,
+        runId: entry.id,
+        occurredAt: entry.requestedAt,
+        payload: { ...entry, status: "completed" as const, completedAt: entry.requestedAt },
+      });
       yield* eventSink.write({
         events: [
           {
-            id: EventId.make("workspace-checkpoints-complete"),
-            type: "run.updated",
+            id: EventId.make("workspace-checkpoints-baseline"),
+            type: "checkpoint.captured",
             threadId,
-            runId: run.id,
-            occurredAt: now,
-            payload: { ...run, status: "completed", completedAt: now },
+            occurredAt: baseline.capturedAt,
+            payload: baseline,
           },
+          completedRun(run),
         ],
       });
       yield* orchestrator.dispatch({
@@ -1811,9 +1832,50 @@ it.live(
       assert.lengthOf(continued.checkpointScopes, 1);
       assert.deepEqual(continued.checkpointScopes[0]?.workspace, workspace);
       assert.equal(continued.runs[1]?.workspaceRevisionId, workspace.id);
+
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.start"],
+        reason: "provider completion supplied by fixture",
+      });
+      yield* eventSink.write({ events: [completedRun(continued.runs[1]!)] });
+      for (const resource of resources) {
+        yield* fs.writeFileString(path.join(resource.checkoutRoot, "file.txt"), "changed");
+      }
+      yield* orchestrator.dispatch({
+        type: "checkpoint.rollback",
+        commandId: CommandId.make("workspace-checkpoints-rollback"),
+        threadId,
+        scopeId: scope.id,
+        checkpointId: baseline.id,
+        restoreFiles: true,
+      });
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* worker.drain();
+      for (const resource of resources) {
+        assert.equal(
+          yield* fs.readFileString(path.join(resource.checkoutRoot, "file.txt")),
+          resource.name,
+        );
+      }
+      const rolledBack = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        rolledBack.runs.map((entry) => entry.status),
+        ["rolled_back", "rolled_back"],
+      );
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
+          CheckpointService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                IdAllocator.layer,
+                layerCheckpointStoreTest,
+                workspaceFoldersTestLayer(),
+              ),
+            ),
+          ),
           WorkspaceRepositoryResolver.layer.pipe(Layer.provide(GitVcsDriver.layer)),
           GitVcsDriver.layer,
         ).pipe(
