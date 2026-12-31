@@ -38,7 +38,10 @@ import {
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import type { AcpRegistryAdapterDriverEnv } from "./adapter.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  DEFAULT_IDLE_READY_REFRESH_INTERVAL,
+  makeManagedServerProvider,
+} from "@t3tools/provider-core/server/managedProvider";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   defaultProviderContinuationIdentity,
@@ -1050,6 +1053,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       // Inspection may fetch the registry when its disk cache is missing; creation must not wait on that.
       initialSnapshot: () => buildInitialAcpRegistrySnapshot(readinessInput),
       checkProvider,
+      idleReadyRefreshInterval: DEFAULT_IDLE_READY_REFRESH_INTERVAL,
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
         snapshot,
         getSnapshot,

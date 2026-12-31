@@ -18,9 +18,11 @@ import {
   ExecutionResourceId,
   IsoDateTime,
   MessageId,
+  NodeId,
   NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RepositoryStoreId,
   RunId,
@@ -28,6 +30,7 @@ import {
   WorkspaceRevisionId,
   WorkspaceRootId,
   WS_METHODS,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadLaunchInput,
   type ProjectReadFileInput,
   type ThreadWorkspaceRevision,
@@ -35,6 +38,7 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -2015,4 +2019,200 @@ it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi
     ),
   );
   await expect.element(page.getByRole("combobox", { name: "Repository" })).toHaveValue(frontendId);
+});
+
+it("shows the inherited-context divider on a warm-started child thread and opens its source", async () => {
+  const source = threadWithHistory("context-source", 1);
+  const child = {
+    ...threadWithHistory("context-child", 1),
+    delegatedContextSource: {
+      mode: "fork_thread" as const,
+      sourceThreadId: source.id,
+      sourceThreadTitle: "Design review",
+      selectedItems: 9,
+      omittedItems: 0,
+      tokenBudget: 8_000,
+      sourceWasRunning: false,
+    },
+  };
+  using _environment = installFakeEnvironment([source, child]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${child.id}`);
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await expect.element(page.getByText("Inherited context · 9 items")).toBeVisible();
+  expect(
+    [...document.querySelectorAll('[data-privacy="title"]')].some(
+      (element) => element.textContent === "Design review",
+    ),
+  ).toBe(true);
+  await userEvent.click(page.getByRole("button", { name: "Open source thread" }));
+  await expect.element(page.getByText(`Answer 0 for ${source.id}.`)).toBeVisible();
+});
+
+it("shows an informational fork_parent divider under Subagent of without a duplicate source action", async () => {
+  const parent = threadWithHistory("context-parent", 1);
+  const child = {
+    ...threadWithHistory("context-parent-child", 1),
+    providerSubagentOf: parent.id,
+    delegatedContextSource: {
+      mode: "fork_parent" as const,
+      sourceThreadId: parent.id,
+      selectedItems: 12,
+      omittedItems: 4,
+      tokenBudget: 8_000,
+      sourceWasRunning: true,
+    },
+  };
+  using _environment = installFakeEnvironment([parent, child]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${child.id}`);
+  await expect.element(page.getByText("Subagent of")).toBeVisible();
+  await expect
+    .element(page.getByText("Inherited parent context · 12 items (4 omitted)"))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Open source thread" }))
+    .not.toBeInTheDocument();
+});
+
+it("omits the source action when the warm-started child is embedded in its source panel", async () => {
+  const parent = threadWithHistory("context-embed-parent", 1);
+  const child = {
+    ...threadWithHistory("context-embed-child", 1),
+    providerSubagentOf: parent.id,
+    delegatedContextSource: {
+      mode: "fork_parent" as const,
+      sourceThreadId: parent.id,
+      selectedItems: 12,
+      omittedItems: 4,
+      tokenBudget: 8_000,
+      sourceWasRunning: true,
+    },
+  };
+  using _environment = installFakeEnvironment([parent, child]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  act(() =>
+    useRightPanelStore.getState().openThread(scopeThreadRef(ENVIRONMENT_ID, parent.id), child.id),
+  );
+  await expect
+    .element(page.getByText("Inherited parent context · 12 items (4 omitted)"))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Open source thread" }))
+    .not.toBeInTheDocument();
+});
+
+it("shows inherited context on a warm-started subagent row and nothing extra when fresh", async () => {
+  const parentId = ThreadId.make("subagent-parent");
+  const warmChildId = ThreadId.make("warm-child");
+  const freshChildId = ThreadId.make("fresh-child");
+  const now = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+  const subagent = (
+    id: string,
+    childThreadId: ThreadId,
+    title: string,
+    contextSource?: OrchestrationV2Subagent["contextSource"],
+  ): OrchestrationV2Subagent => ({
+    id: NodeId.make(id),
+    threadId: parentId,
+    runId: null,
+    parentNodeId: NodeId.make("parent-node"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerThreadId: null,
+    childThreadId,
+    nativeTaskRef: null,
+    prompt: title,
+    title,
+    model: "gpt-5.4",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    ...(contextSource === undefined ? {} : { contextSource }),
+    status: "running",
+    result: null,
+    startedAt: now,
+    completedAt: null,
+    updatedAt: now,
+  });
+  const parent = {
+    ...threadWithHistory("subagent-parent", 1),
+    id: parentId,
+    subagents: [
+      subagent("warm", warmChildId, "Warm worker", {
+        mode: "fork_thread",
+        sourceThreadId: ThreadId.make("source-thread"),
+        sourceThreadTitle: "Design review",
+        selectedItems: 9,
+        omittedItems: 2,
+        tokenBudget: 8_000,
+        sourceWasRunning: false,
+      }),
+      subagent("fresh", freshChildId, "Fresh worker"),
+    ],
+  };
+  const warmChild = {
+    ...threadWithHistory("warm-child", 0),
+    id: warmChildId,
+    title: "Warm worker",
+    providerSubagentOf: parentId,
+  };
+  const freshChild = {
+    ...threadWithHistory("fresh-child", 0),
+    id: freshChildId,
+    title: "Fresh worker",
+    providerSubagentOf: parentId,
+  };
+  using _environment = installFakeEnvironment([parent, warmChild, freshChild]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parentId}`);
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  act(() =>
+    useRightPanelStore.getState().open(scopeThreadRef(ENVIRONMENT_ID, parentId), "subagents"),
+  );
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-subagent-panel-row="warm-child"]')?.textContent).toContain(
+      "Context from Design review",
+    );
+  });
+  expect(
+    [
+      ...(document
+        .querySelector('[data-subagent-panel-row="warm-child"]')
+        ?.querySelectorAll('[data-privacy="title"]') ?? []),
+    ].map((element) => element.textContent),
+  ).toContain("Design review");
+  const warmRow = document.querySelector('[data-subagent-panel-row="warm-child"]');
+  expect(warmRow).not.toBeNull();
+  await userEvent.hover(warmRow as Element);
+  const hoverItemsLine = page.getByText("9 items (2 omitted) · 8k cap");
+  await expect.element(hoverItemsLine).toBeVisible();
+  const hoverDetail = hoverItemsLine.element().parentElement;
+  expect(hoverDetail?.children.length).toBe(2);
+  expect(hoverDetail?.children[0]?.textContent).toBe("Context from Design review");
+  expect(hoverDetail?.textContent).toBe("Context from Design review9 items (2 omitted) · 8k cap");
+  await expect
+    .element(page.getByText("Context from Design review", { exact: true }).last())
+    .toBeVisible();
+  expect(
+    document.querySelector('[data-subagent-panel-row="fresh-child"]')?.textContent,
+  ).not.toMatch(/Inherited|Context from/);
 });

@@ -27,7 +27,10 @@ import { CursorProviderCapabilities } from "./capabilities.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { buildInitialCursorProviderSnapshot, checkCursorProviderStatus } from "./status.ts";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  DEFAULT_IDLE_READY_REFRESH_INTERVAL,
+  makeManagedServerProvider,
+} from "@t3tools/provider-core/server/managedProvider";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -340,6 +343,7 @@ export const CursorDriver: ProviderDriver<
         buildInitialCursorProviderSnapshot(settings.provider).pipe(Effect.map(stampSnapshot)),
       checkProvider,
       checkUsageLimits,
+      idleReadyRefreshInterval: DEFAULT_IDLE_READY_REFRESH_INTERVAL,
       retryCheckSoon: (provider) =>
         provider.enabled &&
         provider.status === "error" &&

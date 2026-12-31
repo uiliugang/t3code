@@ -316,6 +316,7 @@ export function WorktreeSetupDetails({
   return (
     <Sheet title={gt`Worktree setup`} onClose={onClose}>
       <ScrollView
+        nestedScrollEnabled
         contentInsetAdjustmentBehavior="automatic"
         bounces={false}
         contentContainerStyle={{

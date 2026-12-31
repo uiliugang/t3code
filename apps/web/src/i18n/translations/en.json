@@ -3019,6 +3019,52 @@
   "8b4d34d50da3fbba": "Close board",
   "e5ca4536d806d0cb": "No board messages yet.",
   "653405e4ed498d9f": "Send",
+  "df0fb94dcb8709e0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    " (",
+    ["omitted"],
+    " omitted)"
+  ],
+  "de3f2fa2c1500ee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ]
+  ],
+  "39e76df76fa76fda": "Inherited parent context",
+  "ace7b60e4184af08": "Inherited context",
+  "efb7c898895f6719": "Open source thread",
+  "00944b133d148bea": "Inherited parent context",
+  "000af6523c82c2b3": [
+    "Context from",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "53b0fbe2882e87f8": "Inherited thread context",
+  "1f0473e8592f040f": "Parent context",
+  "c9b83e4287985409": "Thread context",
+  "c833ca4bc487bca4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cap"
+  ],
+  "539c54774164e8a4": "live snapshot",
   "260ca0b6f6e1840f": [["name"], " (unavailable)"],
   "260d3f90ee2189e8": "Code",
   "2614b8d802282577": "Read-only access",

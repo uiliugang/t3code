@@ -7,6 +7,7 @@ import {
 import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
 import { formatSubagentEffort } from "@t3tools/client-runtime/state/thread-execution";
 import type {
+  DelegatedTaskContextSource,
   EnvironmentId,
   OrchestrationProjectShell,
   OrchestrationV2Subagent,
@@ -15,7 +16,7 @@ import type {
   ProviderInstanceId,
   ServerConfig,
 } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, Var } from "gt-react-native";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react-native";
 import type { ComponentProps, ReactNode } from "react";
 import { View } from "react-native";
 
@@ -43,6 +44,7 @@ type SubagentRowSubagent = Pick<
   | "delegationProfileName"
   | "fallbackAttribution"
   | "attachedLocalDiff"
+  | "contextSource"
 > & {
   readonly driver?: OrchestrationV2Subagent["driver"] | undefined;
 };
@@ -64,6 +66,7 @@ export function SubagentRow(props: {
   const detail = presentation.detail;
   const fallbackAttribution = props.subagent.fallbackAttribution;
   const attachedLocalDiff = props.subagent.attachedLocalDiff;
+  const contextSource = props.subagent.contextSource;
   return (
     <View className="flex-row gap-3">
       <View className="h-5 justify-center">
@@ -125,6 +128,9 @@ export function SubagentRow(props: {
               : gt`Local diff attached (${{ count: attachedLocalDiff.filesChanged }} files)`}
           </Text>
         )}
+        {contextSource === undefined ? null : (
+          <SubagentContextSourceLine contextSource={contextSource} />
+        )}
         <SubagentMetadata environmentId={props.environmentId} subagent={props.subagent} />
         {detail ? (
           <Text
@@ -138,6 +144,93 @@ export function SubagentRow(props: {
           </Text>
         ) : null}
       </View>
+    </View>
+  );
+}
+
+/** One muted line naming the snapshot a warm-started subagent inherited, with its counts. */
+export function SubagentContextSourceLine(props: {
+  readonly contextSource: DelegatedTaskContextSource;
+}) {
+  const gt = useGT();
+  const { contextSource } = props;
+  const selected = contextSource.selectedItems;
+  const omitted = contextSource.omittedItems;
+  const title = contextSource.sourceThreadTitle;
+  const line =
+    contextSource.mode === "fork_parent"
+      ? omitted > 0
+        ? gt`Inherited parent context (${plural(
+            { count: selected },
+            {
+              one: part`${{ count: selected }} item`,
+              other: part`${{ count: selected }} items`,
+            },
+          )}, ${{ omitted: omitted }} omitted)`
+        : gt`Inherited parent context (${plural(
+            { count: selected },
+            {
+              one: part`${{ count: selected }} item`,
+              other: part`${{ count: selected }} items`,
+            },
+          )})`
+      : title !== undefined
+        ? omitted > 0
+          ? gt`Context from "${{ title: title }}" (${plural(
+              { count: selected },
+              {
+                one: part`${{ count: selected }} item`,
+                other: part`${{ count: selected }} items`,
+              },
+            )}, ${{ omitted: omitted }} omitted)`
+          : gt`Context from "${{ title: title }}" (${plural(
+              { count: selected },
+              {
+                one: part`${{ count: selected }} item`,
+                other: part`${{ count: selected }} items`,
+              },
+            )})`
+        : omitted > 0
+          ? gt`Inherited thread context (${plural(
+              { count: selected },
+              {
+                one: part`${{ count: selected }} item`,
+                other: part`${{ count: selected }} items`,
+              },
+            )}, ${{ omitted: omitted }} omitted)`
+          : gt`Inherited thread context (${plural(
+              { count: selected },
+              {
+                one: part`${{ count: selected }} item`,
+                other: part`${{ count: selected }} items`,
+              },
+            )})`;
+  return (
+    <View className="flex-row items-center gap-1">
+      <SymbolView name="arrow.triangle.branch" size={11} tintColorClassName="accent-icon-muted" />
+      <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">
+        {line}
+      </Text>
+    </View>
+  );
+}
+
+/** The short context-source label beside an agent's profile name in the Agents sheet. */
+export function SubagentContextSourceLabel(props: {
+  readonly contextSource: DelegatedTaskContextSource;
+}) {
+  const gt = useGT();
+  const { contextSource } = props;
+  return (
+    <View className="min-w-0 shrink flex-row items-center gap-1">
+      <SymbolView name="arrow.triangle.branch" size={11} tintColorClassName="accent-icon-muted" />
+      <Text textRole="label" numberOfLines={1} className="shrink text-foreground-muted">
+        {contextSource.mode === "fork_parent"
+          ? gt`Inherited parent context`
+          : contextSource.sourceThreadTitle !== undefined
+            ? gt`Context from ${{ title: contextSource.sourceThreadTitle }}`
+            : gt`Inherited thread context`}
+      </Text>
     </View>
   );
 }

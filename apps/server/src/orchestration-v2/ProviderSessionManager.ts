@@ -72,6 +72,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -666,6 +667,7 @@ export const layerWithOptions = (
       const internetAddress = yield* HostProcess.InternetAddress;
       const networkInterfaces = yield* HostProcess.NetworkInterfaces;
       const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
+      const providerHost = yield* Effect.serviceOption(ProviderHost.ProviderHost);
       const hasListeningAgentServerFor = (threadIds: ReadonlySet<ThreadId>) =>
         Option.isNone(portDiscovery) || threadIds.size === 0
           ? Effect.succeed(false)
@@ -4962,6 +4964,18 @@ export const layerWithOptions = (
                   if (Option.isSome(portDiscovery)) {
                     const releaseAgent = portDiscovery.value.trackAgent();
                     yield* Scope.addFinalizer(sessionScope, Effect.sync(releaseAgent));
+                  }
+                  if (
+                    Option.isSome(providerHost) &&
+                    providerHost.value.trackProviderSession !== undefined
+                  ) {
+                    yield* Effect.uninterruptible(
+                      providerHost.value
+                        .trackProviderSession(input.modelSelection.instanceId)
+                        .pipe(
+                          Effect.flatMap((release) => Scope.addFinalizer(sessionScope, release)),
+                        ),
+                    );
                   }
                   // Added before the adapter's finalizers so it runs after them: the pump drains shutdown events first.
                   const sessionClosed = yield* Deferred.make<void>();

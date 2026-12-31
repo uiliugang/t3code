@@ -1594,3 +1594,126 @@ it.effect(
     }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
   },
 );
+
+it.effect("resolves standalone background head lookups immediately and batches bursts", () => {
+  const { layer, graphqlCalls } = harness({
+    remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+    graphql: () => ({ pullRequests: { nodes: [] } }),
+  });
+
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(0);
+    const gh = yield* GitHubSourceControlProvider.make;
+    const context = githubContext("github.com");
+    const lookup = (headSelector: string) =>
+      gh.listChangeRequests({ cwd: "/repo", headSelector, state: "all", context });
+
+    yield* lookup("feat-solo");
+    assert.lengthOf(graphqlCalls, 1);
+
+    yield* TestClock.adjust("3 seconds");
+    const concurrent = yield* Effect.all([lookup("feat-a"), lookup("feat-b"), lookup("feat-c")], {
+      concurrency: "unbounded",
+    }).pipe(Effect.forkChild);
+    yield* TestClock.adjust("500 millis");
+    yield* Fiber.join(concurrent);
+    assert.lengthOf(graphqlCalls, 2);
+    assert.deepStrictEqual(graphqlCalls[1]!.lookups.map((entry) => entry.head).toSorted(), [
+      "feat-a",
+      "feat-b",
+      "feat-c",
+    ]);
+
+    const staggered = yield* lookup("feat-staggered").pipe(Effect.forkChild);
+    yield* TestClock.adjust("500 millis");
+    yield* Fiber.join(staggered);
+    assert.lengthOf(graphqlCalls, 3);
+
+    yield* TestClock.adjust("2 seconds");
+    yield* lookup("feat-after-burst");
+    assert.lengthOf(graphqlCalls, 4);
+  }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+});
+
+it.effect("interrupting a background lookup does not leak active lookup state", () => {
+  const { layer, graphqlCalls } = harness({
+    remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+    graphql: () => ({ pullRequests: { nodes: [] } }),
+  });
+
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(0);
+    const gh = yield* GitHubSourceControlProvider.make;
+    const context = githubContext("github.com");
+    const lookup = (headSelector: string) =>
+      gh.listChangeRequests({ cwd: "/repo", headSelector, state: "all", context });
+
+    yield* lookup("feat-solo");
+    assert.lengthOf(graphqlCalls, 1);
+
+    // Inside the burst window a background lookup waits to batch; interrupt it before it sends.
+    const interrupted = yield* lookup("feat-interrupted").pipe(Effect.forkChild);
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust("100 millis");
+    yield* Fiber.interrupt(interrupted);
+    assert.lengthOf(graphqlCalls, 1);
+
+    yield* TestClock.adjust("3 seconds");
+    const afterBurst = yield* lookup("feat-after-burst").pipe(Effect.forkChild);
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust("1 millis");
+    yield* Effect.yieldNow;
+    assert.lengthOf(graphqlCalls, 2);
+    yield* Fiber.join(afterBurst);
+  }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+});
+
+it.effect(
+  "an in-flight owner:branch REST lookup does not delay a concurrent GraphQL background lookup",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(0);
+      const restStarted = yield* Deferred.make<void>();
+      const releaseRest = yield* Deferred.make<void>();
+      const { layer, graphqlCalls } = harness({
+        remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+        api: {
+          rest: () =>
+            Deferred.succeed(restStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseRest)),
+              Effect.as(restResponse([])),
+            ),
+        },
+        graphql: () => ({ pullRequests: { nodes: [] } }),
+      });
+      yield* Effect.gen(function* () {
+        const gh = yield* GitHubSourceControlProvider.make;
+        const context = githubContext("github.com");
+        const ownerLookup = yield* gh
+          .listChangeRequests({ cwd: "/repo", headSelector: "me:main", state: "open", context })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(restStarted);
+
+        const standalone = yield* gh
+          .listChangeRequests({
+            cwd: "/repo",
+            headSelector: "feat-standalone",
+            state: "all",
+            context,
+          })
+          .pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("1 millis");
+        yield* Effect.yieldNow;
+        assert.lengthOf(graphqlCalls, 1);
+        yield* Fiber.join(standalone);
+
+        yield* Deferred.succeed(releaseRest, undefined);
+        yield* Fiber.join(ownerLookup);
+      }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+    }),
+);

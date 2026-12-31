@@ -25,6 +25,7 @@ import {
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
@@ -46,6 +47,7 @@ import {
   TagId,
   TagName,
   ThreadId,
+  TurnItemId,
   botLaneThreadIdFor,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
@@ -137,6 +139,8 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
+import * as ContextHandoffDelivery from "../orchestration-v2/ContextHandoffDelivery.ts";
 import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -5755,6 +5759,1190 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
     );
   });
+
+  const seedDelegateParent = (input: {
+    readonly orchestrator: Orchestrator.OrchestratorV2["Service"];
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly modelSelection: ModelSelection;
+    readonly worktreePath?: string | null;
+    readonly title?: string;
+    readonly commandPrefix: string;
+    readonly text: string;
+  }) =>
+    Effect.gen(function* () {
+      yield* input.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${input.commandPrefix}:create`),
+        threadId: input.threadId,
+        projectId: input.projectId,
+        title: input.title ?? "MCP parent",
+        modelSelection: input.modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: input.worktreePath ?? null,
+      });
+      yield* input.orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${input.commandPrefix}:start`),
+        threadId: input.threadId,
+        messageId: MessageId.make(`${input.commandPrefix}:message`),
+        text: input.text,
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+    });
+
+  it.effect(
+    "defaults delegate_task to fresh and warm-starts fork_parent from an active parent run, including provider handoff",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-context-fork-parent",
+          adapters: [makeStubAdapter(codexInstanceId, driver)],
+          settings: {
+            providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+          },
+          providers: [providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" })],
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* seedDelegateParent({
+            orchestrator,
+            threadId: parentThreadId,
+            projectId,
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            commandPrefix: "context-parent",
+            text: "Parent decided on approach alpha. Authorization: Bearer tok_parent_secret_123",
+          });
+          const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.isTrue(
+            parent.runs.some((run) => run.status === "starting" || run.status === "running"),
+            "parent run should still be active",
+          );
+
+          const fresh = yield* service.delegateTask(scope, {
+            task: "Independent audit.",
+            clientRequestId: "context-fresh-default",
+          });
+          assert.isUndefined(fresh.contextSource);
+          const freshChild = yield* orchestrator.getThreadProjection(fresh.childThreadId!);
+          assert.isUndefined(freshChild.thread.delegatedContextSource);
+          assert.lengthOf(freshChild.contextHandoffs, 0);
+          assert.equal(
+            freshChild.contextTransfers.find((transfer) => transfer.type === "subagent_spawn")
+              ?.resolution,
+            null,
+          );
+
+          const forked = yield* service.delegateTask(scope, {
+            task: "Continue from the parent context.",
+            contextMode: "fork_parent",
+            contextMaxTokens: 2_048,
+            clientRequestId: "context-fork-parent-running",
+          });
+          assert.deepInclude(forked.contextSource, {
+            mode: "fork_parent",
+            sourceThreadId: parentThreadId,
+            sourceWasRunning: true,
+            tokenBudget: 2_048,
+          });
+          const parentAfter = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.deepEqual(
+            parentAfter.subagents.find((task) => task.id === forked.taskId)?.contextSource,
+            forked.contextSource,
+          );
+          const child = yield* orchestrator.getThreadProjection(forked.childThreadId!);
+          assert.deepEqual(child.thread.delegatedContextSource, forked.contextSource);
+          assert.lengthOf(child.contextHandoffs, 1);
+          const handoff = child.contextHandoffs[0]!;
+          assert.equal(handoff.strategy, "full_thread_summary");
+          assert.equal(handoff.status, "ready");
+          assert.equal(handoff.targetRunId, child.runs[0]!.id);
+          assert.equal(handoff.toProviderThreadId, child.runs[0]!.providerThreadId);
+          assert.include(handoff.summaryText, "Parent decided on approach alpha.");
+          assert.include(handoff.summaryText, "[REDACTED]");
+          assert.notInclude(handoff.summaryText, "tok_parent_secret_123");
+          assert.include(handoff.summaryText, "Delegated read-only context snapshot");
+          const transfer = child.contextTransfers.find(
+            (candidate) => candidate.type === "subagent_spawn",
+          );
+          assert.deepEqual(transfer?.resolution, {
+            strategy: "portable_context",
+            contextHandoffId: handoff.id,
+          });
+          const read = yield* service.taskStatus(scope, forked.taskId);
+          assert.deepEqual(read.contextSource, forked.contextSource);
+
+          const providerThread: OrchestrationV2ProviderThread = {
+            id: handoff.toProviderThreadId,
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: codexInstanceId,
+            providerSessionId: null,
+            appThreadId: forked.childThreadId!,
+            ownerNodeId: null,
+            nativeThreadRef: {
+              driver: ProviderDriverKind.make("codex"),
+              strength: "strong",
+              nativeId: "native:context-fork-parent-child",
+            },
+            nativeConversationHeadRef: null,
+            status: "idle",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [handoff.id],
+            forkedFrom: null,
+            createdAt: EPOCH,
+            updatedAt: EPOCH,
+          };
+          let durable = handoff;
+          const persist = (value: typeof handoff) =>
+            Effect.sync(() => {
+              durable = value;
+            });
+          const firstDelivery = yield* ContextHandoffDelivery.deliverContextHandoffs({
+            handoffs: [durable],
+            providerThread,
+            runId: child.runs[0]!.id,
+            budget: 49_142,
+            alreadyDeliveredItemIds: new Set(),
+            persist,
+          });
+          assert.include(firstDelivery.context, "Parent decided on approach alpha.");
+          assert.include(firstDelivery.context, "[REDACTED]");
+          assert.notInclude(firstDelivery.context, "tok_parent_secret_123");
+          yield* firstDelivery.offered;
+          yield* firstDelivery.delivered;
+          assert.equal(durable.delivery?.status, "inline");
+          assert.equal(durable.delivery?.nativeThreadId, "native:context-fork-parent-child");
+          const deliveredItemIds = new Set(durable.delivery?.itemIds ?? []);
+          assert.isAbove(deliveredItemIds.size, 0);
+
+          // Complete Turn 1 and dispatch a real follow-up turn on the child thread.
+          const childRun1 = child.runs[0]!;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const turn2Now = yield* DateTime.now;
+          yield* eventSink.commitCommand({
+            commandId: CommandId.make("context-fork-parent-child:turn1-complete"),
+            threadId: forked.childThreadId!,
+            commandType: "provider-runtime.reconcile",
+            acceptedAt: turn2Now,
+            events: [
+              {
+                id: EventId.make("context-fork-parent-child:turn1-complete"),
+                type: "run.updated",
+                threadId: forked.childThreadId!,
+                runId: childRun1.id,
+                providerInstanceId: codexInstanceId,
+                occurredAt: turn2Now,
+                payload: { ...childRun1, status: "completed", completedAt: turn2Now },
+              },
+            ],
+            effects: [],
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("context-fork-parent-child:turn2"),
+            threadId: forked.childThreadId!,
+            messageId: MessageId.make("context-fork-parent-child:turn2-message"),
+            text: "Follow-up turn in the forked child.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          const childAfterTurn2 = yield* orchestrator.getThreadProjection(forked.childThreadId!);
+          const childRun2 = childAfterTurn2.runs[1]!;
+          assert.isDefined(childRun2);
+          assert.notEqual(childRun2.id, childRun1.id);
+          assert.notEqual(handoff.targetRunId, childRun2.id);
+
+          const secondDelivery = yield* ContextHandoffDelivery.deliverContextHandoffs({
+            handoffs: [durable],
+            providerThread,
+            runId: childRun2.id,
+            budget: 49_142,
+            alreadyDeliveredItemIds: deliveredItemIds,
+            persist,
+          });
+          assert.equal(secondDelivery.context, "");
+          assert.equal(durable.delivery?.status, "inline");
+          assert.equal(durable.delivery?.runId, childRun1.id);
+
+          const retried = yield* service.delegateTask(scope, {
+            task: "Continue from the parent context.",
+            contextMode: "fork_parent",
+            contextMaxTokens: 2_048,
+            clientRequestId: "context-fork-parent-running",
+          });
+          assert.equal(retried.taskId, forked.taskId);
+          assert.equal(retried.childThreadId, forked.childThreadId);
+          const parentRetried = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.equal(
+            parentRetried.subagents.filter((task) => task.id === forked.taskId).length,
+            1,
+          );
+          const childRetried = yield* orchestrator.getThreadProjection(forked.childThreadId!);
+          assert.lengthOf(childRetried.contextHandoffs, 1);
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "warm-starts fork_parent with a recovery pointer when every source item exceeds the byte budget",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-context-recovery-pointer",
+          adapters: [makeStubAdapter(codexInstanceId, driver)],
+          settings: {
+            providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+          },
+          providers: [providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" })],
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* seedDelegateParent({
+            orchestrator,
+            threadId: parentThreadId,
+            projectId,
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            commandPrefix: "context-recovery-parent",
+            text: "a".repeat(9_000),
+          });
+          const forked = yield* service.delegateTask(scope, {
+            task: "Continue from the large parent context.",
+            contextMode: "fork_parent",
+            contextMaxTokens: 2_048,
+            clientRequestId: "context-fork-recovery-pointer",
+          });
+          assert.deepInclude(forked.contextSource, {
+            mode: "fork_parent",
+            sourceThreadId: parentThreadId,
+            selectedItems: 0,
+            omittedItems: 1,
+            tokenBudget: 2_048,
+          });
+          const child = yield* orchestrator.getThreadProjection(forked.childThreadId!);
+          assert.lengthOf(child.contextHandoffs, 1);
+          const handoff = child.contextHandoffs[0]!;
+          assert.include(handoff.summaryText, "Selected 0 intact items; omitted 1 item.");
+          assert.include(handoff.summaryText, "Omitted item IDs");
+          assert.include(
+            handoff.summaryText,
+            "Recover an omitted item only when the request needs it",
+          );
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "rejects fork_thread context explicitly when contextMaxTokens cannot fit even the coverage header",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-context-budget-refusal",
+          adapters: [makeStubAdapter(codexInstanceId, driver)],
+          settings: {
+            providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+          },
+          providers: [providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" })],
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const longSourceThreadId = ThreadId.make(`thread:context-too-large-${"x".repeat(5_000)}`);
+          yield* seedDelegateParent({
+            orchestrator,
+            threadId: longSourceThreadId,
+            projectId,
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            commandPrefix: "context-budget-refusal-source",
+            text: "Source message",
+          });
+          yield* seedDelegateParent({
+            orchestrator,
+            threadId: parentThreadId,
+            projectId,
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            commandPrefix: "context-budget-refusal-parent",
+            text: "Caller message",
+          });
+          const error = yield* service
+            .delegateTask(scope, {
+              task: "Use the long context.",
+              contextMode: "fork_thread",
+              contextSourceThreadId: longSourceThreadId,
+              contextMaxTokens: 2_048,
+              clientRequestId: "context-budget-refusal-fork-thread",
+            })
+            .pipe(Effect.flip);
+          assert.equal(error.code, "invalid_request");
+          assert.include(error.message, "contextMaxTokens budget");
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "a fresh grandchild of a warm-started child does not inherit delegatedContextSource",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-context-fresh-grandchild",
+          adapters: [makeStubAdapter(codexInstanceId, driver)],
+          settings: {
+            providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+          },
+          providers: [providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" })],
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* seedDelegateParent({
+            orchestrator,
+            threadId: parentThreadId,
+            projectId,
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            commandPrefix: "context-grandchild-parent",
+            text: "Parent decided on approach alpha.",
+          });
+          const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+          const forked = yield* service.delegateTask(scope, {
+            task: "Continue from the parent context.",
+            contextMode: "fork_parent",
+            clientRequestId: "context-fork-parent-grandchild",
+          });
+          assert.isDefined(forked.childThreadId);
+          assert.isDefined(forked.contextSource);
+          const child = yield* orchestrator.getThreadProjection(forked.childThreadId!);
+          assert.deepEqual(child.thread.delegatedContextSource, forked.contextSource);
+
+          const childScope: McpInvocationScope = {
+            ...scope,
+            thread: { ...scope.thread!, threadId: forked.childThreadId! },
+          };
+          const grandchild = yield* service.delegateTask(childScope, {
+            task: "Independent audit in a fresh grandchild.",
+            clientRequestId: "context-fresh-grandchild",
+          });
+          assert.isUndefined(grandchild.contextSource);
+          const grandchildProjection = yield* orchestrator.getThreadProjection(
+            grandchild.childThreadId!,
+          );
+          assert.isUndefined(grandchildProjection.thread.delegatedContextSource);
+          assert.lengthOf(grandchildProjection.contextHandoffs, 0);
+          assert.isTrue(parent.runs.length > 0);
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "fork_parent warm-starts a worktree-isolated child while the parent run is active",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cwd = yield* checkpointWorkspace("mcp-context-fork-worktree");
+          const driver = ProviderDriverKind.make("codex");
+          const worktreeProjectId = ProjectId.make("project:mcp-context-worktree");
+          const layerTest = layerIsolatedMcpEnvironment({
+            name: "mcp-context-fork-worktree",
+            runtimePolicyOverride: { cwd },
+            adapters: [makeStubAdapter(codexInstanceId, driver)],
+            settings: {
+              providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+            },
+            providers: [
+              providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" }),
+            ],
+          });
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const projects = yield* ProjectService.ProjectService;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            yield* projects.create({
+              commandId: CommandId.make("context-worktree:project"),
+              projectId: worktreeProjectId,
+              title: "Worktree repo",
+              workspaceRoot: cwd,
+            });
+            yield* seedDelegateParent({
+              orchestrator,
+              threadId: parentThreadId,
+              projectId: worktreeProjectId,
+              modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+              worktreePath: cwd,
+              commandPrefix: "context-worktree-parent",
+              text: "Worktree parent context. token=worktree_secret_123",
+            });
+            const forked = yield* service.delegateTask(scope, {
+              task: "Continue in a worktree.",
+              isolation: "worktree",
+              contextMode: "fork_parent",
+              clientRequestId: "context-fork-parent-worktree",
+            });
+            assert.equal(forked.contextSource?.mode, "fork_parent");
+            const child = yield* orchestrator.getThreadProjection(forked.childThreadId!);
+            assert.equal(child.thread.worktreePath, null);
+            assert.equal(child.runs[0]?.workspacePreparation?.type, "worktree");
+            assert.lengthOf(child.contextHandoffs, 1);
+            const handoff = child.contextHandoffs[0]!;
+            assert.include(handoff.summaryText, "Worktree parent context.");
+            assert.include(handoff.summaryText, "token=[REDACTED]");
+            assert.notInclude(handoff.summaryText, "worktree_secret_123");
+            assert.deepEqual(child.thread.delegatedContextSource, forked.contextSource);
+
+            const providerThread: OrchestrationV2ProviderThread = {
+              id: handoff.toProviderThreadId,
+              driver,
+              providerInstanceId: codexInstanceId,
+              providerSessionId: null,
+              appThreadId: forked.childThreadId!,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver,
+                strength: "strong",
+                nativeId: "native:context-worktree-child",
+              },
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [handoff.id],
+              forkedFrom: null,
+              createdAt: EPOCH,
+              updatedAt: EPOCH,
+            };
+            let durable = handoff;
+            const injected: Array<ProviderAdapter.ProviderAdapterHistoricalContext> = [];
+            const deliver = () =>
+              ContextHandoffDelivery.deliverContextHandoffs({
+                handoffs: [durable],
+                providerThread,
+                runId: child.runs[0]!.id,
+                budget: 49_142,
+                deferInline: true,
+                alreadyDeliveredItemIds: new Set(durable.delivery?.itemIds ?? []),
+                inject: (history) =>
+                  Effect.sync(() => {
+                    injected.push(history);
+                    return true;
+                  }),
+                persist: (value) =>
+                  Effect.sync(() => {
+                    durable = value;
+                  }),
+              });
+            const firstDelivery = yield* deliver();
+            assert.equal(firstDelivery.context, "");
+            assert.lengthOf(injected, 1);
+            const injectedMessages = injected[0]!.messages
+              .map((message) => message.text)
+              .join("\n");
+            assert.include(injectedMessages, "Worktree parent context.");
+            assert.include(injectedMessages, "token=[REDACTED]");
+            assert.notInclude(injectedMessages, "worktree_secret_123");
+            assert.include(injected[0]!.context, "Delegated read-only context snapshot");
+            assert.equal(durable.delivery?.status, "injected");
+            assert.equal(durable.delivery?.nativeThreadId, "native:context-worktree-child");
+
+            // Complete Turn 1 and dispatch a real follow-up turn on the child thread.
+            const childRun1 = child.runs[0]!;
+            const eventSink = yield* EventSink.EventSinkV2;
+            const turn2Now = yield* DateTime.now;
+            yield* eventSink.commitCommand({
+              commandId: CommandId.make("context-worktree-child:turn1-complete"),
+              threadId: forked.childThreadId!,
+              commandType: "provider-runtime.reconcile",
+              acceptedAt: turn2Now,
+              events: [
+                {
+                  id: EventId.make("context-worktree-child:turn1-complete"),
+                  type: "run.updated",
+                  threadId: forked.childThreadId!,
+                  runId: childRun1.id,
+                  providerInstanceId: codexInstanceId,
+                  occurredAt: turn2Now,
+                  payload: { ...childRun1, status: "completed", completedAt: turn2Now },
+                },
+              ],
+              effects: [],
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make("context-worktree-child:turn2"),
+              threadId: forked.childThreadId!,
+              messageId: MessageId.make("context-worktree-child:turn2-message"),
+              text: "Follow-up turn in the worktree child.",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+            });
+            const childAfterTurn2 = yield* orchestrator.getThreadProjection(forked.childThreadId!);
+            const childRun2 = childAfterTurn2.runs[1]!;
+            assert.isDefined(childRun2);
+            assert.notEqual(childRun2.id, childRun1.id);
+            assert.notEqual(handoff.targetRunId, childRun2.id);
+
+            const deliverTurn2 = () =>
+              ContextHandoffDelivery.deliverContextHandoffs({
+                handoffs: [durable],
+                providerThread,
+                runId: childRun2.id,
+                budget: 49_142,
+                deferInline: true,
+                alreadyDeliveredItemIds: new Set(durable.delivery?.itemIds ?? []),
+                inject: (history) =>
+                  Effect.sync(() => {
+                    injected.push(history);
+                    return true;
+                  }),
+                persist: (value) =>
+                  Effect.sync(() => {
+                    durable = value;
+                  }),
+              });
+            const secondDelivery = yield* deliverTurn2();
+            assert.equal(secondDelivery.context, "");
+            assert.lengthOf(injected, 1);
+            assert.equal(durable.delivery?.status, "injected");
+            assert.equal(durable.delivery?.runId, childRun1.id);
+          }).pipe(Effect.provide(layerTest));
+        }),
+      ),
+  );
+
+  it.effect("fork_parent handoffs cross providers from a codex parent to a claudeAgent child", () =>
+    Effect.gen(function* () {
+      const codexDriver = ProviderDriverKind.make("codex");
+      const claudeDriver = ProviderDriverKind.make("claudeAgent");
+      const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+      const layerTest = layerIsolatedMcpEnvironment({
+        name: "mcp-context-fork-cross-provider",
+        adapters: [
+          makeStubAdapter(codexInstanceId, codexDriver),
+          makeStubAdapter(claudeInstanceId, claudeDriver),
+        ],
+        settings: {
+          providerInstances: {
+            [codexInstanceId]: { driver: "codex", enabled: true },
+            [claudeInstanceId]: { driver: "claudeAgent", enabled: true },
+          },
+        },
+        providers: [
+          providerSnapshot({ instanceId: codexInstanceId, driver: codexDriver, model: "gpt-5.4" }),
+          providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: claudeDriver,
+            model: "claude-sonnet-4-6",
+          }),
+        ],
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* seedDelegateParent({
+          orchestrator,
+          threadId: parentThreadId,
+          projectId,
+          modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+          commandPrefix: "context-cross-provider-parent",
+          text: "Cross-provider context to carry.",
+        });
+        const forked = yield* service.delegateTask(scope, {
+          task: "Use the parent context on claude.",
+          target: {
+            providerInstanceId: claudeInstanceId,
+            model: "claude-sonnet-4-6",
+          },
+          contextMode: "fork_parent",
+          clientRequestId: "context-fork-cross-provider",
+        });
+        assert.equal(forked.providerInstanceId, claudeInstanceId);
+        const child = yield* orchestrator.getThreadProjection(forked.childThreadId!);
+        assert.equal(child.runs[0]?.providerInstanceId, claudeInstanceId);
+        assert.equal(child.runs[0]?.modelSelection.instanceId, claudeInstanceId);
+        assert.equal(child.thread.delegatedContextSource?.mode, "fork_parent");
+        assert.lengthOf(child.contextHandoffs, 1);
+        assert.include(
+          child.contextHandoffs[0]?.summaryText ?? "",
+          "Cross-provider context to carry.",
+        );
+      }).pipe(Effect.provide(layerTest));
+    }),
+  );
+
+  it.effect(
+    "fork_thread allows same-project and same-thread-tree sources while refusing unsafe ones",
+    () =>
+      Effect.gen(function* () {
+        const parentProject = ProjectId.make("project:context-auth-parent");
+        const otherProject = ProjectId.make("project:context-auth-other");
+        const parentId = ThreadId.make("thread:context-auth-parent");
+        const sameProjectSourceId = ThreadId.make("thread:context-auth-same-project");
+        const sameTreeSourceId = ThreadId.make("thread:context-auth-same-tree");
+        const otherSourceId = ThreadId.make("thread:context-auth-other-source");
+        const botSourceId = botLaneThreadIdFor(ThreadId.make("thread:context-auth-bot-target"));
+        const fencedParentId = ThreadId.make("thread:context-auth-fenced-parent");
+        const fencedSourceId = ThreadId.make("thread:context-auth-fenced-source");
+
+        const makeShell = (
+          id: ThreadId,
+          overrides: Partial<OrchestrationV2ThreadShell> = {},
+        ): OrchestrationV2ThreadShell => ({
+          ...liveThreadShell(id),
+          projectId: parentProject,
+          ...overrides,
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [parentId, makeShell(parentId)],
+          [sameProjectSourceId, makeShell(sameProjectSourceId, { projectId: parentProject })],
+          [
+            sameTreeSourceId,
+            makeShell(sameTreeSourceId, {
+              projectId: otherProject,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: parentId,
+              },
+            }),
+          ],
+          [otherSourceId, makeShell(otherSourceId, { projectId: otherProject })],
+          [botSourceId, makeShell(botSourceId, { projectId: parentProject })],
+          [
+            fencedParentId,
+            makeShell(fencedParentId, {
+              linkOrigin: {
+                sessionId: "link-session",
+                label: "Linked",
+                access: "approval-required",
+              },
+            }),
+          ],
+          [fencedSourceId, makeShell(fencedSourceId, { projectId: parentProject })],
+        ]);
+
+        const parentProjectionFor = (
+          id: ThreadId,
+          projectId: ProjectId,
+          threadOverrides: Partial<OrchestrationV2ThreadProjection["thread"]> = {},
+        ) => {
+          return makeThreadProjection(id, {
+            thread: { projectId, ...threadOverrides },
+            runs: [
+              makeRun({
+                id: RunId.make(`run:${id}`),
+                threadId: id,
+                status: "running",
+                rootNodeId: NodeId.make(`node:root:${id}`),
+                providerInstanceId: codexInstanceId,
+                modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+              }),
+            ],
+          });
+        };
+        const parentProjections = new Map<ThreadId, OrchestrationV2ThreadProjection>([
+          [
+            parentId,
+            parentProjectionFor(parentId, parentProject, {
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: parentId },
+            }),
+          ],
+          [
+            fencedParentId,
+            parentProjectionFor(fencedParentId, parentProject, {
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: fencedParentId,
+              },
+              linkOrigin: {
+                sessionId: "link-session",
+                label: "Linked",
+                access: "approval-required",
+              },
+            }),
+          ],
+        ]);
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const tasksByParent = new Map<ThreadId, OrchestrationV2Subagent>();
+        const childProjections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+        const baseScope = (
+          threadId: ThreadId,
+          overrides: Partial<McpInvocationScope> = {},
+        ): McpInvocationScope => ({
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: "provider-session:mcp-providers",
+          thread: {
+            threadId,
+            providerSessionId: "provider-session:mcp-providers",
+            providerInstanceId: codexInstanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+          ...overrides,
+        });
+
+        const layer = layerOrchestratorMcp({
+          providers: [
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ],
+          adapterInstanceIds: [codexInstanceId],
+          settings: {
+            providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+          },
+          wrapProjects: (real) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: (id) =>
+                Effect.succeedSome(
+                  makeProject({
+                    id,
+                    title: id,
+                    workspaceRoot: id === otherProject ? "/workspace/other" : "/workspace/parent",
+                  }),
+                ),
+            }),
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              hasReceipt: () => Effect.succeed(false),
+              assertProviderInstanceEnabled: () => Effect.void,
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+              getThreadRecords: (threadId) =>
+                Effect.sync(() => {
+                  const parent = parentProjections.get(threadId);
+                  if (parent !== undefined) {
+                    const task = tasksByParent.get(threadId);
+                    return { ...parent, subagents: task === undefined ? [] : [task] };
+                  }
+                  return (
+                    childProjections.get(threadId) ??
+                    makeThreadProjection(threadId, { thread: { title: "Child" } })
+                  );
+                }),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  commands.push(command);
+                  if (command.type !== "delegated_task.request") {
+                    return { sequence: 1, storedEvents: [] };
+                  }
+                  const childThreadId = IdAllocator.derive.delegatedTaskThread({
+                    commandId: command.commandId,
+                  });
+                  const task = makeSubagent({
+                    id: IdAllocator.derive.delegatedTaskNode({ commandId: command.commandId }),
+                    threadId: command.parentThreadId,
+                    runId: command.parentRunId,
+                    parentNodeId: command.parentNodeId,
+                    childThreadId,
+                    providerInstanceId: command.modelSelection.instanceId,
+                    model: command.modelSelection.model,
+                    status: "running",
+                    ...(command.contextFork === undefined
+                      ? {}
+                      : {
+                          contextSource: {
+                            mode: command.contextFork.mode,
+                            sourceThreadId: command.contextFork.sourceThreadId,
+                            selectedItems: 1,
+                            omittedItems: 0,
+                            tokenBudget: command.contextFork.maxTokens,
+                            sourceWasRunning: true,
+                          },
+                        }),
+                  });
+                  tasksByParent.set(command.parentThreadId, task);
+                  childProjections.set(
+                    childThreadId,
+                    makeThreadProjection(childThreadId, { thread: { title: "Child" } }),
+                  );
+                  return {
+                    sequence: 1,
+                    storedEvents: [subagentUpdatedEvent(1, task)],
+                  };
+                }),
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const parentScope = baseScope(parentId);
+          const sameProject = yield* service.delegateTask(parentScope, {
+            task: "Fork same project",
+            contextMode: "fork_thread",
+            contextSourceThreadId: sameProjectSourceId,
+            clientRequestId: "auth-same-project",
+          });
+          assert.equal(sameProject.contextSource?.mode, "fork_thread");
+          const sameTree = yield* service.delegateTask(parentScope, {
+            task: "Fork same thread tree",
+            contextMode: "fork_thread",
+            contextSourceThreadId: sameTreeSourceId,
+            clientRequestId: "auth-same-tree",
+          });
+          assert.equal(sameTree.contextSource?.mode, "fork_thread");
+          assert.equal(
+            (
+              commands.at(-1) as Extract<
+                OrchestrationV2ServerCommand,
+                { type: "delegated_task.request" }
+              >
+            )?.contextFork?.sourceThreadId,
+            sameTreeSourceId,
+          );
+
+          const unrelated = yield* service
+            .delegateTask(parentScope, {
+              task: "Fork unrelated",
+              contextMode: "fork_thread",
+              contextSourceThreadId: otherSourceId,
+              clientRequestId: "auth-unrelated",
+            })
+            .pipe(Effect.flip);
+          assert.equal(unrelated.code, "capability_denied");
+
+          const crossProject = yield* service
+            .delegateTask(parentScope, {
+              task: "Read project B via cross-project target",
+              contextMode: "fork_thread",
+              contextSourceThreadId: otherSourceId,
+              target: { projectId: otherProject },
+              clientRequestId: "auth-cross-project",
+            })
+            .pipe(Effect.flip);
+          assert.equal(crossProject.code, "capability_denied");
+
+          const botDenied = yield* service
+            .delegateTask(parentScope, {
+              task: "Read bot lane",
+              contextMode: "fork_thread",
+              contextSourceThreadId: botSourceId,
+              clientRequestId: "auth-bot",
+            })
+            .pipe(Effect.flip);
+          assert.equal(botDenied.code, "capability_denied");
+
+          const fencedDenied = yield* service
+            .delegateTask(baseScope(fencedParentId), {
+              task: "Read local thread over a fenced link",
+              contextMode: "fork_thread",
+              contextSourceThreadId: fencedSourceId,
+              clientRequestId: "auth-fenced",
+            })
+            .pipe(Effect.flip);
+          assert.equal(fencedDenied.code, "capability_denied");
+
+          const dispatched = commands.filter(
+            (command) => command.type === "delegated_task.request",
+          );
+          assert.deepEqual(
+            dispatched.map((command) => command.contextFork?.sourceThreadId),
+            [sameProjectSourceId, sameTreeSourceId],
+          );
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect("protects a persisted Bot coordinator thread when the Bot is disabled", () =>
+    Effect.gen(function* () {
+      const persistedBotId = ThreadId.make("thread:context-bot-persisted-coordinator");
+      const makeShell = (id: ThreadId): OrchestrationV2ThreadShell => ({
+        ...liveThreadShell(id),
+        projectId,
+      });
+      const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+        [parentThreadId, makeShell(parentThreadId)],
+        [persistedBotId, makeShell(persistedBotId)],
+      ]);
+      const layer = layerOrchestratorMcp({
+        settings: {
+          botEnabled: false,
+          botThreadId: persistedBotId,
+          providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+        },
+        providers: [
+          providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+        ],
+        adapterInstanceIds: [codexInstanceId],
+        wrapThreads: (real) =>
+          ThreadManagementService.ThreadManagementService.of({
+            ...real,
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+            dispatch: () => Effect.succeed(emptyDispatchResult),
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const disabledBotScope: McpInvocationScope = {
+          ...scope,
+          requestNamespace: "provider-session:mcp-bot-disabled",
+          botThreadId: null,
+        };
+        const error = yield* service
+          .delegateTask(disabledBotScope, {
+            task: "Read persisted Bot coordinator",
+            contextMode: "fork_thread",
+            contextSourceThreadId: persistedBotId,
+            clientRequestId: "bot-disabled-fork",
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "capability_denied");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("rejects invalid delegated context parameter combinations before dispatch", () =>
+    Effect.gen(function* () {
+      const commands: Array<OrchestrationV2ServerCommand> = [];
+      const sourceId = ThreadId.make("thread:context-invalid-source");
+      const layer = layerOrchestratorMcp({
+        providers: [
+          providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+        ],
+        adapterInstanceIds: [codexInstanceId],
+        wrapThreads: (real) =>
+          ThreadManagementService.ThreadManagementService.of({
+            ...real,
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadShell: () => Effect.succeed(liveThreadShell(sourceId)),
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return emptyDispatchResult;
+              }),
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const cases: ReadonlyArray<Parameters<typeof service.delegateTask>[1]> = [
+          { task: "Missing source", contextMode: "fork_thread" },
+          { task: "Stray source", contextSourceThreadId: sourceId },
+          {
+            task: "Parent with source",
+            contextMode: "fork_parent",
+            contextSourceThreadId: sourceId,
+          },
+          {
+            task: "Fresh with source",
+            contextMode: "fresh",
+            contextSourceThreadId: sourceId,
+          },
+          { task: "Fresh with cap", contextMode: "fresh", contextMaxTokens: 2_048 },
+          { task: "Too small cap", contextMode: "fork_parent", contextMaxTokens: 1_023 },
+          {
+            task: "Too small fork_thread cap",
+            contextMode: "fork_thread",
+            contextSourceThreadId: sourceId,
+            contextMaxTokens: 1,
+          },
+        ];
+        for (const input of cases) {
+          const error = yield* service.delegateTask(scope, input).pipe(Effect.flip);
+          assert.equal(error.code, "invalid_request", input.task);
+        }
+        assert.lengthOf(commands, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect(
+    "combines remote fork_parent context and an attached local diff within the remote prompt budget",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env:context-remote-diff");
+        const remoteTaskId = NodeId.make("node:context-remote-task");
+        const captured: Array<{
+          readonly remotePrompt?: string | undefined;
+          readonly contextSource?: unknown;
+          readonly attachedLocalDiff?: unknown;
+        }> = [];
+        const remoteTask: OrchestrationV2Subagent = {
+          ...makeSubagent({
+            id: remoteTaskId,
+            threadId: parentThreadId,
+            childThreadId: null,
+            providerInstanceId: codexInstanceId,
+            model: "gpt-5.4",
+            status: "running",
+          }),
+          remoteChild: {
+            environmentId: envId,
+            label: "Remote",
+            threadId: ThreadId.make("thread:context-remote"),
+            runId: RunId.make("run:context-remote"),
+          },
+        };
+        const parentProjectId = parentProjection([]).thread.projectId;
+        const layer = layerOrchestratorMcp({
+          providers: [
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ],
+          adapterInstanceIds: [codexInstanceId],
+          settings: {
+            providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+          },
+          wrapProjects: (real) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: (id) =>
+                id === parentProjectId
+                  ? Effect.succeedSome(
+                      makeProject({
+                        id,
+                        title: "Parent",
+                        workspaceRoot: "/workspace/context-parent",
+                      }),
+                    )
+                  : real.getById(id),
+            }),
+          wrapGit: (real) =>
+            GitVcsDriver.GitVcsDriver.of({
+              ...real,
+              execute: ((cmd: { readonly args: ReadonlyArray<string> }) => {
+                const ok = (stdout: string) =>
+                  Effect.succeed({
+                    code: 0,
+                    exitCode: 0 as never,
+                    stdout,
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                  });
+                if (cmd.args[0] === "rev-parse") return ok("true\n");
+                if (cmd.args[0] === "status") return ok(" M app.ts\0");
+                if (cmd.args[0] === "diff") {
+                  return ok(`diff --git a/app.ts b/app.ts\n${"+line\n".repeat(20_000)}`);
+                }
+                return ok("");
+              }) as GitVcsDriver.GitVcsDriver["Service"]["execute"],
+            }),
+          wrapRemoteDelegation: (real) =>
+            RemoteDelegation.RemoteDelegation.of({
+              ...real,
+              delegate: (_scope, _input, extra) => {
+                captured.push({
+                  remotePrompt: extra?.remotePrompt,
+                  contextSource: extra?.contextSource,
+                  attachedLocalDiff: extra?.attachedLocalDiff,
+                });
+                return Effect.succeed({ taskId: remoteTaskId, initialRunStatus: "running" });
+              },
+              runStatus: () => Effect.succeed(null),
+            }),
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              hasReceipt: () => Effect.succeed(false),
+              assertProviderInstanceEnabled: () => Effect.void,
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+              getThreadRecords: (threadId) =>
+                Effect.succeed(
+                  threadId === parentThreadId
+                    ? parentProjection([remoteTask])
+                    : makeThreadProjection(threadId, { thread: { title: "Child" } }),
+                ),
+              prepareDelegatedContextSnapshot: (input) =>
+                Effect.succeed(
+                  ContextHandoffService.buildDelegatedContextSnapshot({
+                    mode: input.mode,
+                    sourceThreadId: input.sourceThreadId,
+                    sourceThreadTitle: "Parent",
+                    items: Array.from({ length: 200 }, (_, index) => ({
+                      id: TurnItemId.make(`turn-item:remote-context-${index}`),
+                      threadId: parentThreadId,
+                      runId: parentRunId,
+                      nodeId: parentNodeId,
+                      providerThreadId: ProviderThreadId.make("pt:context-remote"),
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: index + 1,
+                      status: "completed" as const,
+                      title: null,
+                      startedAt: EPOCH,
+                      completedAt: EPOCH,
+                      updatedAt: EPOCH,
+                      type: "assistant_message" as const,
+                      messageId: MessageId.make(`message:remote-context-${index}`),
+                      text: `context-${index} ${"q".repeat(300)}`,
+                      streaming: false,
+                    })),
+                    sourceWasRunning: true,
+                    coveredRunOrdinals: { from: 1, to: 1 },
+                    sourceProviderThreadIds: [ProviderThreadId.make("pt:context-remote")],
+                    requestedMaxTokens: input.requestedMaxTokens,
+                    serverTokenCap: 16_000,
+                    remoteEnvironmentId: input.remoteEnvironmentId,
+                  }),
+                ),
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.delegateTask(scope, {
+            task: "Carry context across machines.",
+            contextMode: "fork_parent",
+            workspaceContextMode: "attach-local-diff",
+            target: {
+              environmentId: envId,
+              providerInstanceId: codexInstanceId,
+              model: "gpt-5.4",
+            },
+            mode: "async",
+            clientRequestId: "remote-context-diff-budget",
+          });
+          assert.equal(result.taskId, remoteTaskId);
+          const prompt = captured[0]?.remotePrompt ?? "";
+          assert.include(prompt, "<delegated_context_handoff");
+          assert.include(prompt, "<local_uncommitted_diff");
+          assert.isAtMost(prompt.length, 120_000);
+          assert.deepInclude(captured[0]?.contextSource, {
+            mode: "fork_parent",
+            sourceThreadId: parentThreadId,
+          });
+          assert.deepInclude(captured[0]?.attachedLocalDiff, { filesChanged: 1 });
+        }).pipe(Effect.provide(layer));
+      }),
+  );
 
   it.effect.each(["local", "remote"] as const)(
     "a blocking %s delegation cancelled mid-wait wakes its parent like an async task",

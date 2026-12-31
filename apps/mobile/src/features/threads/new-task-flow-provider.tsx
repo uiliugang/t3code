@@ -229,6 +229,11 @@ type NewTaskFlowContextValue = {
     readonly environmentLabel: string;
     readonly isPinned: boolean;
   }>;
+  readonly otherConnectedEnvironments: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string;
+    readonly isPinned: boolean;
+  }>;
   readonly selectedProject: EnvironmentProject | null;
   /** The machines the selected project's environment links to, whose threads it can read. */
   readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
@@ -928,33 +933,46 @@ export function NewTaskFlowProvider(
     });
   };
 
-  const selectEnvironment = (environmentId: EnvironmentId) => {
+  const selectEnvironment = (environmentId: EnvironmentId): boolean => {
     if (isCrossEnvironmentSecuredDraft(environmentId)) {
       clearPendingSwitch();
-      return;
+      return false;
     }
     clearPendingSwitch();
+    const targetProjects = projects.filter((project) => project.environmentId === environmentId);
+    const targetScratchRoot = serverConfigs.get(environmentId)?.scratchWorkspaceRoot;
+    const nonScratchTargetProjects = targetProjects.filter(
+      (project) => !isScratchProject(project, targetScratchRoot) && !isScratchLikeProject(project),
+    );
     const match = resolveEnvironmentProjectMatch(
-      projects.filter((project) => project.environmentId === environmentId),
+      nonScratchTargetProjects.length > 0 ? nonScratchTargetProjects : targetProjects,
       selectedProject,
     );
-    const draftKey = match
-      ? carryDraftContentTo(match, {
-          // A name or title match may be another repository, which must not receive the PR checkout.
-          keepPullRequestWorkspace: isSameRepository(match, selectedProject),
-          keepWorktreeBase: true,
-        })
-      : readFlow().draftKey;
+    if (!match) {
+      return false;
+    }
+    const sameRepository = isSameRepository(match, selectedProject);
+    const matchesCurrentProject =
+      sameRepository ||
+      (selectedProject !== null &&
+        !isMultiRepoSession(selectedProject) &&
+        (selectedProject.repositoryIdentity == null || match.repositoryIdentity == null) &&
+        ((workspaceFolderName(selectedProject.workspaceRoot) !== null &&
+          workspaceFolderName(match.workspaceRoot) ===
+            workspaceFolderName(selectedProject.workspaceRoot)) ||
+          match.title === selectedProject.title));
+    const draftKey = carryDraftContentTo(match, {
+      // A name or title match may be another repository, which must not receive the PR checkout.
+      keepPullRequestWorkspace: sameRepository,
+      keepWorktreeBase: matchesCurrentProject,
+    });
     updateFlow({
       draftKey,
       environmentId,
-      projectKey: match ? scopedProjectKey(match.environmentId, match.id) : null,
+      projectKey: scopedProjectKey(match.environmentId, match.id),
     });
-    const base =
-      match && draftKey !== null
-        ? newWorktreeBase(getComposerDraftSnapshot(draftKey).workspaceSelection)
-        : null;
-    if (!match || draftKey === null || base === null || match.workspaceRoot === "") return;
+    const base = newWorktreeBase(getComposerDraftSnapshot(draftKey).workspaceSelection);
+    if (base === null || match.workspaceRoot === "") return true;
     // A base the destination lacks falls back to its default branch.
     void readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
       environmentId: match.environmentId,
@@ -974,6 +992,7 @@ export function NewTaskFlowProvider(
         workspaceSelection: { ...workspaceSelection, branch: null },
       });
     });
+    return true;
   };
 
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
@@ -982,129 +1001,7 @@ export function NewTaskFlowProvider(
     new Map<string, { readonly projectId: ProjectId; readonly commandId: CommandId }>(),
   );
   const prepareTriage = usePrepareTriage();
-  const switchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
-    if (environmentId === selectedEnvironmentId) {
-      clearPendingSwitch();
-      return true;
-    }
-    if (isCrossEnvironmentSecuredDraft(environmentId)) {
-      clearPendingSwitch();
-      return false;
-    }
-    if (!isScratchDraft) {
-      if (selectedProject !== null && isMultiRepoSession(selectedProject)) {
-        const required = resolveRequiredSessionRepositories({
-          activeProject: selectedProject,
-          allProjects: projects,
-        });
-        if (required?.kind !== "portable") return false;
-        const targetServerConfig = serverConfigs.get(environmentId);
-        const match = resolveTargetEnvironmentSessionMatch({
-          required: required.repositories,
-          targetEnvironmentId: environmentId,
-          allProjects: projects,
-          sameFolder: true,
-          supportsMultiRepositoryWorkspaces:
-            targetServerConfig?.environment.capabilities.multiRepositoryWorkspaces === true,
-          canCreateWorkspace: readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
-          includeSetupScripts: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
-          allowCustomRootCompose: true,
-        });
-        if (match === null) return false;
-        if (match.kind !== "adhoc-group") {
-          setProject(match.project);
-          return true;
-        }
-        const activeSwitch = latestSwitchRef.current;
-        if (activeSwitch?.flowKey === flowKey && activeSwitch.environmentId === environmentId) {
-          return false;
-        }
-        const request = { id: ++nextSwitchIdRef.current, environmentId, flowKey };
-        latestSwitchRef.current = request;
-        setSwitchingToEnvironmentId(environmentId);
-        const { projectKey } = readFlow();
-        const isCurrent = () => latestSwitchRef.current === request;
-        const resetIfCurrent = () => {
-          if (isCurrent()) {
-            latestSwitchRef.current = null;
-            setSwitchingToEnvironmentId(null);
-          }
-        };
-        const attemptKey = JSON.stringify([
-          environmentId,
-          match.flattened.roots
-            .map((root) =>
-              JSON.stringify([
-                normalizeProjectPathForComparison(root.sourcePath),
-                root.accessIntent,
-                root.defaultBaseRef ?? "HEAD",
-              ]),
-            )
-            .sort(),
-        ]);
-        let attempt = groupAttemptsRef.current.get(attemptKey);
-        if (!attempt) {
-          attempt = {
-            projectId: ProjectId.make(uuidv4()),
-            commandId: CommandId.make(uuidv4()),
-          };
-          groupAttemptsRef.current.set(attemptKey, attempt);
-        }
-        const outcome = await createAndWaitForMultiRepoWorkspace({
-          create: () =>
-            createProject({
-              environmentId,
-              input: {
-                ...workspaceCreateInput({
-                  projectId: attempt.projectId,
-                  title: match.title,
-                  roots: match.flattened.roots,
-                  legacyPrimaryRoot:
-                    targetServerConfig?.environment.capabilities.repositoryTags !== true,
-                }),
-                commandId: attempt.commandId,
-              },
-            }),
-          wait: (projectId) => waitForProject({ environmentId, projectId }, 15_000),
-        });
-        if (outcome.kind === "created" && outcome.project !== null) {
-          groupAttemptsRef.current.delete(attemptKey);
-        }
-        if (!isCurrent()) return false;
-        resetIfCurrent();
-        if (outcome.kind === "failure") {
-          if (!isAtomCommandInterrupted(outcome.result)) {
-            const error = squashAtomCommandFailure(outcome.result);
-            Dialog.alert(
-              m(msg("Could not switch machine")),
-              errorDisplayMessage(error, m) ?? m(msg("An error occurred.")),
-            );
-          }
-          return false;
-        }
-        if (outcome.kind === "thrown") {
-          Dialog.alert(
-            m(msg("Could not switch machine")),
-            errorDisplayMessage(outcome.error, m) ?? m(msg("An error occurred.")),
-          );
-          return false;
-        }
-        if (readFlow().projectKey !== projectKey || isCrossEnvironmentSecuredDraft(environmentId)) {
-          return false;
-        }
-        if (!outcome.project) {
-          Dialog.alert(
-            m(msg("Could not switch machine")),
-            m(msg("The workspace is not available on this device yet. Try again.")),
-          );
-          return false;
-        }
-        setProject(outcome.project);
-        return true;
-      }
-      selectEnvironment(environmentId);
-      return true;
-    }
+  const switchToScratchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
     const activeSwitch = latestSwitchRef.current;
     if (activeSwitch?.flowKey === flowKey && activeSwitch.environmentId === environmentId) {
       return false;
@@ -1148,7 +1045,7 @@ export function NewTaskFlowProvider(
         if (nextText !== text) setComposerDraftText(draftKey, nextText);
       }
       const targetSupportsTags =
-        serverConfigs.get(environmentId)?.environment.capabilities.repositoryTags === true;
+        serverConfigs.get(environmentId)?.environment?.capabilities?.repositoryTags === true;
       setProject(loaded.result.value, targetSupportsTags ? { keepScratchTags: true } : undefined);
       return true;
     }
@@ -1164,6 +1061,161 @@ export function NewTaskFlowProvider(
       );
     }
     return false;
+  };
+  const switchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
+    if (environmentId === selectedEnvironmentId) {
+      clearPendingSwitch();
+      return true;
+    }
+    if (isCrossEnvironmentSecuredDraft(environmentId)) {
+      clearPendingSwitch();
+      return false;
+    }
+    const targetEnvironment = connectedEnvironments.find(
+      (environment) => environment.environmentId === environmentId,
+    );
+    const targetHasScratch =
+      availableScratchWorkspaceRoot(
+        targetEnvironment?.connectionState,
+        serverConfigs.get(environmentId),
+      ) !== null;
+    if (!isScratchDraft) {
+      if (selectedProject !== null && isMultiRepoSession(selectedProject)) {
+        const required = resolveRequiredSessionRepositories({
+          activeProject: selectedProject,
+          allProjects: projects,
+        });
+        const targetServerConfig = serverConfigs.get(environmentId);
+        const match =
+          required?.kind === "portable"
+            ? resolveTargetEnvironmentSessionMatch({
+                required: required.repositories,
+                targetEnvironmentId: environmentId,
+                allProjects: projects,
+                sameFolder: true,
+                supportsMultiRepositoryWorkspaces:
+                  targetServerConfig?.environment.capabilities.multiRepositoryWorkspaces === true,
+                canCreateWorkspace: readEnvironmentScope(
+                  environmentId,
+                  AuthOrchestrationOperateScope,
+                ),
+                includeSetupScripts: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
+                allowCustomRootCompose: true,
+              })
+            : null;
+        if (match !== null) {
+          if (match.kind !== "adhoc-group") {
+            setProject(match.project);
+            return true;
+          }
+          const activeSwitch = latestSwitchRef.current;
+          if (activeSwitch?.flowKey === flowKey && activeSwitch.environmentId === environmentId) {
+            return false;
+          }
+          const request = { id: ++nextSwitchIdRef.current, environmentId, flowKey };
+          latestSwitchRef.current = request;
+          setSwitchingToEnvironmentId(environmentId);
+          const { projectKey } = readFlow();
+          const isCurrent = () => latestSwitchRef.current === request;
+          const resetIfCurrent = () => {
+            if (isCurrent()) {
+              latestSwitchRef.current = null;
+              setSwitchingToEnvironmentId(null);
+            }
+          };
+          const attemptKey = JSON.stringify([
+            environmentId,
+            match.flattened.roots
+              .map((root) =>
+                JSON.stringify([
+                  normalizeProjectPathForComparison(root.sourcePath),
+                  root.accessIntent,
+                  root.defaultBaseRef ?? "HEAD",
+                ]),
+              )
+              .sort(),
+          ]);
+          let attempt = groupAttemptsRef.current.get(attemptKey);
+          if (!attempt) {
+            attempt = {
+              projectId: ProjectId.make(uuidv4()),
+              commandId: CommandId.make(uuidv4()),
+            };
+            groupAttemptsRef.current.set(attemptKey, attempt);
+          }
+          const outcome = await createAndWaitForMultiRepoWorkspace({
+            create: () =>
+              createProject({
+                environmentId,
+                input: {
+                  ...workspaceCreateInput({
+                    projectId: attempt.projectId,
+                    title: match.title,
+                    roots: match.flattened.roots,
+                    legacyPrimaryRoot:
+                      targetServerConfig?.environment.capabilities.repositoryTags !== true,
+                  }),
+                  commandId: attempt.commandId,
+                },
+              }),
+            wait: (projectId) => waitForProject({ environmentId, projectId }, 15_000),
+          });
+          if (outcome.kind === "created" && outcome.project !== null) {
+            groupAttemptsRef.current.delete(attemptKey);
+          }
+          if (!isCurrent()) return false;
+          resetIfCurrent();
+          if (outcome.kind === "failure") {
+            if (!isAtomCommandInterrupted(outcome.result)) {
+              const error = squashAtomCommandFailure(outcome.result);
+              Dialog.alert(
+                m(msg("Could not switch machine")),
+                errorDisplayMessage(error, m) ?? m(msg("An error occurred.")),
+              );
+            }
+            return false;
+          }
+          if (outcome.kind === "thrown") {
+            Dialog.alert(
+              m(msg("Could not switch machine")),
+              errorDisplayMessage(outcome.error, m) ?? m(msg("An error occurred.")),
+            );
+            return false;
+          }
+          if (
+            readFlow().projectKey !== projectKey ||
+            isCrossEnvironmentSecuredDraft(environmentId)
+          ) {
+            return false;
+          }
+          if (!outcome.project) {
+            Dialog.alert(
+              m(msg("Could not switch machine")),
+              m(msg("The workspace is not available on this device yet. Try again.")),
+            );
+            return false;
+          }
+          setProject(outcome.project);
+          return true;
+        }
+      }
+      if (selectEnvironment(environmentId)) {
+        return true;
+      }
+      if (targetHasScratch) {
+        return switchToScratchEnvironment(environmentId);
+      }
+      Dialog.alert(
+        m(msg("Could not switch machine")),
+        m(msg("This environment has no projects yet.")),
+      );
+      return false;
+    }
+    const targetHasProjects = projects.some((project) => project.environmentId === environmentId);
+    if (targetEnvironment !== undefined && !targetHasScratch && targetHasProjects) {
+      return selectEnvironment(environmentId);
+    }
+    return switchToScratchEnvironment(environmentId);
   };
 
   const setWorkspaceMode = (mode: WorkspaceMode) => {
@@ -1467,6 +1519,25 @@ export function NewTaskFlowProvider(
     }
     return orderPinnedEnvironmentsFirst(result, (environment) => environment.isPinned);
   })();
+  const includedEnvironmentIds = new Set(
+    environments.map((environment) => environment.environmentId),
+  );
+  const otherConnectedEnvironments = orderPinnedEnvironmentsFirst(
+    connectedEnvironments
+      .filter(
+        (environment) =>
+          environment.isEnabled &&
+          !includedEnvironmentIds.has(environment.environmentId) &&
+          (environment.connectionState === "connected" ||
+            projects.some((project) => project.environmentId === environment.environmentId)),
+      )
+      .map((environment) => ({
+        environmentId: environment.environmentId,
+        environmentLabel: environment.environmentLabel,
+        isPinned: environment.isPinned,
+      })),
+    (environment) => environment.isPinned,
+  );
 
   // Also while the first read is in flight: its answer may predate the repository.
   const awaitsRepositoryChoice =
@@ -1523,6 +1594,7 @@ export function NewTaskFlowProvider(
     setBotSupervision,
     expandedProvider,
     environments,
+    otherConnectedEnvironments,
     selectedProject,
     linkedEnvironments,
     isScratchDraft,

@@ -59,7 +59,10 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import { PeerLinkStatus } from "./peerLink.ts";
 import {
+  DELEGATED_FORK_MAX_TOKEN_CAP,
   DelegatedTaskAttachedLocalDiff,
+  DelegatedTaskContextMode,
+  DelegatedTaskContextSource,
   DelegatedTaskFallbackAttribution,
   PeerCatalogQuotaStatus,
 } from "./peerModel.ts";
@@ -194,6 +197,20 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+// Codex hides `minimum` and `maximum` from the model, so a value above the maximum clamps on
+// decode instead of failing the call; pagination returns the rest. Values below 1 still fail:
+// 0 asks for nothing, and answering it with one item would be a different request.
+export const clampedPositiveInt = (maximum: number) =>
+  PositiveInt.pipe(
+    Schema.decodeTo(
+      PositiveInt.check(Schema.isLessThanOrEqualTo(maximum)),
+      SchemaTransformation.transform({
+        decode: (value) => Math.min(value, maximum),
+        encode: (value) => value,
+      }),
+    ),
+  );
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   profile: Schema.optional(TrimmedNonEmptyString).annotate({
     description: "Agent profile id, slug, or name; explicit target overrides.",
@@ -239,6 +256,21 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   ).annotate({
     description:
       "Register the delegated child on the calling thread's coordination board under this handle and optional role.",
+  }),
+  contextMode: Schema.optional(
+    DelegatedTaskContextMode.annotate({
+      description:
+        "Default 'fresh' (no parent history; required for independent reviews/audits). 'fork_parent': read-only budgeted snapshot of this thread so far (works while running). 'fork_thread': snapshot another accessible thread via contextSourceThreadId.",
+    }),
+  ),
+  contextSourceThreadId: Schema.optional(
+    ThreadId.annotate({
+      description: "Required and allowed only when contextMode is 'fork_thread'.",
+    }),
+  ),
+  contextMaxTokens: Schema.optional(clampedPositiveInt(DELEGATED_FORK_MAX_TOKEN_CAP)).annotate({
+    description:
+      "Optional token cap for forked context (min 1024, default 8000, max 16000). Only with contextMode 'fork_parent' or 'fork_thread'.",
   }),
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
@@ -334,6 +366,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   }),
   fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
   attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
+  contextSource: Schema.optional(DelegatedTaskContextSource),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
@@ -423,20 +456,6 @@ export const OrchestratorMcpEnvironmentTarget = Schema.optional(
       "Linked environment to act in. Omit for this one. Ids are then that environment's.",
   }),
 );
-
-// Codex hides `minimum` and `maximum` from the model, so a value above the maximum clamps on
-// decode instead of failing the call; pagination returns the rest. Values below 1 still fail:
-// 0 asks for nothing, and answering it with one item would be a different request.
-export const clampedPositiveInt = (maximum: number) =>
-  PositiveInt.pipe(
-    Schema.decodeTo(
-      PositiveInt.check(Schema.isLessThanOrEqualTo(maximum)),
-      SchemaTransformation.transform({
-        decode: (value) => Math.min(value, maximum),
-        encode: (value) => value,
-      }),
-    ),
-  );
 
 export const OrchestratorMcpThreadListInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,

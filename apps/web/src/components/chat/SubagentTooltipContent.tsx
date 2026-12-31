@@ -6,6 +6,7 @@ import type {
   ProviderDriverKind,
   ProviderInstanceId,
   OrchestrationV2Subagent,
+  DelegatedTaskContextSource,
 } from "@t3tools/contracts";
 import {
   resolveSubagentMetadata,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import { ThreadHoverCard } from "../ThreadHoverCard";
 import { MiddleTruncate } from "../ui/middle-truncate";
+import { DelegatedContextSourceDetail } from "./DelegatedContextSource";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
 import { isSensitiveBranchName } from "~/privacy/privacyMode";
@@ -48,6 +50,7 @@ export function SubagentTooltipContent(props: {
     | undefined;
   parentProject?: Pick<OrchestrationProjectShell, "workspaceRoot"> | undefined;
   childProject?: Pick<OrchestrationProjectShell, "id" | "title" | "workspaceRoot"> | undefined;
+  contextSource?: DelegatedTaskContextSource | undefined;
   status: OrchestrationV2TurnItemStatus;
   result?: string | null | undefined;
   progress?: string | null | undefined;
@@ -216,6 +219,7 @@ export function SubagentTooltipContent(props: {
           </div>
         );
       })}
+      <DelegatedContextSourceDetail contextSource={props.contextSource} />
       {preview ? (
         <div className="flex min-w-0 items-center gap-2">
           <TerminalIcon aria-hidden className="size-3 shrink-0" />

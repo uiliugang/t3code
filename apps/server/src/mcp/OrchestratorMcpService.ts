@@ -10,6 +10,8 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   BoardId,
   CommandId,
+  type DelegatedTaskContextForkRequest,
+  type DelegatedTaskContextSource,
   type DelegatedTaskFallbackAttribution,
   EnvironmentId,
   linkOriginIsFenced,
@@ -218,6 +220,16 @@ import {
   withoutAgentModePicks,
 } from "./delegatedTaskModes.ts";
 import {
+  authorizeDelegatedContextSource,
+  composeRemoteDelegatedPrompt,
+  validateDelegatedContextInput,
+} from "./delegatedTaskContext.ts";
+import {
+  DELEGATED_CONTEXT_BUDGET_REFUSAL,
+  formatRemoteDelegatedContextBlock,
+  type DelegatedContextSnapshot,
+} from "../orchestration-v2/ContextHandoffService.ts";
+import {
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
@@ -238,7 +250,10 @@ import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
 import * as PeerRouteDecisionStore from "../peer/PeerRouteDecisionStore.ts";
 import { resolveMatchingRepoEnvironments } from "../peer/PeerRepoMatching.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
-import { prepareRemoteWorkspaceContext } from "../peer/RemoteWorkspaceContextGuard.ts";
+import {
+  prepareRemoteWorkspaceContext,
+  REMOTE_LAUNCH_MESSAGE_MAX_CHARS,
+} from "../peer/RemoteWorkspaceContextGuard.ts";
 import {
   type LocalModelCandidate,
   VirtualModelFallbackCooldownStore,
@@ -3516,6 +3531,7 @@ const make = Effect.gen(function* () {
       ...(task.attachedLocalDiff === undefined
         ? {}
         : { attachedLocalDiff: task.attachedLocalDiff }),
+      ...(task.contextSource === undefined ? {} : { contextSource: task.contextSource }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) ||
@@ -3721,6 +3737,7 @@ const make = Effect.gen(function* () {
       ...(task.attachedLocalDiff === undefined
         ? {}
         : { attachedLocalDiff: task.attachedLocalDiff }),
+      ...(task.contextSource === undefined ? {} : { contextSource: task.contextSource }),
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
 
@@ -4842,6 +4859,42 @@ const make = Effect.gen(function* () {
             readonly childThreadId: ThreadId | null;
           };
 
+      const resolveDelegatedContext = Effect.fn("OrchestratorMcpService.resolveDelegatedContext")(
+        function* (
+          contextInput: OrchestratorMcpDelegateTaskInput,
+          targetProjectId: ProjectId,
+          protectedBotThreadId: ThreadId | null | undefined,
+        ): Effect.fn.Return<DelegatedTaskContextForkRequest | undefined, OrchestratorMcpFailure> {
+          const validated = yield* validateDelegatedContextInput(contextInput);
+          if (validated.mode === "fresh") return undefined;
+          const sourceThreadId =
+            validated.mode === "fork_parent" ? parent.thread.id : validated.sourceThreadId;
+          const sourceShell = yield* threadManagement
+            .getThreadShell(sourceThreadId)
+            .pipe(Effect.mapError(threadManagementFailure));
+          if (sourceShell === null || sourceShell.deletedAt !== null) {
+            return yield* threadNotFound(
+              threadManagement,
+              scope,
+              sourceThreadId,
+              `Context source thread ${sourceThreadId} was not found.`,
+            );
+          }
+          yield* authorizeDelegatedContextSource({
+            scope,
+            parentThread: parent.thread,
+            targetProjectId,
+            sourceShell,
+            protectedBotThreadId,
+          });
+          return {
+            mode: validated.mode,
+            sourceThreadId,
+            maxTokens: validated.maxTokens,
+          } satisfies DelegatedTaskContextForkRequest;
+        },
+      );
+
       const dispatchPhase: Effect.Effect<DispatchedDelegation, OrchestratorMcpFailure> = Effect.gen(
         function* () {
           const isRetryOfLocalDelegation =
@@ -4850,6 +4903,11 @@ const make = Effect.gen(function* () {
             input.clientRequestId !== undefined &&
             !isRetryOfLocalDelegation &&
             (yield* threadManagement.hasReceipt(remoteCommandId));
+
+          if (!isRetryOfLocalDelegation) {
+            // Reject invalid context combinations before routing, probes, or any target work.
+            yield* validateDelegatedContextInput(input);
+          }
 
           if (isRetryOfRemoteDelegation) {
             const expectedRemoteTaskId = IdAllocator.derive.delegatedTaskNode({
@@ -4939,28 +4997,117 @@ const make = Effect.gen(function* () {
                   readonly attachedLocalDiff?:
                     | import("@t3tools/contracts").DelegatedTaskAttachedLocalDiff
                     | undefined;
+                  readonly contextSource?: DelegatedTaskContextSource | undefined;
                 }
               | undefined;
           }) {
-            const workspacePrep =
-              params.replayPayload !== undefined
-                ? {
-                    remotePrompt:
-                      params.replayPayload.remotePrompt ?? taskPrompt(params.effectiveInput),
-                    attachedLocalDiff: params.replayPayload.attachedLocalDiff,
-                  }
-                : yield* prepareRemoteWorkspaceContext({
-                    parentThreadId: scope.thread.threadId,
-                    parentThread: parent.thread,
-                    sourceProjectId: params.sourceProjectId,
-                    targetEnvironmentLabel: params.environmentLabel,
-                    basePrompt: taskPrompt(params.effectiveInput),
-                    workspaceContextMode: params.effectiveInput.workspaceContextMode,
-                    toolName: "delegate_task",
-                  }).pipe(
-                    Effect.provideService(ProjectService.ProjectService, projects),
-                    Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver),
+            const baseTaskPrompt = taskPrompt(params.effectiveInput);
+            if (baseTaskPrompt.length > REMOTE_LAUNCH_MESSAGE_MAX_CHARS) {
+              return yield* failure(
+                "invalid_request",
+                'Prompt leaves no room within the 120,000-character remote message limit. Shorten the prompt or retry with workspaceContextMode: "remote-repo-only".',
+              );
+            }
+            let workspacePrep: {
+              readonly remotePrompt: string;
+              readonly attachedLocalDiff?:
+                | import("@t3tools/contracts").DelegatedTaskAttachedLocalDiff
+                | undefined;
+            };
+            let remoteContextSource: DelegatedTaskContextSource | undefined;
+            if (params.replayPayload !== undefined) {
+              remoteContextSource = params.replayPayload.contextSource;
+              workspacePrep = {
+                remotePrompt: params.replayPayload.remotePrompt ?? baseTaskPrompt,
+                attachedLocalDiff: params.replayPayload.attachedLocalDiff,
+              };
+            } else {
+              // Resolve and authorize the context source before dirty-checkout checks.
+              const contextFork = yield* resolveDelegatedContext(
+                params.effectiveInput,
+                params.sourceProjectId,
+                scope.botThreadId ?? settings.botThreadId,
+              );
+              let snapshot: DelegatedContextSnapshot | undefined;
+              let reserveChars = 0;
+              if (contextFork !== undefined) {
+                snapshot = yield* threadManagement
+                  .prepareDelegatedContextSnapshot({
+                    mode: contextFork.mode,
+                    sourceThreadId: contextFork.sourceThreadId,
+                    projectId: params.sourceProjectId,
+                    requestedMaxTokens: contextFork.maxTokens,
+                    remoteEnvironmentId: scope.environmentId,
+                  })
+                  .pipe(
+                    Effect.mapError((error) =>
+                      error._tag === "ThreadManagementThreadNotFoundError"
+                        ? failure(
+                            "thread_not_found",
+                            `Context source thread ${contextFork.sourceThreadId} was not found.`,
+                          )
+                        : threadManagementFailure(error),
+                    ),
                   );
+                if (snapshot.hasEligibleSourceItems && !snapshot.hasContent) {
+                  return yield* failure("invalid_request", DELEGATED_CONTEXT_BUDGET_REFUSAL);
+                }
+                const actualSnapshotChars = snapshot.hasContent
+                  ? formatRemoteDelegatedContextBlock(snapshot, REMOTE_LAUNCH_MESSAGE_MAX_CHARS)
+                      .block.length
+                  : 0;
+                if (snapshot.hasEligibleSourceItems && actualSnapshotChars === 0) {
+                  return yield* failure(
+                    "invalid_request",
+                    'Prompt leaves no room within the 120,000-character remote message limit to attach the requested forked context snapshot. Shorten the prompt, lower contextMaxTokens, or retry with contextMode: "fresh".',
+                  );
+                }
+                const availableForAdditions = Math.max(
+                  0,
+                  REMOTE_LAUNCH_MESSAGE_MAX_CHARS - baseTaskPrompt.length - 2,
+                );
+                reserveChars =
+                  actualSnapshotChars === 0
+                    ? 0
+                    : Math.min(actualSnapshotChars + 2, Math.floor(availableForAdditions / 2));
+              }
+              workspacePrep = yield* prepareRemoteWorkspaceContext({
+                parentThreadId: scope.thread.threadId,
+                parentThread: parent.thread,
+                sourceProjectId: params.sourceProjectId,
+                targetEnvironmentLabel: params.environmentLabel,
+                basePrompt: baseTaskPrompt,
+                ...(reserveChars > 0 ? { reserveChars } : {}),
+                workspaceContextMode: params.effectiveInput.workspaceContextMode,
+                toolName: "delegate_task",
+              }).pipe(
+                Effect.provideService(ProjectService.ProjectService, projects),
+                Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver),
+              );
+              if (contextFork !== undefined && snapshot !== undefined) {
+                const composed = composeRemoteDelegatedPrompt({
+                  basePrompt: workspacePrep.remotePrompt,
+                  snapshot,
+                });
+                if (
+                  (snapshot.hasEligibleSourceItems || snapshot.hasContent) &&
+                  composed.contextSource === undefined
+                ) {
+                  return yield* failure(
+                    "invalid_request",
+                    'Prompt leaves no room within the 120,000-character remote message limit to attach the requested forked context snapshot. Shorten the prompt, lower contextMaxTokens, or retry with contextMode: "fresh".',
+                  );
+                }
+                workspacePrep = { ...workspacePrep, remotePrompt: composed.prompt };
+                remoteContextSource = composed.contextSource;
+              }
+            }
+            if (workspacePrep.remotePrompt.length > REMOTE_LAUNCH_MESSAGE_MAX_CHARS) {
+              return yield* failure(
+                "invalid_request",
+                'Prompt leaves no room within the 120,000-character remote message limit. Shorten the prompt or retry with workspaceContextMode: "remote-repo-only".',
+              );
+            }
 
             // Pin durably ONLY after workspace checks pass and immediately before sending to the peer.
             if (params.replayPayload === undefined && input.clientRequestId !== undefined) {
@@ -4987,10 +5134,16 @@ const make = Effect.gen(function* () {
                 ...(params.fallbackAttribution === undefined
                   ? {}
                   : { fallbackAttribution: params.fallbackAttribution }),
-                ...(workspacePrep.attachedLocalDiff === undefined
+                ...(remoteContextSource === undefined
+                  ? {}
+                  : { contextSource: remoteContextSource }),
+                ...(workspacePrep.attachedLocalDiff === undefined &&
+                remoteContextSource === undefined
                   ? {}
                   : {
-                      attachedLocalDiff: workspacePrep.attachedLocalDiff,
+                      ...(workspacePrep.attachedLocalDiff === undefined
+                        ? {}
+                        : { attachedLocalDiff: workspacePrep.attachedLocalDiff }),
                       remotePrompt: workspacePrep.remotePrompt,
                     }),
               });
@@ -5018,6 +5171,9 @@ const make = Effect.gen(function* () {
                 ...(workspacePrep.attachedLocalDiff === undefined
                   ? {}
                   : { attachedLocalDiff: workspacePrep.attachedLocalDiff }),
+                ...(remoteContextSource === undefined
+                  ? {}
+                  : { contextSource: remoteContextSource }),
               },
             );
             return {
@@ -5325,6 +5481,7 @@ const make = Effect.gen(function* () {
               replayPayload: {
                 remotePrompt: pinnedDecision.remotePrompt,
                 attachedLocalDiff: pinnedDecision.attachedLocalDiff,
+                contextSource: pinnedDecision.contextSource,
               },
             });
           } else if (pinnedDecision?.kind === "local") {
@@ -5660,6 +5817,15 @@ const make = Effect.gen(function* () {
               "Delegate multi-repository work with worktree isolation so the child receives a complete independent repository group.",
             );
           }
+          // Resolve and authorize the context source before worktree, quota, or bot-memory prep,
+          // and outside the uninterruptible dispatch region so bad requests fail fast.
+          const delegatedContext = isRetryOfAcceptedDelegation
+            ? undefined
+            : yield* resolveDelegatedContext(
+                input,
+                targetProjectId,
+                scope.botThreadId ?? settings.botThreadId,
+              );
           const targetCwd =
             targetProject !== undefined
               ? targetProject.workspaceRoot
@@ -6062,17 +6228,23 @@ const make = Effect.gen(function* () {
                   ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
                   ...(sharedReadOnly ? { sharedReadOnly: true } : {}),
                   ...(fallbackAttribution === undefined ? {} : { fallbackAttribution }),
+                  ...(delegatedContext === undefined ? {} : { contextFork: delegatedContext }),
                   completionWake: input.mode === "wait" ? "settled_only" : "always",
                 })
                 .pipe(
-                  Effect.mapError((error) =>
-                    error._tag === "ThreadManagementProviderInstanceDisabledError"
-                      ? threadManagementFailure(error)
-                      : failure(
-                          "orchestration_error",
-                          `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                        ),
-                  ),
+                  Effect.mapError((error) => {
+                    if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+                      return threadManagementFailure(error);
+                    }
+                    const detail = userFacingDispatchErrorMessage(error) ?? errorMessage(error);
+                    if (detail.includes(DELEGATED_CONTEXT_BUDGET_REFUSAL)) {
+                      return failure("invalid_request", detail);
+                    }
+                    return failure(
+                      "orchestration_error",
+                      `Unable to create delegated task: ${detail}`,
+                    );
+                  }),
                 );
               const taskEvent = result.storedEvents.find(
                 (stored) =>

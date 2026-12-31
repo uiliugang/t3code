@@ -549,4 +549,76 @@ describe("createVcsStatusRevalidationAtomFamily", () => {
       vi.useRealTimers();
     }
   });
+
+  it("uses makeCooldownInput during wake cooldown without extending the full-refresh cooldown", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const connectedAtom = Atom.make(true);
+      const wakes = new Set<() => void>();
+      const run = vi.fn(() => Effect.succeed(null));
+      const family = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-status", run },
+        makeInput: (cwd) => ({ cwd, omitResult: true }),
+        makeCooldownInput: (cwd) => ({ cwd, omitResult: true, localOnly: true }),
+        connected: () => connectedAtom,
+        refreshOnConnect: false,
+        subscribeWake: (wake: () => void) => {
+          wakes.add(wake);
+          return () => wakes.delete(wake);
+        },
+        wakeDebounceMs: 0,
+        wakeCooldownMs: 30_000,
+        seedCooldownOnMount: true,
+      });
+      const registry = AtomRegistry.make();
+      const wake = () => {
+        for (const listener of wakes) listener();
+      };
+
+      const unmount = registry.mount(family({ environmentId, cwd: "/repo" }));
+
+      // Rapid focus returns within the 30s window run the lighter local-only refresh.
+      await vi.advanceTimersByTimeAsync(10_000);
+      wake();
+      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(10_000);
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(run).toHaveBeenNthCalledWith(1, expect.anything(), {
+        environmentId,
+        input: { cwd: "/repo", omitResult: true, localOnly: true },
+      });
+      expect(run).toHaveBeenNthCalledWith(2, expect.anything(), {
+        environmentId,
+        input: { cwd: "/repo", omitResult: true, localOnly: true },
+      });
+
+      // Cooled-down wakes did not reset the full-refresh timer, so t=30s triggers a full refresh.
+      await vi.advanceTimersByTimeAsync(10_000);
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(3);
+      expect(run).toHaveBeenNthCalledWith(3, expect.anything(), {
+        environmentId,
+        input: { cwd: "/repo", omitResult: true },
+      });
+
+      // Immediately after a full refresh, wakes fall back to the lighter input again.
+      await vi.advanceTimersByTimeAsync(5_000);
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(4);
+      expect(run).toHaveBeenNthCalledWith(4, expect.anything(), {
+        environmentId,
+        input: { cwd: "/repo", omitResult: true, localOnly: true },
+      });
+
+      unmount();
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

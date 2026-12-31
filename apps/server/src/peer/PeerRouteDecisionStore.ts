@@ -1,5 +1,6 @@
 import {
   DelegatedTaskAttachedLocalDiff,
+  DelegatedTaskContextSource,
   DelegatedTaskFallbackAttribution,
   EnvironmentId,
   ModelSelection,
@@ -36,6 +37,7 @@ export const PeerRouteDecision = Schema.Union([
     scratch: Schema.optional(Schema.Boolean),
     fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
     attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
+    contextSource: Schema.optional(DelegatedTaskContextSource),
     remotePrompt: Schema.optional(Schema.String),
   }),
 ]);

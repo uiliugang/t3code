@@ -128,6 +128,7 @@ export function ComposerAddSecretSheet(props: {
   return (
     <Sheet title={gt`Add a secret`} onClose={props.onClose} dismissDisabled={saving}>
       <ScrollView
+        nestedScrollEnabled
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="always"
         contentContainerClassName="gap-4 px-5 pt-2 pb-8"

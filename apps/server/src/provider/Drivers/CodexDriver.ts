@@ -64,7 +64,10 @@ import {
   watchDirectoryEntry,
   watchDirectoryReplacements,
 } from "../../watchDirectoryReplacements.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  DEFAULT_IDLE_READY_REFRESH_INTERVAL,
+  makeManagedServerProvider,
+} from "@t3tools/provider-core/server/managedProvider";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
@@ -658,6 +661,7 @@ export const CodexDriver: ProviderDriver<
       }),
       checkUsageLimits,
       awaitEnrichmentOnRefresh: true,
+      idleReadyRefreshInterval: DEFAULT_IDLE_READY_REFRESH_INTERVAL,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>

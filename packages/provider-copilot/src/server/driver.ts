@@ -13,7 +13,10 @@ import {
   makeCachedProviderMaintenanceResolution,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "@t3tools/provider-core/server/maintenanceResolver";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  DEFAULT_IDLE_READY_REFRESH_INTERVAL,
+  makeManagedServerProvider,
+} from "@t3tools/provider-core/server/managedProvider";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -171,6 +174,7 @@ export const CopilotDriver: ProviderDriver<CopilotSettings, CopilotDriverEnv, Pa
       initialSnapshot: (current) =>
         makePendingCopilotProvider(current.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
+      idleReadyRefreshInterval: DEFAULT_IDLE_READY_REFRESH_INTERVAL,
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings: current, snapshot: provider, publishSnapshot }) =>
         resolveMaintenance().pipe(

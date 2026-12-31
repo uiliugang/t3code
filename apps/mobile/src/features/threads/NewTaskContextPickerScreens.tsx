@@ -222,6 +222,7 @@ export function NewTaskEnvironmentPickerRouteScreen() {
   const insets = useSafeAreaInsets();
   const pinnedEnvironments = flow.environments.filter((environment) => environment.isPinned);
   const otherEnvironments = flow.environments.filter((environment) => !environment.isPinned);
+  const otherConnectedEnvironments = flow.otherConnectedEnvironments;
   const renderRows = (environments: typeof flow.environments) => (
     <PickerSurface>
       {environments.map((environment, index) => (
@@ -286,9 +287,25 @@ export function NewTaskEnvironmentPickerRouteScreen() {
                 </View>
               ) : null}
             </>
-          ) : (
+          ) : flow.environments.length > 0 ? (
             renderRows(flow.environments)
-          )}
+          ) : null}
+          {otherConnectedEnvironments.length > 0 ? (
+            <View className="gap-2">
+              <Text className="px-1 text-xs font-t3-bold uppercase text-foreground-muted">
+                {!flow.isScratchDraft && flow.selectedProject !== null ? (
+                  <T context="section heading for connected environments without the selected project">
+                    Without this project
+                  </T>
+                ) : (
+                  <T context="section heading for connected environments without scratch workspace support">
+                    Projects only
+                  </T>
+                )}
+              </Text>
+              {renderRows(otherConnectedEnvironments)}
+            </View>
+          ) : null}
         </ScrollView>
       </ScreenContent>
     </View>

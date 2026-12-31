@@ -2,6 +2,7 @@ import {
   canonicalJsonDigest,
   CommandId,
   type DelegatedTaskAttachedLocalDiff,
+  type DelegatedTaskContextSource,
   type DelegatedTaskFallbackAttribution,
   type EnvironmentId,
   MessageId,
@@ -113,6 +114,7 @@ export interface RemoteDelegationExtra {
   readonly remotePrompt?: string | undefined;
   readonly fallbackAttribution?: DelegatedTaskFallbackAttribution | undefined;
   readonly attachedLocalDiff?: DelegatedTaskAttachedLocalDiff | undefined;
+  readonly contextSource?: DelegatedTaskContextSource | undefined;
 }
 
 /**
@@ -598,6 +600,7 @@ const make = Effect.gen(function* () {
           ...(extra?.attachedLocalDiff === undefined
             ? {}
             : { attachedLocalDiff: extra.attachedLocalDiff }),
+          ...(extra?.contextSource === undefined ? {} : { contextSource: extra.contextSource }),
         })
         .pipe(
           // The cause goes to the log; the caller learns only that recording failed.

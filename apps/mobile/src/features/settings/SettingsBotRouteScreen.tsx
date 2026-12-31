@@ -695,6 +695,7 @@ function BotModelPickerSheet(props: {
     <Sheet title={gt`Model`} onClose={props.onClose} expanded>
       <LegendList
         renderScrollComponent={NativeScrollView}
+        nestedScrollEnabled
         data={rows}
         estimatedItemSize={64}
         className="flex-1"

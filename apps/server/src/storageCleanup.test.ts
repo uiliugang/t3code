@@ -2069,7 +2069,8 @@ describe("checkpoint ref cleanup", () => {
           outboxQueries = 0;
           restoreQueries = 0;
 
-          // Trigger a project-1 scoped sweep via thread.deleted.
+          // Wait out the startup cooldown, then trigger a project-1 scoped sweep via thread.deleted.
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000);
           const delivered = yield* Deferred.make<void>();
           yield* Queue.offer(events, {
             event: {
@@ -2439,12 +2440,13 @@ describe("checkpoint ref cleanup", () => {
               yield* Deferred.await(delivered);
             });
 
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000);
           yield* emitDeleted("legacy-deleted");
           yield* fixture.service.drain;
           expect(yield* listRefs()).toEqual([]);
           expect(listCalls).toHaveLength(1);
 
-          yield* TestClock.setTime(NOW_MS + 61_000);
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000 + 61_000);
           yield* emitDeleted("legacy-deleted");
           yield* fixture.service.drain;
           expect(listCalls).toHaveLength(1);
@@ -2532,11 +2534,12 @@ describe("checkpoint ref cleanup", () => {
               yield* Deferred.await(delivered);
             });
 
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000);
           yield* emitDeleted("legacy-deleted");
           yield* fixture.service.drain;
           expect(yield* listRefs()).toEqual(deleted);
 
-          yield* TestClock.setTime(NOW_MS + 61_000);
+          yield* TestClock.setTime(NOW_MS + 20 * 60_000);
           yield* emitDeleted("legacy-deleted");
           yield* fixture.service.drain;
           expect(yield* listRefs()).toEqual([]);
@@ -2702,6 +2705,7 @@ describe("deleted workspace artifact cleanup", () => {
               gitOps.push({ operation: input.operation, cwd: input.cwd });
             }),
           );
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000);
           const delivered = yield* Deferred.make<void>();
           yield* Queue.offer(events, {
             event: {
@@ -2848,13 +2852,14 @@ describe("deleted workspace artifact cleanup", () => {
               Effect.orElseSucceed(() => false),
             );
 
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000);
           yield* emitDeleted();
           yield* fixture.service.drain;
           expect(yield* refExists("refs/t3/workspace-baselines/rev-cached/0")).toBe(false);
           expect(listOwnedRefCalls).toHaveLength(1);
           expect(refRepositoryCwds).toEqual([`${repo}/.git`]);
 
-          yield* TestClock.setTime(NOW_MS + 61_000);
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000 + 61_000);
           yield* emitDeleted();
           yield* fixture.service.drain;
           expect(listOwnedRefCalls).toHaveLength(1);
@@ -2946,6 +2951,9 @@ describe("post-merge local base synchronization", () => {
           ? yield* fixture.service.runNow.pipe(Effect.forkChild({ startImmediately: true }))
           : undefined;
         yield* Deferred.succeed(resume, undefined);
+        yield* fixture.service.drain;
+        // The merge-triggered sweep coalesced during the startup cooldown runs once it ends.
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000);
         yield* fixture.service.drain;
         expect(fixture.snapshotReads()).toBe(queueManual ? 3 : 2);
         expect(
@@ -3535,7 +3543,7 @@ describe("merged local branch cleanup", () => {
   );
 
   it.effect(
-    "skips thread snapshot reads when no merged branches exist and caches one read during protection",
+    "reads one thread snapshot per sweep with unmerged candidates and caches it during protection",
     () =>
       runCleanupTest(
         Effect.gen(function* () {
@@ -3549,7 +3557,7 @@ describe("merged local branch cleanup", () => {
 
           const unmergedReport = yield* fixture.service.runNow;
           expect(unmergedReport.counts.failed).toBe(0);
-          expect(fixture.snapshotReads()).toBe(0);
+          expect(fixture.snapshotReads()).toBe(1);
 
           yield* fixture.command(fixture.repo, [
             "merge",
@@ -3564,7 +3572,7 @@ describe("merged local branch cleanup", () => {
 
           const mergedReport = yield* fixture.service.runNow;
           expect(mergedReport.counts.failed).toBe(0);
-          expect(fixture.snapshotReads()).toBe(1);
+          expect(fixture.snapshotReads()).toBe(2);
           expect(fixture.worktreePathReads()).toBe(0);
           expect(
             (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout,
@@ -6205,6 +6213,150 @@ describe("subagent worktree ownership", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
+  it.effect("skips remote Git and PR lookups when every unmerged branch is locally protected", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        let allowPeriodicSweep = true;
+        const fixture = yield* cleanupFixture(disabledCleanup, {
+          autoDeleteMergedBranches: true,
+        }).pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
+        const terminalWorktree = `${fixture.config.worktreesDir}/terminal-branch`;
+        yield* fixture.command(fixture.repo, [
+          "worktree",
+          "add",
+          "-b",
+          "terminal-branch",
+          terminalWorktree,
+        ]);
+        yield* fixture.fs.writeFileString(`${terminalWorktree}/work.txt`, "terminal work\n");
+        yield* fixture.command(terminalWorktree, ["add", "."]);
+        yield* fixture.command(terminalWorktree, ["commit", "-m", "terminal work"]);
+        yield* fixture.fs.utimes(terminalWorktree, 1, 1);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
+        yield* fixture.fs.utimes(fixture.worktree, 1, 1);
+        yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
+        fixture.setPullRequestListResult(mergedPullRequestList([]));
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-running"),
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            status: "running",
+          }),
+        ]);
+        const terminalThreadId = ThreadId.make("thread-terminal");
+        yield* fixture.setTerminals([
+          {
+            threadId: terminalThreadId,
+            terminalId: "term-1",
+            cwd: terminalWorktree,
+            worktreePath: terminalWorktree,
+            status: "running",
+            pid: 1,
+            exitCode: null,
+            exitSignal: null,
+            hasRunningSubprocess: false,
+            label: "Terminal",
+            updatedAt: DateTime.formatIso(at(0)),
+          },
+        ]);
+        const mainBranches: string[] = [];
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.mainBranches") mainBranches.push(input.cwd);
+          }),
+        );
+        const events = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        yield* fixture.activate(
+          Stream.fromQueue(events).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        allowPeriodicSweep = false;
+        const report = yield* fixture.service.latestReport;
+        expect(report?.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "branch",
+            path: "feature",
+            outcome: "kept",
+            reason: "Thread is running or has pending work",
+          }),
+        );
+        expect(report?.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "branch",
+            path: "terminal-branch",
+            outcome: "kept",
+            reason: "Open terminal",
+          }),
+        );
+        expect(fixture.pullRequestListCalls()).toBe(0);
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+        expect(mainBranches).toEqual([]);
+        expect(fixture.primaryRemoteCalls()).toBe(0);
+        expect(fixture.fetchCalls()).toBe(0);
+
+        // The terminal wait target triggers a scoped automatic sweep once the terminal closes.
+        const readsBeforeTerminalClose = fixture.snapshotReads();
+        yield* fixture.closeTerminal(terminalThreadId, "term-1");
+        yield* TestClock.adjust("10 minutes");
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(readsBeforeTerminalClose + 1);
+
+        // The running thread's session wait target triggers another sweep when its session stops.
+        const readsBeforeSessionStop = fixture.snapshotReads();
+        const delivered = yield* Deferred.make<void>();
+        yield* Queue.offer(events, {
+          event: {
+            id: EventId.make("event:session-stopped-locally-protected"),
+            type: "provider-session.updated",
+            threadId: ThreadId.make("thread-running"),
+            occurredAt: at(0),
+            payload: {
+              id: ProviderSessionId.make("session-locally-protected"),
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              status: "stopped",
+              cwd: fixture.worktree,
+              model: null,
+              capabilities: CodexProviderCapabilities,
+              createdAt: at(-DAY_MS),
+              updatedAt: at(0),
+              lastError: null,
+            },
+          },
+          delivered,
+        });
+        yield* Deferred.await(delivered);
+        yield* TestClock.adjust("10 minutes");
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(readsBeforeSessionStop + 1);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+  );
+
   it.effect.each([
     "running",
     "pending",
@@ -6636,6 +6788,8 @@ describe("deleted thread worktrees", () => {
       yield* fixture.service.drain;
       yield* beforeStop;
       const readsBefore = fixture.snapshotReads();
+      // Wait out the startup sweep's cooldown so the stopped-session trigger can run now.
+      yield* TestClock.adjust("10 minutes");
       yield* Deferred.succeed(startupSwept, undefined);
       yield* Deferred.await(delivered);
       yield* fixture.service.drain;
@@ -6933,11 +7087,12 @@ describe("deleted thread worktrees", () => {
             fixture.setSessionLive(false);
           }),
         );
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000);
         yield* Deferred.succeed(startupSwept, undefined);
         yield* Deferred.await(delivered);
         yield* fixture.service.drain;
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* fixture.service.drain;
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
       }).pipe(Effect.provide(cleanupTestLayer)),
@@ -6967,6 +7122,8 @@ describe("deleted thread worktrees", () => {
 
 describe("automatic sweep cooldown", () => {
   const SLOW_SWEEP_MS = 5_000;
+  const MIN_COOLDOWN_MS = 10 * 60_000;
+  const MAX_COOLDOWN_MS = 15 * 60_000;
   const deletedEvent = (id: string): OrchestrationV2DomainEvent =>
     ({
       id: EventId.make(`event:${id}`),
@@ -6981,7 +7138,7 @@ describe("automatic sweep cooldown", () => {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture();
       fixture.setThreads([]);
-      // The startup full sweep takes five seconds, so it arms a five second cooldown.
+      // The startup full sweep takes five seconds, so it arms the ten-minute minimum cooldown.
       let slowed = false;
       fixture.setOnSnapshotRead(
         Effect.suspend(() => {
@@ -7013,17 +7170,18 @@ describe("automatic sweep cooldown", () => {
       yield* Deferred.await(restDelivered);
       yield* Effect.yieldNow;
       expect(fixture.snapshotReads()).toBe(1);
-      yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2 - 1);
+      const deadline = NOW_MS + SLOW_SWEEP_MS + MIN_COOLDOWN_MS;
+      yield* TestClock.setTime(deadline - 1);
       yield* Effect.yieldNow;
       expect(fixture.snapshotReads()).toBe(1);
-      yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2);
+      yield* TestClock.setTime(deadline);
       yield* fixture.service.drain;
       expect(fixture.snapshotReads()).toBe(2);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
   it.effect(
-    "enforces a 60-second minimum cooldown for automatic project sweeps and coalesces distinct projects",
+    "enforces a ten-minute minimum cooldown for automatic project sweeps and coalesces distinct projects",
     () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
@@ -7084,14 +7242,17 @@ describe("automatic sweep cooldown", () => {
             yield* Deferred.await(delivered);
           });
 
-        // A fast (<5s) automatic project sweep still arms a 60s minimum cooldown.
+        // Wait out the startup sweep's cooldown so the project sweep can start now.
+        const base = NOW_MS + MIN_COOLDOWN_MS;
+        yield* TestClock.setTime(base);
+        // A fast 200ms automatic project sweep still arms a ten-minute minimum cooldown.
         const fastMs = 200;
         let step = 0;
         fixture.setOnSnapshotRead(
           Effect.suspend(() => {
             step += 1;
-            if (step === 1) return TestClock.setTime(NOW_MS + fastMs);
-            if (step === 2) return TestClock.setTime(NOW_MS + 60_000 + fastMs + 15_900);
+            if (step === 1) return TestClock.setTime(base + fastMs);
+            if (step === 2) return TestClock.setTime(base + fastMs + MIN_COOLDOWN_MS + 15_900);
             return Effect.void;
           }),
         );
@@ -7120,31 +7281,32 @@ describe("automatic sweep cooldown", () => {
         yield* Effect.yieldNow;
         expect(fixture.snapshotReads()).toBe(2);
 
-        yield* TestClock.setTime(NOW_MS + fastMs + 60_000 - 1);
+        const coalescedAt = base + fastMs + MIN_COOLDOWN_MS;
+        yield* TestClock.setTime(coalescedAt - 1);
         yield* Effect.yieldNow;
         expect(fixture.snapshotReads()).toBe(2);
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
         expect(yield* fixture.fs.exists(worktreeB)).toBe(true);
 
         // That coalesced sweep takes 15.9s and cleans both projects in a single pass.
-        yield* TestClock.setTime(NOW_MS + fastMs + 60_000);
+        yield* TestClock.setTime(coalescedAt);
         yield* fixture.service.drain;
         expect(fixture.snapshotReads()).toBe(3);
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
         expect(yield* fixture.fs.exists(worktreeB)).toBe(false);
 
-        // A 15.9s automatic project sweep also enforces the 60s minimum cooldown (not 15.9s).
-        const after15900 = NOW_MS + fastMs + 60_000 + 15_900;
+        // A 15.9s automatic project sweep also enforces the ten-minute minimum cooldown (not 15.9s).
+        const after15900 = coalescedAt + 15_900;
         yield* emit(projectDeletedEvent("after-15900", ProjectId.make("project-1")));
         yield* Effect.yieldNow;
         expect(fixture.snapshotReads()).toBe(3);
         yield* TestClock.setTime(after15900 + 15_900);
         yield* Effect.yieldNow;
         expect(fixture.snapshotReads()).toBe(3);
-        yield* TestClock.setTime(after15900 + 60_000 - 1);
+        yield* TestClock.setTime(after15900 + MIN_COOLDOWN_MS - 1);
         yield* Effect.yieldNow;
         expect(fixture.snapshotReads()).toBe(3);
-        yield* TestClock.setTime(after15900 + 60_000);
+        yield* TestClock.setTime(after15900 + MIN_COOLDOWN_MS);
         yield* fixture.service.drain;
         expect(fixture.snapshotReads()).toBe(4);
       }).pipe(Effect.provide(cleanupTestLayer)),
@@ -7191,7 +7353,9 @@ describe("automatic sweep cooldown", () => {
             yield* Deferred.await(delivered);
           });
 
-        // Fast automatic project sweep arms the 60s cooldown.
+        // Wait out the startup sweep's cooldown, then arm the ten-minute cooldown with a fast sweep.
+        const base = NOW_MS + MIN_COOLDOWN_MS;
+        yield* TestClock.setTime(base);
         yield* emit(deletedEvent("arm-cooldown"));
         yield* fixture.service.drain;
         expect(fixture.snapshotReads()).toBe(2);
@@ -7233,12 +7397,12 @@ describe("automatic sweep cooldown", () => {
         // Recreate an expired artifact to confirm the queued automatic sweep stayed promoted to full.
         yield* fixture.fs.writeFileString(artifact, "capture");
         yield* fixture.fs.utimes(artifact, 1, 1);
-        yield* TestClock.setTime(NOW_MS + 60_000 - 1);
+        yield* TestClock.setTime(base + MIN_COOLDOWN_MS - 1);
         yield* Effect.yieldNow;
         expect(fixture.snapshotReads()).toBe(3);
         expect(yield* fixture.fs.exists(artifact)).toBe(true);
 
-        yield* TestClock.setTime(NOW_MS + 60_000);
+        yield* TestClock.setTime(base + MIN_COOLDOWN_MS);
         yield* fixture.service.drain;
         expect(fixture.snapshotReads()).toBe(4);
         expect(yield* fixture.fs.exists(artifact)).toBe(false);
@@ -7297,6 +7461,7 @@ describe("automatic sweep cooldown", () => {
         const delivered = yield* Deferred.make<void>();
         yield* Queue.offer(events, { event: deletedEvent("skip-global"), delivered });
         yield* Deferred.await(delivered);
+        yield* TestClock.setTime(NOW_MS + MIN_COOLDOWN_MS);
         yield* fixture.service.drain;
 
         const scopedReport = yield* fixture.service.latestReport;
@@ -7327,7 +7492,7 @@ describe("automatic sweep cooldown", () => {
       }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
-  it.effect("arms a cooldown longer than one minute for a slow automatic sweep", () =>
+  it.effect("arms a cooldown matching a slow automatic sweep longer than ten minutes", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture();
@@ -7360,14 +7525,17 @@ describe("automatic sweep cooldown", () => {
       yield* fixture.service.drain;
       expect(fixture.snapshotReads()).toBe(1);
 
-      // A 70 second automatic sweep used to be capped at a 60 second cooldown.
-      const slowMs = 70_000;
+      // Wait out the startup cooldown so the next automatic sweep runs at a known time.
+      const base = NOW_MS + MIN_COOLDOWN_MS;
+      yield* TestClock.setTime(base);
+      // A twelve-minute automatic sweep arms a twelve-minute cooldown, not the ten-minute floor.
+      const slowMs = 12 * 60_000;
       let slowed = false;
       fixture.setOnSnapshotRead(
         Effect.suspend(() => {
           if (slowed) return Effect.void;
           slowed = true;
-          return TestClock.setTime(NOW_MS + slowMs);
+          return TestClock.setTime(base + slowMs);
         }),
       );
       yield* Deferred.succeed(sendFirst, undefined);
@@ -7380,16 +7548,16 @@ describe("automatic sweep cooldown", () => {
       yield* Deferred.await(restDelivered);
       yield* Effect.yieldNow;
       expect(fixture.snapshotReads()).toBe(2);
-      yield* TestClock.setTime(NOW_MS + slowMs + 60_000);
+      yield* TestClock.setTime(base + slowMs + MIN_COOLDOWN_MS);
       yield* Effect.yieldNow;
       expect(fixture.snapshotReads()).toBe(2);
-      yield* TestClock.setTime(NOW_MS + slowMs * 2);
+      yield* TestClock.setTime(base + slowMs * 2);
       yield* fixture.service.drain;
       expect(fixture.snapshotReads()).toBe(3);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
-  it.effect("caps a slow automatic sweep's cooldown at ten minutes", () =>
+  it.effect("caps a slow automatic sweep's cooldown at fifteen minutes", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture();
@@ -7413,7 +7581,7 @@ describe("automatic sweep cooldown", () => {
           ),
         ),
       );
-      // The startup sweep takes twenty minutes but may only defer the next sweep by ten.
+      // The startup sweep takes twenty minutes but may only defer the next sweep by fifteen.
       yield* fixture.service.reports.pipe(
         Stream.filter((report) => report !== null),
         Stream.take(1),
@@ -7426,10 +7594,10 @@ describe("automatic sweep cooldown", () => {
       yield* Deferred.await(delivered);
       yield* Effect.yieldNow;
       expect(fixture.snapshotReads()).toBe(1);
-      yield* TestClock.setTime(NOW_MS + twentyMinutes + 10 * 60_000 - 1);
+      yield* TestClock.setTime(NOW_MS + twentyMinutes + MAX_COOLDOWN_MS - 1);
       yield* Effect.yieldNow;
       expect(fixture.snapshotReads()).toBe(1);
-      yield* TestClock.setTime(NOW_MS + twentyMinutes + 10 * 60_000);
+      yield* TestClock.setTime(NOW_MS + twentyMinutes + MAX_COOLDOWN_MS);
       yield* fixture.service.drain;
       expect(fixture.snapshotReads()).toBe(2);
     }).pipe(Effect.provide(cleanupTestLayer)),
@@ -7458,7 +7626,7 @@ describe("automatic sweep cooldown", () => {
           ),
         ),
       );
-      // The startup automatic sweep is slow and arms a five-second monotonic cooldown.
+      // The startup automatic sweep is slow and arms the ten-minute monotonic cooldown.
       yield* fixture.service.reports.pipe(
         Stream.filter((report) => report !== null),
         Stream.take(1),
@@ -7475,8 +7643,8 @@ describe("automatic sweep cooldown", () => {
       yield* Effect.yieldNow;
       expect(fixture.snapshotReads()).toBe(1);
 
-      // Five seconds of monotonic time (and wall time here) release the queued sweep.
-      yield* TestClock.setTime(NOW_MS - 60 * 60_000 + SLOW_SWEEP_MS);
+      // Ten minutes of monotonic time (and wall time here) release the queued sweep.
+      yield* TestClock.setTime(NOW_MS - 60 * 60_000 + MIN_COOLDOWN_MS);
       yield* fixture.service.drain;
       expect(fixture.snapshotReads()).toBe(2);
     }).pipe(Effect.provide(cleanupTestLayer)),
@@ -7555,7 +7723,7 @@ describe("automatic sweep cooldown", () => {
       expect(fixture.snapshotReads()).toBe(2);
 
       // The automatic sweep still runs once the cooldown ends.
-      yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2);
+      yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS + MIN_COOLDOWN_MS);
       yield* Effect.yieldNow;
       yield* fixture.service.drain;
       expect(fixture.snapshotReads()).toBe(3);
@@ -8315,11 +8483,16 @@ describe("storage cleanup reports and local file policies", () => {
     (worktreeOnDelete) =>
       runCleanupTest(
         Effect.gen(function* () {
+          let allowPeriodicSweep = true;
           const fixture = yield* cleanupFixture({
             ...disabledCleanup,
             worktreeAfterDays: 8,
             worktreeOnDelete,
-          });
+          }).pipe(
+            Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+              shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+            } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+          );
           fixture.setThreads([]);
           fixture.setDeletedThreads([
             shell({ branch: "feature", worktreePath: fixture.worktree, deletedAt: at(0) }),
@@ -8348,7 +8521,10 @@ describe("storage cleanup reports and local file policies", () => {
             Stream.runDrain,
           );
           yield* fixture.service.drain;
+          allowPeriodicSweep = false;
           const startupReads = fixture.snapshotReads();
+          // Wait out the startup sweep's cooldown so subsequent automatic triggers run now.
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000);
           const publish = Effect.fn("StorageCleanupTest.publish")(function* (
             event: OrchestrationV2DomainEvent,
           ) {
@@ -8394,13 +8570,13 @@ describe("storage cleanup reports and local file policies", () => {
           expect(fixture.snapshotReads()).toBe(startupReads + Number(worktreeOnDelete));
           expect(fixture.sessionLiveChecks()).toBe(worktreeOnDelete ? 6 : 0);
 
-          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("10 minutes");
           yield* publish(sessionUpdated("stopped", ""));
           expect(fixture.snapshotReads()).toBe(startupReads + 2 * Number(worktreeOnDelete));
           expect(fixture.sessionLiveChecks()).toBe(worktreeOnDelete ? 6 : 0);
 
           fixture.setSessionLive(true);
-          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("10 minutes");
           yield* publish({
             id: EventId.make("event:thread:deleted"),
             type: "thread.deleted",
@@ -8492,6 +8668,7 @@ describe("storage cleanup reports and local file policies", () => {
             Stream.runCollect,
           );
           expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+          yield* TestClock.setTime(NOW_MS + 10 * 60_000);
           fixture.setSessionLive(false);
           yield* Deferred.succeed(release, undefined);
           yield* fixture.service.reports.pipe(
@@ -10435,6 +10612,8 @@ it.effect(
         });
 
         const readsAfterStartup = fixture.snapshotReads();
+        // Wait out the startup sweep's cooldown so the blocking terminal close triggers a sweep.
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000);
         yield* fixture.closeTerminal(ThreadId.make("thread-unrelated"), "term-unrelated");
         yield* fixture.service.drain;
         expect(fixture.snapshotReads()).toBe(readsAfterStartup);
@@ -10452,7 +10631,7 @@ it.effect(
           }),
         );
 
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* publishSessionStop("session-unrelated", unrelatedDir);
         expect(fixture.snapshotReads()).toBe(readsAfterTerminalClose);
 
@@ -10558,6 +10737,8 @@ it.effect(
         });
 
         const readsAfterStartup = fixture.snapshotReads();
+        // Wait out the startup sweep's cooldown so the terminal close triggers a sweep.
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000);
         yield* publishSessionStop("session-unrelated-before-close", unrelatedDir);
         expect(fixture.snapshotReads()).toBe(readsAfterStartup);
 
@@ -10754,7 +10935,8 @@ it.effect("retries an occupancy-blocked workspace group when its terminal closes
       expect(initial?.counts.removed).toBe(0);
       expect(fixture.workspaceRemovals()).toBe(0);
 
-      // Closing the blocking terminal immediately schedules a retry sweep that removes the group.
+      // Wait out the startup cooldown, then closing the blocking terminal schedules a retry sweep.
+      yield* TestClock.setTime(NOW_MS + 10 * 60_000);
       yield* fixture.closeTerminal(ThreadId.make("thread-1"), "term-workspace");
       yield* fixture.service.drain;
       expect(fixture.workspaceRemovals()).toBe(1);
@@ -11119,7 +11301,7 @@ it.effect(
         expect(fixture.branchPullRequestCalls()).toHaveLength(1);
 
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerSecondSweep, undefined);
         yield* Deferred.await(secondDelivered);
         yield* fixture.service.drain;
@@ -12539,7 +12721,7 @@ it.effect("invalidates only the merged repository in unmergedBranchPrCache on me
         }),
       );
       fixture.clearBranchPullRequestCalls();
-      yield* TestClock.adjust("1 minute");
+      yield* TestClock.adjust("10 minutes");
       yield* Deferred.succeed(triggerMerge, undefined);
       yield* Deferred.await(mergeDelivered);
       yield* fixture.service.drain;
@@ -12667,7 +12849,7 @@ it.effect.each(["merge", "domain"] as const)(
         ).toEqual(["feature", "feature-other"]);
 
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
@@ -12785,7 +12967,7 @@ it.effect(
 
         // A backwards wall-clock jump invalidates the entry cached at +6h.
         fixture.clearCommitPullRequestCalls();
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.commitPullRequestCalls()).toEqual([
@@ -12819,7 +13001,7 @@ it.effect(
         yield* triggerAutomaticSweep;
         expect(fixture.commitPullRequestCalls()).toHaveLength(0);
 
-        yield* TestClock.setTime(openAtMs + 15 * 60_000);
+        yield* TestClock.setTime(openAtMs + 20 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.commitPullRequestCalls()).toEqual([
           { cwd: path.resolve(repo), commit: headSha, options: undefined },
@@ -12906,7 +13088,7 @@ it.effect(
           } as GitManager.GitBranchPullRequest,
         });
         fixture.clearCommitPullRequestCalls();
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
@@ -12997,7 +13179,7 @@ it.effect(
         expect(fixture.commitPullRequestCalls()).toHaveLength(1);
 
         fixture.clearCommitPullRequestCalls();
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerOtherMerge, undefined);
         yield* Deferred.await(otherMergeDelivered);
         yield* fixture.service.drain;
@@ -13029,13 +13211,18 @@ it.effect(
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
+        let allowPeriodicSweep = true;
         const fixture = yield* cleanupFixture({
           ...DEFAULT_SERVER_SETTINGS.storageCleanup,
           worktreeOnMerge: true,
           worktreeOnDelete: true,
           worktreeAfterDays: 30,
           worktreeSettledAfterDays: null,
-        });
+        }).pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
         const { repo, worktree, command, fs } = fixture;
         const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
         yield* command(remote, ["init", "--bare", "-b", "main"]);
@@ -13112,11 +13299,12 @@ it.effect(
           Stream.runDrain,
         );
         yield* fixture.service.drain;
+        allowPeriodicSweep = false;
         expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
 
         // Rapid automatic sweep within 15 minutes reuses unmergedWorktreePrCache.
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.adjust("5 minutes");
+        yield* TestClock.adjust("10 minutes");
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
@@ -13145,7 +13333,7 @@ it.effect(
           } as GitManager.GitBranchPullRequest,
         });
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
@@ -13286,12 +13474,14 @@ it.effect(
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
         // An unrelated repository merge without headBranch preserves this repo's cache entry.
-        yield* TestClock.setTime(NOW_MS + 30 * 60_000);
+        // The merge triggers its own automatic sweep (past the 10-minute cooldown), then an
+        // explicit sweep past the next cooldown still serves the cache.
+        yield* TestClock.setTime(NOW_MS + 36 * 60_000);
         yield* Deferred.succeed(triggerOtherRepoMerge, undefined);
         yield* Deferred.await(otherRepoMergeDelivered);
         yield* fixture.service.drain;
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 35 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 47 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
@@ -13303,19 +13493,19 @@ it.effect(
         // Disabling merged-branch cleanup removes the sweep's merged-PR listing, so the entry
         // falls back to its 15-minute expiresAt and re-queries instead of serving stale null for 6h.
         fixture.setSettings({ autoDeleteMergedBranches: false });
-        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 5 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 11 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
 
         // Re-enabling merged-branch cleanup refreshes the 6-hour entry once its 15m TTL passes.
         fixture.setSettings({ autoDeleteMergedBranches: true });
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 20 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 30 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
 
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 45 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 50 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
@@ -13345,7 +13535,7 @@ it.effect(
           } as GitManager.GitBranchPullRequest,
         });
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 5 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 10 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls().length).toBeGreaterThan(0);
         expect(yield* fs.exists(worktree)).toBe(false);
@@ -13502,19 +13692,24 @@ it.effect(
 
         // Sweep 2 within 15 minutes: cleanMergedBranches hits unmergedBranchPrCache (sweepPullRequests
         // stays empty) and cleanWorktrees hits unmergedWorktreePrCache for both branches (0 lookups).
+        // Both triggers arrive inside the 10-minute automatic sweep cooldown and coalesce; advancing
+        // past it executes the combined sweep for both projects while still inside the 15-minute TTL.
         fixture.clearBranchPullRequestCalls();
         yield* TestClock.setTime(NOW_MS + 5 * 60_000);
         yield* triggerAutomaticSweep(ProjectId.make("project-1"));
         yield* TestClock.setTime(NOW_MS + 7 * 60_000);
         yield* triggerAutomaticSweep(ProjectId.make("project-2"));
+        yield* TestClock.setTime(NOW_MS + 11 * 60_000);
+        yield* fixture.service.drain;
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
         // Past 15 minutes: both the open PR ("feature") and the non-main/master default branch
         // ("develop-feature", default branch "develop") expire and re-query in cleanWorktrees.
+        // Each trigger is spaced past the 10-minute automatic sweep cooldown.
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 20 * 60_000);
-        yield* triggerAutomaticSweep(ProjectId.make("project-1"));
         yield* TestClock.setTime(NOW_MS + 22 * 60_000);
+        yield* triggerAutomaticSweep(ProjectId.make("project-1"));
+        yield* TestClock.setTime(NOW_MS + 33 * 60_000);
         yield* triggerAutomaticSweep(ProjectId.make("project-2"));
         expect(
           fixture
@@ -13660,7 +13855,7 @@ it.effect(
 
         // Rapid automatic sweep within 15 minutes reuses unmergedWorktreePrCache for both branches.
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.adjust("5 minutes");
+        yield* TestClock.adjust("10 minutes");
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
@@ -13679,7 +13874,10 @@ it.effect(
           } as GitManager.GitBranchPullRequest,
         });
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.adjust("1 minute");
+        // Advance past the cooldown while keeping wall time inside the 15-minute unmerged PR TTL,
+        // so only the merged parent branch's cache entry is invalidated.
+        yield* TestClock.setTime(NOW_MS + 20 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 11 * 60_000);
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
@@ -14048,26 +14246,26 @@ it.effect(
         // Prevent periodic timer sweeps so each TestClock jump exercises one controlled sweep.
         allowPeriodicSweep = false;
 
-        // Consecutive automatic sweep within TTL reuses mergedPrBranchesCache.
-        yield* TestClock.setTime(NOW_MS + 60_000);
+        // Consecutive automatic sweep after the cooldown, within TTL, reuses mergedPrBranchesCache.
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(1);
 
         // Merge event invalidates mergedPrBranchesCache and starts a 15-minute recent-merge guard
         // so forge indexing lag right after a merge cannot be locked into the 6-hour fingerprint.
-        yield* TestClock.setTime(NOW_MS + 2 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 20 * 60_000);
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
         expect(fixture.pullRequestListCalls()).toBe(2);
 
         // Past the 15-minute post-merge guard: refreshes once and now locks the quiescent fingerprint.
-        yield* TestClock.setTime(NOW_MS + 17 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 36 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(3);
 
         // Now quiescent past the post-merge guard: past 15 minutes reuses cache while remote main is unchanged.
-        yield* TestClock.setTime(NOW_MS + 47 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 66 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(3);
 
@@ -14075,22 +14273,22 @@ it.effect(
         yield* fixture.fs.writeFileString(`${fixture.repo}/main-advance.txt`, "merged\n");
         yield* fixture.command(fixture.repo, ["add", "main-advance.txt"]);
         yield* fixture.command(fixture.repo, ["commit", "-m", "advance main"]);
-        yield* TestClock.setTime(NOW_MS + 77 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 96 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(4);
 
         // Because the previous sweep fetched an advanced remote main, it did not lock a quiescent
         // fingerprint; past 15 minutes the next sweep refreshes once and locks it.
-        yield* TestClock.setTime(NOW_MS + 92 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 112 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(5);
 
         // Now quiescent again: past 15 minutes reuses cache, then expires at the 6-hour cap.
-        yield* TestClock.setTime(NOW_MS + 122 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 142 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(5);
 
-        yield* TestClock.setTime(NOW_MS + 92 * 60_000 + 6 * 60 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 112 * 60_000 + 6 * 60 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(6);
 
@@ -14099,7 +14297,7 @@ it.effect(
         expect(fixture.pullRequestListCalls()).toBe(7);
         expect(fixture.pullRequestListInputs()[6]?.brief).toBe(true);
 
-        yield* TestClock.setTime(NOW_MS + 93 * 60_000 + 6 * 60 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 122 * 60_000 + 6 * 60 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(8);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
@@ -14112,7 +14310,12 @@ it.effect(
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture();
+        let allowPeriodicSweep = true;
+        const fixture = yield* cleanupFixture().pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
         fixture.disable();
         fixture.setSettings({ autoDeleteMergedBranches: true });
         yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
@@ -14152,10 +14355,11 @@ it.effect(
           Stream.runDrain,
         );
         yield* fixture.service.drain;
+        allowPeriodicSweep = false;
         expect(fixture.pullRequestListCalls()).toBe(1);
 
         // Errors are not cached.
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggers[0]!, undefined);
         yield* Deferred.await(delivered[0]!);
         yield* fixture.service.drain;
@@ -14167,13 +14371,13 @@ it.effect(
           ...base,
           providers: base.providers.map((provider) => ({ ...provider, configured: false })),
         } as unknown as PullRequestListResult);
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggers[1]!, undefined);
         yield* Deferred.await(delivered[1]!);
         yield* fixture.service.drain;
         expect(fixture.pullRequestListCalls()).toBe(3);
 
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggers[2]!, undefined);
         yield* Deferred.await(delivered[2]!);
         yield* fixture.service.drain;
@@ -14181,13 +14385,13 @@ it.effect(
 
         // Once configured and error-free, the next sweep populates mergedPrBranchesCache.
         fixture.setPullRequestListResult(mergedPullRequestList([]));
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggers[3]!, undefined);
         yield* Deferred.await(delivered[3]!);
         yield* fixture.service.drain;
         expect(fixture.pullRequestListCalls()).toBe(5);
 
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggers[4]!, undefined);
         yield* Deferred.await(delivered[4]!);
         yield* fixture.service.drain;
@@ -14464,11 +14668,11 @@ it.effect(
         expect(resolveDefaultBranchCalls).toBe(3);
 
         // Next automatic sweep repopulates the cache, then a subsequent automatic sweep hits it.
-        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 60_000);
+        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 10 * 60_000);
         yield* triggerAutomaticSweep;
         expect(resolveDefaultBranchCalls).toBe(4);
 
-        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 120_000);
+        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 20 * 60_000);
         yield* triggerAutomaticSweep;
         expect(resolveDefaultBranchCalls).toBe(4);
 
@@ -14477,11 +14681,11 @@ it.effect(
         yield* command(repo, ["push", "origin", "main:trunk"]);
         yield* fs.writeFileString(`${remote}/HEAD`, "ref: refs/heads/trunk\n");
         yield* command(repo, ["push", "origin", ":main"]);
-        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 180_000);
+        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 30 * 60_000);
         yield* triggerAutomaticSweep;
         expect(resolveDefaultBranchCalls).toBe(4);
 
-        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 240_000);
+        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 40 * 60_000);
         yield* triggerAutomaticSweep;
         expect(resolveDefaultBranchCalls).toBe(5);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
@@ -14494,7 +14698,12 @@ it.effect(
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture();
+        let allowPeriodicSweep = true;
+        const fixture = yield* cleanupFixture().pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
         fixture.disable();
         fixture.setSettings({ autoDeleteMergedBranches: true });
         yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
@@ -14565,27 +14774,34 @@ it.effect(
           Stream.runDrain,
         );
         yield* fixture.service.drain;
+        allowPeriodicSweep = false;
         expect(mainBranchesCalls).toBe(1);
 
+        // Automatic sweeps enforce a ten-minute cooldown. Move the wall clock back within the
+        // two-minute TTL after the monotonic cooldown has elapsed, so the cache still applies.
+        const triggerAutomaticSweepWithinTtl = (advanceTo: number, wall: number) =>
+          Effect.gen(function* () {
+            yield* TestClock.setTime(advanceTo);
+            yield* TestClock.setTime(wall);
+            yield* triggerAutomaticSweep;
+          });
+
         // Consecutive automatic sweep within the 2-minute TTL reuses remoteMainHeadsCache.
-        yield* TestClock.adjust("1 minute");
-        yield* triggerAutomaticSweep;
+        yield* triggerAutomaticSweepWithinTtl(NOW_MS + 10 * 60_000, NOW_MS + 30_000);
         expect(mainBranchesCalls).toBe(1);
 
         // TTL expiry (2 minutes) invalidates remoteMainHeadsCache on the next automatic sweep.
-        yield* TestClock.adjust("2 minutes");
-        yield* triggerAutomaticSweep;
+        yield* triggerAutomaticSweepWithinTtl(NOW_MS + 40 * 60_000, NOW_MS + 2 * 60_000);
         expect(mainBranchesCalls).toBe(2);
 
         // Backwards wall-clock jump invalidates remoteMainHeadsCache even within 2 minutes.
-        yield* TestClock.adjust("1 minute");
-        yield* TestClock.setTime(NOW_MS + 2 * 60_000);
-        yield* triggerAutomaticSweep;
+        yield* triggerAutomaticSweepWithinTtl(NOW_MS + 80 * 60_000, NOW_MS + 60_000);
         expect(mainBranchesCalls).toBe(3);
 
         // Merge event invalidates remoteMainHeadsCache for the repository.
         const mergeDelivered = yield* Deferred.make<void>();
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.setTime(NOW_MS + 120 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 90_000);
         yield* Queue.offer(mergeQueue, {
           event: {
             projectId: ProjectId.make("project-1"),
@@ -14606,13 +14822,11 @@ it.effect(
         yield* fixture.service.runNow;
         expect(mainBranchesCalls).toBe(5);
 
-        yield* TestClock.adjust("1 minute");
-        yield* triggerAutomaticSweep;
+        yield* triggerAutomaticSweepWithinTtl(NOW_MS + 160 * 60_000, NOW_MS + 2 * 60_000);
         expect(mainBranchesCalls).toBe(6);
 
         // Automatic sweep above populated remoteMainHeadsCache; next automatic sweep reuses it.
-        yield* TestClock.adjust("1 minute");
-        yield* triggerAutomaticSweep;
+        yield* triggerAutomaticSweepWithinTtl(NOW_MS + 200 * 60_000, NOW_MS + 3 * 60_000);
         expect(mainBranchesCalls).toBe(6);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
@@ -14714,7 +14928,7 @@ it.effect(
         expect(mainBranchesCalls).toBe(1);
         expect(fixture.pullRequestListCalls()).toBe(1);
 
-        yield* TestClock.adjust("30 seconds");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
@@ -14722,7 +14936,7 @@ it.effect(
         expect(fixture.pullRequestListCalls()).toBe(2);
 
         // A later duplicate thread PR link update for the same PR must not re-invalidate or resweep.
-        yield* TestClock.adjust("30 seconds");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerDomain, undefined);
         yield* Deferred.await(domainDelivered);
         yield* fixture.service.drain;
@@ -15053,7 +15267,7 @@ it.effect(
         yield* fixture.service.drain;
 
         inspectedCwds.length = 0;
-        yield* TestClock.adjust("30 seconds");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
@@ -15168,6 +15382,7 @@ it.effect(
         yield* fixture.fs.writeFileString(`${worktreeB}/feature-b.txt`, "wip\n");
         yield* fixture.command(worktreeB, ["add", "."]);
         yield* fixture.command(worktreeB, ["commit", "-m", "wip"]);
+        yield* fixture.fs.utimes(worktreeB, 1, 1);
 
         // Fork clone points origin at me/repo-fork and upstream at owner/repo; PullRequestService.list
         // queries origin, so it must stay isolated from owner/repo's cached listing.
@@ -15203,6 +15418,7 @@ it.effect(
         yield* fixture.fs.writeFileString(`${worktreeFork}/feature-fork.txt`, "wip\n");
         yield* fixture.command(worktreeFork, ["add", "."]);
         yield* fixture.command(worktreeFork, ["commit", "-m", "wip"]);
+        yield* fixture.fs.utimes(worktreeFork, 1, 1);
 
         fixture.setProjectRoots([fixture.repo, repoB, forkRepo]);
         fixture.setPullRequestListResult(mergedPullRequestList([]));
@@ -15236,7 +15452,7 @@ it.effect(
         expect(fixture.pullRequestListCalls()).toBe(2);
 
         // A merge event for owner/repo on project-2 invalidates the shared owner/repo cache entry.
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("10 minutes");
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
@@ -15251,7 +15467,12 @@ it.effect(
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture();
+        let allowPeriodicSweep = true;
+        const fixture = yield* cleanupFixture().pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
         fixture.disable();
         fixture.setSettings({ autoDeleteMergedBranches: true });
         const bareA = yield* fixture.fs.realPath(
@@ -15304,6 +15525,7 @@ it.effect(
         yield* fixture.fs.writeFileString(`${worktreeB}/feature-b.txt`, "wip\n");
         yield* fixture.command(worktreeB, ["add", "."]);
         yield* fixture.command(worktreeB, ["commit", "-m", "wip"]);
+        yield* fixture.fs.utimes(worktreeB, 1, 1);
 
         const bareC = yield* fixture.fs.realPath(
           yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-bare-c-" }),
@@ -15325,6 +15547,7 @@ it.effect(
         yield* fixture.fs.writeFileString(`${worktreeC}/feature-c.txt`, "wip\n");
         yield* fixture.command(worktreeC, ["add", "."]);
         yield* fixture.command(worktreeC, ["commit", "-m", "wip"]);
+        yield* fixture.fs.utimes(worktreeC, 1, 1);
 
         const scratch = yield* fixture.fs.realPath(
           yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-non-git-" }),
@@ -15400,6 +15623,7 @@ it.effect(
           Stream.runDrain,
         );
         yield* fixture.service.drain;
+        allowPeriodicSweep = false;
         expect(fixture.pullRequestListCalls()).toBe(3);
         expect(mainBranchesCount(fixture.repo)).toBe(1);
         expect(mainBranchesCount(repoB)).toBe(1);
@@ -15412,8 +15636,10 @@ it.effect(
         ).toEqual(["feature", "feature-b", "feature-c"]);
 
         // A merge event on the non-Git project invalidates repo-a plus conservative null-key
-        // entries, leaving repo-b on its quiet cache.
-        yield* TestClock.adjust("30 seconds");
+        // entries, leaving repo-b on its quiet cache. Advance the monotonic clock past the
+        // cooldown while keeping wall time inside the two-minute remote heads cache TTL.
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 30_000);
         yield* handleMerge({
           projectId: ProjectId.make("project-4"),
           repository: "owner/repo-a",
@@ -15423,7 +15649,8 @@ it.effect(
           headBranch: "feature",
           mergedAt: DateTime.formatIso(at(0)),
         });
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.setTime(NOW_MS + 20 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 40_000);
         yield* triggerFullSweep;
         expect(fixture.pullRequestListCalls()).toBe(5);
         expect(mainBranchesCount(fixture.repo)).toBe(2);
@@ -15437,7 +15664,8 @@ it.effect(
         ).toEqual(["feature", "feature", "feature-b", "feature-c"]);
 
         // Without a canonical repository key the merge falls back to clearing every repository cache.
-        yield* TestClock.adjust("30 seconds");
+        yield* TestClock.setTime(NOW_MS + 50 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 150_000);
         yield* handleMerge({
           projectId: ProjectId.make("project-4"),
           repository: "unknown",
@@ -15447,7 +15675,8 @@ it.effect(
           headBranch: "feature",
           mergedAt: DateTime.formatIso(at(0)),
         });
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.setTime(NOW_MS + 100 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 180_000);
         yield* triggerFullSweep;
         expect(fixture.pullRequestListCalls()).toBe(8);
         expect(mainBranchesCount(fixture.repo)).toBe(3);

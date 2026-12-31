@@ -44,33 +44,38 @@ export function Sheet(props: SheetProps) {
           {/* Android FormSheet does not bound flex children. */}
           <View collapsable={false} className="absolute inset-0 bg-header">
             <OverlayPortalScope>
-              {page ? (
-                <AppBar sheet title={page.title} onBack={page.onBack} hideBottomBorder />
-              ) : (
-                <AppBar
-                  sheet
-                  title={props.title}
-                  confirm={confirm}
-                  // Keep Compose's navigation slot mounted while dismissal is disabled.
-                  leading={
-                    <AndroidHeaderIconButton
-                      accessibilityLabel={confirm ? t("Cancel") : t("Close")}
-                      icon="xmark"
-                      disabled={props.dismissDisabled}
-                      onPress={close}
-                    />
-                  }
-                />
-              )}
-              <ScreenContent>
-                <SheetOpenContext value={isOpen}>
-                  {/* Stays mounted under a page, so the form keeps its scroll position. */}
-                  <View collapsable={false} className={page ? "hidden" : "flex-1"}>
-                    {props.children}
-                  </View>
-                  {page?.children}
-                </SheetOpenContext>
-              </ScreenContent>
+              {/* Material sheet drags follow the first nested-scrolling native view, and a header's
+                  Compose button is one, so the content renders first in a reversed column. */}
+              <View collapsable={false} className="flex-1 flex-col-reverse">
+                <ScreenContent>
+                  <SheetOpenContext value={isOpen}>
+                    {/* Active page sits first so Material binds its ScrollView before the hidden root;
+                        the root stays in slot 1 so toggling page keeps its scroll position. */}
+                    {page?.children ?? null}
+                    <View collapsable={false} className={page ? "hidden" : "flex-1"}>
+                      {props.children}
+                    </View>
+                  </SheetOpenContext>
+                </ScreenContent>
+                {page ? (
+                  <AppBar sheet title={page.title} onBack={page.onBack} hideBottomBorder />
+                ) : (
+                  <AppBar
+                    sheet
+                    title={props.title}
+                    confirm={confirm}
+                    // Keep Compose's navigation slot mounted while dismissal is disabled.
+                    leading={
+                      <AndroidHeaderIconButton
+                        accessibilityLabel={confirm ? t("Cancel") : t("Close")}
+                        icon="xmark"
+                        disabled={props.dismissDisabled}
+                        onPress={close}
+                      />
+                    }
+                  />
+                )}
+              </View>
               <AndroidSheetGrabber />
             </OverlayPortalScope>
           </View>

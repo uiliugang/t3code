@@ -4902,6 +4902,121 @@ it.effect(
       yield* addFailedLimit("failed-limit");
       yield* addFailedLimit("session-override", "Provider process exited.");
 
+      const watchedLink = (number: number, source: "manual" | "stack-dismissed") => ({
+        host: "github.com",
+        repository: "owner/repository",
+        number,
+        url: `https://github.com/owner/repository/pull/${number}`,
+        source,
+        linkedAt: DateTime.formatIso(now),
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: DateTime.formatIso(now),
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: DateTime.formatIso(now),
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+          checksPending: true,
+        },
+      });
+      yield* create("watched-pr", {
+        pullRequests: [watchedLink(7, "manual"), watchedLink(8, "stack-dismissed")],
+      });
+      yield* create("linked", {
+        linkOrigin: {
+          sessionId: "session:cleanup-snapshot",
+          label: "Linked environment",
+          access: "full-access",
+        },
+        settledOverride: "settled",
+        pinnedAt: now,
+      });
+      const queuedBehindLimitFailedRunId = RunId.make(
+        "run:cleanup-snapshot:queued-behind-limit:failed",
+      );
+      const queuedBehindLimitNodeId = NodeId.make("node:cleanup-snapshot:queued-behind-limit");
+      yield* create("queued-behind-limit", {
+        limitRecovery: {
+          runId: queuedBehindLimitFailedRunId,
+          resetAt,
+          autoResume: true,
+        },
+      });
+      yield* store.apply(
+        runEvent(
+          "event:cleanup-snapshot:run:queued-behind-limit",
+          "run.created",
+          makeRun(id("queued-behind-limit"), queuedBehindLimitFailedRunId, now, {
+            ordinal: 1,
+            status: "failed",
+            rootNodeId: queuedBehindLimitNodeId,
+            completedAt: now,
+          }),
+          now,
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:cleanup-snapshot:error:queued-behind-limit",
+          {
+            id: TurnItemId.make("item:cleanup-snapshot:queued-behind-limit"),
+            threadId: id("queued-behind-limit"),
+            runId: queuedBehindLimitFailedRunId,
+            nodeId: queuedBehindLimitNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: "Usage limit reached",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "error",
+            failure: {
+              class: "usage_limit",
+              message: "Plan limit reached.",
+              resetAt,
+              code: "usageLimitExceeded",
+              retryable: null,
+            },
+          },
+          now,
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:cleanup-snapshot:run:queued-behind-limit:queued",
+          "run.created",
+          makeRun(
+            id("queued-behind-limit"),
+            RunId.make("run:cleanup-snapshot:queued-behind-limit:queued"),
+            now,
+            {
+              ordinal: 2,
+              status: "queued",
+              requestedAt: now,
+            },
+          ),
+          now,
+        ),
+      );
+      yield* create("family-root", { worktreePath: "/wt/cleanup-snapshot-family" });
+      yield* create("family-child", {
+        archivedAt: now,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: id("family-root"),
+        },
+      });
+
       yield* create("link-waiting");
       yield* addUserMessage("link-waiting", DateTime.subtract(now, { seconds: 10 }));
       yield* addLinkCard("link-waiting", now);
@@ -5032,6 +5147,37 @@ it.effect(
       assert.isTrue(
         !traced.statements.some((statement) => /FROM\s+orchestration_events/i.test(statement)),
       );
+      const threadQuery = traced.statements.find((statement) =>
+        statement.includes("cleanup_thread_ids"),
+      );
+      assert.isDefined(threadQuery);
+      assert.notMatch(threadQuery!, /(?:SELECT|,)\s*t\.payload_json\b/i);
+      assert.include(
+        threadQuery!,
+        "CASE WHEN json_valid(t.payload_json) THEN NULL ELSE t.payload_json END AS invalid_payload_json",
+      );
+      // Every JSON access on the thread payload stays behind a json_valid guard so a malformed
+      // row reaches decodeThreadRow instead of failing statement preparation with a SQLite error.
+      const jsonAccess = [
+        {
+          raw: /\b(?:json_extract|json_type)\(t\.payload_json/g,
+          guarded: /THEN\s+(?:json_extract|json_type)\(t\.payload_json/g,
+        },
+        {
+          raw: /json\(t\.payload_json\s*->/g,
+          guarded: /THEN\s+json\(t\.payload_json\s*->/g,
+        },
+      ];
+      for (const { raw, guarded } of jsonAccess) {
+        assert.equal(
+          (threadQuery!.match(guarded) ?? []).length,
+          (threadQuery!.match(raw) ?? []).length,
+          threadQuery,
+        );
+      }
+      assert.notMatch(threadQuery!, /json_each\(t\.payload_json/);
+      assert.match(threadQuery!, /NULLIF\(json_group_array\(json_object\(/);
+      assert.notInclude(threadQuery!, "orchestration_v2_projection_nodes runless_work");
       const providerThreadQuery = traced.statements.find((statement) =>
         /SELECT thread_id, payload_json\s+FROM orchestration_v2_projection_provider_threads/.test(
           statement,
@@ -5041,10 +5187,9 @@ it.effect(
       assert.include(providerThreadQuery, "$.pendingBackgroundTasks");
       assert.include(providerThreadQuery, "$.rollbackKeptBackgroundWork");
 
-      const shell = yield* store.getShellSnapshot();
-      const shellsById = new Map(
-        [...shell.threads, ...shell.archivedThreads].map((thread) => [thread.id, thread]),
-      );
+      const shell = yield* store.getShellSnapshot({ archivedScope: "worktree-backed" });
+      const shellThreads = [...shell.threads, ...shell.archivedThreads];
+      const shellsById = new Map(shellThreads.map((thread) => [thread.id, thread]));
       assert.sameMembers(
         cleanup.threads.map((thread) => thread.id),
         [
@@ -5058,7 +5203,16 @@ it.effect(
           id("secret-waiting"),
           id("pending-bg"),
           id("rolled-back-kept"),
+          id("watched-pr"),
+          id("linked"),
+          id("queued-behind-limit"),
+          id("family-root"),
+          id("family-child"),
         ],
+      );
+      assert.sameMembers(
+        shellThreads.map((thread) => thread.id),
+        cleanup.threads.map((thread) => thread.id),
       );
       const normalize = (value: unknown): unknown =>
         DateTime.isDateTime(value)
@@ -5127,6 +5281,98 @@ it.effect(
           ?.pendingBackgroundTasks?.map((task) => [task.taskId, task.kind]),
         [["kept", "command"]],
       );
+      assert.deepEqual(
+        byId.get(id("watched-pr"))?.pendingBackgroundTasks?.map((task) => task.taskId),
+        ["pull-request-watch:github.com/owner/repository#7"],
+      );
+      assert.deepEqual(byId.get(id("linked"))?.linkOrigin, {
+        sessionId: "session:cleanup-snapshot",
+        label: "Linked environment",
+        access: "full-access",
+      });
+      assert.equal(byId.get(id("linked"))?.settledOverride, "settled");
+      assert.equal(DateTime.formatIso(byId.get(id("linked"))!.pinnedAt!), DateTime.formatIso(now));
+      assert.equal(byId.get(id("queued-behind-limit"))?.status, "failed");
+      assert.equal(byId.get(id("queued-behind-limit"))?.latestRunId, queuedBehindLimitFailedRunId);
+      assert.equal(byId.get(id("queued-behind-limit"))?.lastErrorClass, "usage_limit");
+      assert.isTrue(cleanup.threads.some((thread) => thread.id === id("family-child")));
+      assert.equal(byId.get(id("family-child"))?.lineage.rootThreadId, id("family-root"));
+      assert.deepEqual(
+        cleanupView(byId.get(id("watched-pr"))!),
+        cleanupView(shellsById.get(id("watched-pr")) as ProjectionStore.CleanupThreadShell),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "getCleanupThreadSnapshot reports malformed thread payload JSON as a typed read error",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:cleanup-malformed");
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:cleanup-malformed:create",
+          makeThread(threadId, now, { worktreePath: "/wt/cleanup-malformed" }),
+          now,
+        ),
+      );
+      const [stored] = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+      `;
+      const setPayload = (payload: string) =>
+        sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${payload}
+          WHERE thread_id = ${threadId}`;
+      const storedThread = JSON.parse(stored!.payload_json) as Record<string, unknown>;
+      const nowIso = DateTime.formatIso(now);
+      const watchedLink = {
+        host: "github.com",
+        repository: "acme/project",
+        number: 7,
+        url: "https://github.com/acme/project/pull/7",
+        source: "agent",
+        linkedAt: nowIso,
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: nowIso,
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: nowIso,
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      };
+      const invalidPayloads = [
+        "{",
+        JSON.stringify({ ...storedThread, pullRequests: "invalid" }),
+        JSON.stringify({ ...storedThread, pullRequests: ["invalid"] }),
+        JSON.stringify({ ...storedThread, workspace: "invalid" }),
+        JSON.stringify({ ...storedThread, workspace: [] }),
+        JSON.stringify({ ...storedThread, limitRecovery: "invalid" }),
+        JSON.stringify({ ...storedThread, linkOrigin: "invalid" }),
+        JSON.stringify({
+          ...storedThread,
+          pullRequests: [{ ...watchedLink, watch: "invalid" }],
+        }),
+      ];
+      for (const payload of invalidPayloads) {
+        yield* setPayload(payload);
+        const failure = yield* store
+          .getCleanupThreadSnapshot()
+          .pipe(Effect.flip, Effect.ensuring(Effect.orDie(setPayload(stored!.payload_json))));
+        assert.strictEqual(failure._tag, "ProjectionStoreReadError");
+        assert.notInclude(
+          String((failure as { readonly cause?: unknown }).cause ?? ""),
+          "malformed JSON",
+        );
+      }
     }).pipe(Effect.provide(layerTest)),
 );
 

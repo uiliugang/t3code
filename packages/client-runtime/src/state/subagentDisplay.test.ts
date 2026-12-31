@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  formatDelegatedContextTokenCap,
   subagentCardDetail,
   subagentCardPreview,
   subagentDetailPreview,
 } from "./subagentDisplay.js";
+
+describe("formatDelegatedContextTokenCap", () => {
+  it("shortens round thousands and keeps other budgets exact", () => {
+    expect(formatDelegatedContextTokenCap(8_000)).toBe("8k");
+    expect(formatDelegatedContextTokenCap(16_000)).toBe("16k");
+    expect(formatDelegatedContextTokenCap(1_024)).toBe("1024");
+    expect(formatDelegatedContextTokenCap(1_500)).toBe("1500");
+  });
+});
 
 describe("subagentDetailPreview", () => {
   it("prefers progress for live work and results for settled work", () => {

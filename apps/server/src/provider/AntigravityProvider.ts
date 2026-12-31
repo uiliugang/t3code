@@ -34,6 +34,7 @@ import {
   parseSessionModeState,
 } from "@t3tools/provider-acp/server/sessionConfig";
 import {
+  DEFAULT_IDLE_READY_REFRESH_INTERVAL,
   DeferringFailedCheck,
   makeManagedServerProvider,
 } from "@t3tools/provider-core/server/managedProvider";
@@ -659,6 +660,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
+    idleReadyRefreshInterval: DEFAULT_IDLE_READY_REFRESH_INTERVAL,
     enrichSnapshot: ({ getSnapshot: getPublished, publishSnapshot }) =>
       Stream.merge(
         SubscriptionRef.changes(metadata),

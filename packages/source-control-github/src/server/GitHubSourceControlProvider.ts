@@ -4,6 +4,7 @@ import {
   SourceControlProviderKind,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -624,6 +625,7 @@ const HEAD_LOOKUPS_PER_DOCUMENT = 50;
 /** Git reads stagger background lookups by ~300ms; gather batches before spending quota. */
 const HEAD_LOOKUP_BATCH_WINDOW = "50 millis";
 const BACKGROUND_HEAD_LOOKUP_BATCH_WINDOW = "500 millis";
+const BACKGROUND_HEAD_BURST_WINDOW_MS = 2_000;
 /** For heads matching 100 PRs each, 50 lookups approached GitHub's ~10s limit; 25 took ~7s. */
 const BACKGROUND_HEAD_LOOKUPS_PER_DOCUMENT = 25;
 const HEAD_LOOKUP_MAX_RESPONSE_BYTES = 16_000_000;
@@ -827,10 +829,15 @@ export const make = Effect.gen(function* () {
   const interactiveHeadResolver = headResolver.pipe(
     RequestResolver.setDelay(HEAD_LOOKUP_BATCH_WINDOW),
   );
+  const immediateBackgroundHeadResolver = headResolver.pipe(
+    RequestResolver.batchN(BACKGROUND_HEAD_LOOKUPS_PER_DOCUMENT),
+  );
   const backgroundHeadResolver = headResolver.pipe(
     RequestResolver.batchN(BACKGROUND_HEAD_LOOKUPS_PER_DOCUMENT),
     RequestResolver.setDelay(BACKGROUND_HEAD_LOOKUP_BATCH_WINDOW),
   );
+  let activeBackgroundHeadLookups = 0;
+  let lastBackgroundHeadLookupAtMs: number | null = null;
 
   const listByHead = Effect.fn("GitHubSourceControlProvider.listByHead")(function* (input: {
     readonly cwd: string;
@@ -899,44 +906,74 @@ export const make = Effect.gen(function* () {
         .filter((row) => input.state === "all" || row.state === input.state)
         .slice(0, limit);
     }
-    const result = yield* asAccountOf(
-      locator,
-      graphqlRead(
-        {
-          host: locator.host,
-          operation: "listPullRequestsByHead",
-          allowReserve: input.allowReserve,
-          // 50 default-branch lookups can each match 100 fork PRs and exceed the usual cap.
-          maxResponseBytes: HEAD_LOOKUP_MAX_RESPONSE_BYTES,
-        },
-        "GitHub returned an invalid change request list.",
-        GraphQLResolver.request(
+    const runWithResolver = (resolver: typeof interactiveHeadResolver) =>
+      asAccountOf(
+        locator,
+        graphqlRead(
           {
-            owner: locator.owner,
-            name: locator.name,
-            head: headRefName,
-            states: GRAPHQL_STATES[input.state],
-            first: limit,
+            host: locator.host,
+            operation: "listPullRequestsByHead",
+            allowReserve: input.allowReserve,
+            // 50 default-branch lookups can each match 100 fork PRs and exceed the usual cap.
+            maxResponseBytes: HEAD_LOOKUP_MAX_RESPONSE_BYTES,
           },
-          input.allowReserve ? interactiveHeadResolver : backgroundHeadResolver,
+          "GitHub returned an invalid change request list.",
+          GraphQLResolver.request(
+            {
+              owner: locator.owner,
+              name: locator.name,
+              head: headRefName,
+              states: GRAPHQL_STATES[input.state],
+              first: limit,
+            },
+            resolver,
+          ),
+          repositoryUnreadable(locator),
         ),
-        repositoryUnreadable(locator),
-      ),
-    );
-    if (result.repository === null) {
-      return yield* fromGitHubApiError(
-        new GitHubRequestPolicy.GitHubApiNotFoundError({
-          host: locator.host,
-          operation: "listPullRequestsByHead",
-        }),
-        repositoryUnreadable(locator),
+      ).pipe(
+        Effect.flatMap((result) =>
+          result.repository === null
+            ? fromGitHubApiError(
+                new GitHubRequestPolicy.GitHubApiNotFoundError({
+                  host: locator.host,
+                  operation: "listPullRequestsByHead",
+                }),
+                repositoryUnreadable(locator),
+              )
+            : Effect.succeed(
+                (result.repository.pullRequests.nodes ?? []).flatMap((entry) => {
+                  const node = Option.getOrNull(decodePullRequestNode(entry));
+                  const record = node === null ? null : toPullRequestRecord(node);
+                  return record === null ? [] : [record];
+                }),
+              ),
+        ),
       );
-    }
-    return (result.repository.pullRequests.nodes ?? []).flatMap((entry) => {
-      const node = Option.getOrNull(decodePullRequestNode(entry));
-      const record = node === null ? null : toPullRequestRecord(node);
-      return record === null ? [] : [record];
-    });
+    if (input.allowReserve) return yield* runWithResolver(interactiveHeadResolver);
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        activeBackgroundHeadLookups += 1;
+      }),
+      () =>
+        Effect.gen(function* () {
+          // Let concurrent background callers register before deciding whether to batch.
+          if (activeBackgroundHeadLookups === 1) yield* Effect.yieldNow;
+          const nowMs = yield* Clock.currentTimeMillis;
+          const shouldBatch =
+            activeBackgroundHeadLookups > 1 ||
+            (lastBackgroundHeadLookupAtMs !== null &&
+              nowMs >= lastBackgroundHeadLookupAtMs &&
+              nowMs - lastBackgroundHeadLookupAtMs < BACKGROUND_HEAD_BURST_WINDOW_MS);
+          lastBackgroundHeadLookupAtMs = nowMs;
+          return yield* runWithResolver(
+            shouldBatch ? backgroundHeadResolver : immediateBackgroundHeadResolver,
+          );
+        }),
+      () =>
+        Effect.sync(() => {
+          activeBackgroundHeadLookups = Math.max(0, activeBackgroundHeadLookups - 1);
+        }),
+    );
   });
 
   const readPullRequest = Effect.fn("GitHubSourceControlProvider.readPullRequest")(

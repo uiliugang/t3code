@@ -1693,6 +1693,246 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("caches a branch without a PR for 15 minutes while its headSha is unchanged", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/no-pr"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/no-pr"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: { prListOtherwise: [] },
+      });
+      const lookup = (options?: { refresh?: boolean; freshGitState?: boolean }) =>
+        manager.branchPullRequest({ cwd: repoDir, branch: "feature/no-pr" }, options);
+
+      expect(yield* lookup()).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(1);
+
+      yield* TestClock.adjust("14 minutes");
+      expect(yield* lookup()).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(1);
+
+      yield* TestClock.adjust("1 minute");
+      expect(yield* lookup()).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(2);
+
+      // Moving feature/no-pr's local HEAD must miss the 15-minute outer cache once git state
+      // refreshes, even without an explicit invalidateStatus call.
+      yield* runGit(repoDir, ["checkout", "feature/no-pr"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "no-pr.txt"), "new work\n");
+      yield* runGit(repoDir, ["add", "no-pr.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "New work"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+      expect(yield* lookup({ freshGitState: true })).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(3);
+
+      yield* runGit(repoDir, ["checkout", "feature/no-pr"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "no-pr-2.txt"), "more work\n");
+      yield* runGit(repoDir, ["add", "no-pr-2.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "More work"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+      expect(yield* lookup({ refresh: true })).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(4);
+    }),
+  );
+
+  it.effect(
+    "invalidates a cold remoteStatus no-PR cache entry and remote-only tracking ref moves on freshGitState",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        yield* runGit(repoDir, ["checkout", "-b", "feature/cold-remote-status"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "feature/cold-remote-status"]);
+
+        const openedPr: FakeChangeRequest = {
+          number: 215,
+          title: "Opened after cold remoteStatus",
+          url: "https://github.com/pingdotgg/t3code/pull/215",
+          baseRefName: "main",
+          headRefName: "feature/cold-remote-status",
+          state: "open",
+          updatedAt: "2026-04-06T12:15:00Z",
+        };
+        const { manager, providerCalls } = yield* makeManager({
+          providerScenario: {
+            prListSequence: [[], [openedPr]],
+          },
+        });
+
+        // Cold remoteStatus warms prLookupCache without a known branchRef SHA.
+        expect(
+          (yield* manager.remoteStatus({ cwd: repoDir }, { refreshUpstream: false }))?.pr ?? null,
+        ).toBeNull();
+        expect(listed(providerCalls)).toHaveLength(1);
+
+        // External commit + push + PR creation must miss the unknown-SHA negative cache.
+        NodeFS.writeFileSync(NodePath.join(repoDir, "cold-remote.txt"), "new commit\n");
+        yield* runGit(repoDir, ["add", "cold-remote.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Commit after cold remoteStatus"]);
+        yield* runGit(repoDir, ["push"]);
+        expect(
+          yield* manager.branchPullRequest(
+            { cwd: repoDir, branch: "feature/cold-remote-status" },
+            { freshGitState: true },
+          ),
+        ).toMatchObject({ number: 215, state: "open" });
+        expect(listed(providerCalls)).toHaveLength(2);
+
+        // Remote-only branch caches null by remote tracking OID and invalidates when fetch advances it.
+        const peerDir = yield* makeTempDir("t3code-git-manager-peer-");
+        yield* runGit(peerDir, ["clone", remoteDir, "."]);
+        yield* runGit(peerDir, ["config", "user.email", "test@example.com"]);
+        yield* runGit(peerDir, ["config", "user.name", "Test User"]);
+        yield* runGit(peerDir, ["checkout", "-b", "feature/remote-only"]);
+        NodeFS.writeFileSync(NodePath.join(peerDir, "remote-only.txt"), "v1\n");
+        yield* runGit(peerDir, ["add", "remote-only.txt"]);
+        yield* runGit(peerDir, ["commit", "-m", "Remote only v1"]);
+        yield* runGit(peerDir, ["push", "-u", "origin", "feature/remote-only"]);
+        yield* runGit(repoDir, ["fetch", "origin"]);
+
+        const remoteOnlyPr: FakeChangeRequest = {
+          number: 216,
+          title: "Remote only PR",
+          url: "https://github.com/pingdotgg/t3code/pull/216",
+          baseRefName: "main",
+          headRefName: "feature/remote-only",
+          state: "open",
+          updatedAt: "2026-04-06T12:20:00Z",
+        };
+        const remoteOnlyHarness = yield* makeManager({
+          providerScenario: {
+            prListSequence: [[], [remoteOnlyPr]],
+          },
+        });
+        expect(
+          yield* remoteOnlyHarness.manager.branchPullRequest({
+            cwd: repoDir,
+            branch: "feature/remote-only",
+          }),
+        ).toBeNull();
+        expect(listed(remoteOnlyHarness.providerCalls)).toHaveLength(1);
+
+        yield* TestClock.adjust("14 minutes");
+        expect(
+          yield* remoteOnlyHarness.manager.branchPullRequest({
+            cwd: repoDir,
+            branch: "feature/remote-only",
+          }),
+        ).toBeNull();
+        expect(listed(remoteOnlyHarness.providerCalls)).toHaveLength(1);
+
+        NodeFS.writeFileSync(NodePath.join(peerDir, "remote-only.txt"), "v2\n");
+        yield* runGit(peerDir, ["add", "remote-only.txt"]);
+        yield* runGit(peerDir, ["commit", "-m", "Remote only v2"]);
+        yield* runGit(peerDir, ["push", "origin", "feature/remote-only"]);
+        yield* runGit(repoDir, ["fetch", "origin"]);
+
+        expect(
+          yield* remoteOnlyHarness.manager.branchPullRequest(
+            { cwd: repoDir, branch: "feature/remote-only" },
+            { freshGitState: true },
+          ),
+        ).toMatchObject({ number: 216, state: "open" });
+        expect(listed(remoteOnlyHarness.providerCalls)).toHaveLength(2);
+
+        // Truncated refs/remotes batch output must still resolve the remote-only OID and
+        // invalidate when fetch advances the tracking ref.
+        const truncatedRemoteOnlyPr: FakeChangeRequest = {
+          number: 218,
+          title: "Remote only PR (truncated refs/remotes)",
+          url: "https://github.com/pingdotgg/t3code/pull/218",
+          baseRefName: "main",
+          headRefName: "feature/remote-only",
+          state: "open",
+          updatedAt: "2026-04-06T12:22:00Z",
+        };
+        const truncatedRemoteOnlyHarness = yield* makeManager({
+          truncateGitStdout: (args) =>
+            args[0] === "for-each-ref" &&
+            !args.includes("--count=1") &&
+            args.at(-1) === "refs/remotes",
+          providerScenario: {
+            prListSequence: [[], [truncatedRemoteOnlyPr]],
+          },
+        });
+        expect(
+          yield* truncatedRemoteOnlyHarness.manager.branchPullRequest({
+            cwd: repoDir,
+            branch: "feature/remote-only",
+          }),
+        ).toBeNull();
+        expect(listed(truncatedRemoteOnlyHarness.providerCalls)).toHaveLength(1);
+
+        yield* TestClock.adjust("14 minutes");
+        expect(
+          yield* truncatedRemoteOnlyHarness.manager.branchPullRequest({
+            cwd: repoDir,
+            branch: "feature/remote-only",
+          }),
+        ).toBeNull();
+        expect(listed(truncatedRemoteOnlyHarness.providerCalls)).toHaveLength(1);
+
+        NodeFS.writeFileSync(NodePath.join(peerDir, "remote-only.txt"), "v3\n");
+        yield* runGit(peerDir, ["add", "remote-only.txt"]);
+        yield* runGit(peerDir, ["commit", "-m", "Remote only v3"]);
+        yield* runGit(peerDir, ["push", "origin", "feature/remote-only"]);
+        yield* runGit(repoDir, ["fetch", "origin"]);
+
+        expect(
+          yield* truncatedRemoteOnlyHarness.manager.branchPullRequest(
+            { cwd: repoDir, branch: "feature/remote-only" },
+            { freshGitState: true },
+          ),
+        ).toMatchObject({ number: 218, state: "open" });
+        expect(listed(truncatedRemoteOnlyHarness.providerCalls)).toHaveLength(2);
+
+        // An unpublished branch pushed without setting upstream must revalidate on freshGitState.
+        yield* runGit(repoDir, ["checkout", "-b", "feature/unpublished-then-pushed"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "unpublished.txt"), "draft\n");
+        yield* runGit(repoDir, ["add", "unpublished.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Draft before push"]);
+        const publishedPr: FakeChangeRequest = {
+          number: 217,
+          title: "Published without upstream",
+          url: "https://github.com/pingdotgg/t3code/pull/217",
+          baseRefName: "main",
+          headRefName: "feature/unpublished-then-pushed",
+          state: "open",
+          updatedAt: "2026-04-06T12:25:00Z",
+        };
+        const unpublishedHarness = yield* makeManager({
+          providerScenario: {
+            prListSequence: [[publishedPr]],
+          },
+        });
+        expect(
+          yield* unpublishedHarness.manager.branchPullRequest({
+            cwd: repoDir,
+            branch: "feature/unpublished-then-pushed",
+          }),
+        ).toBeNull();
+        expect(listed(unpublishedHarness.providerCalls)).toHaveLength(0);
+
+        yield* runGit(repoDir, ["push", "origin", "feature/unpublished-then-pushed"]);
+        expect(
+          yield* unpublishedHarness.manager.branchPullRequest(
+            { cwd: repoDir, branch: "feature/unpublished-then-pushed" },
+            { freshGitState: true },
+          ),
+        ).toMatchObject({ number: 217, state: "open" });
+        expect(listed(unpublishedHarness.providerCalls)).toHaveLength(1);
+      }),
+  );
+
   it.effect("branch PR lookup uses a saved tracked branch without changing checkout", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
@@ -8955,6 +9195,49 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           state: "open",
         });
         expect(listed(providerCalls)).toHaveLength(3);
+
+        // Renewing remembered git state shortly before outer cache expiry must not make Meituan
+        // reuse the stale SHA after an external commit once the outer cache expires.
+        const freshBranch = "feature/meituan-live-sha";
+        yield* runGit(repoDir, ["checkout", "-b", freshBranch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", freshBranch]);
+        const freshMergedPr: FakeChangeRequest = {
+          ...mergedPr,
+          number: 45,
+          headRefName: freshBranch,
+        };
+        const freshNextPr: FakeChangeRequest = {
+          ...nextPr,
+          number: 46,
+          headRefName: freshBranch,
+        };
+        const liveShaHarness = yield* makeManager({
+          meituanCache: true,
+          serverSettings: { meituanIntegrationEnabled: true },
+          providerScenario: {
+            kind: "meituan",
+            prListSequence: [[freshMergedPr], [freshNextPr]],
+          },
+        });
+        expect(
+          yield* liveShaHarness.manager.branchPullRequest({ cwd: repoDir, branch: freshBranch }),
+        ).toMatchObject({ number: 45, state: "merged" });
+        yield* TestClock.adjust("295 seconds");
+        expect(
+          yield* liveShaHarness.manager.branchPullRequest(
+            { cwd: repoDir, branch: freshBranch },
+            { freshGitState: true, confirmTerminal: false },
+          ),
+        ).toMatchObject({ number: 45, state: "merged" });
+        yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "External commit before expiry"]);
+        yield* TestClock.adjust("10 seconds");
+        expect(
+          yield* liveShaHarness.manager.branchPullRequest(
+            { cwd: repoDir, branch: freshBranch },
+            { confirmTerminal: false },
+          ),
+        ).toMatchObject({ number: 46, state: "open" });
+        expect(listed(liveShaHarness.providerCalls)).toHaveLength(2);
       }),
   );
 
@@ -9472,11 +9755,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           },
         });
 
-        // 1. Track repoDir's outer lookup key under the branch, then expire its 5-minute negative TTL.
+        // 1. Track repoDir's outer lookup key under the branch, then expire its 15-minute negative TTL.
         expect(
           yield* manager.branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false }),
         ).toBeNull();
-        yield* TestClock.adjust("5 minutes");
+        yield* TestClock.adjust("15 minutes");
 
         // 2. Start a stalled background lookup for the same tracked outer key on repoDir.
         const bgFiber = yield* manager

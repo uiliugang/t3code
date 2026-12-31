@@ -252,6 +252,34 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("scratchTags");
 });
 
+it("strips contextFork from client-dispatched delegated_task.request", () => {
+  const command: OrchestrationV2Command = {
+    type: "delegated_task.request",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make("command:thread-management:delegated-request"),
+    parentThreadId: ThreadId.make("thread:thread-management:delegated-parent"),
+    parentRunId: RunId.make("run:thread-management:delegated-parent"),
+    parentNodeId: NodeId.make("node:thread-management:delegated-parent"),
+    task: "Forged context fork",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    contextFork: {
+      mode: "fork_parent",
+      sourceThreadId: ThreadId.make("thread:thread-management:delegated-parent"),
+      maxTokens: 8_000,
+    },
+  };
+
+  const stamped = ThreadManagementService.withCreationProvenance(command, {
+    createdBy: "user",
+    creationSource: "web",
+  });
+  expect(stamped).toMatchObject({ createdBy: "user", creationSource: "web" });
+  expect(stamped).not.toHaveProperty("contextFork");
+});
+
 it.effect(
   "refuses continuation dispatch on a project-disabled instance but allows replaying an accepted command",
   () => {
@@ -2281,3 +2309,132 @@ it.effect("forceStopThread ends the OpenCode server when no other thread is work
     }).pipe(Effect.provide(makeLayer({ adapters: [adapter] })));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect("hydrates an unimported v1_import source thread before reading delegated context", () => {
+  const projectId = ProjectId.make("project:thread-management:delegated-v1");
+  const parentId = ThreadId.make("thread:thread-management:delegated-v1-parent");
+  const dispatchSourceId = ThreadId.make("thread:thread-management:delegated-v1-dispatch-source");
+  const snapshotSourceId = ThreadId.make("thread:thread-management:delegated-v1-snapshot-source");
+  const layer = makeLayer({
+    worktreeRestore: Layer.succeed(ThreadWorktreeRestore, {
+      takeRecreated: () => Effect.undefined,
+      restoreLeased: () => Effect.void,
+      restore: () => Effect.void,
+    }),
+  });
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+
+    yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, scripts_json, created_at, updated_at
+        ) VALUES (
+          ${projectId}, 'Delegated V1 project', '/tmp/delegated-v1', '[]',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+        )
+      `;
+    for (const [threadId, title] of [
+      [dispatchSourceId, "Legacy dispatch source"],
+      [snapshotSourceId, "Legacy snapshot source"],
+    ] as const) {
+      yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, model_selection_json, runtime_mode,
+            interaction_mode, created_at, updated_at
+          ) VALUES (
+            ${threadId}, ${projectId}, ${title},
+            '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+      yield* sql`
+          INSERT INTO projection_thread_messages (
+            message_id, thread_id, role, text, is_streaming, created_at, updated_at
+          ) VALUES
+            (${`${threadId}:old-user`}, ${threadId}, 'user', 'Old legacy question', 0,
+              '2026-01-01T01:00:00.000Z', '2026-01-01T01:00:00.000Z'),
+            (${`${threadId}:old-assistant`}, ${threadId}, 'assistant', 'Old legacy answer', 0,
+              '2026-01-01T02:00:00.000Z', '2026-01-01T02:00:00.000Z'),
+            (${`${threadId}:latest-user`}, ${threadId}, 'user', 'Latest legacy question', 0,
+              '2026-01-01T03:00:00.000Z', '2026-01-01T03:00:00.000Z'),
+            (${`${threadId}:latest-assistant`}, ${threadId}, 'assistant', 'Latest legacy answer', 0,
+              '2026-01-01T04:00:00.000Z', '2026-01-01T04:00:00.000Z')
+        `;
+    }
+    yield* importer.reconcileShells;
+
+    const importedAt = (threadId: ThreadId) =>
+      sql<{ readonly transcript_imported_at: string | null }>`
+          SELECT transcript_imported_at
+          FROM orchestration_v2_legacy_imports
+          WHERE thread_id = ${threadId}
+        `.pipe(Effect.map((rows) => rows[0]?.transcript_imported_at ?? null));
+    expect(yield* importedAt(dispatchSourceId)).toBeNull();
+    expect(yield* importedAt(snapshotSourceId)).toBeNull();
+
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("delegated-v1:parent:create"),
+      threadId: parentId,
+      projectId,
+      title: "Parent",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("delegated-v1:parent:first"),
+      threadId: parentId,
+      messageId: MessageId.make("delegated-v1:parent:first"),
+      text: "Delegate work",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const parentRun = (yield* orchestrator.getThreadProjection(parentId)).runs[0]!;
+
+    yield* threads.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("delegated-v1:delegate"),
+      parentThreadId: parentId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: "Use the legacy context",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      contextFork: { mode: "fork_thread", sourceThreadId: dispatchSourceId, maxTokens: 8_000 },
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+
+    expect(yield* importedAt(dispatchSourceId)).not.toBeNull();
+    expect(yield* importedAt(snapshotSourceId)).toBeNull();
+    const parentAfterDelegate = yield* orchestrator.getThreadProjection(parentId);
+    const subagent = parentAfterDelegate.subagents[0]!;
+    expect(subagent.contextSource?.sourceThreadId).toBe(dispatchSourceId);
+    expect(subagent.contextSource?.selectedItems).toBeGreaterThan(0);
+    const dispatchedSource = yield* orchestrator.getThreadProjection(dispatchSourceId);
+    expect(dispatchedSource.messages.map((message) => message.text)).toContain(
+      "Old legacy question",
+    );
+
+    const snapshot = yield* threads.prepareDelegatedContextSnapshot({
+      mode: "fork_thread",
+      sourceThreadId: snapshotSourceId,
+    });
+    expect(yield* importedAt(snapshotSourceId)).not.toBeNull();
+    expect(snapshot.hasContent).toBe(true);
+    expect(snapshot.summaryText).toContain("Old legacy answer");
+    expect(snapshot.contextSource?.sourceThreadId).toBe(snapshotSourceId);
+  }).pipe(Effect.provide(layer));
+});

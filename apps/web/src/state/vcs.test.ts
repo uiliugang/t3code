@@ -39,7 +39,7 @@ const status = (changes: Partial<VcsStatusResult> = {}) =>
 
 describe("vcs revalidation", () => {
   it("coalesces and caps branch refreshes while gating both wake revalidations on connection state", () => {
-    const branch = revalidationConfigs.find((config) => "wakeCooldownMs" in config);
+    const branch = revalidationConfigs.find((config) => "supersededBy" in config);
     expect(branch).toMatchObject({
       wakeDebounceMs: 250,
       wakeCooldownMs: 120_000,
@@ -49,12 +49,28 @@ describe("vcs revalidation", () => {
       seedCooldownOnMount: true,
     });
     expect(typeof branch?.connected).toBe("function");
-    const statusConfig = revalidationConfigs.find((config) => !("wakeCooldownMs" in config));
+    const statusConfig = revalidationConfigs.find((config) => !("supersededBy" in config));
     expect(statusConfig).toMatchObject({
       wakeDebounceMs: 250,
+      wakeCooldownMs: 30_000,
       refreshOnConnect: false,
+      seedCooldownOnMount: true,
     });
     expect(typeof statusConfig?.connected).toBe("function");
+    expect(statusConfig).toBeDefined();
+    const makeInput = statusConfig?.makeInput;
+    const makeCooldownInput = statusConfig?.makeCooldownInput;
+    expect(typeof makeInput).toBe("function");
+    expect(typeof makeCooldownInput).toBe("function");
+    expect((makeInput as (cwd: string) => unknown)("/repo")).toEqual({
+      cwd: "/repo",
+      omitResult: true,
+    });
+    expect((makeCooldownInput as (cwd: string) => unknown)("/repo")).toEqual({
+      cwd: "/repo",
+      omitResult: true,
+      localOnly: true,
+    });
     expect(statusConfig).not.toHaveProperty("wakeMaxConcurrency");
   });
 });

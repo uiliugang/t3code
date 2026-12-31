@@ -5,6 +5,7 @@ import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { SectionHeaderStatus } from "../ui/collapsible-section-header";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
+import { DelegatedContextSourceDetail } from "./DelegatedContextSource";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -433,6 +434,10 @@ function RemoteSubagentRow(props: {
             }
             hintDataPrivacy="project"
           />
+          <DelegatedContextSourceDetail
+            contextSource={props.agent.contextSource}
+            className="text-muted-foreground"
+          />
         </TooltipPopup>
       </Tooltip>
     </li>
@@ -664,6 +669,7 @@ export function ThreadRelationshipsPanel(props: {
           providerInstanceId: subagent.providerInstanceId,
           origin: subagent.origin,
           modelSelection: subagent.modelSelection,
+          contextSource: subagent.contextSource,
         },
       ],
     ),
@@ -1079,6 +1085,7 @@ export function ThreadRelationshipsPanel(props: {
       <LineageSubagentTooltip
         childRef={scopeThreadRef(props.environmentId, threadId)}
         title={threadTitle}
+        contextSource={projectedAgent?.contextSource}
         model={agent.model}
         providerInstanceId={agent.providerInstanceId}
         origin={agent.origin}

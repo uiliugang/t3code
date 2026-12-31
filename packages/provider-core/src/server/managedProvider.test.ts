@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ServerSettingsError,
+  type BackgroundScope,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
@@ -99,6 +100,13 @@ const refreshedSnapshotSecond: ServerProvider = {
 
 function layerProviderHost(input: {
   readonly runBackgroundWork: boolean;
+  readonly instanceRunBackgroundWork?: boolean;
+  readonly shouldRunBackgroundWork?: (scope: BackgroundScope) => Effect.Effect<boolean>;
+  readonly hasRecentProviderActivity?: (
+    instanceId: ProviderInstanceId,
+    recentWindowMs: number,
+  ) => Effect.Effect<boolean>;
+  readonly providerActivityChanges?: Stream.Stream<ProviderInstanceId>;
   readonly settings?: Pick<ProviderHost.ProviderHost["Service"], "settings">["settings"];
   readonly awaitServerReady?: Effect.Effect<void>;
 }) {
@@ -119,7 +127,20 @@ function layerProviderHost(input: {
         changes: Stream.empty,
         subscribe: Effect.succeed(Stream.empty),
       },
-      shouldRunBackgroundWork: () => Effect.succeed(input.runBackgroundWork),
+      shouldRunBackgroundWork:
+        input.shouldRunBackgroundWork ??
+        ((scope: BackgroundScope) =>
+          Effect.succeed(
+            scope.type === "provider-status" && scope.instanceId !== undefined
+              ? (input.instanceRunBackgroundWork ?? input.runBackgroundWork)
+              : input.runBackgroundWork,
+          )),
+      ...(input.hasRecentProviderActivity
+        ? { hasRecentProviderActivity: input.hasRecentProviderActivity }
+        : {}),
+      ...(input.providerActivityChanges
+        ? { providerActivityChanges: input.providerActivityChanges }
+        : {}),
       ...(input.awaitServerReady ? { awaitServerReady: input.awaitServerReady } : {}),
       resolveAttachmentPath: () => null,
       credentials: () => Effect.die("unused"),
@@ -1362,5 +1383,630 @@ describe("makeManagedServerProvider", () => {
           assert.deepStrictEqual(refreshed.versionAdvisory, behindAdvisory);
         }),
       ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect("backs off periodic probes for an idle ready provider to the idle interval", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkCalls = yield* Ref.make(0);
+        const initialCheckDone = yield* Deferred.make<void>();
+        const secondCheckDone = yield* Deferred.make<void>();
+        yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 1
+                ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                : count === 2
+                  ? Deferred.succeed(secondCheckDone, undefined).pipe(Effect.ignore)
+                  : Effect.void,
+            ),
+            Effect.as(refreshedSnapshot),
+          ),
+          refreshInterval: "3 minutes",
+          idleReadyRefreshInterval: "20 minutes",
+        });
+        yield* Deferred.await(initialCheckDone);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("3 minutes");
+        assert.strictEqual(yield* Ref.get(checkCalls), 1);
+        yield* TestClock.adjust("3 minutes");
+        assert.strictEqual(yield* Ref.get(checkCalls), 1);
+        yield* TestClock.adjust("3 minutes");
+        assert.strictEqual(yield* Ref.get(checkCalls), 1);
+        yield* TestClock.adjust("6 minutes");
+        assert.strictEqual(yield* Ref.get(checkCalls), 1);
+        yield* TestClock.adjust("4 minutes");
+        assert.strictEqual(yield* Ref.get(checkCalls), 1);
+
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.await(secondCheckDone);
+        assert.strictEqual(yield* Ref.get(checkCalls), 2);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({
+            runBackgroundWork: true,
+            instanceRunBackgroundWork: false,
+            hasRecentProviderActivity: () => Effect.succeed(false),
+          }),
+          TestClock.layer(),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("does not postpone the active interval on activity but wakes an idle sleep", () =>
+    Effect.gen(function* () {
+      const activity = yield* Queue.unbounded<ProviderInstanceId>();
+      const recentActivity = yield* Ref.make(true);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const checkCalls = yield* Ref.make(0);
+          const initialCheckDone = yield* Deferred.make<void>();
+          const drain = Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow, {
+            discard: true,
+          });
+          yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+              Effect.tap((count) =>
+                count === 1
+                  ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                  : Effect.void,
+              ),
+              Effect.as(refreshedSnapshot),
+            ),
+            refreshInterval: "5 minutes",
+            idleReadyRefreshInterval: "20 minutes",
+          });
+          yield* Deferred.await(initialCheckDone);
+          yield* drain;
+
+          // Active 5m interval: activity events every 4m must not restart the 5m timer.
+          yield* TestClock.adjust("4 minutes");
+          yield* Queue.offer(activity, refreshedSnapshot.instanceId);
+          yield* Ref.set(recentActivity, false);
+          yield* drain;
+          assert.strictEqual(yield* Ref.get(checkCalls), 1);
+          yield* TestClock.adjust("1 minute");
+          yield* drain;
+          assert.strictEqual(yield* Ref.get(checkCalls), 2);
+
+          // The idle-ready provider now sleeps on the 20m interval; activity during that
+          // sleep still wakes the loop and resumes the active 5m interval early.
+          yield* TestClock.adjust("4 minutes");
+          yield* Ref.set(recentActivity, true);
+          yield* Queue.offer(activity, refreshedSnapshot.instanceId);
+          yield* drain;
+          assert.strictEqual(yield* Ref.get(checkCalls), 2);
+          yield* TestClock.adjust("4 minutes");
+          yield* drain;
+          assert.strictEqual(yield* Ref.get(checkCalls), 2);
+          yield* TestClock.adjust("1 minute");
+          yield* drain;
+          assert.strictEqual(yield* Ref.get(checkCalls), 3);
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerProviderHost({
+              runBackgroundWork: true,
+              instanceRunBackgroundWork: false,
+              hasRecentProviderActivity: () => Ref.get(recentActivity),
+              providerActivityChanges: Stream.fromQueue(activity),
+            }),
+            TestClock.layer(),
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect(
+    "does not postpone a failed-check retry when activity fires on a shorter configured interval",
+    () =>
+      Effect.gen(function* () {
+        const activity = yield* Queue.unbounded<ProviderInstanceId>();
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const checkCalls = yield* Ref.make(0);
+            const initialCheckDone = yield* Deferred.make<void>();
+            const secondCheckDone = yield* Deferred.make<void>();
+            const drain = Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow, {
+              discard: true,
+            });
+            const failedSnapshot = {
+              ...refreshedSnapshot,
+              status: "error" as const,
+              message: "Temporary failure.",
+            };
+            yield* makeManagedServerProvider<TestSettings>({
+              resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+              getSettings: Effect.succeed({ enabled: true }),
+              streamSettings: Stream.empty,
+              haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+              initialSnapshot: () => Effect.succeed(initialSnapshot),
+              checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+                Effect.tap((count) =>
+                  count === 1
+                    ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                    : count === 2
+                      ? Deferred.succeed(secondCheckDone, undefined).pipe(Effect.ignore)
+                      : Effect.void,
+                ),
+                Effect.map((count) => (count === 1 ? failedSnapshot : refreshedSnapshot)),
+              ),
+              retryCheckSoon: (snapshot) => snapshot.status === "error",
+              refreshInterval: "10 seconds",
+              idleReadyRefreshInterval: "20 minutes",
+            });
+            yield* Deferred.await(initialCheckDone);
+            yield* drain;
+
+            // Activity at 20s must not cancel the 30s failed-check retry even though 30s > 10s.
+            yield* TestClock.adjust("20 seconds");
+            yield* Queue.offer(activity, refreshedSnapshot.instanceId);
+            yield* drain;
+            assert.strictEqual(yield* Ref.get(checkCalls), 1);
+
+            yield* TestClock.adjust("10 seconds");
+            yield* Deferred.await(secondCheckDone);
+            assert.strictEqual(yield* Ref.get(checkCalls), 2);
+          }),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              layerProviderHost({
+                runBackgroundWork: true,
+                instanceRunBackgroundWork: false,
+                hasRecentProviderActivity: () => Effect.succeed(true),
+                providerActivityChanges: Stream.fromQueue(activity),
+              }),
+              TestClock.layer(),
+            ),
+          ),
+        );
+      }),
+  );
+
+  it.effect.each([
+    {
+      name: "recent provider activity",
+      checkSnapshot: refreshedSnapshot,
+      genericDemand: true,
+      instanceDemand: false,
+      hasRecentActivity: true,
+    },
+    {
+      name: "instance-specific provider-status demand",
+      checkSnapshot: refreshedSnapshot,
+      genericDemand: false,
+      instanceDemand: true,
+      hasRecentActivity: false,
+    },
+    {
+      name: "a non-ready status",
+      checkSnapshot: { ...refreshedSnapshot, status: "warning" as const },
+      genericDemand: true,
+      instanceDemand: false,
+      hasRecentActivity: false,
+    },
+  ])("keeps the normal interval for $name", (scenario) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkCalls = yield* Ref.make(0);
+        const initialCheckDone = yield* Deferred.make<void>();
+        const secondCheckDone = yield* Deferred.make<void>();
+        yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 1
+                ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                : count === 2
+                  ? Deferred.succeed(secondCheckDone, undefined).pipe(Effect.ignore)
+                  : Effect.void,
+            ),
+            Effect.as(scenario.checkSnapshot),
+          ),
+          refreshInterval: "3 minutes",
+          idleReadyRefreshInterval: "20 minutes",
+        });
+        yield* Deferred.await(initialCheckDone);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("3 minutes");
+        yield* Deferred.await(secondCheckDone);
+        assert.strictEqual(yield* Ref.get(checkCalls), 2);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({
+            runBackgroundWork: scenario.genericDemand,
+            instanceRunBackgroundWork: scenario.instanceDemand,
+            hasRecentProviderActivity: () => Effect.succeed(scenario.hasRecentActivity),
+          }),
+          TestClock.layer(),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("keeps the normal interval while usage recovery is pending", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const providerChecks = yield* Ref.make(0);
+        const usageChecks = yield* Ref.make(0);
+        const initialCheckDone = yield* Deferred.make<void>();
+        const usageCheckDone = yield* Deferred.make<void>();
+        const failedLimits = {
+          checkedAt: "2026-04-10T00:00:01.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed" as const },
+        } as const;
+        yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Ref.updateAndGet(providerChecks, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 1
+                ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                : Effect.void,
+            ),
+            Effect.as({ ...refreshedSnapshot, usageLimits: failedLimits }),
+          ),
+          checkUsageLimits: Ref.updateAndGet(usageChecks, (count) => count + 1).pipe(
+            Effect.tap(() => Deferred.succeed(usageCheckDone, undefined).pipe(Effect.ignore)),
+            Effect.as(failedLimits),
+          ),
+          recoverUsageOnInterval: true,
+          refreshInterval: "3 minutes",
+          idleReadyRefreshInterval: "20 minutes",
+        });
+        yield* Deferred.await(initialCheckDone);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("3 minutes");
+        yield* Deferred.await(usageCheckDone);
+        assert.strictEqual(yield* Ref.get(providerChecks), 1);
+        assert.strictEqual(yield* Ref.get(usageChecks), 1);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({
+            runBackgroundWork: true,
+            instanceRunBackgroundWork: false,
+            hasRecentProviderActivity: () => Effect.succeed(false),
+          }),
+          TestClock.layer(),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("runs an explicit provider.refresh immediately during an idle window", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkCalls = yield* Ref.make(0);
+        const initialCheckDone = yield* Deferred.make<void>();
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 1
+                ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                : Effect.void,
+            ),
+            Effect.as(refreshedSnapshot),
+          ),
+          refreshInterval: "3 minutes",
+          idleReadyRefreshInterval: "20 minutes",
+        });
+        yield* Deferred.await(initialCheckDone);
+        const refreshed = yield* provider.refresh;
+        assert.deepStrictEqual(refreshed, refreshedSnapshot);
+        assert.strictEqual(yield* Ref.get(checkCalls), 2);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
+  it.effect("wakes an idle ready provider early when refresh turns it into an error", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkCalls = yield* Ref.make(0);
+        const initialCheckDone = yield* Deferred.make<void>();
+        const thirdCheckDone = yield* Deferred.make<void>();
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 1
+                ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                : count === 3
+                  ? Deferred.succeed(thirdCheckDone, undefined).pipe(Effect.ignore)
+                  : Effect.void,
+            ),
+            Effect.map((count) =>
+              count === 2
+                ? { ...refreshedSnapshot, status: "error" as const, message: "Refresh failed." }
+                : refreshedSnapshot,
+            ),
+          ),
+          refreshInterval: "5 minutes",
+          idleReadyRefreshInterval: "20 minutes",
+        });
+        yield* Deferred.await(initialCheckDone);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("1 minute");
+        assert.strictEqual(yield* Ref.get(checkCalls), 1);
+
+        const refreshed = yield* provider.refresh;
+        assert.strictEqual(refreshed.status, "error");
+        assert.strictEqual(yield* Ref.get(checkCalls), 2);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("4 minutes");
+        assert.strictEqual(yield* Ref.get(checkCalls), 2);
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.await(thirdCheckDone);
+        assert.strictEqual(yield* Ref.get(checkCalls), 3);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({
+            runBackgroundWork: true,
+            instanceRunBackgroundWork: false,
+            hasRecentProviderActivity: () => Effect.succeed(false),
+          }),
+          TestClock.layer(),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("wakes an idle ready provider early when enrichment leaves idle-ready", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkCalls = yield* Ref.make(0);
+        const initialCheckDone = yield* Deferred.make<void>();
+        const secondCheckDone = yield* Deferred.make<void>();
+        const enrichments =
+          yield* Queue.unbounded<(snapshot: ServerProvider) => Effect.Effect<void>>();
+        yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 1
+                ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                : count === 2
+                  ? Deferred.succeed(secondCheckDone, undefined).pipe(Effect.ignore)
+                  : Effect.void,
+            ),
+            Effect.as(refreshedSnapshot),
+          ),
+          enrichSnapshot: ({ publishSnapshot }) => Queue.offer(enrichments, publishSnapshot),
+          refreshInterval: "5 minutes",
+          idleReadyRefreshInterval: "20 minutes",
+        });
+        yield* Deferred.await(initialCheckDone);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const publishEnrichment = yield* Queue.take(enrichments);
+
+        yield* TestClock.adjust("1 minute");
+        assert.strictEqual(yield* Ref.get(checkCalls), 1);
+
+        // Enrichment turns the idle ready provider into an error, so the 20-minute idle window
+        // must be abandoned for the configured 5-minute interval.
+        yield* publishEnrichment({
+          ...refreshedSnapshot,
+          status: "error",
+          message: "Enrichment failed.",
+        });
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("4 minutes");
+        assert.strictEqual(yield* Ref.get(checkCalls), 1);
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.await(secondCheckDone);
+        assert.strictEqual(yield* Ref.get(checkCalls), 2);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({
+            runBackgroundWork: true,
+            instanceRunBackgroundWork: false,
+            hasRecentProviderActivity: () => Effect.succeed(false),
+          }),
+          TestClock.layer(),
+        ),
+      ),
+    ),
+  );
+
+  it.effect(
+    "wakes an idle ready provider early when refreshUsage records a usage probe failure",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const providerChecks = yield* Ref.make(0);
+          const usageChecks = yield* Ref.make(0);
+          const initialCheckDone = yield* Deferred.make<void>();
+          const failedLimits = {
+            checkedAt: "2026-04-10T00:00:01.000Z",
+            windows: [],
+            unavailable: { reason: "probeFailed" as const },
+          } as const;
+          const healthyLimits = {
+            checkedAt: "2026-04-10T00:05:00.000Z",
+            windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent: 12 }],
+          } as const;
+          const usageProbes = yield* Ref.make<ReadonlyArray<ServerProvider["usageLimits"]>>([
+            failedLimits,
+            healthyLimits,
+          ]);
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Ref.update(providerChecks, (count) => count + 1).pipe(
+              Effect.tap(() => Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)),
+              Effect.as(refreshedSnapshot),
+            ),
+            checkUsageLimits: Ref.modify(
+              usageProbes,
+              ([head, ...rest]) => [head ?? healthyLimits, rest] as const,
+            ).pipe(Effect.tap(() => Ref.update(usageChecks, (count) => count + 1))),
+            recoverUsageOnInterval: true,
+            refreshInterval: "5 minutes",
+            idleReadyRefreshInterval: "20 minutes",
+          });
+          yield* Deferred.await(initialCheckDone);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          yield* provider.refreshUsage!();
+          assert.strictEqual(yield* Ref.get(providerChecks), 1);
+          assert.strictEqual(yield* Ref.get(usageChecks), 1);
+          assert.strictEqual(
+            (yield* provider.getSnapshot).usageLimits?.unavailable?.reason,
+            "probeFailed",
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const recovered = yield* provider.streamChanges.pipe(
+            Stream.filter(
+              (snapshot) =>
+                snapshot.usageLimits !== undefined &&
+                snapshot.usageLimits.unavailable === undefined,
+            ),
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* Effect.yieldNow;
+
+          yield* TestClock.adjust("5 minutes");
+          const recoveredSnapshots = Array.from(yield* Fiber.join(recovered));
+          assert.strictEqual(recoveredSnapshots.length, 1);
+          assert.isUndefined(recoveredSnapshots[0]?.usageLimits?.unavailable);
+          assert.strictEqual(yield* Ref.get(providerChecks), 1);
+          assert.strictEqual(yield* Ref.get(usageChecks), 2);
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerProviderHost({
+              runBackgroundWork: true,
+              instanceRunBackgroundWork: false,
+              hasRecentProviderActivity: () => Effect.succeed(false),
+            }),
+            TestClock.layer(),
+          ),
+        ),
+      ),
+  );
+
+  it.effect("wakes an idle provider for recent session activity without probing immediately", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const activity = yield* PubSub.unbounded<ProviderInstanceId>();
+        const activitySeen = yield* Ref.make(false);
+        const checkCalls = yield* Ref.make(0);
+        const initialCheckDone = yield* Deferred.make<void>();
+        const secondCheckDone = yield* Deferred.make<void>();
+
+        yield* Effect.gen(function* () {
+          yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+              Effect.tap((count) =>
+                count === 1
+                  ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                  : count === 2
+                    ? Deferred.succeed(secondCheckDone, undefined).pipe(Effect.ignore)
+                    : Effect.void,
+              ),
+              Effect.as(refreshedSnapshot),
+            ),
+            refreshInterval: "5 minutes",
+            idleReadyRefreshInterval: "20 minutes",
+          });
+          yield* Deferred.await(initialCheckDone);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          yield* Ref.set(activitySeen, true);
+          yield* PubSub.publish(activity, refreshedSnapshot.instanceId);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          assert.strictEqual(yield* Ref.get(checkCalls), 1);
+
+          yield* TestClock.adjust("4 minutes");
+          assert.strictEqual(yield* Ref.get(checkCalls), 1);
+          yield* TestClock.adjust("1 minute");
+          yield* Deferred.await(secondCheckDone);
+          assert.strictEqual(yield* Ref.get(checkCalls), 2);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              layerProviderHost({
+                runBackgroundWork: true,
+                instanceRunBackgroundWork: false,
+                providerActivityChanges: Stream.fromPubSub(activity),
+                hasRecentProviderActivity: () => Ref.get(activitySeen),
+              }),
+              TestClock.layer(),
+            ),
+          ),
+        );
+      }),
+    ),
   );
 });

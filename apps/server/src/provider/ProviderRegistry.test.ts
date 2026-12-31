@@ -94,6 +94,9 @@ import type {
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as ProviderHostLive from "./ProviderHostLive.ts";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { applyUsageLimitsUpdate, makeUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -178,6 +181,21 @@ const layerBackgroundPolicyAlwaysRun = Layer.succeed(
     shouldRunHostWork: Effect.succeed(true),
   }),
 );
+
+const layerProviderHostLiveTest = (
+  settings: Layer.Layer<ServerSettingsModule.ServerSettingsService, ServerSettingsError>,
+) =>
+  ProviderHostLive.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(layerBackgroundPolicyAlwaysRun, settings, ServerSecretStore.layer).pipe(
+        Layer.provideMerge(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-host-live-" }).pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
+    ),
+  );
 
 const makeWorkspaceRescanHarness = Effect.gen(function* () {
   const instanceId = ProviderInstanceId.make("claude");
@@ -518,6 +536,30 @@ const awaitPersistedProvider = (
     Stream.runDrain,
     Effect.forkScoped,
   );
+
+const makeCountingFileSystemLayer = Effect.gen(function* () {
+  const writeCounts = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const writes = yield* Queue.unbounded<string>();
+  const layer = Layer.effect(
+    FileSystem.FileSystem,
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      return {
+        ...fileSystem,
+        rename: (from, to) =>
+          fileSystem.rename(from, to).pipe(
+            Effect.tap(() =>
+              Ref.update(writeCounts, (counts) =>
+                new Map(counts).set(to, (counts.get(to) ?? 0) + 1),
+              ),
+            ),
+            Effect.tap(() => Queue.offer(writes, to)),
+          ),
+      } satisfies FileSystem.FileSystem;
+    }),
+  ).pipe(Layer.provide(NodeServices.layer));
+  return { layer, writeCounts, writes };
+});
 
 const codexUpdateSnapshot = (advisory: ServerProviderVersionAdvisoryStatus) =>
   ({
@@ -5026,7 +5068,7 @@ it.layer(
             const registry = yield* ProviderRegistry.ProviderRegistry;
             assert.strictEqual((yield* registry.getProviders)[0]?.version, "1.6.2");
             yield* Ref.set(gated, true);
-            yield* publish(make("1.6.2", 1));
+            yield* publish({ ...make("1.6.2", 1), message: "Checking provider availability." });
             const streamWrite = yield* Queue.take(writes);
             yield* publish({
               ...make("1.6.2", 2),
@@ -5129,8 +5171,16 @@ it.layer(
           slashCommands: [],
           skills: [],
         } as const satisfies ServerProvider;
-        const verifyingProvider = { ...initialProvider, checkedAt: "2026-04-14T00:01:00.000Z" };
-        const laterProvider = { ...initialProvider, checkedAt: "2026-04-14T00:02:00.000Z" };
+        const verifyingProvider = {
+          ...initialProvider,
+          checkedAt: "2026-04-14T00:01:00.000Z",
+          message: "Verifying the installed version.",
+        };
+        const laterProvider = {
+          ...initialProvider,
+          checkedAt: "2026-04-14T00:02:00.000Z",
+          message: "Verified the installed version.",
+        };
         const changes = yield* PubSub.unbounded<ServerProvider>();
         const instance = {
           instanceId: claudeInstanceId,
@@ -5639,6 +5689,10 @@ it.layer(
         } satisfies ServerSettingsModule.ServerSettingsService["Service"];
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const layerServerSettings = Layer.succeed(
+          ServerSettingsModule.ServerSettingsService,
+          serverSettings,
+        );
         const layerProviderRegistry = ProviderRegistry.layer.pipe(
           Layer.provideMerge(
             ProviderInstanceRegistryHydration.layer.pipe(
@@ -5652,9 +5706,8 @@ it.layer(
             ),
           ),
           Layer.provideMerge(AntigravityInstallation.AntigravityInstallation.layer),
-          Layer.provideMerge(
-            Layer.succeed(ServerSettingsModule.ServerSettingsService, serverSettings),
-          ),
+          Layer.provideMerge(layerProviderHostLiveTest(layerServerSettings)),
+          Layer.provideMerge(layerServerSettings),
           Layer.provideMerge(ServerSecretStore.layer),
           Layer.provideMerge(
             ServerConfig.layerTest(process.cwd(), {
@@ -5767,6 +5820,10 @@ it.layer(
         );
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const layerServerSettings = Layer.succeed(
+          ServerSettingsModule.ServerSettingsService,
+          serverSettings,
+        );
         const layerProviderRegistry = ProviderRegistry.layer.pipe(
           Layer.provideMerge(
             ProviderInstanceRegistryHydration.layer.pipe(
@@ -5780,9 +5837,8 @@ it.layer(
             ),
           ),
           Layer.provideMerge(AntigravityInstallation.AntigravityInstallation.layer),
-          Layer.provideMerge(
-            Layer.succeed(ServerSettingsModule.ServerSettingsService, serverSettings),
-          ),
+          Layer.provideMerge(layerProviderHostLiveTest(layerServerSettings)),
+          Layer.provideMerge(layerServerSettings),
           Layer.provideMerge(ServerSecretStore.layer),
           Layer.provideMerge(
             ServerConfig.layerTest(process.cwd(), {
@@ -5900,15 +5956,17 @@ it.layer(
           );
         }),
       } satisfies ServerSettingsModule.ServerSettingsService["Service"];
+      const layerServerSettings = Layer.succeed(
+        ServerSettingsModule.ServerSettingsService,
+        serverSettings,
+      );
       const dependencies = yield* Layer.build(
         Layer.mergeAll(
           AntigravityInstallation.AntigravityInstallation.layer,
           ServerSecretStore.layer,
           OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
         ).pipe(
-          Layer.provideMerge(
-            Layer.succeed(ServerSettingsModule.ServerSettingsService, serverSettings),
-          ),
+          Layer.provideMerge(layerServerSettings),
           Layer.provideMerge(
             ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-registry-" }),
           ),
@@ -5936,7 +5994,10 @@ it.layer(
             ),
           ),
         ),
-      ).pipe(Effect.provide(dependencies));
+      ).pipe(
+        Effect.provide(dependencies),
+        Effect.provide(layerProviderHostLiveTest(layerServerSettings)),
+      );
       failCurrentRead = input.failCurrentRead ?? false;
       yield* PubSub.publish(changes, undefined);
       yield* Deferred.succeed(consume, undefined);
@@ -6117,6 +6178,761 @@ it.layer(
             builtInModel.slug,
             customModel.slug,
           ]);
+        }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
+    it.effect("ignores probe-timestamp-only snapshots for persistence and stream changes", () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const usageWindow = {
+          id: "five_hour",
+          kind: "session" as const,
+          label: "5h",
+          usedPercent: 10,
+        };
+        const initialProvider = {
+          instanceId,
+          driver,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-06-10T00:00:00.000Z",
+          version: "1.0.0",
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits: makeUsageLimits({
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            windows: [usageWindow],
+          }),
+          versionAdvisory: {
+            status: "current",
+            currentVersion: "1.0.0",
+            latestVersion: "1.0.0",
+            updateCommand: null,
+            canUpdate: true,
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            message: null,
+          },
+        } satisfies ServerProvider;
+        const changes = yield* PubSub.unbounded<ServerProvider>();
+        const instance = {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: { driverKind: driver, continuationKey: "codex:timestamp-test" },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            resolveMaintenance: () =>
+              Effect.succeed(
+                makeManualOnlyProviderMaintenanceCapabilities({
+                  provider: driver,
+                  packageName: null,
+                }),
+              ),
+            getSnapshot: Effect.succeed(initialProvider),
+            refresh: Effect.succeed(initialProvider),
+            streamChanges: Stream.fromPubSub(changes),
+            applyUsageLimits: () => Effect.void,
+          },
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: {} as ProviderInstance["textGeneration"],
+        } satisfies ProviderInstance;
+        const layerInstanceRegistry = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (requestedId) =>
+              Effect.succeed(requestedId === instanceId ? instance : undefined),
+            listInstances: Effect.succeed([instance]),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+          },
+        );
+        const { layer: layerCountingFileSystem, writeCounts } = yield* makeCountingFileSystemLayer;
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const runtimeServices = yield* Layer.build(
+          ProviderRegistry.layer.pipe(
+            Layer.provide(layerUnusedMutator),
+            Layer.provideMerge(layerInstanceRegistry),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-timestamp-",
+              }),
+            ),
+            Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
+            Layer.provideMerge(layerCountingFileSystem),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ).pipe(Scope.provide(scope));
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const config = yield* ServerConfig.ServerConfig;
+          const filePath = yield* resolveProviderStatusCachePath({
+            cacheDir: config.providerStatusCacheDir,
+            instanceId,
+          });
+          const writesToCache = () =>
+            Ref.get(writeCounts).pipe(Effect.map((counts) => counts.get(filePath) ?? 0));
+          const baselineWrites = yield* writesToCache();
+
+          const collected: Array<ReadonlyArray<ServerProvider>> = [];
+          const meaningfulSeen = yield* Deferred.make<void>();
+          yield* registry.streamChanges.pipe(
+            Stream.runForEach((providers) => {
+              collected.push(providers);
+              return providers.some((provider) => provider.message === "Meaningful change.")
+                ? Deferred.succeed(meaningfulSeen, undefined).pipe(Effect.asVoid)
+                : Effect.void;
+            }),
+            Effect.forkScoped,
+          );
+          yield* Effect.yieldNow;
+
+          const timestampOnly = {
+            ...initialProvider,
+            checkedAt: "2026-06-10T00:01:00.000Z",
+            usageLimits: {
+              ...makeUsageLimits({
+                checkedAt: "2026-06-10T00:01:00.000Z",
+                windows: [usageWindow],
+              }),
+            },
+            versionAdvisory: {
+              ...initialProvider.versionAdvisory,
+              checkedAt: "2026-06-10T00:01:00.000Z",
+            },
+          } satisfies ServerProvider;
+          yield* PubSub.publish(changes, timestampOnly);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          assert.strictEqual(yield* writesToCache(), baselineWrites);
+          assert.strictEqual(collected.length, 0);
+          assert.strictEqual((yield* registry.getProviders)[0]?.checkedAt, timestampOnly.checkedAt);
+
+          const meaningful = {
+            ...initialProvider,
+            checkedAt: "2026-06-10T00:02:00.000Z",
+            message: "Meaningful change.",
+          } satisfies ServerProvider;
+          yield* PubSub.publish(changes, meaningful);
+          yield* Deferred.await(meaningfulSeen);
+          assert.strictEqual(yield* writesToCache(), baselineWrites + 1);
+          assert.strictEqual(collected.length, 1);
+          assert.strictEqual(collected[0]?.[0]?.message, "Meaningful change.");
+          assert.strictEqual((yield* registry.getProviders)[0]?.checkedAt, meaningful.checkedAt);
+        }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
+    it.effect(
+      "streams usage probe time advances without persistence or client-visible changes",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("codex");
+          const instanceId = ProviderInstanceId.make("codex");
+          const usageWindow = {
+            id: "five_hour",
+            kind: "session" as const,
+            label: "5h",
+            usedPercent: 10,
+          };
+          const initialProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+            usageLimits: makeUsageLimits({
+              checkedAt: "2026-06-10T00:00:00.000Z",
+              windows: [usageWindow],
+            }),
+          } satisfies ServerProvider;
+          const changes = yield* PubSub.unbounded<ServerProvider>();
+          const instance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: {
+              driverKind: driver,
+              continuationKey: "codex:usage-probe-stream",
+            },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(initialProvider),
+              refresh: Effect.succeed(initialProvider),
+              streamChanges: Stream.fromPubSub(changes),
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          } satisfies ProviderInstance;
+          const layerInstanceRegistry = Layer.succeed(
+            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            {
+              getInstance: (requestedId) =>
+                Effect.succeed(requestedId === instanceId ? instance : undefined),
+              listInstances: Effect.succeed([instance]),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.empty,
+              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+            },
+          );
+          const { layer: layerCountingFileSystem, writeCounts } =
+            yield* makeCountingFileSystemLayer;
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const runtimeServices = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(layerInstanceRegistry),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-usage-probe-stream-",
+                }),
+              ),
+              Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
+              Layer.provideMerge(layerCountingFileSystem),
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            assert.isDefined(registry.streamUsageProbeChanges);
+            const config = yield* ServerConfig.ServerConfig;
+            const filePath = yield* resolveProviderStatusCachePath({
+              cacheDir: config.providerStatusCacheDir,
+              instanceId,
+            });
+            const writesToCache = () =>
+              Ref.get(writeCounts).pipe(Effect.map((counts) => counts.get(filePath) ?? 0));
+            const baselineWrites = yield* writesToCache();
+
+            const changeEvents: Array<ReadonlyArray<ServerProvider>> = [];
+            const probeEvents: Array<ReadonlyArray<ServerProvider>> = [];
+            const probeSeen = yield* Deferred.make<void>();
+            yield* registry.streamChanges.pipe(
+              Stream.runForEach((providers) =>
+                Effect.sync(() => {
+                  changeEvents.push(providers);
+                }),
+              ),
+              Effect.forkScoped,
+            );
+            yield* registry.streamUsageProbeChanges!.pipe(
+              Stream.runForEach((providers) =>
+                Effect.sync(() => {
+                  probeEvents.push(providers);
+                }).pipe(Effect.andThen(Deferred.succeed(probeSeen, undefined))),
+              ),
+              Effect.forkScoped,
+            );
+            yield* Effect.yieldNow;
+
+            // A top-level checkedAt-only update does not advance the usage probe time.
+            const topLevelCheckedAtOnly = {
+              ...initialProvider,
+              checkedAt: "2026-06-10T00:01:00.000Z",
+            } satisfies ServerProvider;
+            yield* PubSub.publish(changes, topLevelCheckedAtOnly);
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            assert.strictEqual(yield* writesToCache(), baselineWrites);
+            assert.strictEqual(changeEvents.length, 0);
+            assert.strictEqual(probeEvents.length, 0);
+
+            const usageProbeAdvanced = {
+              ...initialProvider,
+              checkedAt: "2026-06-10T00:02:00.000Z",
+              usageLimits: makeUsageLimits({
+                checkedAt: "2026-06-10T00:02:00.000Z",
+                windows: [usageWindow],
+              }),
+            } satisfies ServerProvider;
+            yield* PubSub.publish(changes, usageProbeAdvanced);
+            yield* Deferred.await(probeSeen);
+            yield* Effect.yieldNow;
+            assert.strictEqual(yield* writesToCache(), baselineWrites);
+            assert.strictEqual(changeEvents.length, 0);
+            assert.strictEqual(probeEvents.length, 1);
+            assert.strictEqual(
+              probeEvents[0]?.[0]?.usageLimits?.checkedAt,
+              "2026-06-10T00:02:00.000Z",
+            );
+          }).pipe(Effect.provide(runtimeServices));
+        }),
+    );
+
+    it.effect("streams a full usage probe confirming a previously streamed partial update", () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const usageWindow = {
+          id: "five_hour",
+          kind: "session" as const,
+          label: "5h",
+          usedPercent: 10,
+        };
+        const initialProvider = {
+          instanceId,
+          driver,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-06-10T00:00:00.000Z",
+          version: "1.0.0",
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits: makeUsageLimits({
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            windows: [usageWindow],
+          }),
+        } satisfies ServerProvider;
+        const changes = yield* PubSub.unbounded<ServerProvider>();
+        const instance = {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: { driverKind: driver, continuationKey: "codex:usage-confirm" },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            resolveMaintenance: () =>
+              Effect.succeed(
+                makeManualOnlyProviderMaintenanceCapabilities({
+                  provider: driver,
+                  packageName: null,
+                }),
+              ),
+            getSnapshot: Effect.succeed(initialProvider),
+            refresh: Effect.succeed(initialProvider),
+            streamChanges: Stream.fromPubSub(changes),
+            applyUsageLimits: () => Effect.void,
+          },
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: {} as ProviderInstance["textGeneration"],
+        } satisfies ProviderInstance;
+        const layerInstanceRegistry = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (requestedId) =>
+              Effect.succeed(requestedId === instanceId ? instance : undefined),
+            listInstances: Effect.succeed([instance]),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+          },
+        );
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const runtimeServices = yield* Layer.build(
+          ProviderRegistry.layer.pipe(
+            Layer.provide(layerUnusedMutator),
+            Layer.provideMerge(layerInstanceRegistry),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-usage-confirm-",
+              }),
+            ),
+            Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ).pipe(Scope.provide(scope));
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const streamedLimits = applyUsageLimitsUpdate({
+            previous: initialProvider.usageLimits,
+            update: {
+              windows: [{ ...usageWindow, usedPercent: 25 }],
+            },
+            checkedAt: "2026-06-10T00:01:00.000Z",
+          });
+          assert.isDefined(streamedLimits);
+          const streamedProvider = {
+            ...initialProvider,
+            checkedAt: "2026-06-10T00:01:00.000Z",
+            usageLimits: streamedLimits,
+          } satisfies ServerProvider;
+          const confirmationCheckedAt = "2026-06-10T00:03:00.000Z";
+          const confirmedPublished = yield* registry.streamChanges.pipe(
+            Stream.filter((providers) =>
+              providers.some((provider) => provider.checkedAt === confirmationCheckedAt),
+            ),
+            Stream.runHead,
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* PubSub.publish(changes, streamedProvider);
+          const confirmationProvider = {
+            ...initialProvider,
+            checkedAt: confirmationCheckedAt,
+            usageLimits: makeUsageLimits({
+              checkedAt: confirmationCheckedAt,
+              windows: [{ ...usageWindow, usedPercent: 25 }],
+            }),
+          } satisfies ServerProvider;
+          yield* PubSub.publish(changes, confirmationProvider);
+
+          const published = yield* Fiber.join(confirmedPublished);
+          assert.isTrue(Option.isSome(published));
+          assert.deepStrictEqual(
+            (yield* registry.getProviders)[0]?.usageLimits,
+            confirmationProvider.usageLimits,
+          );
+        }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
+    it.effect("persists a fresh install's first check even when it only advances checkedAt", () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const placeholder = {
+          instanceId,
+          driver,
+          status: "warning",
+          enabled: true,
+          installed: false,
+          auth: { status: "unknown" },
+          checkedAt: "2026-06-10T00:00:00.000Z",
+          version: null,
+          message: "Checking provider availability.",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        } satisfies ServerProvider;
+        const firstCheck = {
+          ...placeholder,
+          checkedAt: "2026-06-10T00:01:00.000Z",
+        } satisfies ServerProvider;
+        const secondCheck = {
+          ...firstCheck,
+          checkedAt: "2026-06-10T00:02:00.000Z",
+        } satisfies ServerProvider;
+        const meaningfulCheck = {
+          ...secondCheck,
+          checkedAt: "2026-06-10T00:03:00.000Z",
+          message: "Provider ready.",
+        } satisfies ServerProvider;
+        const changes = yield* PubSub.unbounded<ServerProvider>();
+        const current = yield* Ref.make<ServerProvider>(placeholder);
+        const awaiting = yield* Ref.make(true);
+        const instance = {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: { driverKind: driver, continuationKey: "codex:fresh-install" },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            resolveMaintenance: () =>
+              Effect.succeed(
+                makeManualOnlyProviderMaintenanceCapabilities({
+                  provider: driver,
+                  packageName: null,
+                }),
+              ),
+            getSnapshot: Ref.get(current),
+            isAwaitingFirstCheck: Ref.get(awaiting),
+            refresh: Ref.get(current),
+            streamChanges: Stream.fromPubSub(changes),
+            applyUsageLimits: () => Effect.void,
+          },
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: {} as ProviderInstance["textGeneration"],
+        } satisfies ProviderInstance;
+        const layerInstanceRegistry = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (requestedId) =>
+              Effect.succeed(requestedId === instanceId ? instance : undefined),
+            listInstances: Effect.succeed([instance]),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+          },
+        );
+        const {
+          layer: layerCountingFileSystem,
+          writeCounts,
+          writes,
+        } = yield* makeCountingFileSystemLayer;
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const runtimeServices = yield* Layer.build(
+          ProviderRegistry.layer.pipe(
+            Layer.provide(layerUnusedMutator),
+            Layer.provideMerge(layerInstanceRegistry),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-fresh-install-",
+              }),
+            ),
+            Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
+            Layer.provideMerge(layerCountingFileSystem),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ).pipe(Scope.provide(scope));
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const config = yield* ServerConfig.ServerConfig;
+          const filePath = yield* resolveProviderStatusCachePath({
+            cacheDir: config.providerStatusCacheDir,
+            instanceId,
+          });
+          const writesToCache = () =>
+            Ref.get(writeCounts).pipe(Effect.map((counts) => counts.get(filePath) ?? 0));
+          assert.strictEqual(yield* writesToCache(), 0);
+
+          const collected: Array<ReadonlyArray<ServerProvider>> = [];
+          const meaningfulSeen = yield* Deferred.make<void>();
+          yield* registry.streamChanges.pipe(
+            Stream.runForEach((providers) => {
+              collected.push(providers);
+              return providers.some((provider) => provider.message === "Provider ready.")
+                ? Deferred.succeed(meaningfulSeen, undefined).pipe(Effect.asVoid)
+                : Effect.void;
+            }),
+            Effect.forkScoped,
+          );
+          yield* Effect.yieldNow;
+
+          yield* Ref.set(current, firstCheck);
+          yield* Ref.set(awaiting, false);
+          yield* PubSub.publish(changes, firstCheck);
+          assert.strictEqual(yield* Queue.take(writes), filePath);
+          assert.strictEqual(
+            (yield* readProviderStatusCache(filePath))?.checkedAt,
+            firstCheck.checkedAt,
+          );
+          assert.strictEqual(collected.length, 0);
+
+          yield* PubSub.publish(changes, secondCheck);
+          yield* Ref.set(current, meaningfulCheck);
+          yield* PubSub.publish(changes, meaningfulCheck);
+          yield* Deferred.await(meaningfulSeen);
+          assert.strictEqual(yield* writesToCache(), 2);
+          assert.strictEqual(collected.length, 1);
+          assert.strictEqual(collected[0]?.[0]?.checkedAt, meaningfulCheck.checkedAt);
+        }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
+    it.effect("publishes explicit check-stamp updates without rewriting the cache", () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const usageWindow = {
+          id: "five_hour",
+          kind: "session" as const,
+          label: "5h",
+          usedPercent: 10,
+        };
+        const initialProvider = {
+          instanceId,
+          driver,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-06-10T00:00:00.000Z",
+          version: "1.0.0",
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits: makeUsageLimits({
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            windows: [usageWindow],
+          }),
+        } satisfies ServerProvider;
+        const refreshedProvider = {
+          ...initialProvider,
+          checkedAt: "2026-06-10T00:01:00.000Z",
+        } satisfies ServerProvider;
+        const refreshedUsageProvider = {
+          ...refreshedProvider,
+          checkedAt: "2026-06-10T00:02:00.000Z",
+          usageLimits: makeUsageLimits({
+            checkedAt: "2026-06-10T00:02:00.000Z",
+            windows: [usageWindow],
+          }),
+        } satisfies ServerProvider;
+        const lateProvider = {
+          ...refreshedUsageProvider,
+          checkedAt: "2026-06-10T00:03:00.000Z",
+        } satisfies ServerProvider;
+        const changes = yield* PubSub.unbounded<ServerProvider>();
+        const current = yield* Ref.make<ServerProvider>(initialProvider);
+        const streamCommitted = yield* Deferred.make<void>();
+        const raceArmed = yield* Ref.make(false);
+        // Number of getSnapshot calls to skip before the raced read runs; null disables the gate.
+        const raceSkipsRemaining = yield* Ref.make<number | null>(null);
+        const layerModelManifest = Layer.succeed(ModelManifest.ModelManifest, {
+          current: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refresh: Effect.gen(function* () {
+            // Compatibility refreshes run after syncProvider commits the streamed snapshot.
+            if (yield* Ref.get(raceArmed)) {
+              yield* Deferred.succeed(streamCommitted, undefined).pipe(Effect.ignore);
+            }
+            return ModelManifest.BUNDLED_MODEL_MANIFEST;
+          }),
+          forceRefresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshInBackground: Effect.void,
+        });
+        const instance = {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: { driverKind: driver, continuationKey: "codex:check-stamp" },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            resolveMaintenance: () =>
+              Effect.succeed(
+                makeManualOnlyProviderMaintenanceCapabilities({
+                  provider: driver,
+                  packageName: null,
+                }),
+              ),
+            getSnapshot: Effect.gen(function* () {
+              const skips = yield* Ref.get(raceSkipsRemaining);
+              if (skips !== null) {
+                if (skips > 0) {
+                  yield* Ref.set(raceSkipsRemaining, skips - 1);
+                } else {
+                  yield* Ref.set(raceSkipsRemaining, null);
+                  // The explicit refresh already stamped its lower seq; the background stream
+                  // now commits the timestamp-only snapshot at a higher seq before that upsert.
+                  yield* Ref.set(current, lateProvider);
+                  yield* PubSub.publish(changes, lateProvider);
+                  yield* Deferred.await(streamCommitted);
+                }
+              }
+              return yield* Ref.get(current);
+            }),
+            refresh: Ref.get(current),
+            refreshUsage: () => Effect.void,
+            streamChanges: Stream.fromPubSub(changes),
+            applyUsageLimits: () => Effect.void,
+          },
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: {} as ProviderInstance["textGeneration"],
+        } satisfies ProviderInstance;
+        const layerInstanceRegistry = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (requestedId) =>
+              Effect.succeed(requestedId === instanceId ? instance : undefined),
+            listInstances: Effect.succeed([instance]),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+          },
+        );
+        const { layer: layerCountingFileSystem, writeCounts } = yield* makeCountingFileSystemLayer;
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const runtimeServices = yield* Layer.build(
+          ProviderRegistry.layer.pipe(
+            Layer.provide(layerUnusedMutator),
+            Layer.provideMerge(layerInstanceRegistry),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-check-stamp-",
+              }),
+            ),
+            Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
+            Layer.provideMerge(layerCountingFileSystem),
+            Layer.provideMerge(layerModelManifest),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ).pipe(Scope.provide(scope));
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const config = yield* ServerConfig.ServerConfig;
+          const filePath = yield* resolveProviderStatusCachePath({
+            cacheDir: config.providerStatusCacheDir,
+            instanceId,
+          });
+          const writesToCache = () =>
+            Ref.get(writeCounts).pipe(Effect.map((counts) => counts.get(filePath) ?? 0));
+          const baselineWrites = yield* writesToCache();
+          const published: Array<ReadonlyArray<ServerProvider>> = [];
+          yield* registry.streamChanges.pipe(
+            Stream.runForEach((providers) => Effect.sync(() => void published.push(providers))),
+            Effect.forkScoped,
+          );
+          yield* Effect.yieldNow;
+
+          // Background stream delivers the timestamp-only snapshot before the explicit refresh reads it.
+          yield* Ref.set(current, refreshedProvider);
+          yield* PubSub.publish(changes, refreshedProvider);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          assert.strictEqual(
+            (yield* registry.getProviders)[0]?.checkedAt,
+            refreshedProvider.checkedAt,
+          );
+          assert.strictEqual(published.length, 0);
+
+          yield* registry.refreshInstance(instanceId);
+          assert.strictEqual(yield* writesToCache(), baselineWrites);
+          assert.strictEqual(published.length, 1);
+          assert.strictEqual(published[0]?.[0]?.checkedAt, refreshedProvider.checkedAt);
+
+          // Same race for an explicit usage refresh after streamChanges already updated the registry.
+          yield* Ref.set(current, refreshedUsageProvider);
+          yield* PubSub.publish(changes, refreshedUsageProvider);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          assert.strictEqual(
+            (yield* registry.getProviders)[0]?.usageLimits?.checkedAt,
+            refreshedUsageProvider.usageLimits?.checkedAt,
+          );
+          assert.strictEqual(published.length, 1);
+
+          yield* registry.refreshUsageLimits(instanceId, { fresh: true });
+          assert.strictEqual(yield* writesToCache(), baselineWrites);
+          assert.strictEqual(published.length, 2);
+          assert.strictEqual(
+            published[1]?.[0]?.usageLimits?.checkedAt,
+            refreshedUsageProvider.usageLimits?.checkedAt,
+          );
+
+          // Higher-seq stream race: the explicit refresh stamps its source before the background
+          // stream commits the same timestamp-only snapshot. Its stale-seq upsert still publishes
+          // the unpublished check stamp without rewriting the cache.
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* Ref.set(raceArmed, true);
+          yield* Ref.set(raceSkipsRemaining, 1);
+          yield* registry.refreshInstance(instanceId);
+          yield* Ref.set(raceArmed, false);
+          assert.strictEqual(yield* writesToCache(), baselineWrites);
+          assert.strictEqual(published.length, 3);
+          assert.strictEqual(published[2]?.[0]?.checkedAt, lateProvider.checkedAt);
         }).pipe(Effect.provide(runtimeServices));
       }),
     );
@@ -6767,4 +7583,131 @@ it.layer(
       ),
     ),
   );
+  describe("ProviderHostLive", () => {
+    it.effect("tracks provider session activity for idle backoff", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = yield* ProviderHost.ProviderHost;
+          const instanceId = ProviderInstanceId.make("codex");
+          const recentWindowMs = 20 * 60 * 1000;
+          assert.isFalse(yield* host.hasRecentProviderActivity!(instanceId, recentWindowMs));
+          const release = yield* host.trackProviderSession!(instanceId);
+          assert.isTrue(yield* host.hasRecentProviderActivity!(instanceId, recentWindowMs));
+          yield* release;
+          yield* release;
+          assert.isTrue(yield* host.hasRecentProviderActivity!(instanceId, recentWindowMs));
+          yield* TestClock.adjust("20 minutes");
+          assert.isFalse(yield* host.hasRecentProviderActivity!(instanceId, recentWindowMs));
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerProviderHostLiveTest(ServerSettingsModule.layerTest()),
+            TestClock.layer(),
+          ),
+        ),
+      ),
+    );
+
+    it.effect(
+      "wires live manifest, port discovery, and activity streams when built after a fresh host",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const scope = yield* Scope.make();
+            yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+            const base = Layer.mergeAll(
+              layerBackgroundPolicyAlwaysRun,
+              ServerSecretStore.layer,
+              ServerSettingsModule.layerTest(),
+            ).pipe(
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-host-wiring-",
+                }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+              ),
+            );
+            const memoMap = yield* Layer.makeMemoMap;
+            const isolated = yield* Layer.buildWithMemoMap(
+              Layer.fresh(ProviderHostLive.layer).pipe(Layer.provide(base)),
+              memoMap,
+              scope,
+            );
+            const isolatedHost = yield* ProviderHost.ProviderHost.pipe(Effect.provide(isolated));
+            assert.isUndefined(isolatedHost.trackAgent);
+
+            const manifestRef = yield* Ref.make<ModelManifest.ModelManifestData>(
+              ModelManifest.BUNDLED_MODEL_MANIFEST,
+            );
+            const layerLiveManifest = Layer.succeed(
+              ModelManifest.ModelManifest,
+              ModelManifest.ModelManifest.of({
+                current: Ref.get(manifestRef),
+                refresh: Ref.get(manifestRef),
+                forceRefresh: Ref.get(manifestRef),
+                refreshOnDemand: Ref.get(manifestRef),
+                refreshInBackground: Effect.void,
+              }),
+            );
+            const shared = yield* Layer.buildWithMemoMap(
+              Layer.mergeAll(
+                ProviderHostLive.layer.pipe(
+                  Layer.provideMerge(PortScanner.layerTest),
+                  Layer.provideMerge(layerLiveManifest),
+                  Layer.provide(base),
+                ),
+                TestClock.layer(),
+              ),
+              memoMap,
+              scope,
+            );
+            yield* Effect.gen(function* () {
+              const host = yield* ProviderHost.ProviderHost;
+              assert.isDefined(host.trackAgent);
+              const driver = ProviderDriverKind.make("acpRegistry");
+              assert.isUndefined(yield* host.compatibility(driver, "1.0.0"));
+              yield* Ref.set(manifestRef, {
+                ...ModelManifest.BUNDLED_MODEL_MANIFEST,
+                updatedAt: "2099-01-01T00:00:00Z",
+                compatibility: [
+                  {
+                    driver,
+                    t3CodeRange: ">=0.0.0",
+                    ranges: [{ range: "<9.0.0", status: "graceful" }],
+                  },
+                ],
+              });
+              const advisory = yield* host.compatibility(driver, "1.0.0");
+              assert.strictEqual(advisory?.status, "graceful");
+
+              const activityEvents = yield* host.providerActivityChanges!.pipe(
+                Stream.take(2),
+                Stream.runCollect,
+                Effect.forkChild({ startImmediately: true }),
+              );
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+              const codex = ProviderInstanceId.make("codex");
+              const claude = ProviderInstanceId.make("claudeAgent");
+              const recentWindowMs = 20 * 60 * 1000;
+              assert.isFalse(yield* host.hasRecentProviderActivity!(codex, recentWindowMs));
+              const releaseCodexFirst = yield* host.trackProviderSession!(codex);
+              const releaseCodexSecond = yield* host.trackProviderSession!(codex);
+              yield* releaseCodexFirst;
+              yield* releaseCodexSecond;
+              assert.isTrue(yield* host.hasRecentProviderActivity!(codex, recentWindowMs));
+              const releaseClaude = yield* host.trackProviderSession!(claude);
+              yield* releaseClaude;
+              assert.deepStrictEqual(Array.from(yield* Fiber.join(activityEvents)), [
+                codex,
+                claude,
+              ]);
+              yield* TestClock.adjust("20 minutes");
+              assert.isFalse(yield* host.hasRecentProviderActivity!(codex, recentWindowMs));
+              assert.isFalse(yield* host.hasRecentProviderActivity!(codex, 30 * 60 * 1000));
+            }).pipe(Effect.provide(shared));
+          }),
+        ),
+    );
+  });
 });

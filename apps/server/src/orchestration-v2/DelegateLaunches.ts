@@ -621,7 +621,7 @@ const make = Effect.gen(function* () {
   // A credit redemption or new sign-in can release a quota hold early. The
   // provider's retry delay remains independent of its quota window.
   if (providers)
-    yield* providers.streamChanges.pipe(
+    yield* (providers.streamUsageProbeChanges ?? providers.streamChanges).pipe(
       Stream.runForEach((snapshots) =>
         Effect.gen(function* () {
           if (!accounts.size) return;

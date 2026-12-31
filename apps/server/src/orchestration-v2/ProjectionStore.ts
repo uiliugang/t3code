@@ -97,6 +97,7 @@ import {
   OrchestrationV2RuntimeRequestJson as OrchestrationV2RuntimeRequestJsonSchema,
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
+  OrchestrationV2ProviderFailure,
   orchestrationV2RunWorkStartedAt,
   RunId,
   MessageId,
@@ -110,6 +111,8 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadWorkspaceRevision,
+  ThreadPullRequestLink,
+  ThreadPullRequestSnapshot,
   WorkspaceRevisionId,
 } from "@t3tools/contracts";
 import {
@@ -15088,74 +15091,586 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return { threads };
     }, Effect.mapError(shellSnapshotReadError));
 
+    type CleanupThreadRow = {
+      readonly thread_id: string;
+      readonly project_id: string;
+      readonly updated_at: string;
+      readonly payload_valid: number;
+      readonly title: string | null;
+      readonly branch: string | null;
+      readonly worktree_path: string | null;
+      readonly workspace_json: string | null;
+      readonly archived_at: string | null;
+      readonly deleted_at: string | null;
+      readonly created_at: string | null;
+      readonly payload_updated_at: string | null;
+      readonly settled_at: string | null;
+      readonly settled_override: string | null;
+      readonly pinned_at: string | null;
+      readonly lineage_json: string | null;
+      readonly link_origin_json: string | null;
+      readonly limit_recovery_json: string | null;
+      readonly active_provider_thread_id: string | null;
+      readonly watched_pull_requests_json: string | null;
+      readonly active_run_id: string | null;
+      readonly latest_run_id: string | null;
+      readonly latest_run_status: string | null;
+      readonly latest_run_requested_at: string | null;
+      readonly latest_run_started_at: string | null;
+      readonly latest_run_completed_at: string | null;
+      readonly last_error: string | null;
+      readonly terminal_failure_json: string | null;
+      readonly blocking_run_id: string | null;
+      readonly blocking_run_requested_at: string | null;
+      readonly blocking_run_started_at: string | null;
+      readonly blocking_run_completed_at: string | null;
+      readonly blocking_failure_json: string | null;
+      readonly latest_user_message_at: string | null;
+      readonly invalid_payload_json: string | null;
+    };
+    const cleanupPullRequest = ThreadPullRequestLink.mapFields(
+      ({ host, repository, number, url, source, watch }) => ({
+        host,
+        repository,
+        number,
+        url,
+        source,
+        watch,
+        snapshot: Schema.NullOr(ThreadPullRequestSnapshot.mapFields(({ state }) => ({ state }))),
+      }),
+    );
+    const CleanupThreadRecord = Schema.Struct({
+      id: OrchestrationV2AppThreadJsonSchema.fields.id,
+      projectId: OrchestrationV2AppThreadJsonSchema.fields.projectId,
+      title: OrchestrationV2AppThreadJsonSchema.fields.title,
+      branch: OrchestrationV2AppThreadJsonSchema.fields.branch,
+      worktreePath: OrchestrationV2AppThreadJsonSchema.fields.worktreePath,
+      workspace: OrchestrationV2AppThreadJsonSchema.fields.workspace,
+      archivedAt: OrchestrationV2AppThreadJsonSchema.fields.archivedAt,
+      deletedAt: OrchestrationV2AppThreadJsonSchema.fields.deletedAt,
+      createdAt: OrchestrationV2AppThreadJsonSchema.fields.createdAt,
+      updatedAt: OrchestrationV2AppThreadJsonSchema.fields.updatedAt,
+      settledAt: OrchestrationV2AppThreadJsonSchema.fields.settledAt,
+      settledOverride: OrchestrationV2AppThreadJsonSchema.fields.settledOverride,
+      pinnedAt: OrchestrationV2AppThreadJsonSchema.fields.pinnedAt,
+      lineage: OrchestrationV2AppThreadJsonSchema.fields.lineage,
+      linkOrigin: OrchestrationV2AppThreadJsonSchema.fields.linkOrigin,
+      limitRecovery: OrchestrationV2AppThreadJsonSchema.fields.limitRecovery,
+      activeProviderThreadId: OrchestrationV2AppThreadJsonSchema.fields.activeProviderThreadId,
+      pullRequests: Schema.optional(Schema.Array(cleanupPullRequest)),
+    });
+    const decodeCleanupThreadRecord = Schema.decodeUnknownEffect(CleanupThreadRecord);
+    const decodeCleanupFailure = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(OrchestrationV2ProviderFailure),
+    );
+    // Malformed stored thread payloads must fall through to decodeThreadRow's typed read error,
+    // never abort the query with SQLite's malformed JSON error.
+    const cleanupJsonField = (path: string, read: "json_extract" | "json_type" = "json_extract") =>
+      sql.literal(
+        `CASE WHEN json_valid(t.payload_json) = 1 THEN ${read}(t.payload_json, '${path}') END`,
+      );
+    const cleanupJsonValue = (path: string) =>
+      sql.literal(
+        `CASE WHEN json_valid(t.payload_json) = 1 THEN json(t.payload_json -> '${path}') END`,
+      );
+    const cleanupWatchedPullRequestsJson = sql`CASE
+      WHEN (CASE WHEN json_valid(t.payload_json) = 1 THEN json_type(t.payload_json, '$.pullRequests') END) IS NOT NULL
+        AND (CASE WHEN json_valid(t.payload_json) = 1 THEN json_type(t.payload_json, '$.pullRequests') END) IS NOT 'array'
+      THEN 'null'
+      WHEN (CASE WHEN json_valid(t.payload_json) = 1 THEN json_type(t.payload_json, '$.pullRequests') END) = 'array'
+        AND EXISTS (
+          SELECT 1 FROM json_each(
+            CASE WHEN json_valid(t.payload_json) = 1 THEN t.payload_json END,
+            '$.pullRequests'
+          ) AS entry
+          WHERE CASE
+            WHEN entry.type IS NOT 'object' THEN 1
+            WHEN json_type(entry.value, '$.watch') IS NOT NULL
+              AND json_type(entry.value, '$.watch') IS NOT 'object' THEN 1
+            WHEN json_type(entry.value, '$.snapshot') IS NOT NULL
+              AND json_type(entry.value, '$.snapshot') NOT IN ('object', 'null') THEN 1
+            ELSE 0
+          END = 1
+        )
+      THEN 'null'
+      WHEN (CASE WHEN json_valid(t.payload_json) = 1 THEN json_type(t.payload_json, '$.pullRequests') END) = 'array'
+      THEN (
+        SELECT NULLIF(json_group_array(json_object(
+          'host', json_extract(link.value, '$.host'),
+          'repository', json_extract(link.value, '$.repository'),
+          'number', json_extract(link.value, '$.number'),
+          'url', json_extract(link.value, '$.url'),
+          'source', json_extract(link.value, '$.source'),
+          'watch', json(link.value -> '$.watch'),
+          'snapshot', json(CASE WHEN json_type(link.value, '$.snapshot') = 'object'
+            THEN json_object('state', json_extract(link.value, '$.snapshot.state')) END)
+        )), '[]')
+        FROM json_each(
+          CASE WHEN json_valid(t.payload_json) = 1 THEN t.payload_json END,
+          '$.pullRequests'
+        ) AS link
+        WHERE link.type = 'object'
+          AND json_type(link.value, '$.watch') = 'object'
+          AND json_extract(link.value, '$.source') IS NOT 'stack-dismissed'
+      )
+    END`;
+    const decodeCleanupThreadShell = Effect.fnUntraced(function* (input: {
+      readonly row: CleanupThreadRow;
+      readonly providerThreadsByThreadId: ReadonlyMap<
+        ThreadId,
+        ReadonlyArray<OrchestrationV2ThreadProjection["providerThreads"][number]>
+      >;
+      readonly pendingTurnItemsByThreadId: ReadonlyMap<
+        ThreadId,
+        ReadonlyArray<ShellPendingTurnItem>
+      >;
+      readonly runtimeRequestPayload: string | undefined;
+      readonly secretRequestPayload: string | undefined;
+      readonly linkRequestPayload: string | undefined;
+      readonly latestUserAuthoredMessageAt: string | null | undefined;
+    }) {
+      const { row } = input;
+      if (row.payload_valid !== 1) {
+        yield* decodeThreadRow({
+          payload_json: row.invalid_payload_json ?? row.thread_id,
+          updated_at: row.updated_at,
+        });
+      }
+      const parseJson = (value: string) => JSON.parse(value) as unknown;
+      const record = yield* decodeCleanupThreadRecord({
+        id: row.thread_id,
+        projectId: row.project_id,
+        title: row.title,
+        branch: row.branch,
+        worktreePath: row.worktree_path,
+        archivedAt: row.archived_at,
+        deletedAt: row.deleted_at,
+        createdAt: row.created_at,
+        updatedAt: row.payload_updated_at,
+        settledAt: row.settled_at,
+        settledOverride: row.settled_override,
+        pinnedAt: row.pinned_at,
+        lineage: row.lineage_json === null ? null : parseJson(row.lineage_json),
+        activeProviderThreadId: row.active_provider_thread_id,
+        ...(row.workspace_json === null ? {} : { workspace: parseJson(row.workspace_json) }),
+        ...(row.link_origin_json === null ? {} : { linkOrigin: parseJson(row.link_origin_json) }),
+        ...(row.limit_recovery_json === null
+          ? {}
+          : { limitRecovery: parseJson(row.limit_recovery_json) }),
+        ...(row.watched_pull_requests_json === null
+          ? {}
+          : { pullRequests: parseJson(row.watched_pull_requests_json) }),
+      });
+      const updatedAt = overlayThreadUpdatedAt(record, row.updated_at).updatedAt;
+      const latestUserAuthoredMessageAt =
+        input.latestUserAuthoredMessageAt === null ||
+        input.latestUserAuthoredMessageAt === undefined
+          ? null
+          : DateTime.makeUnsafe(input.latestUserAuthoredMessageAt);
+      const waitingCards = [
+        input.secretRequestPayload === undefined
+          ? null
+          : yield* decodeTurnItemPayload(input.secretRequestPayload),
+        input.linkRequestPayload === undefined
+          ? null
+          : yield* decodeTurnItemPayload(input.linkRequestPayload),
+      ]
+        .filter((item) => item !== null)
+        .filter(
+          (item) =>
+            item.type !== "link_request" || linkCardStillAsks(item, latestUserAuthoredMessageAt),
+        );
+      let pendingRuntimeRequest =
+        input.runtimeRequestPayload === undefined
+          ? null
+          : pendingRuntimeRequestSummary(
+              yield* decodeRuntimeRequestPayload(input.runtimeRequestPayload),
+            );
+      if (
+        (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") &&
+        waitingCards.length > 0
+      ) {
+        const waitingCard = secretRequestAsPendingInput(
+          waitingCards.toSorted(
+            (left, right) =>
+              DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+          )[0] ?? null,
+        );
+        if (
+          waitingCard !== null &&
+          (pendingRuntimeRequest === null ||
+            DateTime.toEpochMillis(waitingCard.createdAt) >=
+              DateTime.toEpochMillis(pendingRuntimeRequest.createdAt))
+        ) {
+          pendingRuntimeRequest = waitingCard;
+        }
+      }
+      let terminalFailure =
+        row.terminal_failure_json === null
+          ? null
+          : yield* decodeCleanupFailure(row.terminal_failure_json);
+      let latestRunId = row.latest_run_id === null ? null : RunId.make(row.latest_run_id);
+      let latestRunStatus = shellStatusFromStoredRunStatus(row.latest_run_status);
+      let latestRunRequestedAt =
+        row.latest_run_requested_at === null
+          ? null
+          : DateTime.makeUnsafe(row.latest_run_requested_at);
+      let latestRunStartedAt =
+        row.latest_run_started_at === null ? null : DateTime.makeUnsafe(row.latest_run_started_at);
+      let latestRunCompletedAt =
+        row.latest_run_completed_at === null
+          ? null
+          : DateTime.makeUnsafe(row.latest_run_completed_at);
+      if (row.blocking_run_id !== null && row.blocking_failure_json !== null) {
+        const blockingFailure = yield* decodeCleanupFailure(row.blocking_failure_json).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const blocksQueue =
+          threadErrorSummary(blockingFailure, row.last_error).lastErrorClass === "usage_limit";
+        if (blocksQueue && blockingFailure !== null) {
+          terminalFailure = blockingFailure;
+          latestRunId = RunId.make(row.blocking_run_id);
+          latestRunStatus = "failed";
+          latestRunRequestedAt =
+            row.blocking_run_requested_at === null
+              ? null
+              : DateTime.makeUnsafe(row.blocking_run_requested_at);
+          latestRunStartedAt =
+            row.blocking_run_started_at === null
+              ? null
+              : DateTime.makeUnsafe(row.blocking_run_started_at);
+          latestRunCompletedAt =
+            row.blocking_run_completed_at === null
+              ? null
+              : DateTime.makeUnsafe(row.blocking_run_completed_at);
+        }
+      }
+      const providerThreads = input.providerThreadsByThreadId.get(record.id) ?? [];
+      const pendingTurnItems = input.pendingTurnItemsByThreadId.get(record.id) ?? [];
+      const latestRunForBackground =
+        latestRunId === null || latestRunStatus === "idle"
+          ? null
+          : {
+              id: latestRunId,
+              ordinal: 0,
+              status: latestRunStatus,
+            };
+      const pendingBackgroundTasks = [
+        ...derivePendingBackgroundWork({
+          latestRun: latestRunForBackground,
+          providerThreads,
+          turnItems: pendingTurnItems,
+          activeProviderThreadId: record.activeProviderThreadId,
+          hasActiveRun: row.active_run_id !== null,
+          pullRequests: record.pullRequests,
+        }),
+      ];
+      const errorSummary = threadErrorSummary(terminalFailure, row.last_error);
+      return {
+        id: record.id,
+        projectId: record.projectId,
+        title: record.title,
+        branch: record.branch,
+        worktreePath: record.worktreePath,
+        ...(record.workspace === undefined ? {} : { workspace: record.workspace }),
+        archivedAt: record.archivedAt,
+        deletedAt: record.deletedAt,
+        createdAt: record.createdAt,
+        updatedAt,
+        settledAt: record.settledAt,
+        settledOverride: record.settledOverride,
+        pinnedAt: record.pinnedAt ?? null,
+        lineage: record.lineage,
+        ...(record.linkOrigin === undefined ? {} : { linkOrigin: record.linkOrigin }),
+        activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
+        status: latestRunStatus,
+        pendingBackgroundTasks,
+        pendingRuntimeRequest,
+        lastErrorClass: errorSummary.lastErrorClass,
+        usageLimitResetAt: errorSummary.usageLimitResetAt,
+        limitRecovery: record.limitRecovery ?? null,
+        latestRunId,
+        latestRunRequestedAt,
+        latestRunStartedAt,
+        latestRunCompletedAt,
+        latestUserMessageAt:
+          row.latest_user_message_at === null
+            ? null
+            : DateTime.makeUnsafe(row.latest_user_message_at),
+      } satisfies CleanupThreadShell;
+    });
+
     const getCleanupThreadSnapshot: ProjectionStoreV2Shape["getCleanupThreadSnapshot"] = Effect.fn(
       "ProjectionStore.getCleanupThreadSnapshot",
       { attributes: routineSpan },
     )(function* () {
-      const { threadRows, providerThreadRows, pendingTurnItemRows } = yield* sql.withTransaction(
+      const {
+        threadRows,
+        providerThreadRows,
+        pendingTurnItemRows,
+        runtimeRequestRows,
+        secretRequestRows,
+        linkRequestRows,
+        latestAuthoredRows,
+      } = yield* sql.withTransaction(
         Effect.gen(function* () {
-          const threadRows = yield* selectShellThreadRows(undefined, {
-            archivedScope: "worktree-backed",
-            cleanupOnly: true,
-          });
+          const threadRows = yield* sql<CleanupThreadRow>`
+            WITH cleanup_thread_ids(thread_id) AS MATERIALIZED (
+              SELECT thread_id FROM orchestration_v2_projection_threads
+              WHERE deleted_at IS NULL AND archived_at IS NULL
+              UNION
+              SELECT r.thread_id FROM orchestration_v2_projection_runs r
+              WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+              UNION
+              SELECT n.thread_id FROM orchestration_v2_projection_nodes n
+                INDEXED BY orchestration_v2_projection_nodes_live_idx
+              WHERE n.status IN ('pending', 'starting', 'running', 'waiting')
+                AND n.kind = 'root_turn' AND n.run_id IS NULL
+              UNION
+              SELECT wt.thread_id
+              FROM orchestration_v2_projection_threads wt
+                INDEXED BY orchestration_v2_projection_threads_worktree_lookup_idx
+              WHERE wt.deleted_at IS NULL
+                AND CASE WHEN json_valid(wt.payload_json)
+                  THEN json_extract(wt.payload_json, '$.worktreePath') END IS NOT NULL
+              UNION
+              SELECT ws.thread_id
+              FROM orchestration_v2_projection_threads ws
+                INDEXED BY orchestration_v2_projection_threads_workspace_id_idx
+              WHERE ws.deleted_at IS NULL
+                AND CASE WHEN json_valid(ws.payload_json)
+                  THEN json_extract(ws.payload_json, '$.workspace.id') END IS NOT NULL
+              UNION
+              SELECT family.thread_id
+              FROM orchestration_v2_projection_threads family
+                INDEXED BY orchestration_v2_projection_threads_root_thread_idx
+              WHERE family.deleted_at IS NULL
+                AND CASE WHEN json_valid(family.payload_json)
+                  THEN json_extract(family.payload_json, '$.lineage.rootThreadId') END IN (
+                  SELECT CASE WHEN json_valid(backed.payload_json)
+                    THEN json_extract(backed.payload_json, '$.lineage.rootThreadId') END
+                  FROM orchestration_v2_projection_threads backed
+                    INDEXED BY orchestration_v2_projection_threads_worktree_lookup_idx
+                  WHERE backed.deleted_at IS NULL
+                    AND CASE WHEN json_valid(backed.payload_json)
+                      THEN json_extract(backed.payload_json, '$.worktreePath') END IS NOT NULL
+                  UNION
+                  SELECT CASE WHEN json_valid(backed.payload_json)
+                    THEN json_extract(backed.payload_json, '$.lineage.rootThreadId') END
+                  FROM orchestration_v2_projection_threads backed
+                    INDEXED BY orchestration_v2_projection_threads_workspace_id_idx
+                  WHERE backed.deleted_at IS NULL
+                    AND CASE WHEN json_valid(backed.payload_json)
+                      THEN json_extract(backed.payload_json, '$.workspace.id') END IS NOT NULL
+                )
+            )
+            SELECT
+              t.thread_id,
+              t.project_id,
+              t.updated_at,
+              json_valid(t.payload_json) AS payload_valid,
+              ${cleanupJsonField("$.title")} AS title,
+              ${cleanupJsonField("$.branch")} AS branch,
+              ${cleanupJsonField("$.worktreePath")} AS worktree_path,
+              CASE WHEN ${cleanupJsonField("$.workspace", "json_type")} IS NOT NULL
+                THEN ${cleanupJsonValue("$.workspace")} END AS workspace_json,
+              ${cleanupJsonField("$.archivedAt")} AS archived_at,
+              ${cleanupJsonField("$.deletedAt")} AS deleted_at,
+              ${cleanupJsonField("$.createdAt")} AS created_at,
+              ${cleanupJsonField("$.updatedAt")} AS payload_updated_at,
+              ${cleanupJsonField("$.settledAt")} AS settled_at,
+              ${cleanupJsonField("$.settledOverride")} AS settled_override,
+              ${cleanupJsonField("$.pinnedAt")} AS pinned_at,
+              ${cleanupJsonValue("$.lineage")} AS lineage_json,
+              CASE WHEN ${cleanupJsonField("$.linkOrigin", "json_type")} IS NOT NULL
+                THEN ${cleanupJsonValue("$.linkOrigin")} END AS link_origin_json,
+              CASE WHEN ${cleanupJsonField("$.limitRecovery", "json_type")} IS NOT NULL
+                THEN ${cleanupJsonValue("$.limitRecovery")} END AS limit_recovery_json,
+              ${cleanupJsonField("$.activeProviderThreadId")} AS active_provider_thread_id,
+              ${cleanupWatchedPullRequestsJson} AS watched_pull_requests_json,
+              (
+                SELECT r.run_id FROM orchestration_v2_projection_runs r
+                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                WHERE r.thread_id = t.thread_id
+                  AND r.status IN ('preparing', 'starting', 'running')
+                  AND NOT ${isSilentShellRun("r")}
+                ORDER BY r.ordinal DESC, r.run_id DESC
+                LIMIT 1
+              ) AS active_run_id,
+              presented.run_id AS latest_run_id,
+              presented.status AS latest_run_status,
+              presented.requested_at AS latest_run_requested_at,
+              json_extract(presented.payload_json, '$.startedAt') AS latest_run_started_at,
+              presented.completed_at AS latest_run_completed_at,
+              CASE WHEN presented.status = 'failed' OR blocked.run_id IS NOT NULL
+                THEN ${lastSessionError} END AS last_error,
+              CASE WHEN presented.status = 'failed' THEN (
+                SELECT json(item.payload_json -> '$.failure')
+                FROM orchestration_v2_projection_turn_items item
+                  INDEXED BY orchestration_v2_projection_turn_items_failed_error_idx
+                WHERE item.thread_id = t.thread_id
+                  AND item.run_id = presented.run_id
+                  AND item.type = 'error' AND item.status = 'failed'
+                  AND item.node_id IS json_extract(presented.payload_json, '$.rootNodeId')
+                ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
+                LIMIT 1
+              ) END AS terminal_failure_json,
+              blocked.run_id AS blocking_run_id,
+              blocked.requested_at AS blocking_run_requested_at,
+              json_extract(blocked.payload_json, '$.startedAt') AS blocking_run_started_at,
+              blocked.completed_at AS blocking_run_completed_at,
+              CASE WHEN blocked.run_id IS NOT NULL THEN (
+                SELECT json(item.payload_json -> '$.failure')
+                FROM orchestration_v2_projection_turn_items item
+                  INDEXED BY orchestration_v2_projection_turn_items_failed_error_idx
+                WHERE item.thread_id = t.thread_id
+                  AND item.run_id = blocked.run_id
+                  AND item.type = 'error' AND item.status = 'failed'
+                  AND item.node_id IS json_extract(blocked.payload_json, '$.rootNodeId')
+                ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
+                LIMIT 1
+              ) END AS blocking_failure_json,
+              ${latestUserMessageAt} AS latest_user_message_at,
+              CASE WHEN json_valid(t.payload_json) THEN NULL ELSE t.payload_json END AS invalid_payload_json
+            FROM cleanup_thread_ids c
+            JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
+            LEFT JOIN orchestration_v2_projection_runs presented
+              ON presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
+            LEFT JOIN orchestration_v2_projection_runs blocked
+              ON blocked.run_id = ${lastExecutedShellRunId}
+              AND blocked.status = 'failed'
+            WHERE t.deleted_at IS NULL
+            ORDER BY t.updated_at ASC, t.thread_id ASC
+          `;
           if (threadRows.length === 0) {
-            return { threadRows, providerThreadRows: [], pendingTurnItemRows: [] };
+            return {
+              threadRows,
+              providerThreadRows: [],
+              pendingTurnItemRows: [],
+              runtimeRequestRows: [],
+              secretRequestRows: [],
+              linkRequestRows: [],
+              latestAuthoredRows: [],
+            };
           }
           const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
+          const providerThreadRows = yield* selectShellProviderThreadRows(ids, {
+            backgroundWorkOnly: true,
+          });
+          const pendingTurnItemRows = yield* selectShellPendingTurnItemRows(ids, []);
+          const runtimeRequestRows = yield* sql<{
+            readonly thread_id: string;
+            readonly payload_json: string;
+          }>`
+            SELECT thread_id, payload_json FROM (
+              SELECT request.thread_id AS thread_id, request.payload_json AS payload_json,
+                ROW_NUMBER() OVER (
+                  PARTITION BY request.thread_id
+                  ORDER BY (request.kind = 'user_input') ASC, request.created_at DESC,
+                    request.runtime_request_id DESC
+                ) AS row_number
+              FROM orchestration_v2_projection_runtime_requests request
+                INDEXED BY orchestration_v2_projection_requests_recovery_idx
+              WHERE request.status = 'pending'
+                AND request.thread_id IN (SELECT value FROM json_each(${encodeIdList(ids)}))
+            ) WHERE row_number = 1
+          `;
+          const secretRequestRows = yield* sql<{
+            readonly thread_id: string;
+            readonly payload_json: string;
+          }>`
+            SELECT thread_id, payload_json FROM (
+              SELECT r.thread_id AS thread_id, secret.payload_json AS payload_json,
+                ROW_NUMBER() OVER (
+                  PARTITION BY r.thread_id
+                  ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
+                ) AS row_number
+              FROM orchestration_v2_projection_runs r
+                INDEXED BY orchestration_v2_projection_runs_recovery_idx
+              CROSS JOIN orchestration_v2_projection_turn_items secret
+                INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+              WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                AND r.status <> 'queued'
+                AND r.thread_id IN (SELECT value FROM json_each(${encodeIdList(ids)}))
+                AND secret.thread_id = r.thread_id AND secret.run_id = r.run_id
+                AND secret.status IN ('pending', 'running', 'waiting')
+                AND secret.type = 'secret_request' AND secret.status = 'waiting'
+            ) WHERE row_number = 1
+          `;
+          const linkRequestRows = yield* sql<{
+            readonly thread_id: string;
+            readonly payload_json: string;
+          }>`
+            SELECT thread_id, payload_json FROM (
+              SELECT link.thread_id AS thread_id, link.payload_json AS payload_json,
+                ROW_NUMBER() OVER (
+                  PARTITION BY link.thread_id
+                  ORDER BY link.updated_at DESC, link.turn_item_id DESC
+                ) AS row_number
+              FROM orchestration_v2_projection_turn_items link
+                INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
+              WHERE link.type = 'link_request' AND link.status = 'waiting'
+                AND link.thread_id IN (SELECT value FROM json_each(${encodeIdList(ids)}))
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs later
+                  WHERE later.thread_id = link.thread_id AND later.status = 'completed'
+                    AND later.requested_at > COALESCE(
+                      json_extract(link.payload_json, '$.startedAt'), link.updated_at
+                    )
+                    AND NOT ${isSilentShellRun("later")}
+                )
+            ) WHERE row_number = 1
+          `;
+          const linkThreadIds = linkRequestRows.map((row) => ThreadId.make(row.thread_id));
+          const latestAuthoredRows =
+            linkThreadIds.length === 0
+              ? []
+              : yield* sql<{
+                  readonly thread_id: string;
+                  readonly latest_user_authored_message_at: string | null;
+                }>`
+                  SELECT t.thread_id,
+                    ${latestUserAuthoredMessageAt} AS latest_user_authored_message_at
+                  FROM orchestration_v2_projection_threads t
+                  WHERE t.thread_id IN (SELECT value FROM json_each(${encodeIdList(linkThreadIds)}))
+                `;
           return {
             threadRows,
-            providerThreadRows: yield* selectShellProviderThreadRows(ids, {
-              backgroundWorkOnly: true,
-            }),
-            pendingTurnItemRows: yield* selectShellPendingTurnItemRows(
-              ids,
-              threadRows.flatMap((row) =>
-                row.active_run_id !== null && row.active_run_status === "running"
-                  ? [row.active_run_id]
-                  : [],
-              ),
-            ),
+            providerThreadRows,
+            pendingTurnItemRows,
+            runtimeRequestRows,
+            secretRequestRows,
+            linkRequestRows,
+            latestAuthoredRows,
           };
         }),
       );
+      if (threadRows.length === 0) return { threads: [] };
       const background = yield* pendingBackgroundDataByThreadId({
         providerThreadRows,
         pendingTurnItemRows,
       });
+      const runtimeRequestPayloads = new Map(
+        runtimeRequestRows.map((row) => [row.thread_id, row.payload_json]),
+      );
+      const secretRequestPayloads = new Map(
+        secretRequestRows.map((row) => [row.thread_id, row.payload_json]),
+      );
+      const linkRequestPayloads = new Map(
+        linkRequestRows.map((row) => [row.thread_id, row.payload_json]),
+      );
+      const latestAuthoredMessageAts = new Map(
+        latestAuthoredRows.map((row) => [row.thread_id, row.latest_user_authored_message_at]),
+      );
       const threads = yield* Effect.forEach(threadRows, (row) =>
-        shellThreadStateFromRow({ row, itemCount: 0, ...background }).pipe(
-          Effect.map((state): CleanupThreadShell => ({
-            id: state.thread.id,
-            projectId: state.thread.projectId,
-            title: state.thread.title,
-            branch: state.thread.branch,
-            worktreePath: state.thread.worktreePath,
-            ...(state.thread.workspace === undefined ? {} : { workspace: state.thread.workspace }),
-            archivedAt: state.thread.archivedAt,
-            deletedAt: state.thread.deletedAt,
-            createdAt: state.thread.createdAt,
-            updatedAt: state.updatedAt,
-            settledAt: state.thread.settledAt,
-            settledOverride: state.thread.settledOverride,
-            pinnedAt: state.thread.pinnedAt ?? null,
-            lineage: state.thread.lineage,
-            ...(state.thread.linkOrigin === undefined
-              ? {}
-              : { linkOrigin: state.thread.linkOrigin }),
-            activeRunId: state.activeRunId,
-            status: state.latestRunStatus,
-            pendingBackgroundTasks: state.pendingBackgroundTasks,
-            pendingRuntimeRequest: state.pendingRuntimeRequest,
-            lastErrorClass: state.lastErrorClass,
-            usageLimitResetAt: state.usageLimitResetAt,
-            limitRecovery: state.thread.limitRecovery ?? null,
-            latestRunId: state.latestRunId,
-            latestRunRequestedAt: state.latestRunRequestedAt,
-            latestRunStartedAt: state.latestRunStartedAt,
-            latestRunCompletedAt: state.latestRunCompletedAt,
-            latestUserMessageAt: state.latestUserMessageAt,
-          })),
-        ),
+        decodeCleanupThreadShell({
+          row,
+          ...background,
+          runtimeRequestPayload: runtimeRequestPayloads.get(row.thread_id),
+          secretRequestPayload: secretRequestPayloads.get(row.thread_id),
+          linkRequestPayload: linkRequestPayloads.get(row.thread_id),
+          latestUserAuthoredMessageAt: latestAuthoredMessageAts.get(row.thread_id),
+        }),
       );
       return { threads };
     }, Effect.mapError(shellSnapshotReadError));

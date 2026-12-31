@@ -67,7 +67,12 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { DelegatedTaskAttachedLocalDiff, DelegatedTaskFallbackAttribution } from "./peerModel.ts";
+import {
+  DelegatedTaskAttachedLocalDiff,
+  DelegatedTaskContextForkRequest,
+  DelegatedTaskContextSource,
+  DelegatedTaskFallbackAttribution,
+} from "./peerModel.ts";
 import { ProjectWorkspaceConfig } from "./project.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
@@ -692,6 +697,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** The read-only snapshot a delegated child was warm-started with, when it forked context. */
+  delegatedContextSource: Schema.optional(DelegatedTaskContextSource),
   /** The thread whose agent launched this one as a thread of its own. Not on shells. */
   launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
@@ -1289,6 +1296,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   executedModel: Schema.optional(Schema.String),
   fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
   attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
+  contextSource: Schema.optional(DelegatedTaskContextSource),
   // Retained "never" for decoding historical user-delegated subagent records.
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
@@ -4343,6 +4351,7 @@ export const OrchestrationV2Command = Schema.Union([
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
+    contextFork: Schema.optional(DelegatedTaskContextForkRequest),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
@@ -4543,6 +4552,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
     attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
+    contextSource: Schema.optional(DelegatedTaskContextSource),
     /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
     queued: Schema.optional(Schema.Boolean),
   }),

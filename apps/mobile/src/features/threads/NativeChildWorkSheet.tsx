@@ -39,6 +39,7 @@ export function NativeChildWorkSheet(props: {
   return (
     <Sheet title={t("Subagent work")} onClose={props.onClose}>
       <ScrollView
+        nestedScrollEnabled
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{
           gap: 16,

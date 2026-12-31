@@ -26,6 +26,7 @@ import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
   type AssistantCitation,
+  type DelegatedTaskContextSource,
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2Run,
@@ -143,6 +144,7 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
+import { DelegatedContextDivider } from "./DelegatedContextSource";
 
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
@@ -360,6 +362,11 @@ interface MessagesTimelineProps {
     readonly relation?: { readonly label: string; readonly actionLabel: string };
     readonly open?: () => void;
   } | null;
+  /** The snapshot a delegated child was warm-started with; `open` is absent when embedded. */
+  delegatedContextLink?: {
+    readonly contextSource: DelegatedTaskContextSource;
+    readonly open?: () => void;
+  } | null;
   workflowOpening?: WorkflowOpening | null;
   onForkFromRun?: (input: {
     readonly sourceThreadId: ThreadId;
@@ -491,6 +498,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   renderHtmlRender,
   turnItemSource,
   parentThreadLink = null,
+  delegatedContextLink = null,
   workflowOpening = null,
   onForkFromRun,
   forkDestinationMenu = null,
@@ -876,6 +884,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     unmatchedPendingApprovals.length === 0 &&
     !isWorking &&
     parentThreadLink === null &&
+    delegatedContextLink === null &&
     historyControls === undefined &&
     !showFallbackSpeed &&
     footer === null &&
@@ -1612,16 +1621,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
       windowsHost={windowsHost}
     />
   );
-  const listHeaderLeadingContent =
-    parentThreadLink === null ? (
-      topFadeEnabled ? (
-        TIMELINE_LIST_FADE_HEADER
-      ) : (
-        TIMELINE_LIST_HEADER
-      )
-    ) : (
-      <div className="messages-timeline-row-frame">
-        <div className="chat-content-lane pt-1 sm:pt-2">
+  const hasThreadHeaderLink = parentThreadLink !== null || delegatedContextLink !== null;
+  const listHeaderLeadingContent = hasThreadHeaderLink ? (
+    <div className="messages-timeline-row-frame">
+      <div className="chat-content-lane pt-1 sm:pt-2">
+        {parentThreadLink === null ? null : (
           <TimelineSystemDivider
             label={
               parentThreadLink.relation?.label ??
@@ -1641,14 +1645,25 @@ const ConversationTimeline = memo(function ConversationTimeline({
                   onAction: parentThreadLink.open,
                 })}
           />
-        </div>
+        )}
+        {delegatedContextLink === null ? null : (
+          <DelegatedContextDivider
+            contextSource={delegatedContextLink.contextSource}
+            onOpen={delegatedContextLink.open}
+          />
+        )}
       </div>
-    );
+    </div>
+  ) : topFadeEnabled ? (
+    TIMELINE_LIST_FADE_HEADER
+  ) : (
+    TIMELINE_LIST_HEADER
+  );
   const listHeader = (
     <>
-      {parentThreadLink === null ? listHeaderLeadingContent : null}
+      {!hasThreadHeaderLink ? listHeaderLeadingContent : null}
       {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
-      {parentThreadLink !== null ? listHeaderLeadingContent : null}
+      {hasThreadHeaderLink ? listHeaderLeadingContent : null}
     </>
   );
 

@@ -3786,6 +3786,166 @@ it.effect("does not fetch for status when the automatic fetch interval is zero",
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "measures status upstream refresh freshness from fetch completion using the configured interval",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const intervalRef = yield* Ref.make(Duration.seconds(60));
+        const firstFetchStarted = yield* Deferred.make<void>();
+        const releaseFirstFetch = yield* Deferred.make<void>();
+        const firstFetchRecorded = yield* Deferred.make<void>();
+        let fetchCalls = 0;
+
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+              fetchCalls += 1;
+              if (fetchCalls === 1) {
+                yield* Deferred.succeed(firstFetchStarted, undefined);
+                yield* Deferred.await(releaseFirstFetch);
+              }
+            }
+            return yield* delegate.spawn(command);
+          }),
+        );
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.refreshRemoteHead") {
+              Deferred.doneUnsafe(firstFetchRecorded, Effect.void);
+            }
+            return span;
+          },
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(VcsAutomaticFetchInterval, Ref.get(intervalRef)),
+          Effect.withTracer(tracer),
+        );
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "--set-upstream", "origin", initialBranch]);
+
+        const firstCall = yield* driver
+          .statusDetailsRemote(cwd)
+          .pipe(Effect.withTracer(tracer), Effect.forkChild);
+        yield* Deferred.await(firstFetchStarted);
+        // Exceed the 5s waiter budget so the cache entry expires before the fetch finishes.
+        yield* TestClock.adjust("6 seconds");
+        yield* Fiber.join(firstCall);
+        yield* TestClock.adjust("10 seconds");
+        yield* Deferred.succeed(releaseFirstFetch, undefined);
+        yield* Deferred.await(firstFetchRecorded);
+        assert.equal(fetchCalls, 1);
+
+        // Past both the 5s waiter's 15s cache TTL and a 20s start interval, the 15s post-completion floor still holds.
+        yield* TestClock.adjust("10 seconds");
+        yield* Ref.set(intervalRef, Duration.seconds(20));
+        yield* driver.statusDetailsRemote(cwd);
+        assert.equal(fetchCalls, 1);
+
+        // Past the 15s post-completion floor, the 60s start interval still keeps the fetch fresh.
+        yield* Ref.set(intervalRef, Duration.seconds(60));
+        yield* TestClock.adjust("30 seconds");
+        yield* driver.statusDetailsRemote(cwd);
+        assert.equal(fetchCalls, 1);
+
+        // Lowering the configured interval takes effect immediately on the next refresh.
+        yield* Ref.set(intervalRef, Duration.seconds(30));
+        yield* driver
+          .statusDetailsRemote(cwd)
+          .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+        assert.equal(fetchCalls, 2);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "refreshes readStatusPoll on the next automaticFetchInterval tick even when the prior fetch finishes after poll return",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const firstFetchStarted = yield* Deferred.make<void>();
+        const releaseFirstFetch = yield* Deferred.make<void>();
+        const firstFetchRecorded = yield* Deferred.make<void>();
+        const secondFetchStarted = yield* Deferred.make<void>();
+        const secondFetchDone = yield* Deferred.make<void>();
+        let fetchCalls = 0;
+
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+              fetchCalls += 1;
+              if (fetchCalls === 1) {
+                yield* Deferred.succeed(firstFetchStarted, undefined);
+                yield* Deferred.await(releaseFirstFetch);
+              } else if (fetchCalls === 2) {
+                yield* Deferred.succeed(secondFetchStarted, undefined);
+                const handle = yield* delegate.spawn(command);
+                return ChildProcessSpawner.makeHandle({
+                  ...handle,
+                  exitCode: handle.exitCode.pipe(
+                    Effect.ensuring(Deferred.succeed(secondFetchDone, undefined)),
+                  ),
+                });
+              }
+            }
+            return yield* delegate.spawn(command);
+          }),
+        );
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.refreshRemoteHead") {
+              Deferred.doneUnsafe(firstFetchRecorded, Effect.void);
+            }
+            return span;
+          },
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(VcsAutomaticFetchInterval, Effect.succeed(Duration.seconds(30))),
+          Effect.withTracer(tracer),
+        );
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "--set-upstream", "origin", initialBranch]);
+
+        // Poll returns immediately while the forked fetch finishes 3s later.
+        const firstPoll = yield* driver
+          .readStatusPoll(cwd, initialBranch, true)
+          .pipe(Effect.withTracer(tracer));
+        assert.isNotNull(firstPoll);
+        yield* Deferred.await(firstFetchStarted);
+        yield* TestClock.adjust("3 seconds");
+        yield* Deferred.succeed(releaseFirstFetch, undefined);
+        yield* Deferred.await(firstFetchRecorded);
+        assert.equal(fetchCalls, 1);
+
+        // Inside the 30s interval from fetch start, another poll reuses the fresh state.
+        yield* TestClock.adjust("26 seconds");
+        yield* driver.readStatusPoll(cwd, initialBranch, true);
+        assert.equal(fetchCalls, 1);
+
+        // At t=30s (only 27s after completion, 30s after start), the next scheduled poll fetches.
+        yield* TestClock.adjust("1 second");
+        yield* driver.readStatusPoll(cwd, initialBranch, true);
+        yield* Deferred.await(secondFetchStarted);
+        yield* Deferred.await(secondFetchDone);
+        assert.equal(fetchCalls, 2);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("lets a worktree checkout that is still working run past five minutes", () =>
   Effect.gen(function* () {
     const checkoutStarted = yield* Deferred.make<void>();
@@ -8566,7 +8726,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(yield* observed.inputStampAfterLookup, fresh.inputStamp);
         assert.notEqual(fresh.refsGeneration, observed.refsGeneration);
 
-        yield* TestClock.adjust("16 seconds");
+        yield* TestClock.adjust("31 seconds");
         yield* driver.statusDetailsRemote(cwd);
         const unchanged = yield* driver.readStatusPoll(linked, "feature", false);
         assert.equal(unchanged?.refsGeneration, fresh.refsGeneration);

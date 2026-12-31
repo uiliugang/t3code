@@ -98,7 +98,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task` (no parent history). `profile` picks an agent; linked-only `target.model` auto-routes. Separate checkout/PR: `isolation:'worktree'`. Keep `taskId` for `task_status`/`task_cancel`. No secrets.",
+    "Start one child agent with `task`. Default `contextMode:'fresh'` sends no parent history (use for independent reviews/audits); `contextMode:'fork_parent'` or `'fork_thread'` (+ `contextSourceThreadId`, `contextMaxTokens`) adds a budgeted read-only warm-start snapshot. `profile` picks an agent; linked-only `target.model` auto-routes. Separate checkout/PR: `isolation:'worktree'`. Keep `taskId` for `task_status`/`task_cancel`. No secrets.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,

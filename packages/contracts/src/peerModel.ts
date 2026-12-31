@@ -5,6 +5,8 @@ import {
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
+  PositiveInt,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderOptionSelectionValue } from "./model.ts";
@@ -107,6 +109,32 @@ export const DelegatedTaskAttachedLocalDiff = Schema.Struct({
   truncated: Schema.Boolean,
 });
 export type DelegatedTaskAttachedLocalDiff = typeof DelegatedTaskAttachedLocalDiff.Type;
+
+export const DELEGATED_FORK_MIN_TOKEN_CAP = 1_024;
+export const DELEGATED_FORK_DEFAULT_TOKEN_CAP = 8_000;
+export const DELEGATED_FORK_MAX_TOKEN_CAP = 16_000;
+
+export const DelegatedTaskContextMode = Schema.Literals(["fresh", "fork_parent", "fork_thread"]);
+export type DelegatedTaskContextMode = typeof DelegatedTaskContextMode.Type;
+
+export const DelegatedTaskContextSource = Schema.Struct({
+  mode: Schema.Literals(["fork_parent", "fork_thread"]),
+  sourceThreadId: ThreadId,
+  sourceThreadTitle: Schema.optional(TrimmedNonEmptyString),
+  coveredRunOrdinals: Schema.optional(Schema.Struct({ from: PositiveInt, to: PositiveInt })),
+  selectedItems: NonNegativeInt,
+  omittedItems: NonNegativeInt,
+  tokenBudget: PositiveInt,
+  sourceWasRunning: Schema.Boolean,
+});
+export type DelegatedTaskContextSource = typeof DelegatedTaskContextSource.Type;
+
+export const DelegatedTaskContextForkRequest = Schema.Struct({
+  mode: Schema.Literals(["fork_parent", "fork_thread"]),
+  sourceThreadId: ThreadId,
+  maxTokens: PositiveInt,
+});
+export type DelegatedTaskContextForkRequest = typeof DelegatedTaskContextForkRequest.Type;
 
 /** Stable settings key for per-peer-provider policies; percent-encodes `environmentId` to avoid `:` collisions. */
 export function peerProviderPolicyKey(

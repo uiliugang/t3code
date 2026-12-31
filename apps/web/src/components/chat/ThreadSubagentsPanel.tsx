@@ -93,6 +93,10 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { AgentElapsed, WorkflowMemberElapsed } from "./AgentElapsed";
 import { CoordinationBoardSection } from "./CoordinationBoardSection";
+import {
+  DelegatedContextSourceDetail,
+  DelegatedContextSourceLabel,
+} from "./DelegatedContextSource";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { phaseElapsed } from "./ThreadLineageWorkflowRow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
@@ -398,6 +402,7 @@ function RemoteSubagentRow(props: {
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
   const preview = formatCompactPreview(subagentDetailPreview(subagent));
+  const hasContextSource = subagent.contextSource !== undefined;
   const remoteLabel = <span data-privacy="project">{remoteChild.label}</span>;
   const attachedDiffLabel =
     subagent.attachedLocalDiff !== undefined
@@ -446,7 +451,7 @@ function RemoteSubagentRow(props: {
           />
         }
         meta={
-          fallbackLabel || attachedDiffLabel || preview ? (
+          fallbackLabel || attachedDiffLabel || hasContextSource || preview ? (
             <>
               {fallbackLabel ? (
                 <span
@@ -461,6 +466,7 @@ function RemoteSubagentRow(props: {
               {attachedDiffLabel ? (
                 <span className="shrink-0 text-muted-foreground">{attachedDiffLabel}</span>
               ) : null}
+              <DelegatedContextSourceLabel contextSource={subagent.contextSource} />
               {preview ? (
                 <span
                   data-privacy="message"
@@ -469,7 +475,9 @@ function RemoteSubagentRow(props: {
                     row.status === "failed" ? "text-destructive/90" : "text-muted-foreground/85",
                   )}
                 >
-                  {fallbackLabel || attachedDiffLabel ? `· ${preview}` : preview}
+                  {fallbackLabel || attachedDiffLabel || hasContextSource
+                    ? `· ${preview}`
+                    : preview}
                 </span>
               ) : null}
             </>
@@ -518,6 +526,10 @@ function RemoteSubagentRow(props: {
             {attachedDiffLabel ? (
               <span className="block text-muted-foreground">{attachedDiffLabel}</span>
             ) : null}
+            <DelegatedContextSourceDetail
+              contextSource={subagent.contextSource}
+              className="text-muted-foreground"
+            />
           </TooltipPopup>
         }
       />
@@ -595,6 +607,8 @@ function SubagentRowItem(props: {
         ? gt`Fallback from ${{ model: subagent.fallbackAttribution.requestedModel ?? subagent.fallbackAttribution.requestedInstanceId ?? "" }} on ${{ machine: subagent.fallbackAttribution.requestedEnvironmentLabel }}`
         : gt`Fallback from ${{ model: subagent.fallbackAttribution.requestedModel ?? subagent.fallbackAttribution.requestedInstanceId ?? "" }}`
       : null;
+  const contextSource = subagent?.contextSource;
+  const hasContextSource = contextSource !== undefined;
   const preview = formatCompactPreview(
     (subagent ? subagentDetailPreview(subagent) : null) ??
       (childShell?.latestVisibleMessage?.role === "assistant"
@@ -774,7 +788,7 @@ function SubagentRowItem(props: {
           />
         }
         meta={
-          modelLabel || branchLabel || localFallbackLabel || preview ? (
+          modelLabel || branchLabel || localFallbackLabel || hasContextSource || preview ? (
             <>
               {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
               {localFallbackLabel ? (
@@ -797,6 +811,7 @@ function SubagentRowItem(props: {
                   />
                 </span>
               ) : null}
+              <DelegatedContextSourceLabel contextSource={contextSource} />
               {preview ? (
                 <span
                   data-privacy="message"
@@ -805,7 +820,9 @@ function SubagentRowItem(props: {
                     failed ? "text-destructive/90" : "text-muted-foreground/85",
                   )}
                 >
-                  {modelLabel || branchLabel || localFallbackLabel ? `· ${preview}` : preview}
+                  {modelLabel || branchLabel || localFallbackLabel || hasContextSource
+                    ? `· ${preview}`
+                    : preview}
                 </span>
               ) : null}
             </>
@@ -837,6 +854,7 @@ function SubagentRowItem(props: {
                 childThread={childShell ?? undefined}
                 parentProject={ctx.currentProject}
                 childProject={childProject}
+                contextSource={contextSource}
               />
             </ThreadHoverCardPopup>
           ) : (

@@ -1,10 +1,14 @@
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { ProviderCredentialError } from "@t3tools/provider-core/server/errors";
+import type { ProviderInstanceId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 
 import { canReadThreadAttachment, resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -38,6 +42,22 @@ export const layer = Layer.effect(
       onNone: () => Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
       onSome: (service) => service.current,
     });
+    const activeSessionsByInstance = new Map<ProviderInstanceId, number>();
+    const lastActivityNanosByInstance = new Map<ProviderInstanceId, bigint>();
+    const activityPubSub = yield* Effect.acquireRelease(
+      PubSub.unbounded<ProviderInstanceId>(),
+      PubSub.shutdown,
+    );
+    const recordActivity = (instanceId: ProviderInstanceId, nowNanos: bigint) => {
+      lastActivityNanosByInstance.delete(instanceId);
+      lastActivityNanosByInstance.set(instanceId, nowNanos);
+      if (lastActivityNanosByInstance.size > 256) {
+        const oldest = lastActivityNanosByInstance.keys().next();
+        if (!oldest.done) {
+          lastActivityNanosByInstance.delete(oldest.value);
+        }
+      }
+    };
     return ProviderHost.ProviderHost.of({
       compatibility: Effect.fn("ProviderHost.compatibility")(function* (driver, version) {
         return ModelManifest.providerCompatibility(yield* currentManifest, driver, version);
@@ -56,6 +76,52 @@ export const layer = Layer.effect(
         subscribe: serverSettings.subscribeChanges,
       },
       shouldRunBackgroundWork: backgroundPolicy.shouldRunScopeWork,
+      trackProviderSession: Effect.fn("ProviderHost.trackProviderSession")(function* (instanceId) {
+        const now = yield* Clock.monotonicTimeNanos;
+        const previousCount = activeSessionsByInstance.get(instanceId) ?? 0;
+        activeSessionsByInstance.set(instanceId, previousCount + 1);
+        recordActivity(instanceId, now);
+        if (previousCount === 0) {
+          yield* PubSub.publish(activityPubSub, instanceId);
+        }
+        let released = false;
+        return Effect.suspend(() => {
+          if (released) return Effect.void;
+          released = true;
+          const remaining = (activeSessionsByInstance.get(instanceId) ?? 1) - 1;
+          if (remaining <= 0) {
+            activeSessionsByInstance.delete(instanceId);
+          } else {
+            activeSessionsByInstance.set(instanceId, remaining);
+          }
+          return Clock.monotonicTimeNanos.pipe(
+            Effect.tap((releasedAt) => Effect.sync(() => recordActivity(instanceId, releasedAt))),
+            Effect.asVoid,
+          );
+        });
+      }),
+      hasRecentProviderActivity: Effect.fn("ProviderHost.hasRecentProviderActivity")(
+        function* (instanceId, recentWindowMs) {
+          if ((activeSessionsByInstance.get(instanceId) ?? 0) > 0) {
+            return true;
+          }
+          const last = lastActivityNanosByInstance.get(instanceId);
+          if (last === undefined) {
+            return false;
+          }
+          const now = yield* Clock.monotonicTimeNanos;
+          if (!Number.isFinite(recentWindowMs)) {
+            return recentWindowMs > 0;
+          }
+          const recentWindowNanos = BigInt(Math.max(0, Math.trunc(recentWindowMs))) * 1_000_000n;
+          if (now - last >= recentWindowNanos) {
+            lastActivityNanosByInstance.delete(instanceId);
+            return false;
+          }
+          return true;
+        },
+      ),
+      providerActivityChanges: Stream.fromPubSub(activityPubSub),
       ...Option.match(lifecycleEvents, {
         onNone: () => ({}),
         onSome: (events) => ({ awaitServerReady: events.awaitReady }),
