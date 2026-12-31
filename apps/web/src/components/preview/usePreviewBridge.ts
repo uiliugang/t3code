@@ -157,6 +157,7 @@ export function projectDesktopState(state: DesktopPreviewTabState): DesktopPrevi
     audible: state.audible,
     controller: state.controller,
     viewerSize: state.viewerSize,
+    devToolsOpen: state.devToolsOpen === true,
     favicon: state.favicon && originOf(state.favicon.pageUrl) === navOrigin ? state.favicon : null,
   };
 }

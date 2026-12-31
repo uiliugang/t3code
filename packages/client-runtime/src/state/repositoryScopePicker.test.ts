@@ -1118,6 +1118,137 @@ describe("resolveTagQuickStartAction and deriveTagBoundRepositories", () => {
     ]);
   });
 
+  it("keeps remembered repositories on their original server and asks before changing scope", () => {
+    const api = TrimmedNonEmptyString.make("github.com/org/api");
+    const web = TrimmedNonEmptyString.make("github.com/org/web");
+    const api5 = makeProject({ env: envGM5, id: "api5", title: "api", root: "/work/api" });
+    const web5 = makeProject({ env: envGM5, id: "web5", title: "web", root: "/work/web" });
+    const api3 = makeProject({ env: envGM3, id: "api3", title: "api", root: "/srv/api" });
+    const inputFor = (config: TagDraftScopeDefault) => {
+      const tag = makeTag("tag", "Team", 0, config);
+      return {
+        tagId: tag.id,
+        tagRegistry: deriveMergedTagRegistry([
+          {
+            tags: [tag],
+            repositoryTags: [api, web].map((repositoryKey) => ({
+              repositoryKey,
+              tagId: tag.id,
+              updatedAt: now,
+              updatedByEnvironmentId: envGM5,
+              deletedAt: null,
+            })),
+          },
+        ]),
+        projects: [api5, web5, api3],
+        preferredEnvironmentId: envGM5,
+        availableEnvironmentIds: [envGM5, envGM3],
+        defaultEnvironmentScope: envGM5,
+      };
+    };
+    const fixed = {
+      mode: "repositories",
+      preferredEnvironmentId: envGM5,
+      repositoryKeys: [web],
+      rememberLastSelection: true,
+    } as const;
+    const saved = { ...fixed, lastSelection: { environmentId: envGM3, repositoryKeys: [api] } };
+    const input = inputFor(saved);
+    const start = resolveTagQuickStartAction;
+    const preselected = {
+      kind: "open-picker",
+      initialTagFilter: input.tagId,
+      initialSelectedKeys: [api],
+      initialEnvironmentScope: envGM3,
+    };
+    expect(start(input)).toMatchObject({
+      kind: "start-repositories",
+      projects: [api3],
+      targetEnvironmentId: envGM3,
+    });
+    expect(start({ ...input, forcePicker: true })).toEqual(preselected);
+    expect(start(inputFor({ ...saved, mode: "ask" }))).toEqual(preselected);
+    const auto = inputFor({ ...saved, mode: "auto" });
+    expect(start(auto)).toEqual(preselected);
+    expect(start({ ...auto, projects: [api3, api5] })).toMatchObject({
+      kind: "start-repositories",
+      projects: [api3],
+      targetEnvironmentId: envGM3,
+    });
+    expect(start(inputFor({ ...saved, rememberLastSelection: false }))).toMatchObject({
+      kind: "start-repositories",
+      projects: [web5],
+      targetEnvironmentId: envGM5,
+    });
+    expect(start(inputFor(fixed))).toMatchObject({ kind: "open-picker", initialSelectedKeys: [] });
+    expect(
+      resolveTagPickerPreferences({ ...inputFor(fixed), defaultEnvironmentScope: envGM3 }),
+    ).toMatchObject({
+      environmentScope: envGM3,
+      selectedKeys: [],
+    });
+    const noRepo = inputFor({
+      ...fixed,
+      mode: "auto",
+      lastSelection: { environmentId: envGM3, repositoryKeys: [] },
+    });
+    expect(start({ ...noRepo, projects: [api3] })).toMatchObject({
+      kind: "open-picker",
+      initialEnvironmentScope: envGM3,
+      initialSelectedKeys: [],
+    });
+    expect(start({ ...noRepo, projects: [api5], environmentScope: envGM5 })).toMatchObject({
+      kind: "open-picker",
+      initialEnvironmentScope: envGM5,
+      initialSelectedKeys: [],
+    });
+    expect(start(inputFor({ ...fixed, repositoryKeys: [] })).kind).toBe("open-picker");
+    expect(start({ ...input, environmentScope: envGM5 })).toMatchObject({
+      kind: "open-picker",
+      initialEnvironmentScope: envGM5,
+      initialSelectedKeys: [],
+    });
+    const offline = { connectedEnvironmentIds: new Set([envGM5]) };
+    expect(start({ ...input, ...offline })).toMatchObject({
+      kind: "open-picker",
+      initialSelectedKeys: [],
+    });
+    expect(start({ ...input, projects: [api5] })).toMatchObject({
+      kind: "open-picker",
+      initialSelectedKeys: [],
+    });
+    expect(start({ ...auto, projects: [api5] }).kind).toBe("open-picker");
+    expect(
+      start({
+        ...auto,
+        projects: [api5],
+        environmentScope: envGM5,
+        connectedEnvironmentIds: new Set([envGM3]),
+      }).kind,
+    ).toBe("open-picker");
+    expect(start({ ...auto, projects: [api3, api5], ...offline }).kind).toBe("open-picker");
+    const missing = inputFor({
+      ...saved,
+      lastSelection: { environmentId: envGM3, repositoryKeys: [api, web] },
+    });
+    expect(start(missing)).toEqual({ ...preselected, initialSelectedKeys: [] });
+    const scratch = inputFor({
+      mode: "scratch",
+      rememberLastSelection: true,
+      lastSelection: saved.lastSelection,
+    });
+    expect(start(scratch)).toMatchObject({ kind: "start-scratch", targetEnvironmentId: envGM3 });
+    expect(start({ ...scratch, ...offline }).kind).toBe("open-picker");
+    expect(start({ ...scratch, environmentScope: envGM5 })).toMatchObject({
+      kind: "start-scratch",
+      targetEnvironmentId: envGM5,
+    });
+    expect(resolveTagPickerPreferences(scratch)).toMatchObject({
+      environmentScope: envGM3,
+      selectedKeys: [],
+    });
+  });
+
   it("resolves preferred server and preferred sub-repositories with fallback when missing or absent on server", () => {
     const envLocal = EnvironmentId.make("env-local");
     const localLabels = new Map<EnvironmentId, string>([

@@ -183,8 +183,8 @@ export function markdownPlainText(
     .trim();
 }
 
-// The tooltip shows a few lines; bound parsing work for long messages and streaming responses.
-function markdownMinimapPreview(
+// Bound parsing work for short previews of long messages and streaming responses.
+export function markdownTextPreview(
   markdown: string | null,
   options?: { escapeHtml?: boolean; singleTilde?: boolean },
 ) {
@@ -208,7 +208,7 @@ function userMessagePreview(text: string) {
   let markdown = replaceComposerContextReferences(text, (reference) => hide(reference.label));
   for (const { source } of collectAssistantCitations(markdown))
     markdown = markdown.replace(source, () => hide(assistantCitationsToPlainText(source)));
-  const preview = markdownMinimapPreview(markdown, { escapeHtml: true, singleTilde: false });
+  const preview = markdownTextPreview(markdown, { escapeHtml: true, singleTilde: false });
   const line = preview?.replace(/[\uE000-\uF8FF]/g, (token) => hidden.get(token) ?? token);
   return line ? line.slice(0, splitsSurrogatePair(line, 1_500) ? 1_499 : 1_500) : null;
 }
@@ -221,6 +221,6 @@ export function resolveTimelineMinimapPreview(
     : {
         ...item,
         userText: item.userText === null ? null : userMessagePreview(item.userText),
-        assistantText: markdownMinimapPreview(item.assistantText),
+        assistantText: markdownTextPreview(item.assistantText),
       };
 }

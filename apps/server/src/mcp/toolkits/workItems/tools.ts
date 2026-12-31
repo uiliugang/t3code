@@ -54,7 +54,10 @@ export const WorkItemToolkit = Toolkit.make(
       threadId: Schema.optional(ThreadId),
       title: WorkItem.fields.title,
     }),
-    success: WorkItem,
+    success: Schema.Struct({
+      ...WorkItem.fields,
+      next: Schema.optional(Schema.String),
+    }),
   }).annotate(Tool.Destructive, true),
   Tool.make("work_item_update_delivery_scope", {
     ...shared,

@@ -13156,6 +13156,377 @@ it.effect(
 );
 
 it.effect(
+  "extends unmergedWorktreePrCache to 6 hours when absent from sweep merged-PR listing, scopes merge invalidation, and bypasses once listed",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        let allowPeriodicSweep = true;
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: true,
+          worktreeAfterDays: 30,
+          worktreeSettledAfterDays: null,
+        }).pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+
+        const otherRepo = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-other-repo-" });
+        const otherRemote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-b-" });
+        yield* command(otherRemote, ["init", "--bare", "-b", "main"]);
+        yield* command(otherRepo, ["init", "-b", "main"]);
+        yield* command(otherRepo, ["config", "user.email", "test@example.com"]);
+        yield* command(otherRepo, ["config", "user.name", "Test"]);
+        yield* fs.writeFileString(`${otherRepo}/README.md`, "other\n");
+        yield* command(otherRepo, ["add", "."]);
+        yield* command(otherRepo, ["commit", "-m", "init"]);
+        yield* command(otherRepo, ["remote", "add", "origin", otherRemote]);
+        yield* command(otherRepo, ["push", "origin", "main"]);
+        fixture.setProjectRoots([repo, otherRepo]);
+
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "worktree branch work\n");
+        yield* command(worktree, ["commit", "-am", "worktree branch work"]);
+        const headSha = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
+        // Keep cleanMergedBranches from deleting the branch directly so cleanWorktrees exercises
+        // sweepPullRequests precedence and seenInMergedPrList cache bypass on the merged PR.
+        yield* command(repo, ["config", "branch.feature.t3-worktree-start-sha", headSha]);
+
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-1"),
+            branch: "feature",
+            worktreePath: worktree,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+            createdAt: at(-3 * DAY_MS),
+            updatedAt: at(-DAY_MS),
+          }),
+        ]);
+        fixture.setPullRequestListResult(
+          mergedPullRequestList([{ headBranch: "unrelated-merged" }], true),
+        );
+
+        const sweepQueue = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        let sweepCounter = 0;
+        const triggerAutomaticSweep = Effect.gen(function* () {
+          sweepCounter += 1;
+          const delivered = yield* Deferred.make<void>();
+          const id = `event:worktree-pr-listing-${sweepCounter}`;
+          yield* Queue.offer(sweepQueue, {
+            event: {
+              id: EventId.make(id),
+              type: "thread.deleted",
+              threadId: ThreadId.make(id),
+              occurredAt: at(0),
+              payload: shell({ id: ThreadId.make(id) }),
+            } as unknown as OrchestrationV2DomainEvent,
+            delivered,
+          });
+          yield* Deferred.await(delivered);
+          yield* fixture.service.drain;
+        });
+        const triggerOtherRepoMerge = yield* Deferred.make<void>();
+        const otherRepoMergeDelivered = yield* Deferred.make<void>();
+        yield* fixture.activate(
+          Stream.fromQueue(sweepQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+          Stream.fromEffect(Deferred.await(triggerOtherRepoMerge)).pipe(
+            Stream.map(() => ({
+              projectId: ProjectId.make("project-2"),
+              repository: "other/repo",
+              url: "https://github.com/other/repo/pull/77",
+              number: 77,
+              baseBranch: "main",
+              headBranch: null,
+              mergedAt: DateTime.formatIso(at(0)),
+            })),
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(otherRepoMergeDelivered, undefined)).pipe(
+                Stream.drain,
+              ),
+            ),
+          ),
+        );
+
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        allowPeriodicSweep = false;
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual([
+          "feature",
+          "feature",
+        ]);
+
+        // Past the 15-minute TTL (still inside 6 hours): absent from merged-PR listing keeps cache hit.
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.setTime(NOW_MS + 25 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+
+        // An unrelated repository merge without headBranch preserves this repo's cache entry.
+        yield* TestClock.setTime(NOW_MS + 30 * 60_000);
+        yield* Deferred.succeed(triggerOtherRepoMerge, undefined);
+        yield* Deferred.await(otherRepoMergeDelivered);
+        yield* fixture.service.drain;
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.setTime(NOW_MS + 35 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+
+        // Still cached at 5 hours when remote main has not introduced this branch into merged PRs.
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+
+        // Disabling merged-branch cleanup removes the sweep's merged-PR listing, so the entry
+        // falls back to its 15-minute expiresAt and re-queries instead of serving stale null for 6h.
+        fixture.setSettings({ autoDeleteMergedBranches: false });
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 5 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
+
+        // Re-enabling merged-branch cleanup refreshes the 6-hour entry once its 15m TTL passes.
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 20 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
+
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 45 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+
+        // External merge on GitHub: remote main advances and merged-PR listing now includes "feature".
+        // Cache is bypassed immediately before the 6-hour cap and the worktree is removed.
+        yield* fs.writeFileString(`${repo}/remote-main.txt`, "external merge\n");
+        yield* command(repo, ["add", "remote-main.txt"]);
+        yield* command(repo, ["commit", "-m", "external merge"]);
+        yield* command(repo, ["push", "origin", "main"]);
+        fixture.setPullRequestListResult(
+          mergedPullRequestList(
+            [{ headBranch: "feature" }, { headBranch: "unrelated-merged" }],
+            true,
+          ),
+        );
+        fixture.setBranchPullRequests({
+          feature: {
+            number: 202,
+            title: "Externally Merged Feature",
+            url: "https://github.com/owner/repo/pull/202",
+            baseRef: "main",
+            headRef: "feature",
+            headSha,
+            state: "merged",
+            repositoryKey: null,
+            updatedAt: DateTime.formatIso(at(0)),
+          } as GitManager.GitBranchPullRequest,
+        });
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 5 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls().length).toBeGreaterThan(0);
+        expect(yield* fs.exists(worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "records open sweepPullRequests in unmergedWorktreePrCache and skips 6-hour extension for non-main default branches",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        let allowPeriodicSweep = true;
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: true,
+          worktreeAfterDays: 30,
+          worktreeSettledAfterDays: null,
+        }).pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-open-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "open pr work\n");
+        yield* command(worktree, ["commit", "-am", "open pr work"]);
+        const headSha = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
+
+        const developRepo = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-develop-repo-" });
+        const developRemote = yield* fs.makeTempDirectoryScoped({
+          prefix: "cleanup-develop-remote-",
+        });
+        yield* command(developRemote, ["init", "--bare", "-b", "develop"]);
+        yield* command(developRepo, ["init", "-b", "develop"]);
+        yield* command(developRepo, ["config", "user.email", "test@example.com"]);
+        yield* command(developRepo, ["config", "user.name", "Test"]);
+        yield* fs.writeFileString(`${developRepo}/README.md`, "develop\n");
+        yield* command(developRepo, ["add", "."]);
+        yield* command(developRepo, ["commit", "-m", "init develop"]);
+        yield* command(developRepo, ["branch", "main"]);
+        yield* command(developRepo, ["remote", "add", "origin", developRemote]);
+        yield* command(developRepo, ["push", "origin", "develop", "main"]);
+        yield* command(developRepo, ["remote", "set-head", "origin", "develop"]);
+        const developWorktree = `${fixture.config.worktreesDir}/develop-feature`;
+        yield* command(developRepo, [
+          "worktree",
+          "add",
+          "-b",
+          "develop-feature",
+          developWorktree,
+          "develop",
+        ]);
+        yield* fs.writeFileString(`${developWorktree}/work.txt`, "develop feature\n");
+        yield* command(developWorktree, ["add", "."]);
+        yield* command(developWorktree, ["commit", "-m", "develop feature"]);
+
+        fixture.setProjectRoots([repo, developRepo]);
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-open"),
+            projectId: ProjectId.make("project-1"),
+            branch: "feature",
+            worktreePath: worktree,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+            createdAt: at(-3 * DAY_MS),
+            updatedAt: at(-DAY_MS),
+          }),
+          shell({
+            id: ThreadId.make("thread-develop"),
+            projectId: ProjectId.make("project-2"),
+            branch: "develop-feature",
+            worktreePath: developWorktree,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+            createdAt: at(-3 * DAY_MS),
+            updatedAt: at(-DAY_MS),
+          }),
+        ]);
+        fixture.setPullRequestListResult(
+          mergedPullRequestList([{ headBranch: "unrelated-merged" }], true),
+        );
+        fixture.setBranchPullRequests({
+          feature: {
+            number: 303,
+            title: "Open Feature PR",
+            url: "https://github.com/owner/repo/pull/303",
+            baseRef: "main",
+            headRef: "feature",
+            headSha,
+            state: "open",
+            repositoryKey: null,
+            updatedAt: DateTime.formatIso(at(0)),
+          } as GitManager.GitBranchPullRequest,
+        });
+
+        const sweepQueue = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        let sweepCounter = 0;
+        const triggerAutomaticSweep = (projectId: ProjectId) =>
+          Effect.gen(function* () {
+            sweepCounter += 1;
+            const delivered = yield* Deferred.make<void>();
+            const id = `event:worktree-pr-open-develop-${sweepCounter}`;
+            yield* Queue.offer(sweepQueue, {
+              event: {
+                id: EventId.make(id),
+                type: "thread.deleted",
+                threadId: ThreadId.make(id),
+                occurredAt: at(0),
+                payload: shell({ id: ThreadId.make(id), projectId }),
+              } as unknown as OrchestrationV2DomainEvent,
+              delivered,
+            });
+            yield* Deferred.await(delivered);
+            yield* fixture.service.drain;
+          });
+
+        yield* fixture.activate(
+          Stream.fromQueue(sweepQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        allowPeriodicSweep = false;
+        // Sweep 1: cleanMergedBranches queries "feature" once (open PR -> shared via sweepPullRequests)
+        // and cleanWorktrees records it in unmergedWorktreePrCache without a second lookup.
+        expect(
+          fixture.branchPullRequestCalls().filter((call) => call.branch === "feature"),
+        ).toHaveLength(1);
+        expect(
+          fixture.branchPullRequestCalls().filter((call) => call.branch === "develop-feature"),
+        ).toHaveLength(2);
+
+        // Sweep 2 within 15 minutes: cleanMergedBranches hits unmergedBranchPrCache (sweepPullRequests
+        // stays empty) and cleanWorktrees hits unmergedWorktreePrCache for both branches (0 lookups).
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.setTime(NOW_MS + 5 * 60_000);
+        yield* triggerAutomaticSweep(ProjectId.make("project-1"));
+        yield* TestClock.setTime(NOW_MS + 7 * 60_000);
+        yield* triggerAutomaticSweep(ProjectId.make("project-2"));
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+
+        // Past 15 minutes: both the open PR ("feature") and the non-main/master default branch
+        // ("develop-feature", default branch "develop") expire and re-query in cleanWorktrees.
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.setTime(NOW_MS + 20 * 60_000);
+        yield* triggerAutomaticSweep(ProjectId.make("project-1"));
+        yield* TestClock.setTime(NOW_MS + 22 * 60_000);
+        yield* triggerAutomaticSweep(ProjectId.make("project-2"));
+        expect(
+          fixture
+            .branchPullRequestCalls()
+            .map((call) => call.branch)
+            .toSorted(),
+        ).toEqual(["develop-feature", "feature"]);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
   "skips default parent branches and caches unmerged parent-branch PR lookups for finished subagents",
   () =>
     runCleanupTest(

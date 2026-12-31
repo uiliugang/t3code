@@ -2,6 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Digest from "effect/crypto/Digest";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -191,19 +193,29 @@ it.effect("completes PKCE loopback callback login and stores Meituan OIDC root t
     const dir = yield* fs.makeTempDirectoryScoped();
     const storagePath = path.join(dir, "product_f29616e499.json");
 
+    const digest = yield* Digest.Digest;
+    let challenge = "";
     const fakeHttp = HttpClient.make((request) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const parsed = new URL(request.url);
         expect(parsed.pathname).toBe("/websso/oauth/pkce");
-        expect(parsed.searchParams.get("code")).toBe("auth-code-123");
-        expect(parsed.searchParams.get("code_verifier")).toBeTruthy();
+        const manual = parsed.searchParams.get("code") === "manual-code";
+        if (manual) expect(parsed.searchParams.get("state")).toBe("");
+        else expect(parsed.searchParams.get("code")).toBe("auth-code-123");
+        const verifier = parsed.searchParams.get("code_verifier");
+        expect(verifier).toBeTruthy();
+        expect(
+          Base64Url.encode(
+            yield* digest.digest(Digest.sha256, new TextEncoder().encode(verifier!)),
+          ),
+        ).toBe(challenge);
         return HttpClientResponse.fromWeb(
           request,
           new Response(
             JSON.stringify({
               code: 200,
               data: {
-                access_token: "pkce-access",
+                access_token: manual ? "manual-access" : "pkce-access",
                 refresh_token: "pkce-refresh",
                 token_exchange_attestation: "pkce-att",
               },
@@ -222,6 +234,7 @@ it.effect("completes PKCE loopback callback login and stores Meituan OIDC root t
 
     const session = yield* oidc.startLoginSession;
     const authUrl = new URL(session.authorizeUrl);
+    challenge = authUrl.searchParams.get("code_challenge")!;
     const state = authUrl.searchParams.get("state");
     const redirectUri = new URL(authUrl.searchParams.get("redirect_uri")!);
     redirectUri.searchParams.set("code", "auth-code-123");
@@ -232,8 +245,20 @@ it.effect("completes PKCE loopback callback login and stores Meituan OIDC root t
     expect(callbackResponse.status).toBe(200);
     expect(yield* session.waitForCompletion).toBe(true);
 
+    expect(JSON.parse(yield* fs.readFileString(storagePath)).access_token).toBe("pkce-access");
+    const manual = yield* oidc.startCodeLogin;
+    const manualUrl = new URL(manual.codeUrl);
+    expect(manualUrl.searchParams.get("redirect_uri")).toBe(
+      "https://ssosv.test/websso/callback-code?original-url=%2F",
+    );
+    expect(manualUrl.searchParams.get("code_challenge")).not.toBe(
+      authUrl.searchParams.get("code_challenge"),
+    );
+    challenge = manualUrl.searchParams.get("code_challenge")!;
+    expect(yield* manual.submitCode("manual-code")).toBe(true);
+
     const saved = JSON.parse(yield* fs.readFileString(storagePath));
-    expect(saved.access_token).toBe("pkce-access");
+    expect(saved.access_token).toBe("manual-access");
     expect(saved.refresh_token).toBe("pkce-refresh");
     expect(saved.token_exchange_attestation).toBe("pkce-att");
   }).pipe(
@@ -991,10 +1016,10 @@ it.effect(
       const closedByThread = new Map<string, Deferred.Deferred<void>>();
 
       const oidcLayer = Layer.succeed(MeituanOidcService, {
+        ...MeituanOidcService.defaultValue(),
         readStatus: Effect.succeed({ authenticated: false, modifiedAt: null, mis: null }),
         refreshRootSession: Effect.succeed(false),
         tokenExchange: () => Effect.succeed(null),
-        invalidateAudience: () => Effect.void,
         syncMcmToken: Effect.succeed(false),
         startLoginSession: Effect.gen(function* () {
           const never = yield* Deferred.make<boolean>();
@@ -1003,8 +1028,6 @@ it.effect(
             waitForCompletion: Deferred.await(never),
           };
         }),
-        fetchWithMtcurl: () => Effect.succeed(null),
-        startKeepalive: Effect.void,
       });
 
       const browserLayer = Layer.succeed(

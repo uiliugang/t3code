@@ -250,7 +250,6 @@ function antigravityEnvironment(
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     BROWSER: profile.browserCommand,
     PYTHONUNBUFFERED: "1",
-    ELECTRON_RUN_AS_NODE: "1",
   };
 }
 
@@ -1160,10 +1159,21 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       ),
     ));
   const helperExecutable = runtimeExecutablePath;
-  const browserArguments = [helperExecutable, "-e", browserHelperSource, "--", "%s"];
+  // Scope ELECTRON_RUN_AS_NODE to the browser helper so packaged Electron runs it as Node
+  // without leaking the flag into the Antigravity ACP session and agent shell commands.
+  const browserArguments = [
+    "/usr/bin/env",
+    "ELECTRON_RUN_AS_NODE=1",
+    helperExecutable,
+    "-e",
+    browserHelperSource,
+    "--",
+    "%s",
+  ];
   const browserCommand = browserArguments.map(quoteBrowserArgument).join(" ");
   if (
     browserCommand.includes(":") ||
+    helperExecutable.includes("=") ||
     helperExecutable.includes("\r") ||
     helperExecutable.includes("\n") ||
     helperExecutable.includes("\0") ||
@@ -1190,8 +1200,8 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     const child = yield* spawner
       .spawn(
         ChildProcess.make(
-          helperExecutable,
-          ["-e", browserHelperSource, "--", browserPreflightUrl],
+          browserArguments[0]!,
+          [...browserArguments.slice(1, -1), browserPreflightUrl],
           { env: environment, extendEnv: false, shell: false },
         ),
       )

@@ -51,7 +51,7 @@ import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import {
   readOptionalUpdateBotSupervisionLists,
   watchBotLaunchedThreadInSettings,
-} from "../botSupervisionLists.ts";
+} from "../../../assistant/botSupervisionLists.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });

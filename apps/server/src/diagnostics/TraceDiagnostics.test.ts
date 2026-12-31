@@ -938,9 +938,25 @@ describe("TraceDiagnostics", () => {
             startMs: 20_000,
             durationMs: 420_020,
           }),
+          // Pre-created worktree residency waits up to 5 minutes, while slow git prep inside stays visible.
+          record({
+            name: "fetchWorktreeBaseCommit",
+            traceId: "trace-worktree-ahead",
+            spanId: "span-worktree-ahead-fetch",
+            parentSpanId: "span-worktree-ahead-root",
+            startMs: 30_000,
+            durationMs: 2_300,
+          }),
+          record({
+            name: "createWorktreeAhead",
+            traceId: "trace-worktree-ahead",
+            spanId: "span-worktree-ahead-root",
+            startMs: 30_000,
+            durationMs: 105_000,
+          }),
         ]);
 
-        assert.equal(diagnostics.slowSpanCount, 9);
+        assert.equal(diagnostics.slowSpanCount, 10);
         assert.deepEqual(
           diagnostics.slowestSpans.map((span) => ({
             name: span.name,
@@ -982,6 +998,11 @@ describe("TraceDiagnostics", () => {
               name: "SshBridgeProxy.handle",
               traceId: "trace-ssh-http-handle-only",
               durationMs: 2_500,
+            },
+            {
+              name: "fetchWorktreeBaseCommit",
+              traceId: "trace-worktree-ahead",
+              durationMs: 2_300,
             },
             {
               name: "ThreadManagementService.getThreadRecords",

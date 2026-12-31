@@ -120,7 +120,7 @@ import {
   backgroundWorkHoldsCompletion,
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
-  deriveRunningSubagentCount,
+  deriveRunningSubagentCounts,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -2703,13 +2703,14 @@ export function threadShellFromProjection(
     runs,
     pullRequests: projection.thread.pullRequests,
   });
-  const runningSubagentCount = deriveRunningSubagentCount({
-    latestRun,
-    providerThreads: projection.providerThreads,
-    turnItems: projection.turnItems,
-    activeProviderThreadId: projection.thread.activeProviderThreadId,
-    runs,
-  });
+  const { total: runningSubagentCount, inline: runningInlineSubagentCount } =
+    deriveRunningSubagentCounts({
+      latestRun,
+      providerThreads: projection.providerThreads,
+      turnItems: projection.turnItems,
+      activeProviderThreadId: projection.thread.activeProviderThreadId,
+      runs,
+    });
   return {
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
@@ -2809,6 +2810,7 @@ export function threadShellFromProjection(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
+    ...(runningInlineSubagentCount > 0 ? { runningInlineSubagentCount } : {}),
     ...(runningSubagentCount > 0 || pendingBackgroundTasks.some((task) => task.kind === "subagent")
       ? { runningSubagentCount }
       : {}),
@@ -3058,6 +3060,7 @@ type ShellThreadState = {
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly runningSubagentCount: number;
+  readonly runningInlineSubagentCount: number;
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
   readonly itemCount: number;
@@ -3167,6 +3170,9 @@ function shellFromState(input: {
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
+    ...(input.state.runningInlineSubagentCount > 0
+      ? { runningInlineSubagentCount: input.state.runningInlineSubagentCount }
+      : {}),
     ...(input.state.runningSubagentCount > 0 ||
     (input.state.pendingBackgroundTasks?.some((task) => task.kind === "subagent") ?? false)
       ? { runningSubagentCount: input.state.runningSubagentCount }
@@ -3392,7 +3398,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
       CROSS JOIN orchestration_v2_projection_nodes AS owner
         ON owner.node_id = owned.owner_node_id
-      WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
+      -- Range bound skips NULL entries even when ANALYZE sees a mostly-NULL owner index.
+      WHERE owned.owner_node_id >= '' AND owner.thread_id = ${threadId}
     `;
 
     const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
@@ -6237,6 +6244,92 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const pruneWindowMessages =
           window?.pruneOffWindowMessages === true &&
           (fields === undefined || fields.includes("messages"));
+        const latestProviderTurnUsageFilter =
+          window === undefined &&
+          filter?.latestProviderTurnUsageOnly === true &&
+          filter.providerTurnIds === undefined &&
+          filter.providerTurnAttemptIds === undefined &&
+          filter.providerTurnAttemptId === undefined &&
+          recentRunIds === null &&
+          delivery === undefined &&
+          filter.runningProviderTurnsOnly !== true
+            ? filter
+            : null;
+        const readLatestProviderTurnUsage = Effect.fnUntraced(function* (
+          activeFilter: ProjectionRecordFilter,
+        ) {
+          const usageUpdatedAt = (table?: "turn" | "picked") => {
+            const column = table === undefined ? "payload_json" : `${table}.payload_json`;
+            return sql`(CASE
+              WHEN lower(json_extract(${sql.literal(column)}, '$.tokenUsage.updatedAt')) = 'now' THEN NULL
+              ELSE julianday(json_extract(${sql.literal(column)}, '$.tokenUsage.updatedAt'))
+            END)`;
+          };
+          // Provider turns belong to provider threads linked directly to the thread, owned by one
+          // of its nodes, or referenced by its subagents.
+          const providerTurnThreadIds =
+            activeFilter.providerTurnThreadIds === undefined
+              ? (yield* sql<{ readonly provider_thread_id: ProviderThreadId }>`
+                    SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads
+                    WHERE thread_id = ${threadId}
+                    UNION
+                    SELECT owned.provider_thread_id
+                    FROM orchestration_v2_projection_provider_threads AS owned
+                      INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
+                    CROSS JOIN orchestration_v2_projection_nodes AS owner
+                      ON owner.node_id = owned.owner_node_id
+                    WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
+                    UNION
+                    SELECT provider_thread_id FROM orchestration_v2_projection_subagents
+                    WHERE thread_id = ${threadId} AND provider_thread_id IS NOT NULL
+                  `).map((row) => row.provider_thread_id)
+              : [...new Set(activeFilter.providerTurnThreadIds)];
+          if (providerTurnThreadIds.length === 0) {
+            if (activeFilter.providerTurnThreadIds !== undefined) return [];
+            const [present] = yield* sql<{ readonly present: number }>`
+              SELECT 1 AS present FROM orchestration_v2_projection_provider_turns
+              WHERE thread_id = ${threadId}
+              LIMIT 1
+            `;
+            if (present === undefined) return [];
+            return yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_provider_turns
+              WHERE thread_id = ${threadId}
+                AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+              ORDER BY julianday(json_extract(payload_json, '$.tokenUsage.updatedAt')) DESC,
+                provider_thread_id ASC, ordinal ASC
+              LIMIT 1
+            `;
+          }
+          if (providerTurnThreadIds.length === 1) {
+            return yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_provider_turns
+                INDEXED BY orchestration_v2_projection_provider_turns_usage_idx
+              WHERE provider_thread_id = ${providerTurnThreadIds[0]!}
+                AND +thread_id = ${threadId}
+                AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+              ORDER BY ${usageUpdatedAt()} DESC, ordinal ASC
+              LIMIT 1
+            `;
+          }
+          return yield* sql<PayloadRow>`
+            SELECT picked.payload_json
+            FROM json_each(${encodeIdList(providerTurnThreadIds)}) AS wanted
+            CROSS JOIN orchestration_v2_projection_provider_turns AS picked
+              ON picked.rowid = (
+                SELECT turn.rowid FROM orchestration_v2_projection_provider_turns AS turn
+                  INDEXED BY orchestration_v2_projection_provider_turns_usage_idx
+                WHERE turn.provider_thread_id = wanted.value
+                  AND +turn.thread_id = ${threadId}
+                  AND json_extract(turn.payload_json, '$.tokenUsage') IS NOT NULL
+                ORDER BY ${usageUpdatedAt("turn")} DESC, turn.ordinal ASC
+                LIMIT 1
+              )
+            ORDER BY ${usageUpdatedAt("picked")} DESC,
+              picked.provider_thread_id ASC, picked.ordinal ASC
+            LIMIT 1
+          `;
+        });
         const [
           runRows,
           attemptRows,
@@ -6763,7 +6856,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ${filter.providerThreadIds === undefined ? sql`` : sql`WHERE pt.provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))`}
             ORDER BY COALESCE(pt.first_run_ordinal, 0), pt.provider_thread_id ASC
           `
-                : sql<PayloadRow>`
+                : filter?.providerThreadIds !== undefined &&
+                    filter.omitSettledSubagentRecords !== true
+                  ? // Seek requested IDs by primary key before checking visibility; materializing
+                    // the UNION walks every subagent of the thread even for a single-ID lookup.
+                    sql<PayloadRow>`
+            SELECT pt.payload_json
+            FROM orchestration_v2_projection_provider_threads AS pt
+            WHERE pt.provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))
+              AND (
+                pt.thread_id = ${threadId}
+                OR (
+                  pt.owner_node_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1
+                    FROM orchestration_v2_projection_nodes AS owner
+                    WHERE owner.node_id = pt.owner_node_id
+                      AND owner.thread_id = ${threadId}
+                  )
+                )
+                OR EXISTS (
+                  SELECT 1
+                  FROM orchestration_v2_projection_subagents AS sub
+                  WHERE sub.provider_thread_id = pt.provider_thread_id
+                    AND sub.thread_id = ${threadId}
+                )
+              )
+            ORDER BY COALESCE(pt.first_run_ordinal, 0), pt.provider_thread_id ASC
+          `
+                  : sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_provider_threads
             WHERE ${
@@ -6801,14 +6922,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     AND owner.thread_id = ${threadId}
                 )
             )`
-                : sql`(thread_id = ${threadId}
-               OR owner_node_id IN (${nodesOwningProviderThreads(threadId)})
-               OR provider_thread_id IN (
-                 SELECT provider_thread_id
-                 FROM orchestration_v2_projection_subagents
-                 WHERE thread_id = ${threadId}
-                   AND provider_thread_id IS NOT NULL
-               ))`
+                : sql`rowid IN (
+              SELECT rowid FROM orchestration_v2_projection_provider_threads
+              WHERE thread_id = ${threadId}
+              UNION
+              SELECT rowid FROM orchestration_v2_projection_provider_threads
+                INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
+              WHERE owner_node_id IN (${nodesOwningProviderThreads(threadId)})
+              UNION
+              SELECT rowid FROM orchestration_v2_projection_provider_threads
+              WHERE provider_thread_id IN (
+                SELECT provider_thread_id
+                FROM orchestration_v2_projection_subagents
+                WHERE thread_id = ${threadId}
+                  AND provider_thread_id IS NOT NULL
+              )
+            )`
             }
               ${filter?.providerThreadIds === undefined ? sql`` : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))`}
             ORDER BY COALESCE(first_run_ordinal, 0), provider_thread_id ASC
@@ -6841,7 +6970,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ))
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? latestProviderTurnUsageFilter === null
+                ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_provider_turns
             ${
@@ -6896,6 +7026,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     : sql`ORDER BY provider_thread_id ASC, ordinal ASC`
               }
           `
+                : readLatestProviderTurnUsage(latestProviderTurnUsageFilter)
               : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_provider_turns
             WHERE rowid IN (
@@ -9025,7 +9156,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
                   CROSS JOIN orchestration_v2_projection_nodes AS owner
                     ON owner.node_id = owned.owner_node_id
-                  WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
+                  -- Range bound skips NULL entries even when ANALYZE sees a mostly-NULL owner index.
+                  WHERE owned.owner_node_id >= '' AND owner.thread_id = ${threadId}
                   UNION
                   SELECT provider_thread_id FROM orchestration_v2_projection_subagents
                   WHERE thread_id = ${threadId} AND provider_thread_id IS NOT NULL
@@ -9705,11 +9837,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             const threadRows = yield* sql<{
               readonly side_chat: number | null;
               readonly read_only_workspace: number | null;
+              readonly shared_read_only: number | null;
               readonly project_id: ProjectId;
               readonly worktree_path: string | null;
             }>`
           SELECT json_extract(payload_json, '$.lineage.sideChat') AS side_chat,
             json_extract(payload_json, '$.lineage.readOnlyWorkspace') AS read_only_workspace,
+            json_extract(payload_json, '$.lineage.sharedReadOnly') AS shared_read_only,
             json_extract(payload_json, '$.projectId') AS project_id,
             json_extract(payload_json, '$.worktreePath') AS worktree_path
           FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} LIMIT 1`;
@@ -9776,7 +9910,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : yield* decodeProviderThreadPayload(providerRows[0].payload_json),
               preservedCheckpointOrdinals: preservedRows.map(({ ordinal }) => ordinal),
               sideChat: threadRows[0].side_chat === 1,
-              readOnlyWorkspace: threadRows[0].read_only_workspace === 1,
+              readOnlyWorkspace:
+                threadRows[0].read_only_workspace === 1 || threadRows[0].shared_read_only === 1,
               thread: {
                 projectId: threadRows[0].project_id,
                 worktreePath: threadRows[0].worktree_path,
@@ -14443,12 +14578,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             pullRequests: thread.pullRequests,
           }),
         ];
-        const runningSubagentCount = deriveRunningSubagentCount({
-          latestRun: latestRunForBackground,
-          providerThreads,
-          turnItems: pendingTurnItems.filter((item) => item.owedDelivery !== true),
-          activeProviderThreadId: thread.activeProviderThreadId,
-        });
+        const { total: runningSubagentCount, inline: runningInlineSubagentCount } =
+          deriveRunningSubagentCounts({
+            latestRun: latestRunForBackground,
+            providerThreads,
+            turnItems: pendingTurnItems.filter((item) => item.owedDelivery !== true),
+            activeProviderThreadId: thread.activeProviderThreadId,
+          });
         return {
           thread,
           latestRunId,
@@ -14483,6 +14619,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           runningSubagentCount,
+          runningInlineSubagentCount,
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
             providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],

@@ -67,7 +67,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. This thread settles or archives at turn end; a failed turn or queued message cancels it.",
+    "Pin, snooze, settle, archive, or mark unread (default: this thread; omit `snoozedUntil` to never wake). Self settle/archive runs at turn end (cancelled by failure/queue).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -120,7 +120,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Queued messages; omitted `threadId`: this thread. list: send order, `cursor`/`limit` pages. read: up to 16,000 chars. edit: replace `text`, keep attachments. cancel. reorder: before `beforeRunId`, null for end. promote_to_steer: steer with it now. Writes fail once unqueued.",
+    "Manage queued messages (default: this thread). `reorder` before `beforeRunId` (null=end); writes fail once unqueued.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -167,7 +167,7 @@ const question = Schema.Struct({
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions (default: this thread). list: ids (not approvals). read: by `requestId`. respond: submit `answers` (cannot approve permissions).",
+    "List/read/respond to pending user questions (default: this thread; cannot approve permissions).",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -193,7 +193,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider/model/modes, or set them via `modelSelection` (default: this thread; modes stay). Values from `orchestrator_capabilities`.",
+    "Read/set thread `modelSelection` (default: this thread; values from `orchestrator_capabilities`).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -206,7 +206,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context; omitted `threadId`: this thread. fork: copy `sourcePoint` (default latest stable run) to new thread, same setup, no turn yet. merge_back: merge `sourcePoint` into related `targetThreadId` in same project. status: its transfers.",
+    "Fork thread context to a new thread, merge_back into related `targetThreadId`, or check status (default: this thread).",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -233,7 +233,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   ...commandTool,
   description:
-    "Search active non-subagent threads by title, branch, PR, project, then messages. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
+    "Search active non-subagent threads by title/branch/PR/messages (default: this project).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
@@ -260,8 +260,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
 
 const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   ...commandTool,
-  description:
-    "Run a scheduled task now (needs full-access/default caller). Returns its thread or null. Success means started, not finished.",
+  description: "Trigger scheduled task now (full-access/default caller; returns on start).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     taskId: ScheduledTaskId,
@@ -284,7 +283,7 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
 const SubmitOutputTool = Tool.make("t3_submit_output", {
   ...commandTool,
   description:
-    "Return this turn's result as data, when the message asked for one. `json`: JSON text matching the schema it gave. A rejection says what did not fit; fix it and call again.",
+    "Return this turn's result as data when the message asked for one. `json`: JSON matching the given schema; on rejection, fix and call again.",
   // Stored on the run, which every client of the thread holds.
   parameters: Schema.Struct({ json: Schema.String.check(Schema.isMaxLength(200000)) }),
   success: Schema.Struct({ runId: RunId }),

@@ -7,10 +7,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import {
-  sideThreadOpenIntentOf,
-  type SideThreadOpenIntent,
-} from "@t3tools/client-runtime/side-thread";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
   compactBackgroundWorkLabels,
   presentPendingBackgroundWork,
@@ -33,10 +30,10 @@ import {
   TerminalIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { MessageResolver } from "~/i18n/messages";
+import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { tickLiveDuration } from "~/lib/tickTextContent";
-import { isMacPlatform } from "~/lib/utils";
 import { isSensitiveBranchName } from "~/privacy/privacyMode";
 import { BackgroundWorkDetailsPanel, BackgroundWorkDetailsTrigger } from "./BackgroundWorkDetails";
 import { UserExclamationIcon } from "../UserExclamationIcon";
@@ -56,6 +53,19 @@ export function extensionStatusBannerItem(
     icon: <span>▸</span>,
     title: <output>{`Pi · ${statuses.map((status) => status.text).join(" · ")}`}</output>,
   };
+}
+
+function ChildInputOpenButton(props: {
+  readonly tone?: "muted";
+  readonly onOpen: (intent: SideThreadOpenIntent) => void;
+  readonly children: ReactNode;
+}) {
+  const trigger = useSideThreadTrigger();
+  return (
+    <InlineButton tone={props.tone} {...trigger(props.onOpen)}>
+      {props.children}
+    </InlineButton>
+  );
 }
 
 /** Subagents and side chats waiting on the user, unless the parent is itself waiting on them. */
@@ -92,34 +102,22 @@ export function childInputNowItem(
       <Fragment key={child.id}>
         {index > 0 ? " " : null}
         <span className="whitespace-nowrap">
-          <InlineButton
+          <ChildInputOpenButton
             tone="muted"
-            onClick={(event) =>
-              onOpenThread(
-                child.id,
-                child.environmentId,
-                sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
-              )
-            }
+            onOpen={(intent) => onOpenThread(child.id, child.environmentId, intent)}
           >
             <span data-privacy="title">{child.title}</span>
-          </InlineButton>
+          </ChildInputOpenButton>
           {index < childThreadInputs.length - 1 ? "," : null}
         </span>
       </Fragment>
     )),
     actions: (
-      <InlineButton
-        onClick={(event) =>
-          onOpenThread(
-            first.id,
-            first.environmentId,
-            sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
-          )
-        }
+      <ChildInputOpenButton
+        onOpen={(intent) => onOpenThread(first.id, first.environmentId, intent)}
       >
         {first.hasPendingApprovals ? resolve(msg("Open approval")) : resolve(msg("Open question"))}
-      </InlineButton>
+      </ChildInputOpenButton>
     ),
   };
 }

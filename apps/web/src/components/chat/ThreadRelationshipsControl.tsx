@@ -30,6 +30,7 @@ import {
   resolveLatestMergeBackRun,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import {
+  canStopNativeSubagent,
   isBotActivityWithinWindow,
   isProviderNativeSubagentThread,
   NodeId,
@@ -381,7 +382,7 @@ function RemoteSubagentRow(props: {
               size="sm"
               variant="ghost"
               part="row"
-              {...(opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {})}
+              {...(opener ? trigger(opener.open, { panel: opener.panelAvailable }) : {})}
             />
           }
         >
@@ -1037,11 +1038,7 @@ export function ThreadRelationshipsPanel(props: {
     const canStop =
       agent &&
       (agent.origin === "app_owned" ||
-        (agent.origin === "provider_native" &&
-          agent.driver === "claudeAgent" &&
-          agent.runId != null &&
-          agent.nativeTaskRef?.strength === "strong" &&
-          agent.nativeTaskRef.nativeId !== null &&
+        (canStopNativeSubagent(agent) &&
           ["pending", "running", "waiting"].includes(agent.nativeStatus))) &&
       agent.startedAt &&
       ["pending", "running", "waiting"].includes(agent.status);

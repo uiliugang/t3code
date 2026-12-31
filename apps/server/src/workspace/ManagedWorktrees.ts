@@ -326,6 +326,62 @@ const make = Effect.gen(function* () {
     const row = rows[0];
     return row === undefined ? undefined : yield* decodeSnapshot(row.payload_json);
   });
+  const snapshotCheckoutRoots = Effect.fn("ManagedWorktrees.snapshotCheckoutRoots")(function* () {
+    const rows = yield* sql<{
+      readonly checkout_root: string | null;
+      readonly invalid: number;
+    }>`
+      SELECT DISTINCT
+        json_extract(r.value, '$.identity.checkoutRoot') AS checkout_root,
+        0 AS invalid
+      FROM managed_worktree_snapshots AS s,
+        json_each(
+          CASE WHEN json_valid(s.payload_json) = 1 THEN s.payload_json ELSE '{}' END,
+          '$.resources'
+        ) AS r
+      WHERE json_valid(s.payload_json) = 1
+        AND json_type(s.payload_json, '$.resources') = 'array'
+        AND r.type = 'object'
+        AND json_type(r.value, '$.identity') = 'object'
+        AND json_type(r.value, '$.identity.checkoutRoot') = 'text'
+      UNION ALL
+      SELECT NULL AS checkout_root, 1 AS invalid
+      WHERE EXISTS (
+        SELECT 1
+        FROM managed_worktree_snapshots AS s
+        WHERE json_valid(s.payload_json) IS NOT 1
+          OR json_type(s.payload_json, '$.resources') IS NOT 'array'
+          OR json_array_length(s.payload_json, '$.resources') = 0
+          OR EXISTS (
+            SELECT 1
+            FROM json_each(
+              CASE
+                WHEN json_valid(s.payload_json) = 1
+                  AND json_type(s.payload_json, '$.resources') = 'array'
+                THEN s.payload_json
+                ELSE '{"resources":[]}'
+              END,
+              '$.resources'
+            ) AS r
+            WHERE r.type IS NOT 'object'
+              OR json_type(r.value, '$.identity') IS NOT 'object'
+              OR json_type(r.value, '$.identity.checkoutRoot') IS NOT 'text'
+          )
+      )
+    `.pipe(NodeSqliteClient.readOnly);
+    const roots: string[] = [];
+    let hasInvalid = false;
+    for (const row of rows) {
+      if (row.invalid !== 0) {
+        hasInvalid = true;
+      } else if (row.checkout_root !== null) {
+        const trimmed = row.checkout_root.trim();
+        if (trimmed.length === 0) hasInvalid = true;
+        else roots.push(trimmed);
+      }
+    }
+    return { roots, hasInvalid };
+  });
   const readThreads = Effect.fn("ManagedWorktrees.readThreads")(function* (options?: {
     readonly includeProjectThreads?: boolean;
     readonly liveOnly?: boolean;
@@ -2061,6 +2117,44 @@ const make = Effect.gen(function* () {
   ) {
     let saved = yield* findSnapshotForThread(input.threadId);
     if (!saved) {
+      const [targetThread] = yield* readThreadsByIds(new Set([input.threadId]));
+      const targetPaths = targetThread ? threadPaths(targetThread) : [];
+      if (targetPaths.length === 0) return;
+      const { roots: snapshotRoots, hasInvalid } = yield* snapshotCheckoutRoots();
+      let mayShareGroup = hasInvalid;
+      if (!hasInvalid) {
+        if (snapshotRoots.length === 0) return;
+        const canonicalTargetPaths = yield* Effect.forEach(targetPaths, canonical, {
+          concurrency: 16,
+        });
+        let snapshotRootResolutionFailed = false;
+        const uniqueSnapshotRoots = [...new Set(snapshotRoots)];
+        const resolvedSnapshotRoots = yield* Effect.forEach(
+          uniqueSnapshotRoots,
+          (root) =>
+            canonical(root).pipe(
+              Effect.catch(() => {
+                snapshotRootResolutionFailed = true;
+                return Effect.succeed<string | undefined>(undefined);
+              }),
+            ),
+          { concurrency: 16 },
+        );
+        if (snapshotRootResolutionFailed) {
+          mayShareGroup = true;
+        } else {
+          const canonicalSnapshotRoots = resolvedSnapshotRoots.filter(
+            (root): root is string => root !== undefined,
+          );
+          mayShareGroup = canonicalTargetPaths.some((targetPath) =>
+            canonicalSnapshotRoots.some(
+              (root) =>
+                targetPath === root || contains(root, targetPath) || contains(targetPath, root),
+            ),
+          );
+        }
+      }
+      if (!mayShareGroup) return;
       const candidateGroups = yield* inventory({
         include: (entry) => entry.threads.some((thread) => thread.id === input.threadId),
       });

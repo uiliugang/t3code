@@ -219,6 +219,8 @@ export interface ProviderReplayLayerOptions {
     store: ProjectionStore.ProjectionStoreV2Shape,
   ) => ProjectionStore.ProjectionStoreV2Shape;
   readonly managedPolicy?: ManagedPolicyDocument;
+  /** Replaces the scenario's permissive workspace policy with a real policy layer. */
+  readonly runtimePolicyLayer?: Layer.Layer<RuntimePolicy.RuntimePolicyV2>;
   readonly worktreeSetup?: {
     readonly takeRecreated?: ThreadWorktreeRestore["Service"]["takeRecreated"];
     readonly run?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
@@ -361,15 +363,16 @@ export function layerWithRegistry<Error>(
       Layer.provide(Layer.merge(layerContinuationRequests, layerMcpProviderSessions)),
     ),
     layerContinuationRequests,
-    RuntimePolicy.layerEnforcingCeiling.pipe(
-      Layer.provide(
-        scenario.runtimePolicyOverride === undefined
-          ? layerScenarioWorkspacePolicy
-          : RuntimePolicy.layerWithOverride(scenario.runtimePolicyOverride).pipe(
-              Layer.provide(layerScenarioWorkspacePolicy),
-            ),
+    options.runtimePolicyLayer ??
+      RuntimePolicy.layerEnforcingCeiling.pipe(
+        Layer.provide(
+          scenario.runtimePolicyOverride === undefined
+            ? layerScenarioWorkspacePolicy
+            : RuntimePolicy.layerWithOverride(scenario.runtimePolicyOverride).pipe(
+                Layer.provide(layerScenarioWorkspacePolicy),
+              ),
+        ),
       ),
-    ),
     layerProjectionStore,
     CommandOutputRecorder.layer.pipe(
       Layer.provide(Layer.merge(RuntimeLayer.layerEventSink, ProjectionStore.layer)),

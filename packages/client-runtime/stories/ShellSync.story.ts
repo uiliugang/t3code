@@ -153,7 +153,7 @@ describe("Spec: Environment Shell Synchronization", () => {
         Shell.acceptSub(box),
         Shell.push(box, Shell.snapshot(1), Shell.synced()),
         Shell.expectLive(box, { sequence: 1 }),
-        Story.advance("500 millis"),
+        Story.advance("1 second"),
         Shell.expectSaves(box, [[1, v2Project.title]]),
 
         // Cursor-only delta and repository-identity enrichment skip disk writes.
@@ -170,7 +170,7 @@ describe("Spec: Environment Shell Synchronization", () => {
         // Authoritative rewind persists; same-sequence content edit flushes on scope close.
         Shell.push(box, Shell.snapshot(4)),
         Shell.expectLive(box, { sequence: 4 }),
-        Story.advance("10 seconds"),
+        Story.advance("120 seconds"),
         Shell.expectSaves(box, [
           [1, v2Project.title],
           [4, v2Project.title],
@@ -191,6 +191,35 @@ describe("Spec: Environment Shell Synchronization", () => {
       );
     },
   );
+
+  it.effect("throttles remote shell cache persistence to one save every 120 seconds", () => {
+    const box = Shell.box("env-shell-remote-throttle");
+    return Story.make({ name: "shell-remote-persist-throttle", hosts: [box] })(
+      Shell.setClock(NOW),
+      Shell.open(box),
+      Shell.recordSaves(box),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.snapshot(1), Shell.synced()),
+      Shell.expectLive(box, { sequence: 1 }),
+      Story.advance("999 millis"),
+      Shell.expectSaves(box, []),
+      Story.advance("1 millis"),
+      Shell.expectSaves(box, [[1, v2Project.title]]),
+
+      Shell.push(box, Shell.snapshot(2)),
+      Shell.expectLive(box, { sequence: 2 }),
+      Story.advance("119 seconds"),
+      Shell.expectSaves(box, [[1, v2Project.title]]),
+      Story.advance("1 second"),
+      Shell.expectSaves(box, [[1, v2Project.title]]),
+      // The next save is debounced after the interval boundary.
+      Story.advance("1 second"),
+      Shell.expectSaves(box, [
+        [1, v2Project.title],
+        [2, v2Project.title],
+      ]),
+    );
+  });
 
   it.effect("publishes only meaningful status transitions across reconnects", () => {
     const box = Shell.box("env-shell-status");
@@ -352,7 +381,7 @@ describe("Spec: Environment Shell Synchronization", () => {
             }),
             Shell.push(box, Shell.synced()),
             Shell.expectLive(box, { sequence: expectedSeq }),
-            Story.advance("500 millis"),
+            Story.advance("1 second"),
             Shell.expectCounts(box, { http: expectedHttpTotal }),
             !resumes &&
               Shell.expectDiskCache(box, { sequence: HTTP_SEQUENCE, origin: CURRENT_ORIGIN }),
@@ -452,7 +481,7 @@ describe("Spec: Environment Shell Synchronization", () => {
         }),
         Shell.push(relay, Shell.synced()),
         Shell.expectLive(relay, { sequence: HTTP_SEQUENCE + 1 }),
-        Story.advance("500 millis"),
+        Story.advance("1 second"),
         Shell.expectHttpQueries(relay, [
           { ...FAMILY_FLAGS, resumeFrom: undefined },
           { omitIdleSubagents: false, omitOlderSettled: false, resumeFrom: undefined },
@@ -492,7 +521,7 @@ describe("Spec: Environment Shell Synchronization", () => {
       ),
       Shell.expectLive(relay, { sequence: HTTP_SEQUENCE + 1 }),
       Story.advance("1 millis"),
-      Story.advance("500 millis"),
+      Story.advance("1 second"),
       Shell.expectSnapshot(relay, { threadPullRequests: [] }),
       Shell.expectDiskCache(relay, { threadPullRequests: [] }),
     );

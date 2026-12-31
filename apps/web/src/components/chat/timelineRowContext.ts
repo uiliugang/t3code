@@ -1,3 +1,4 @@
+import type { OpenRelatedThreadOptions } from "../../lib/sideChatPane";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
@@ -101,6 +102,7 @@ export interface TimelineRowSharedState {
     environmentId?: EnvironmentId,
     /** How the click asked to open a subagent or side chat; a plain click when absent. */
     intent?: SideThreadOpenIntent,
+    options?: OpenRelatedThreadOptions,
   ) => void;
   workflowOpening: WorkflowOpening | null;
   /** Absent hides "Fork from this response", as in the guest view. */

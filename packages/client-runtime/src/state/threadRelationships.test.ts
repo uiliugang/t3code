@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {
   deriveThreadRelationshipGraph,
   immediateThreadRelationships,
   resolveMergeBackTargetThreadId,
+  selectLatestSubagentForRemoteChild,
   selectLatestSubagentsByChildThread,
   threadRelationshipRowStatus,
 } from "./threadRelationships.ts";
@@ -274,5 +275,42 @@ describe("web thread lineage ordering", () => {
         status: "running",
       },
     ]);
+  });
+
+  it("selects the latest matching subagent record for a remote child", () => {
+    const remoteEnv = EnvironmentId.make("remote");
+    const otherEnv = EnvironmentId.make("other");
+    const remoteThreadId = ThreadId.make("remote-child");
+    const earlier = DateTime.makeUnsafe("2026-06-24T00:00:00.000Z");
+    const later = DateTime.makeUnsafe("2026-06-24T00:05:00.000Z");
+
+    const selected = selectLatestSubagentForRemoteChild(
+      [
+        {
+          id: "completed-run",
+          remoteChild: { environmentId: remoteEnv, threadId: remoteThreadId },
+          status: "completed" as const,
+          startedAt: earlier,
+          updatedAt: earlier,
+        },
+        {
+          id: "other-env",
+          remoteChild: { environmentId: otherEnv, threadId: remoteThreadId },
+          status: "running" as const,
+          startedAt: later,
+          updatedAt: later,
+        },
+        {
+          id: "active-run",
+          remoteChild: { environmentId: remoteEnv, threadId: remoteThreadId },
+          status: "running" as const,
+          startedAt: earlier,
+          updatedAt: later,
+        },
+      ],
+      { environmentId: remoteEnv, threadId: remoteThreadId },
+    );
+
+    expect(selected?.id).toBe("active-run");
   });
 });

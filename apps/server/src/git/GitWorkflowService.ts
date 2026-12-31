@@ -549,10 +549,12 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         ),
       );
     }),
-    createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function (input, options) {
-      return ensureGitCommand("GitWorkflowService.createWorktree", input.cwd).pipe(
-        Effect.andThen(gitManager.createWorktree(input, options)),
-      );
+    createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function* (input, options) {
+      if (input.ahead) {
+        yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
+      }
+      yield* ensureGitCommand("GitWorkflowService.createWorktree", input.cwd);
+      return yield* gitManager.createWorktree(input, options);
     }),
     prepareWorktreeCheckout: gitManager.prepareWorktreeCheckout,
     updateWorktreeSubmodules: Effect.fn("GitWorkflowService.updateWorktreeSubmodules")(

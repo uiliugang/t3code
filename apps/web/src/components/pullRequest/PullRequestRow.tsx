@@ -14,6 +14,7 @@ import {
 import { memo, type ReactNode, type RefCallback } from "react";
 
 import type { MessageResolver } from "~/i18n/messages";
+import type { UiTranslator } from "@t3tools/shared/uiLocale";
 import { cn } from "~/lib/utils";
 import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
 
@@ -99,6 +100,7 @@ function PullRequestRowStatusWord({
 function pullRequestRowStatus(
   entry: EnvironmentPullRequestEntry,
   resolve: MessageResolver,
+  t: UiTranslator,
   suppressReviewRequested = false,
 ) {
   if (entry.state !== "open") return null;
@@ -117,7 +119,7 @@ function pullRequestRowStatus(
     );
   if (entry.checksState === "failing") return checks(<T>Checks failing</T>);
   // A draft's conflict outranks the draft here; the shared resolver hides it for other callers.
-  const conflict = resolvePullRequestConflict({ ...entry, isDraft: false }, resolve);
+  const conflict = resolvePullRequestConflict({ ...entry, isDraft: false }, t);
   if (conflict) {
     return (
       <SharedTooltipTrigger
@@ -375,7 +377,7 @@ function PullRequestRowImpl({
               {entry.labels.length > 0 ? <PullRequestRowLabels labels={entry.labels} /> : null}
             </>
           }
-          metaStatus={pullRequestRowStatus(entry, resolve, roleBadge === "reviewing")}
+          metaStatus={pullRequestRowStatus(entry, resolve, t, roleBadge === "reviewing")}
           updatedAt={entry.updatedAt}
           layout="page"
         />

@@ -76,6 +76,7 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as RuntimePolicy from "./RuntimePolicy.ts";
 import {
   userFacingDatabaseErrorMessage,
   userFacingDispatchErrorMessage,
@@ -403,6 +404,9 @@ export function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
     const cause = error.cause;
     const gitError = isWorkspacePreparationError(cause) ? cause.cause : cause;
+    if (error.operation === "release-run") {
+      return `Failed to start run: ${errorDetail(cause)}`;
+    }
     if (
       isGitCommandError(gitError) &&
       (gitError.operation === "GitVcsDriver.fetchRemote" ||
@@ -434,6 +438,7 @@ const make = Effect.gen(function* () {
   const ids = yield* IdAllocator.IdAllocatorV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const runtimePolicy = yield* Effect.serviceOption(RuntimePolicy.RuntimePolicyV2);
   const eventSink = yield* EventSink.EventSinkV2;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const taskFolders = yield* TaskFolders.TaskFolders;
@@ -863,6 +868,28 @@ const make = Effect.gen(function* () {
           .getThreadShell(workspaceThread.lineage.parentThreadId!)
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))
       : null;
+    const readOnlySharedWorkspace =
+      workspaceThread?.lineage.sideChat === true ||
+      workspaceThread?.lineage.readOnlyWorkspace === true ||
+      workspaceThread?.lineage.sharedReadOnly === true;
+    const canSwitchTaskBranch =
+      !readOnlySharedWorkspace &&
+      input.workspaceStrategy.type === "root" &&
+      Option.isSome(runtimePolicy) &&
+      workspaceThread !== null
+        ? (cwd: string) =>
+            Effect.gen(function* () {
+              const { thread } = yield* threads.getThreadRecords(workspaceThread.id, []);
+              return yield* runtimePolicy.value.resolve({
+                thread,
+                modelSelection: workspaceThread.modelSelection,
+                targetCheckoutRoot: cwd,
+              });
+            }).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            )
+        : undefined;
     const settings = resolveProjectSettings(
       yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS)),
       input.projectId,
@@ -978,6 +1005,8 @@ const make = Effect.gen(function* () {
             scripts: project.scripts,
             strategy: input.workspaceStrategy,
             ...(childWorktree ? { childWorktree: true } : {}),
+            ...(readOnlySharedWorkspace ? { skipTaskBranch: true } : {}),
+            ...(canSwitchTaskBranch === undefined ? {} : { canSwitchTaskBranch }),
             ...(carryChanges ? { carryChanges: true } : {}),
             ...(carrySourceThread === null
               ? {}
@@ -1209,13 +1238,16 @@ const make = Effect.gen(function* () {
         }
       }
       let createdTaskBranch = false;
-      if (input.workspaceStrategy.type === "root") {
+      if (input.workspaceStrategy.type === "root" && !readOnlySharedWorkspace) {
         const uuid = yield* randomUuidV4;
         const prepared = yield* git
           .prepareTaskBranch({
             cwd: project.workspaceRoot,
             branch: buildTemporaryWorktreeBranchName(() => uuid.replaceAll("-", "")),
             startFromOrigin: settings.newWorktreesStartFromOrigin,
+            ...(canSwitchTaskBranch === undefined
+              ? {}
+              : { canSwitchBranch: canSwitchTaskBranch(project.workspaceRoot) }),
           })
           .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
         branch = prepared.branch;

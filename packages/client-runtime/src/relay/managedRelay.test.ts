@@ -366,4 +366,124 @@ describe("ManagedRelayClient", () => {
       ]);
     }).pipe(Effect.provide(layerManagedRelayTest(fetchFn, undefined, accessTokenStore)));
   });
+
+  it.effect(
+    "skips resolving a Clerk token on connectEnvironment cache hits and resolves lazily on miss or rejection",
+    () => {
+      let tokenExchangeCount = 0;
+      let clerkResolveCount = 0;
+      let rejectCachedOnce = false;
+      const connectTokens: Array<string | null> = [];
+      let persistedTokens: ReadonlyArray<ManagedRelay.ManagedRelayAccessTokenCacheEntry> = [
+        {
+          accountId: "user-1",
+          clientId: "t3-mobile",
+          relayUrl: "https://relay.example.test",
+          thumbprint: "client-thumbprint",
+          scopes: [RelayEnvironmentConnectScope],
+          accessToken: "cached-connect-token",
+          expiresAtMillis: Number.MAX_SAFE_INTEGER,
+        },
+      ];
+      const accessTokenStore: ManagedRelay.ManagedRelayAccessTokenStore = {
+        load: Effect.sync(() => persistedTokens),
+        save: (entries) =>
+          Effect.sync(() => {
+            persistedTokens = entries;
+          }),
+        clear: Effect.sync(() => {
+          persistedTokens = [];
+        }),
+      };
+      const fetchFn = ((input, init) => {
+        const url = String(input);
+        if (url.endsWith("/v1/client/dpop-token")) {
+          tokenExchangeCount += 1;
+          return Promise.resolve(
+            Response.json({
+              access_token: `fresh-connect-token-${tokenExchangeCount}`,
+              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              token_type: "DPoP",
+              expires_in: 1_800,
+              scope: RelayEnvironmentConnectScope,
+            }),
+          );
+        }
+        const authorization = new Headers(init?.headers).get("authorization");
+        connectTokens.push(authorization);
+        if (rejectCachedOnce && authorization === "DPoP cached-connect-token") {
+          rejectCachedOnce = false;
+          return Promise.resolve(
+            Response.json(
+              {
+                _tag: "RelayAuthInvalidError",
+                code: "auth_invalid",
+                reason: "invalid_bearer",
+                traceId: "trace-stale-connect-token",
+              },
+              { status: 401 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          Response.json({
+            environmentId: "env-1",
+            endpoint: {
+              httpBaseUrl: "https://desktop.example.test/",
+              wsBaseUrl: "wss://desktop.example.test/ws",
+              providerKind: "cloudflare_tunnel",
+            },
+            credential: "bootstrap-credential",
+            expiresAt: "2026-06-05T20:05:00.000Z",
+          }),
+        );
+      }) satisfies typeof globalThis.fetch;
+
+      return Effect.gen(function* () {
+        const relayClient = yield* ManagedRelay.ManagedRelayClient;
+        const resolveClerkToken = (subject: string) =>
+          Effect.sync(() => {
+            clerkResolveCount += 1;
+            return clerkToken(subject, `session-${clerkResolveCount}`);
+          });
+
+        // Cache hit: never resolves a Clerk token.
+        yield* relayClient.connectEnvironment({
+          accountId: "user-1",
+          resolveClerkToken: resolveClerkToken("user-1"),
+          scopes: [RelayEnvironmentConnectScope],
+          environmentId: EnvironmentId.make("env-1"),
+        });
+        expect(clerkResolveCount).toBe(0);
+        expect(tokenExchangeCount).toBe(0);
+
+        // Rejected cached token: invalidates cache, lazily resolves Clerk token once, and refreshes.
+        rejectCachedOnce = true;
+        yield* relayClient.connectEnvironment({
+          accountId: "user-1",
+          resolveClerkToken: resolveClerkToken("user-1"),
+          scopes: [RelayEnvironmentConnectScope],
+          environmentId: EnvironmentId.make("env-1"),
+        });
+        expect(clerkResolveCount).toBe(1);
+        expect(tokenExchangeCount).toBe(1);
+        expect(connectTokens).toEqual([
+          "DPoP cached-connect-token",
+          "DPoP cached-connect-token",
+          "DPoP fresh-connect-token-1",
+        ]);
+
+        // Mismatched subject token on cache miss must not be cached under the requested accountId.
+        yield* relayClient.connectEnvironment({
+          accountId: "user-2",
+          resolveClerkToken: resolveClerkToken("user-1"),
+          scopes: [RelayEnvironmentConnectScope],
+          environmentId: EnvironmentId.make("env-1"),
+        });
+        expect(clerkResolveCount).toBe(2);
+        expect(tokenExchangeCount).toBe(2);
+        expect(persistedTokens.map((entry) => entry.accountId)).toEqual(["user-1"]);
+      }).pipe(Effect.provide(layerManagedRelayTest(fetchFn, undefined, accessTokenStore)));
+    },
+  );
 });

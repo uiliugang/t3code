@@ -428,6 +428,7 @@ function EnvironmentUnavailablePlaceholder({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const t = useUiTranslation();
   const isLoading = access.kind === "loading";
   const title = isLoading
     ? gt`Loading provider settings`
@@ -438,7 +439,7 @@ function EnvironmentUnavailablePlaceholder({
     ? access.reason === "permissions"
       ? gt`Checking what this session is allowed to change.`
       : gt`Waiting for ${{ environment: environment.label }}'s configuration.`
-    : connectionStatusTitle(environment.connection, m);
+    : connectionStatusTitle(environment.connection, t);
   const error = isLoading ? null : connectionErrorText(environment.connection, m);
   // Wedged devices can remain here indefinitely; a spinner would continuously repaint.
   return (

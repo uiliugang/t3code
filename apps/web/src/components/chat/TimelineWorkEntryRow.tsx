@@ -11,12 +11,13 @@ import {
   type EnvironmentId,
   type OrchestrationV2ThreadReference,
   type OrchestrationV2TurnItem,
+  type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { splitThreadNames } from "@t3tools/client-runtime/thread-origin";
 import { useSyncLayout } from "@legendapp/list/react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
 import {
   genericCommandStatusLabel,
@@ -62,6 +63,9 @@ import {
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { Button, InlineButton } from "../ui/button";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { canOpenLinkedReadInPanel, isSubagentSidePanelTarget } from "../../lib/relatedThreadPanel";
+import { openLinkedThreadRead, openSideThread } from "../../lib/sideChatPane";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
 import { useThreadTitle } from "../../state/threadTitles";
@@ -188,21 +192,55 @@ export function threadReadLabel(
 export function ThreadReadLabel({
   label,
   linked,
+  panelRef = null,
 }: {
   label: NonNullable<ReturnType<typeof threadReadLabel>>;
   linked: boolean;
+  panelRef?: ScopedThreadRef | null;
 }) {
+  const navigate = useNavigate();
+  const trigger = useSideThreadTrigger();
+  const canOpenSideThreads = use(SideThreadsOpenContext);
   const links = useLinkedEnvironments(
     linked && label.checkLinkedRoute ? label.sourceEnvironmentId : null,
     linked && label.checkLinkedRoute ? label.environmentId : undefined,
   );
   const dir = textDirection(label.title);
-  const linkProps = {
+  const targetRef = scopeThreadRef(label.environmentId, label.threadId);
+  const isLinkedRoute = label.useLinkedRoute || links.has(label.environmentId);
+  const linkedTrigger = trigger(
+    (intent) => {
+      openLinkedThreadRead({
+        panelRef: canOpenLinkedReadInPanel(targetRef, panelRef) ? panelRef : null,
+        target: {
+          viaEnvironmentId: label.sourceEnvironmentId,
+          ...targetRef,
+          label: links.get(label.environmentId) ?? label.environmentId,
+          title: label.title,
+        },
+        intent,
+        navigate,
+      });
+    },
+    { panel: () => canOpenLinkedReadInPanel(targetRef, panelRef) },
+  );
+  const subagentTrigger = trigger((intent) => {
+    if (!panelRef) return;
+    openSideThread({
+      threadRef: targetRef,
+      panelRef,
+      intent,
+      navigate: (ref) =>
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(ref),
+        }),
+    });
+  });
+  const baseLinkProps = {
     className:
       "min-w-0 truncate rounded-sm text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring",
     "data-privacy": "title",
-    onClick: stopRowToggle,
-    onKeyDown: stopRowToggle,
     dir,
     children: label.title,
   };
@@ -210,21 +248,118 @@ export function ThreadReadLabel({
     <span data-privacy="title" className="min-w-0 truncate" dir={dir}>
       {label.title}
     </span>
-  ) : label.useLinkedRoute || links.has(label.environmentId) ? (
+  ) : isLinkedRoute ? (
     <Link
-      {...linkProps}
+      {...baseLinkProps}
       to="/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId"
       params={{
         viaEnvironmentId: label.sourceEnvironmentId,
         linkedEnvironmentId: label.environmentId,
         linkedThreadId: label.threadId,
       }}
+      onClick={(event) => {
+        stopRowToggle(event);
+        if (
+          !canOpenSideThreads ||
+          !canOpenLinkedReadInPanel(targetRef, panelRef) ||
+          event.button !== 0 ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        event.preventDefault();
+        linkedTrigger.onClick?.(event);
+      }}
+      onMouseDown={(event) => {
+        if (
+          !canOpenSideThreads ||
+          !canOpenLinkedReadInPanel(targetRef, panelRef) ||
+          event.button !== 1
+        )
+          return;
+        linkedTrigger.onMouseDown?.(event);
+      }}
+      onAuxClick={(event) => {
+        if (
+          !canOpenSideThreads ||
+          !canOpenLinkedReadInPanel(targetRef, panelRef) ||
+          event.button !== 1
+        )
+          return;
+        stopRowToggle(event);
+        linkedTrigger.onAuxClick?.(event);
+      }}
+      onKeyDown={(event) => {
+        stopRowToggle(event);
+        if (
+          !canOpenSideThreads ||
+          !canOpenLinkedReadInPanel(targetRef, panelRef) ||
+          event.key !== "Enter"
+        )
+          return;
+        linkedTrigger.onKeyDown?.(event);
+      }}
+      onContextMenu={(event) => {
+        if (!canOpenSideThreads || !canOpenLinkedReadInPanel(targetRef, panelRef)) return;
+        linkedTrigger.onContextMenu?.(event);
+      }}
     />
   ) : (
     <Link
-      {...linkProps}
+      {...baseLinkProps}
       to="/$environmentId/$threadId"
       params={{ environmentId: label.environmentId, threadId: label.threadId }}
+      onClick={(event) => {
+        stopRowToggle(event);
+        if (
+          !canOpenSideThreads ||
+          event.button !== 0 ||
+          event.shiftKey ||
+          event.altKey ||
+          !isSubagentSidePanelTarget(targetRef, panelRef)
+        ) {
+          return;
+        }
+        event.preventDefault();
+        subagentTrigger.onClick?.(event);
+      }}
+      onMouseDown={(event) => {
+        if (
+          !canOpenSideThreads ||
+          event.button !== 1 ||
+          !isSubagentSidePanelTarget(targetRef, panelRef)
+        ) {
+          return;
+        }
+        subagentTrigger.onMouseDown?.(event);
+      }}
+      onAuxClick={(event) => {
+        if (
+          !canOpenSideThreads ||
+          event.button !== 1 ||
+          !isSubagentSidePanelTarget(targetRef, panelRef)
+        ) {
+          return;
+        }
+        stopRowToggle(event);
+        subagentTrigger.onAuxClick?.(event);
+      }}
+      onKeyDown={(event) => {
+        stopRowToggle(event);
+        if (
+          !canOpenSideThreads ||
+          event.key !== "Enter" ||
+          !isSubagentSidePanelTarget(targetRef, panelRef)
+        ) {
+          return;
+        }
+        subagentTrigger.onKeyDown?.(event);
+      }}
+      onContextMenu={(event) => {
+        if (!canOpenSideThreads || !isSubagentSidePanelTarget(targetRef, panelRef)) return;
+        subagentTrigger.onContextMenu?.(event);
+      }}
     />
   );
   return (
@@ -868,7 +1003,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   <span className="shrink-0">{commandNotice.suffix}</span>
                 </>
               ) : threadLabel ? (
-                <ThreadReadLabel label={threadLabel} linked={ctx.threadRef !== null} />
+                <ThreadReadLabel
+                  label={threadLabel}
+                  linked={ctx.threadRef !== null}
+                  panelRef={ctx.threadRef}
+                />
               ) : (
                 threadNames.parts.map((part) =>
                   typeof part === "string" ? part : threadLink(part),

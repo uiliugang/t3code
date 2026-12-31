@@ -32,6 +32,7 @@ const workspaceFiles = [
   "packages/provider-pi/package.json",
   "packages/provider-acp/package.json",
   "packages/provider-acp-registry/package.json",
+  "packages/provider-copilot/package.json",
   "packages/provider-cursor/package.json",
   "packages/provider-opencode/package.json",
   "packages/issue-tracker-linear/package.json",

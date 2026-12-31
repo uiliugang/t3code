@@ -62,7 +62,11 @@ describe("materializeReplayTranscriptRuntimeInstructions", () => {
             userPart,
             {
               type: "text",
-              text: buildRuntimeInstructions({ harness: "acpRegistry", model: "model-b" }),
+              text: buildRuntimeInstructions({
+                harness: "acpRegistry",
+                model: "model-b",
+                role: "parent",
+              }),
             },
           ],
         },

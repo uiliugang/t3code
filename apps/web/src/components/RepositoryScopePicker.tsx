@@ -12,6 +12,8 @@ import {
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import {
+  buildTagSelectionUpdate,
+  getSelectionTags,
   resolveActiveCanonicalTagFilter,
   type MergedTagRegistry,
 } from "@t3tools/client-runtime/state/tags";
@@ -51,9 +53,11 @@ import { useScratchProject } from "../hooks/useScratchProject";
 import { environmentSummaries } from "../state/presentation";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useEnvironmentsWithScope } from "../state/session";
-import { useMergedTagRegistry } from "../state/tags";
+import { useMergedTagRegistry, useTagActions } from "../state/tags";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
+import { toastManager } from "./ui/toast";
 import {
   Dialog,
   DialogDescription,
@@ -177,6 +181,7 @@ export function RepositoryScopePicker({
   const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
   const localEnvironmentIsClientHost = useIsClientHostEnvironment(localEnvironmentId);
   const { openScratchProject, scratchWorkspaceRootFor } = useScratchProject();
+  const { updateTag } = useTagActions();
   const contextTagRegistry = useMergedTagRegistry();
   const tagRegistry = tagRegistryProp ?? contextTagRegistry;
 
@@ -316,6 +321,11 @@ export function RepositoryScopePicker({
     resolvedInitialSelectedKeys,
   );
   const [searchQuery, setSearchQuery] = useState("");
+  const [chosenTagId, setChosenTagId] = useState<TagId | null>(null);
+  const [rememberOverride, setRememberOverride] = useState<{
+    tagId: TagId;
+    checked: boolean;
+  } | null>(null);
   const [lastOpenKey, setLastOpenKey] = useState<string | null>(null);
 
   const openKey = open
@@ -340,6 +350,8 @@ export function RepositoryScopePicker({
       setTagsExpanded(initialTagsExpanded);
       setSelectedKeys(resolvedInitialSelectedKeys);
       setSearchQuery("");
+      setChosenTagId(null);
+      setRememberOverride(null);
     }
   } else if (
     open &&
@@ -531,6 +543,21 @@ export function RepositoryScopePicker({
       ? (tagRegistry.activeTagsById.get(scratchTagFilterId) ?? null)
       : null;
 
+  const selectionTags =
+    targetSupportsRepositoryTags &&
+    targetEnvId !== null &&
+    (targetEnvironment === undefined || operableEnvironmentIds.has(targetEnvId))
+      ? getSelectionTags(tagRegistry, scratchTagFilterId, selectedEntries)
+      : [];
+  const selectionTag =
+    selectionTags.length === 1
+      ? selectionTags[0]
+      : selectionTags.find((tag) => tag.id === chosenTagId);
+  const remember =
+    selectionTag && rememberOverride?.tagId === selectionTag.id
+      ? rememberOverride.checked
+      : selectionTag?.draftScopeDefault?.rememberLastSelection === true;
+
   const [creatingScratch, setCreatingScratch] = useState(false);
 
   const scratchProject =
@@ -552,6 +579,26 @@ export function RepositoryScopePicker({
       ? scratchProject !== null || canLazyOpenScratch
       : targetEnvId !== null);
 
+  const confirmSelection = (selection: RepositoryScopePickerSelection) => {
+    if (selectionTag) {
+      const update = buildTagSelectionUpdate(
+        selectionTag,
+        remember,
+        selection.projectRef.environmentId,
+        selectedEntries.map((entry) => entry.repositoryKey),
+      );
+      if (update) {
+        void updateTag(update).then((result) => {
+          if (result._tag === "Failure") {
+            toastManager.add({ type: "error", title: gt`Failed to update tag` });
+          }
+        });
+      }
+    }
+    onConfirm(selection);
+    onOpenChange(false);
+  };
+
   const handleConfirm = async () => {
     if (!canConfirm) return;
     const intent = resolveNewThreadTagIntent({
@@ -560,28 +607,20 @@ export function RepositoryScopePicker({
     });
 
     if (selectedEntries.length === 0) {
+      if (targetEnvId === null) return;
       let resolvedScratch = scratchProject;
       if (resolvedScratch === null) {
-        if (targetEnvId === null || creatingScratch) return;
         setCreatingScratch(true);
-        const opened = await openScratchProject(targetEnvId).finally(() => {
+        resolvedScratch = await openScratchProject(targetEnvId).finally(() => {
           setCreatingScratch(false);
         });
-        if (opened === null) return;
-        onConfirm({
-          projectRef: scopeProjectRef(opened.environmentId, opened.id),
-          selectedProjectIds: null,
-          initialScratchTagIds: intent.initialScratchTagIds,
-        });
-        onOpenChange(false);
-        return;
+        if (resolvedScratch === null) return;
       }
-      onConfirm({
+      confirmSelection({
         projectRef: scopeProjectRef(resolvedScratch.environmentId, resolvedScratch.id),
         selectedProjectIds: null,
         initialScratchTagIds: intent.initialScratchTagIds,
       });
-      onOpenChange(false);
       return;
     }
 
@@ -594,13 +633,12 @@ export function RepositoryScopePicker({
     const firstProject = chosenProjects[0];
     if (!firstProject) return;
 
-    onConfirm({
+    confirmSelection({
       projectRef: scopeProjectRef(firstProject.environmentId, firstProject.id),
       selectedProjectIds:
         chosenProjects.length >= 2 ? chosenProjects.map((project) => project.id) : null,
       initialScratchTagIds: intent.initialScratchTagIds,
     });
-    onOpenChange(false);
   };
 
   const handleEnvironmentChange = (nextScope: EnvironmentId | "all") => {
@@ -1179,6 +1217,35 @@ export function RepositoryScopePicker({
                 })
               )}
             </div>
+            {environmentScope === "all" &&
+            targetEnvLabel !== null &&
+            orderedEnvironments.length > 1 ? (
+              <span
+                data-testid="repository-picker-target-environment"
+                className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                <span>
+                  <T>Run on</T>
+                </span>
+                <span
+                  className={cn(
+                    "inline-flex max-w-36 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium leading-4",
+                    targetIsRemote
+                      ? "border-info/35 bg-info/10 text-info-foreground dark:border-info/45 dark:bg-info/18"
+                      : "border-border/90 bg-background text-foreground",
+                  )}
+                >
+                  <EnvironmentMachineIcon
+                    aria-hidden
+                    kind={targetMachineKind}
+                    className="size-3 shrink-0 opacity-85"
+                  />
+                  <span data-privacy="project" className="truncate">
+                    {targetEnvLabel}
+                  </span>
+                </span>
+              </span>
+            ) : null}
             {selectedEntries.length > 0 || onAddProject !== undefined ? (
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
@@ -1233,32 +1300,46 @@ export function RepositoryScopePicker({
             >
               <T>Scratch threads are unavailable on the selected environment.</T>
             </p>
-          ) : targetEnvLabel !== null && orderedEnvironments.length > 1 ? (
-            <span
-              data-testid="repository-picker-target-environment"
-              className="order-last inline-flex items-center gap-1.5 text-xs text-muted-foreground sm:order-first sm:mr-auto"
-            >
-              <span>
-                <T>Run on</T>
-              </span>
-              <span
-                className={cn(
-                  "inline-flex max-w-36 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium leading-4",
-                  targetIsRemote
-                    ? "border-info/35 bg-info/10 text-info-foreground dark:border-info/45 dark:bg-info/18"
-                    : "border-border/90 bg-background text-foreground",
-                )}
-              >
-                <EnvironmentMachineIcon
-                  aria-hidden
-                  kind={targetMachineKind}
-                  className="size-3 shrink-0 opacity-85"
+          ) : selectionTags.length > 0 ? (
+            <div className="flex min-w-0 max-w-full items-center gap-2 sm:mr-auto">
+              {selectionTags.length > 1 ? (
+                <Select<TagId> value={selectionTag?.id ?? null} onValueChange={setChosenTagId}>
+                  <SelectTrigger size="sm" className="max-w-32" aria-label={gt`Choose a tag`}>
+                    <SelectValue>
+                      {selectionTag ? `#${selectionTag.name}` : gt`Choose a tag`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {selectionTags.map((tag) => (
+                      <SelectItem key={tag.id} value={tag.id}>
+                        #{tag.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : null}
+              <label className="flex min-w-0 cursor-pointer items-center gap-2 text-xs">
+                <Checkbox
+                  checked={remember}
+                  disabled={!selectionTag}
+                  onCheckedChange={(checked) => {
+                    if (selectionTag) setRememberOverride({ tagId: selectionTag.id, checked });
+                  }}
                 />
-                <span data-privacy="project" className="truncate">
-                  {targetEnvLabel}
+                <span className="min-w-0 truncate">
+                  {selectionTags.length === 1 && selectionTag ? (
+                    <T>
+                      Remember last selection for{" "}
+                      <Var>
+                        <span className="font-medium">#{selectionTag.name}</span>
+                      </Var>
+                    </T>
+                  ) : (
+                    gt`Remember last selection`
+                  )}
                 </span>
-              </span>
-            </span>
+              </label>
+            </div>
           ) : null}
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             <T>Cancel</T>

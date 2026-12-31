@@ -167,6 +167,11 @@ export class EnvironmentCacheStore extends Context.Service<
       environmentId: EnvironmentId,
       cwd: string,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
+    /** Removes several cached checkouts in one transaction when supported. */
+    readonly removeVcsRefsBatch?: (
+      environmentId: EnvironmentId,
+      cwds: ReadonlyArray<string>,
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
     /**
      * Git ref mutations are repository-wide, and linked worktrees may have
      * cached the same refs under different working-directory keys.
@@ -174,6 +179,10 @@ export class EnvironmentCacheStore extends Context.Service<
     readonly clearVcsRefs: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
+    /** Checkouts that currently have a persisted refs row for this environment. */
+    readonly listVcsRefsCwds?: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<ReadonlyArray<string>, ConnectionPersistenceError>;
     readonly clear: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<void, ConnectionPersistenceError>;

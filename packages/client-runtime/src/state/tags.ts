@@ -4,11 +4,13 @@ import {
   type ExecutionEnvironmentCapabilities,
   IsoDateTime,
   mergeTagRegistries,
+  normalizeTagDraftScopeDefault,
   ORCHESTRATION_V2_WS_METHODS,
   type RepositoryTagBinding,
   resolveActiveRepositoryBindings,
   resolveCanonicalTagId,
   resolveCanonicalTagIds,
+  resolveTagDraftScopeDefault,
   type ScratchThreadTagSource,
   type TagClientSyncApplyInput,
   type TagCreateInput,
@@ -22,6 +24,7 @@ import {
   type TagSyncResult,
   type TagUpdateInput,
   type ThreadId,
+  TrimmedNonEmptyString,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -224,6 +227,45 @@ export function resolveActiveCanonicalTagFilter(
 ): TagId | null {
   if (tagId === null) return null;
   return resolveCanonicalTagId(tagId, registry.tagsById);
+}
+
+export function getSelectionTags(
+  registry: MergedTagRegistry,
+  activeTagId: TagId | null,
+  entries: ReadonlyArray<{ readonly tagIds: ReadonlyArray<TagId> }>,
+): ReadonlyArray<TagEntity> {
+  if (activeTagId === null && entries.length === 0) return [];
+  return registry.tags.filter(
+    (tag) =>
+      (activeTagId === null || tag.id === activeTagId) &&
+      entries.every((entry) => entry.tagIds.includes(tag.id)),
+  );
+}
+
+export function buildTagSelectionUpdate(
+  tag: TagEntity,
+  remember: boolean,
+  environmentId: EnvironmentId,
+  repositoryKeys: readonly string[],
+): TagUpdateInput | null {
+  const config = resolveTagDraftScopeDefault(tag);
+  if (!remember && !config.rememberLastSelection) return null;
+  const draftScopeDefault = normalizeTagDraftScopeDefault({
+    ...config,
+    rememberLastSelection: remember,
+    ...(remember
+      ? {
+          lastSelection: {
+            environmentId,
+            repositoryKeys:
+              config.mode === "scratch"
+                ? []
+                : repositoryKeys.map((key) => TrimmedNonEmptyString.make(key)),
+          },
+        }
+      : {}),
+  });
+  return sameData(config, draftScopeDefault) ? null : { id: tag.id, draftScopeDefault };
 }
 
 export interface PartitionFilterTagsInput {

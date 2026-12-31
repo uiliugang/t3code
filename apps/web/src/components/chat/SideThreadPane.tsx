@@ -1,9 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { sidePaneRoleOf } from "@t3tools/client-runtime/side-thread";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
-import { selectLatestSubagentsByChildThread } from "@t3tools/client-runtime/state/thread-relationships";
+import {
+  selectLatestSubagentForRemoteChild,
+  selectLatestSubagentsByChildThread,
+} from "@t3tools/client-runtime/state/thread-relationships";
 import {
   normalizeSubagentStatus,
   reconcileProjectedSubagentWithShell,
@@ -21,7 +25,7 @@ import {
 } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,
   ArrowLeftRightIcon,
@@ -273,6 +277,7 @@ export default function SideThreadPane(props: {
   // `EnvironmentThreadShell` omits `creationSource`; read the underlying wire shell or projection thread.
   const threadMeta = shell?.source ?? projection?.thread ?? null;
   const ownerParentId = thread?.lineage.parentThreadId ?? null;
+  const delegatedFrom = thread?.delegatedFrom ?? null;
   const sameEnvironmentAsParent = threadEnvironmentId === parentRef.environmentId;
   const peerEnvironment = useEnvironment(sameEnvironmentAsParent ? null : threadEnvironmentId);
   const peerProject =
@@ -292,7 +297,9 @@ export default function SideThreadPane(props: {
   const ownerParentRef =
     ownerParentId !== null && ownerParentId !== threadId
       ? scopeThreadRef(threadEnvironmentId, ownerParentId)
-      : parentRef;
+      : delegatedFrom != null
+        ? scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId)
+        : parentRef;
   const ownerParent = useQuietThreadShell(ownerParentRef);
   const ownerParentProjection = useQuietThreadProjection(ownerParentRef)?.projection;
   const livePaneRole = sidePaneRoleOf(threadMeta);
@@ -454,18 +461,24 @@ export default function SideThreadPane(props: {
   };
 
   const matchedSubagent =
-    isSideChat || isPeerThread || (!sameEnvironmentAsParent && ownerParentId === null)
+    isSideChat || isPeerThread
       ? undefined
-      : selectLatestSubagentsByChildThread(ownerParentProjection?.subagents ?? []).get(threadId);
+      : ownerParentRef.environmentId === threadEnvironmentId
+        ? selectLatestSubagentsByChildThread(ownerParentProjection?.subagents ?? []).get(threadId)
+        : selectLatestSubagentForRemoteChild(ownerParentProjection?.subagents ?? [], threadRef);
   const isSubagent =
     paneRole === "subagent" ||
     paneRole === "provider-subagent" ||
     (paneRole === null && matchedSubagent !== undefined);
   const timingSource = shell?.source ?? projectionToTimingSource(projection);
+  const clockOffsetDeltaMs =
+    ownerParentRef.environmentId === threadEnvironmentId
+      ? 0
+      : toServerClock(threadEnvironmentId, 0) - toServerClock(ownerParentRef.environmentId, 0);
   const reconciledSubagent =
     matchedSubagent === undefined
       ? null
-      : reconcileProjectedSubagentWithShell(matchedSubagent, timingSource);
+      : reconcileProjectedSubagentWithShell(matchedSubagent, timingSource, clockOffsetDeltaMs);
   const subagentStatus = !isSubagent
     ? null
     : reconciledSubagent !== null
@@ -505,11 +518,13 @@ export default function SideThreadPane(props: {
   const subagentProvider = providers?.find(
     (entry) => entry.instanceId === subagentProviderInstanceId,
   );
-  const subagentDriver = subagentProvider?.driver ?? matchedSubagent?.driver;
+  const subagentDriver =
+    subagentProvider?.driver ??
+    (matchedSubagent?.remoteChild === undefined ? matchedSubagent?.driver : undefined);
   const stopTarget = !isSubagent
     ? null
     : resolvePanelSubagentStopTarget({
-        subagent: matchedSubagent,
+        subagent: ownerParentRef.environmentId === threadEnvironmentId ? matchedSubagent : null,
         childThreadId: threadId,
         childThread: threadMeta,
         active: subagentRunning,
@@ -557,7 +572,22 @@ export default function SideThreadPane(props: {
   const showSubagentElapsed =
     subagentTiming !== null && deriveSubagentElapsedMs(subagentTiming, 0) !== null;
 
-  const subagentTitle = thread === null ? gt`Subagent` : formatSubagentDisplayTitle(thread.title);
+  const subagentTitle =
+    thread === null
+      ? matchedSubagent?.title
+        ? formatSubagentDisplayTitle(matchedSubagent.title)
+        : gt`Subagent`
+      : formatSubagentDisplayTitle(thread.title);
+  const remoteSubagentEnvironmentLabel = !sameEnvironmentAsParent
+    ? (peerEnvironment?.label ?? matchedSubagent?.remoteChild?.label ?? null)
+    : null;
+  const remoteLabel = remoteSubagentEnvironmentLabel ? (
+    <span data-privacy="project">{remoteSubagentEnvironmentLabel}</span>
+  ) : null;
+  const subagentElapsedEnvironmentId =
+    reconciledSubagent !== null && reconciledSubagent === matchedSubagent
+      ? ownerParentRef.environmentId
+      : threadEnvironmentId;
   const peerTitle = thread?.title ?? gt`Thread`;
 
   return (
@@ -756,6 +786,15 @@ export default function SideThreadPane(props: {
       ) : isSubagent ? (
         <SubagentPaneHeader
           title={subagentTitle}
+          meta={
+            remoteLabel ? (
+              <span className="min-w-0 max-w-28 shrink truncate text-2xs text-muted-foreground">
+                <T>
+                  on <Var>{remoteLabel}</Var>
+                </T>
+              </span>
+            ) : undefined
+          }
           onBackToSubagents={props.onBackToSubagents}
           onOpenInMainView={thread !== null && !poppedOut ? props.onOpenInMainView : undefined}
           onClose={props.onClose}
@@ -785,7 +824,7 @@ export default function SideThreadPane(props: {
                     <>
                       <span aria-hidden>·</span>
                       <AgentElapsed
-                        environmentId={parentRef.environmentId}
+                        environmentId={subagentElapsedEnvironmentId}
                         agent={subagentTiming}
                         compact
                       />

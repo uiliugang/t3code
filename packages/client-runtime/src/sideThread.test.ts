@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -30,6 +30,18 @@ describe("sideThreadKindOf", () => {
     ["a side chat", lineage({ relationshipToParent: "fork", sideChat: true }), "side-chat"],
     ["an app subagent", { ...lineage({ relationshipToParent: "subagent" }) }, "subagent"],
     [
+      "a remote delegated subagent",
+      {
+        ...lineage({ parentThreadId: null, relationshipToParent: null }),
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("peer"),
+          threadId: parentThreadId,
+          title: "Parent",
+        },
+      },
+      "subagent",
+    ],
+    [
       "a provider's own subagent",
       { ...lineage({ relationshipToParent: "subagent" }), creationSource: "provider" as const },
       "provider-subagent",
@@ -46,6 +58,18 @@ describe("sidePaneRoleOf", () => {
     ["undefined", undefined, null],
     ["a side chat", lineage({ relationshipToParent: "fork", sideChat: true }), "side-chat"],
     ["an app subagent", { ...lineage({ relationshipToParent: "subagent" }) }, "subagent"],
+    [
+      "a remote delegated subagent",
+      {
+        ...lineage({ parentThreadId: null, relationshipToParent: null }),
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("peer"),
+          threadId: parentThreadId,
+          title: "Parent",
+        },
+      },
+      "subagent",
+    ],
     [
       "a provider's own subagent",
       { ...lineage({ relationshipToParent: "subagent" }), creationSource: "provider" as const },

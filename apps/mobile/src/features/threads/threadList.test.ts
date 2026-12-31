@@ -37,7 +37,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
+import { compactBackgroundWorkLabels } from "@t3tools/client-runtime/state/thread-execution";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { chineseTestMessages } from "../../i18n/catalog.test-support";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
 import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
@@ -1487,6 +1489,25 @@ describe("thread multi-select state and bulk action planning", () => {
       "pinned-working",
       "queued",
       "legacy",
+    ]);
+  });
+});
+
+describe("compactBackgroundWorkLabels with the mobile Chinese catalog", () => {
+  const watch = (number: string) => ({
+    taskId: `pull-request-watch:github.com/acme/app#${number}`,
+    kind: "monitor" as const,
+    label: `Watching pull request #${number}`,
+  });
+
+  it("joins PR watch labels from the real zh catalog", async () => {
+    const zh = await chineseTestMessages();
+    const labels = (items: ReadonlyArray<ReturnType<typeof watch>>) =>
+      compactBackgroundWorkLabels(items, zh).map((item) => item.label);
+
+    expect(labels([watch("12"), watch("34")])).toEqual(["正在监视合并请求 #12 和 #34"]);
+    expect(labels([watch("12"), watch("34"), watch("56")])).toEqual([
+      "正在监视合并请求 #12、#34 和 #56",
     ]);
   });
 });

@@ -87,6 +87,7 @@ import {
   BotRouterFallbackHeader,
   BotRouterHeaderTrailing,
   BotRouterOverflowMenu,
+  BotViewModeToggle,
 } from "./BotRouterHeader";
 import { BotWatchdogPanel } from "./BotWatchdogPanel";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
@@ -816,27 +817,8 @@ function BotRouterView({
 
   const routerHeaderAddon = (
     <span className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]">
+      <BotViewModeToggle activeView="chat" onOpenBrief={onOpenBrief} />
       {environmentSelector}
-      <div
-        role="group"
-        aria-label={gt`Bot view mode`}
-        className="inline-flex items-center rounded-lg bg-muted/65 p-0.5"
-      >
-        <button
-          type="button"
-          onClick={onOpenBrief}
-          className="inline-flex h-6 cursor-pointer items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-        >
-          {gt`Brief`}
-        </button>
-        <button
-          type="button"
-          aria-current="page"
-          className="inline-flex h-6 cursor-default items-center rounded-md bg-background px-2 text-xs font-medium text-foreground shadow-2xs"
-        >
-          {gt`Chat`}
-        </button>
-      </div>
     </span>
   );
 

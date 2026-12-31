@@ -497,27 +497,35 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
     identity: ClientCapabilities.CloudSessionIdentity,
   ) {
     yield* assertSession(identity);
-    const clerkToken = yield* cloudSession.clerkToken.pipe(
+    const deviceId = yield* deviceIdentity.deviceId.pipe(
+      Effect.withSpan("relay.connection.deviceIdentity.resolve"),
+    );
+    yield* assertSession(identity);
+    const resolveClerkToken = cloudSession.clerkToken.pipe(
       // The sign-in service failed here, before any request reached the host.
       Effect.mapError((error) =>
         error._tag === "ConnectionTransientError"
           ? new ConnectionTransientError({ ...error, hop: "relay" })
           : error,
       ),
+      Effect.tap(() => assertSession(identity)),
       Effect.withSpan("relay.connection.cloudSessionToken.resolve"),
     );
-    const deviceId = yield* deviceIdentity.deviceId.pipe(
-      Effect.withSpan("relay.connection.deviceIdentity.resolve"),
-    );
-    yield* assertSession(identity);
     const connected = yield* relay
       .connectEnvironment({
-        clerkToken,
+        accountId: identity.accountId,
+        resolveClerkToken,
         scopes: [RelayEnvironmentConnectScope],
         environmentId,
         ...(Option.isSome(deviceId) ? { deviceId: deviceId.value } : {}),
       })
-      .pipe(Effect.mapError(mapManagedRelayError));
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "ConnectionTransientError" || error._tag === "ConnectionBlockedError"
+            ? error
+            : mapManagedRelayError(error),
+        ),
+      );
     if (connected.environmentId !== environmentId) {
       return yield* environmentMismatchError({
         expected: environmentId,

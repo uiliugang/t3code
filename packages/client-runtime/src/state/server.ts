@@ -453,6 +453,37 @@ export function matchesServerUpdateReadyEvent(
     : event.payload.updateOutcome?.id === result.updateId;
 }
 
+function botRouterDeliveryFingerprint(items: ReadonlyArray<WorkItemSummary>): string {
+  return items
+    .filter((item) => !item.archived && item.deliverySummary !== undefined)
+    .sort((left, right) => String(left.id).localeCompare(String(right.id)))
+    .map((item) => {
+      const delivery = item.deliverySummary!;
+      return [
+        item.id,
+        item.version,
+        item.status,
+        item.title,
+        item.issue?.url ?? "",
+        delivery.revision,
+        delivery.progress,
+        delivery.mergedPullRequests,
+        delivery.requiredPullRequests,
+        delivery.releasedServices,
+        delivery.changedServices,
+        delivery.synced,
+        delivery.error ?? "",
+        delivery.releaseSkipped ?? "",
+        delivery.activeMcmThreadId ?? "",
+        delivery.releaseVerificationSource ?? "",
+        delivery.stalePlanCount ?? "",
+        delivery.verifiedCommitSha ?? "",
+        delivery.supersededByPlanIds?.join(",") ?? "",
+      ].join("\u001f");
+    })
+    .join("\u001e");
+}
+
 /**
  * `acceptedAt` is the `ready.at` of the process that accepted the update. A launcher host
  * that comes back as any other process ends the wait, so validation can reject a missing
@@ -2254,28 +2285,42 @@ export function createServerEnvironmentAtoms<R, E>(
       AsyncResult.getOrElse(result, () => null),
     ).pipe(Atom.withLabel(`environment-data:bot:router-refresh-revision:${environmentId}`)),
   );
-  // A compact fingerprint of the live task list, so a new or changed item re-derives delivery
-  // blockers; skipped entirely unless this server advertises the work-items feature.
-  const botRouterRefreshInputs = Atom.family((environmentId: EnvironmentId) =>
+  const botRouterWorkItemsRefreshVersion = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
-      const version = get(botRouterRefreshVersion(environmentId));
-      const serverRevision = get(botRouterServerRefreshRevision(environmentId));
-      if (get(configValueAtom(environmentId))?.workItems !== true)
-        return `v:${version}:s:${String(serverRevision)}`;
+      const previous = Option.getOrElse(
+        get.self<{ readonly baseline: string | null; readonly version: number }>(),
+        () => ({ baseline: null, version: 0 }),
+      );
+      if (get(configValueAtom(environmentId))?.workItems !== true) {
+        return previous.baseline === null
+          ? previous
+          : { baseline: null, version: previous.version };
+      }
       const result = AsyncResult.getOrElse(
         get(workItemsLive({ environmentId, input: { limit: 50 } })),
         () => null,
       );
-      const fingerprint =
-        result === null
-          ? ""
-          : result.items
-              .map(
-                (item) =>
-                  `${item.id}:${item.version}:${item.updatedAt}:${item.issue?.url ?? ""}:${item.deliverySummary?.progress ?? ""}:${item.deliverySummary?.error ?? ""}:${item.deliverySummary?.releaseSkipped ?? ""}:${item.deliverySummary?.activeMcmThreadId ?? ""}:${item.deliverySummary?.releaseVerificationSource ?? ""}:${item.deliverySummary?.stalePlanCount ?? ""}:${item.deliverySummary?.supersededByPlanIds?.join(",") ?? ""}`,
-              )
-              .join("|");
-      return `${version}:${String(serverRevision)}:${fingerprint}`;
+      if (result === null) return previous;
+      const nextFingerprint = botRouterDeliveryFingerprint(result.items);
+      if (previous.baseline === null) {
+        return { baseline: nextFingerprint, version: previous.version };
+      }
+      return nextFingerprint === previous.baseline
+        ? previous
+        : { baseline: nextFingerprint, version: previous.version + 1 };
+    }).pipe(
+      Atom.setIdleTTL(5 * 60_000),
+      Atom.withLabel(`environment-data:bot:router-work-items-refresh:${environmentId}`),
+    ),
+  );
+  // First config/work-items hydration sets a baseline without cancelling the initial overview fetch;
+  // only subsequent delivery-relevant changes bump the trigger.
+  const botRouterRefreshInputs = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const version = get(botRouterRefreshVersion(environmentId));
+      const serverRevision = get(botRouterServerRefreshRevision(environmentId));
+      const workItemsVersion = get(botRouterWorkItemsRefreshVersion(environmentId)).version;
+      return `${version}:${String(serverRevision)}:${workItemsVersion}`;
     }).pipe(Atom.withLabel(`environment-data:bot:router-refresh-inputs:${environmentId}`)),
   );
 

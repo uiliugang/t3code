@@ -515,6 +515,20 @@ export function readThreadTurnItems(ref: ScopedThreadRef) {
   );
 }
 
+/** The thread's loaded subagent records, for a handler that reads them once instead of subscribing. */
+export function readThreadSubagents(ref: ScopedThreadRef) {
+  return (
+    appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection.subagents ?? []
+  );
+}
+
+/** The thread's loaded projection header, for a handler that needs lineage when omitted from shells. */
+export function readThreadProjectionThread(ref: ScopedThreadRef) {
+  return (
+    appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection.thread ?? null
+  );
+}
+
 /** An environment's thread shells with `threadId`'s family, which the shell can leave out. */
 export function readEnvironmentThreadsWithFamily(environmentId: EnvironmentId, threadId: ThreadId) {
   return threadFamilies.readWithFamily(appAtomRegistry, environmentId, threadId, () =>

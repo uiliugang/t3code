@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
@@ -69,5 +70,30 @@ describe("query persistence", () => {
       yield* Fiber.interrupt(fiber);
       expect(spanNames).toEqual(["persistSnapshot"]);
     }),
+  );
+
+  it.effect(
+    "merges a burst of queued updates into the latest value after the debounce window",
+    () =>
+      Effect.gen(function* () {
+        const queue = yield* Queue.sliding<string>(1);
+        const persisted = yield* Ref.make<ReadonlyArray<string>>([]);
+        const fiber = yield* runCachePersistence(
+          queue,
+          (value) => Ref.update(persisted, (current) => [...current, value]),
+          "10 seconds",
+          "1 second",
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+
+        yield* Queue.offer(queue, "first");
+        yield* Queue.offer(queue, "second");
+        yield* Queue.offer(queue, "third");
+        yield* TestClock.adjust("999 millis");
+        expect(yield* Ref.get(persisted)).toEqual([]);
+        yield* TestClock.adjust("1 millis");
+        expect(yield* Ref.get(persisted)).toEqual(["third"]);
+
+        yield* Fiber.interrupt(fiber);
+      }),
   );
 });

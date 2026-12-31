@@ -663,6 +663,7 @@ export class GitVcsDriver extends Context.Service<
       readonly cwd: string;
       readonly branch: string;
       readonly startFromOrigin: boolean;
+      readonly canSwitchBranch?: Effect.Effect<boolean>;
     }) => Effect.Effect<
       { readonly branch: string | null; readonly created: boolean },
       GitCommandError

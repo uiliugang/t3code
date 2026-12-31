@@ -10,12 +10,12 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 // It affects only the caller's thread, so read-only sandboxes and plan mode may use it.
 const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
   description:
-    "Before a question card, send the full draft/code/context here; progress text may be summarized. Shows Markdown verbatim mid-turn. Do not repeat it in your reply.",
+    "Send verbatim Markdown mid-turn before a question card (pre-tool text may be summarized); don't repeat in final reply.",
   parameters: Schema.Struct({
     message: Schema.String.check(
       Schema.isMinLength(1),
       Schema.isMaxLength(SEND_TO_USER_MAX_LENGTH),
-    ).annotate({ description: "Markdown, shown verbatim." }),
+    ),
   }),
   success: Schema.Struct({
     sentMessage: Schema.String,

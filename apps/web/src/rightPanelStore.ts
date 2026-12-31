@@ -191,6 +191,17 @@ const threadSurface = (threadId: ThreadId, environmentId?: EnvironmentId): Threa
         environmentId,
       };
 
+export function threadSurfaceId(
+  panelRef: ScopedThreadRef,
+  targetRef: ScopedThreadRef,
+): ThreadSurface["id"] {
+  const host = rightPanelHostRef(panelRef);
+  return threadSurface(
+    targetRef.threadId,
+    targetRef.environmentId === host.environmentId ? undefined : targetRef.environmentId,
+  ).id;
+}
+
 /**
  * A saved thread surface with its id rebuilt, or null when it names no thread. Builds before
  * subagents opened here saved it as `side-chat`.

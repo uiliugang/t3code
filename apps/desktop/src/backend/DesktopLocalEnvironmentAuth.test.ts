@@ -6,8 +6,10 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -337,6 +339,66 @@ describe("DesktopLocalEnvironmentAuth", () => {
 
       assert.isTrue(Result.isSuccess(result));
       assert.strictEqual(yield* Ref.get(requestCount), 4);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("publishes token changes only when a cached token is replaced or forgotten", () =>
+    Effect.gen(function* () {
+      const requestCount = yield* Ref.make(0);
+      const layerHttpClient = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Ref.updateAndGet(requestCount, (count) => count + 1).pipe(
+            Effect.map((count) =>
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    access_token: `desktop-bearer-token-${count}`,
+                    issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                    token_type: "Bearer",
+                    expires_in: 3600,
+                    scope: "orchestration:read",
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      const layerTest = DesktopLocalEnvironmentAuth.layer.pipe(
+        Layer.provide(Layer.mergeAll(layerPool, layerHttpClient, NodeCrypto.layerMac)),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
+          const changes = yield* Stream.toQueue(auth.tokenChanges, { capacity: 16 });
+
+          assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-1");
+          assert.strictEqual(yield* Queue.size(changes), 0);
+
+          yield* auth.forgetBearerToken("desktop-bearer-token-other");
+          assert.strictEqual(yield* Queue.size(changes), 0);
+
+          yield* TestClock.adjust(Duration.minutes(60));
+          assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+          assert.strictEqual(yield* Queue.size(changes), 1);
+          yield* Queue.take(changes);
+
+          yield* auth.forgetBearerToken("desktop-bearer-token-2");
+          assert.strictEqual(yield* Queue.size(changes), 1);
+          yield* Queue.take(changes);
+
+          yield* auth.forgetBearerToken("desktop-bearer-token-2");
+          assert.strictEqual(yield* Queue.size(changes), 0);
+
+          // Cold fetch after a forget goes from none to some and does not publish.
+          assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-3");
+          assert.strictEqual(yield* Queue.size(changes), 0);
+        }),
+      ).pipe(Effect.provide(layerTest));
     }).pipe(Effect.provide(TestClock.layer())),
   );
 });

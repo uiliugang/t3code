@@ -738,6 +738,46 @@ describe("TagGroupHeader", () => {
 });
 
 describe("RepositoryScopePickerSheet", () => {
+  it("writes the resolved server and repository only for the chosen common tag", async () => {
+    using screen = render(
+      <RepositoryScopePickerSheet
+        projects={[repoA]}
+        tagRegistry={harness.tagRegistry!}
+        environments={[
+          { environmentId: envB, label: "GM3Pro", connected: true },
+          { environmentId: envA, label: "GM5pro", connected: true },
+        ]}
+        initialTagFilter={null}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+      />,
+    );
+
+    act(() =>
+      screen.container.querySelector<HTMLButtonElement>('button[aria-label="dipper-fe"]')!.click(),
+    );
+    const remember = Array.from(screen.container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Remember last selection",
+    )!;
+    expect(remember.disabled).toBe(true);
+    act(() => harness.lastMenuPress!({ nativeEvent: { event: tagBId } }));
+    act(() => remember.click());
+    expect(harness.updateTag).not.toHaveBeenCalled();
+    await act(async () => {
+      Array.from(screen.container.querySelectorAll("button"))
+        .find((button) => button.textContent === "Continue with 1 repository")!
+        .click();
+    });
+    expect(harness.updateTag).toHaveBeenCalledExactlyOnceWith({
+      id: tagBId,
+      draftScopeDefault: {
+        mode: "auto",
+        rememberLastSelection: true,
+        lastSelection: { environmentId: envA, repositoryKeys: ["github.com/org/dipper-fe"] },
+      },
+    });
+  });
+
   it("hides multi-root projects, disables incompatible cross-env repos, disambiguates clones, and never locks #tagA on repo selection", async () => {
     const onResolved = vi.fn();
     const onClose = vi.fn();
@@ -968,6 +1008,52 @@ describe("ScratchThreadTagSheet", () => {
 });
 
 describe("SettingsTagsAndRepositoriesRouteScreen", () => {
+  it("clears only the saved selection while keeping hidden fixed preferences from another server", async () => {
+    const fixed = {
+      mode: "repositories",
+      preferredEnvironmentId: envB,
+      repositoryKeys: [TrimmedNonEmptyString.make("github.com/org/bank-proxy")],
+    } as const;
+    harness.tagRegistry = deriveMergedTagRegistry([
+      {
+        tags: [
+          makeTag({
+            id: tagAId,
+            name: "TagA",
+            sortOrder: 0,
+            draftScopeDefault: {
+              ...fixed,
+              rememberLastSelection: true,
+              lastSelection: {
+                environmentId: envA,
+                repositoryKeys: [TrimmedNonEmptyString.make("github.com/org/dipper-fe")],
+              },
+            },
+          }),
+        ],
+        repositoryTags: [makeBinding("github.com/org/dipper-fe", tagAId)],
+      },
+    ]);
+    using screen = render(<SettingsTagsAndRepositoriesRouteScreen />);
+    act(() =>
+      screen.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Edit tag TagA"]')!
+        .click(),
+    );
+    const button = (label: string) =>
+      Array.from(screen.container.querySelectorAll("button")).find(
+        (item) => item.textContent === label,
+      )!;
+    act(() => button("Clear last selection").click());
+    await act(async () => button("Save").click());
+    expect(harness.updateTag).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: tagAId,
+        draftScopeDefault: { ...fixed, rememberLastSelection: true },
+      }),
+    );
+  });
+
   it("supports tag CRUD, pin toggle, reorder, delete confirmation, and repository tag binding", async () => {
     using screen = render(<SettingsTagsAndRepositoriesRouteScreen />);
 

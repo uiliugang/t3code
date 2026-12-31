@@ -24,6 +24,7 @@ import {
   type KeybindingShortcut,
   type MessageId,
   type RunId,
+  type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
@@ -45,7 +46,10 @@ import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref 
 
 import { useAssetResourceRefresher, useAssetUrls } from "../../assets/assetUrls";
 import { AttachmentImage } from "../media/AttachmentImage";
+import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { canOpenRelatedThreadInPanel } from "../../lib/relatedThreadPanel";
+import { openRelatedThreadWithIntent, type OpenRelatedThreadFn } from "../../lib/sideChatPane";
 import { threadEnvironment } from "../../state/threads";
 import { useQuietThreadProjection } from "../../state/entities";
 import { useThreadTitle } from "../../state/threadTitles";
@@ -117,7 +121,7 @@ export function QueuedRunsControl({
   readonly onEditQueuedRun: (request: EditQueuedRunRequest) => void;
   readonly onCancelEdit: () => void;
   readonly timestampFormat: TimestampFormat;
-  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onOpenThread: OpenRelatedThreadFn;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
 }) {
   const t = useUiTranslation();
@@ -358,6 +362,7 @@ export function QueuedRunsControl({
             >
               <QueuedMessage
                 environmentId={props.environmentId}
+                panelRef={scopeThreadRef(props.environmentId, props.threadId)}
                 message={item.message}
                 previewText={previewText}
                 thumbnails={item.thumbnails}
@@ -600,16 +605,18 @@ function QueuedMessageText({ text }: { readonly text: string }) {
 /** A queued turn wears its sent form's attribution; only the dashed edge and controls differ. */
 function QueuedMessage(props: {
   readonly environmentId: EnvironmentId;
+  readonly panelRef: ScopedThreadRef;
   readonly message: QueuedRunMessage | undefined;
   readonly previewText: string;
   readonly thumbnails: ReadonlyArray<ChatImageAttachment>;
   readonly isEditing: boolean;
   readonly timestampFormat: TimestampFormat;
-  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onOpenThread: OpenRelatedThreadFn;
   readonly children: ReactNode;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
 }) {
   const t = useUiTranslation();
+  const trigger = useSideThreadTrigger();
   const refreshAssetResource = useAssetResourceRefresher(props.environmentId);
   const presentation = props.message ? resolveUserMessagePresentation(props.message) : null;
   const attribution = presentation?.attribution ?? null;
@@ -617,6 +624,10 @@ function QueuedMessage(props: {
   const sender =
     attribution === "agent" && props.message ? messageSenderReference(props.message) : null;
   const senderRef = sender === null ? null : threadReferenceRef(sender, props.environmentId);
+  const senderTrigger =
+    senderRef === null
+      ? null
+      : trigger((intent) => openRelatedThreadWithIntent(props.onOpenThread, senderRef, intent));
   const [expanded, setExpanded] = useState(false);
   const taskTitle = useScheduledTaskTitle(props.environmentId, scheduledTaskId);
   const linkedSenderEnvironment = useEnvironment(sender?.environmentId ?? null);
@@ -679,7 +690,12 @@ function QueuedMessage(props: {
             onOpenLabel={
               senderRef === null
                 ? undefined
-                : () => props.onOpenThread(senderRef.threadId, senderRef.environmentId)
+                : (intent) => openRelatedThreadWithIntent(props.onOpenThread, senderRef, intent)
+            }
+            canOpenLabelInPanel={
+              senderRef === null
+                ? undefined
+                : () => canOpenRelatedThreadInPanel(senderRef, props.panelRef)
             }
           />
         ) : null}
@@ -733,11 +749,19 @@ function QueuedMessage(props: {
           <span className="me-1 flex flex-wrap items-center justify-end gap-2 px-1 opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100">
             {attribution === "agent" &&
             senderRef &&
+            senderTrigger &&
             // Only an environment this client is connected to can open the sender's thread there.
             (props.message?.linkedSender === undefined || linkedSenderEnvironment !== null) ? (
               <InlineButton
                 tone="muted"
-                onClick={() => props.onOpenThread(senderRef.threadId, senderRef.environmentId)}
+                onClick={senderTrigger.onClick}
+                onMouseDown={senderTrigger.onMouseDown}
+                onAuxClick={senderTrigger.onAuxClick}
+                onKeyDown={senderTrigger.onKeyDown}
+                onContextMenu={(event) => {
+                  if (!canOpenRelatedThreadInPanel(senderRef, props.panelRef)) return;
+                  senderTrigger.onContextMenu?.(event);
+                }}
               >
                 {t("Open thread")}
               </InlineButton>

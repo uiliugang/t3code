@@ -488,6 +488,433 @@ it("folds settled subagent wakes into the response that launched them", () => {
   expect(rows.some((row) => row.id.includes("final"))).toBe(true);
 });
 
+it("folds a cross-run wake into the launching run fold while a sibling subagent runs", () => {
+  const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+  const wakeRun = RunId.make("run-2");
+  const subagent = (id: string, status: "completed" | "running", ordinal: number) => ({
+    ...base(`child-${id}`, at(2), ordinal),
+    status,
+    completedAt: status === "running" ? null : DateTime.makeUnsafe(at(2)),
+    type: "subagent" as const,
+    subagentId: NodeId.make(id),
+    origin: "app_owned" as const,
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    childThreadId: ThreadId.make(`thread-${id}`),
+    prompt: id,
+    result: null,
+  });
+  const feed = buildThreadFeed([
+    projected(userMessage(at(1)), 0),
+    projected(subagent("a", "completed", 2), 1),
+    projected(subagent("b", "running", 3), 2),
+    projected(
+      {
+        ...base("wake-completed", at(4), 4),
+        runId: wakeRun,
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: [NodeId.make("a")] },
+        outcome: "completed",
+        summary: "Subagent finished",
+      },
+      3,
+    ),
+    projected(
+      {
+        ...assistantMessage(at(5)),
+        ...base("item-final", at(5), 5),
+        messageId: MessageId.make("message-final"),
+        runId: wakeRun,
+      },
+      4,
+    ),
+  ]);
+  const latestRun = {
+    runId: wakeRun,
+    status: "completed" as const,
+    startedAt: at(4),
+    completedAt: at(5),
+  };
+  const present = (expandedRunIds: ReadonlySet<RunId>) =>
+    deriveThreadFeedPresentation(
+      feed,
+      latestRun,
+      expandedRunIds,
+      new Set(),
+      null,
+      false,
+      undefined,
+      { toolCallVisibility: "showAll", revealedMessageId: null },
+    );
+  const items = (rows: ReturnType<typeof present>) =>
+    rows.flatMap((entry) =>
+      entry.type === "activity-group"
+        ? entry.activities.map((activity) => activity.projectedItem.item)
+        : [],
+    );
+
+  const collapsed = present(new Set());
+  expect(collapsed.find((entry) => entry.id === "run-fold:run-1")).toBeDefined();
+  expect(
+    items(collapsed).some((item) => item.type === "notification" && item.id === "wake-completed"),
+  ).toBe(false);
+
+  const expanded = present(new Set([runId]));
+  expect(
+    items(expanded).some((item) => item.type === "notification" && item.id === "wake-completed"),
+  ).toBe(true);
+});
+
+it.each(["active", "collapsed", "expanded"] as const)(
+  "hides a delegated_task failure notice when the same run already shows the failed subagent (%s)",
+  (state) => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const child = (id: string, status: "failed" | "completed", ordinal: number) => ({
+      ...base(`child-${id}`, at(2), ordinal),
+      status,
+      completedAt: DateTime.makeUnsafe(at(2)),
+      type: "subagent" as const,
+      subagentId: NodeId.make(id),
+      origin: "app_owned" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId: ThreadId.make(`thread-${id}`),
+      prompt: id,
+      result: null,
+    });
+    const notice = {
+      ...base("wake-failed", at(4), 3),
+      type: "notification" as const,
+      source: { kind: "delegated_task" as const, taskIds: [NodeId.make("task-1")] },
+      outcome: "failed" as const,
+      summary: "Subagent failed",
+    };
+    const feed = buildThreadFeed([
+      projected(userMessage(at(1)), 0),
+      projected(child("task-1", "failed", 2), 1),
+      projected(notice, 2),
+      projected(assistantMessage(at(5)), 3),
+    ]);
+    const latestRun =
+      state === "active"
+        ? { runId, status: "running" as const, startedAt: at(1), completedAt: null }
+        : { runId, status: "completed" as const, startedAt: at(1), completedAt: at(5) };
+    const rows = deriveThreadFeedPresentation(
+      feed,
+      latestRun,
+      state === "expanded" ? new Set([runId]) : new Set(),
+      new Set(),
+      state === "active" ? at(5) : null,
+      false,
+      undefined,
+      { hasSubagents: true, toolCallVisibility: "showAll", revealedMessageId: null },
+    );
+    const items = rows.flatMap((entry) =>
+      entry.type === "activity-group"
+        ? entry.activities.map((activity) => activity.projectedItem.item)
+        : [],
+    );
+    expect(items.filter((item) => item.type === "subagent")).toHaveLength(1);
+    expect(items.filter((item) => item.type === "notification")).toHaveLength(0);
+  },
+);
+
+it.each([
+  { name: "completed", status: "completed" as const, outcome: "completed" as const },
+  { name: "failed", status: "failed" as const, outcome: "failed" as const },
+])(
+  "keeps the same-run $name notice visible in zen only when the subagent row is hidden",
+  ({ status, outcome }) => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const child = {
+      ...base("child-task-1", at(2), 2),
+      status,
+      completedAt: DateTime.makeUnsafe(at(2)),
+      type: "subagent" as const,
+      subagentId: NodeId.make("task-1"),
+      origin: "app_owned" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId: ThreadId.make("thread-task-1"),
+      prompt: "task-1",
+      result: null,
+    };
+    const notice = {
+      ...base("wake-notice", at(4), 3),
+      type: "notification" as const,
+      source: { kind: "delegated_task" as const, taskIds: [NodeId.make("task-1")] },
+      outcome,
+      summary: "Subagent settled",
+    };
+    const feed = buildThreadFeed([
+      projected(userMessage(at(1)), 0),
+      projected(child, 1),
+      projected(notice, 2),
+      projected(assistantMessage(at(5)), 3),
+    ]);
+    const rows = deriveThreadFeedPresentation(
+      feed,
+      { runId, status: "completed", startedAt: at(1), completedAt: at(5) },
+      new Set(),
+      new Set(),
+      null,
+      false,
+      undefined,
+      { hasSubagents: true, toolCallVisibility: "zen", revealedMessageId: null },
+    );
+    const items = rows.flatMap((entry) =>
+      entry.type === "activity-group"
+        ? entry.activities.map((activity) => activity.projectedItem.item)
+        : [],
+    );
+    const subagents = items.filter((item) => item.type === "subagent");
+    const notifications = items.filter((item) => item.type === "notification");
+    if (status === "completed") {
+      expect(subagents).toHaveLength(0);
+      expect(notifications).toHaveLength(1);
+    } else {
+      expect(subagents).toHaveLength(1);
+      expect(notifications).toHaveLength(0);
+    }
+  },
+);
+
+it.each([
+  { name: "completed", status: "completed" as const, outcome: "completed" as const },
+  { name: "failed", status: "failed" as const, outcome: "failed" as const },
+])(
+  "keeps a folded same-run $name notice visible unless its subagent row is actually rendered",
+  ({ status, outcome }) => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const child = {
+      ...base("child-task-1", at(2), 2),
+      status,
+      completedAt: DateTime.makeUnsafe(at(2)),
+      type: "subagent" as const,
+      subagentId: NodeId.make("task-1"),
+      origin: "app_owned" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId: ThreadId.make("thread-task-1"),
+      prompt: "task-1",
+      result: null,
+    };
+    const notice = {
+      ...base("wake-notice", at(4), 3),
+      type: "notification" as const,
+      source: { kind: "delegated_task" as const, taskIds: [NodeId.make("task-1")] },
+      outcome,
+      summary: "Subagent settled",
+    };
+    const feed = buildThreadFeed([
+      projected(userMessage(at(1)), 0),
+      projected(child, 1),
+      projected(notice, 2),
+      projected(assistantMessage(at(5)), 3),
+    ]);
+    const rows = deriveThreadFeedPresentation(
+      feed,
+      { runId, status: "completed", startedAt: at(1), completedAt: at(5) },
+      new Set(),
+      new Set(),
+      null,
+      false,
+      undefined,
+      { hasSubagents: true, toolCallVisibility: "showAll", revealedMessageId: null },
+    );
+    const items = rows.flatMap((entry) =>
+      entry.type === "activity-group"
+        ? entry.activities.map((activity) => activity.projectedItem.item)
+        : [],
+    );
+    const subagents = items.filter((item) => item.type === "subagent");
+    const notifications = items.filter((item) => item.type === "notification");
+    if (status === "completed") {
+      expect(subagents).toHaveLength(0);
+      expect(notifications).toHaveLength(1);
+    } else {
+      expect(subagents).toHaveLength(1);
+      expect(notifications).toHaveLength(0);
+    }
+  },
+);
+
+it("keeps a same-run failed notice in zen when the subagent row is hidden", () => {
+  const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+  const child = {
+    ...base("child-task-1", at(2), 2),
+    status: "failed" as const,
+    completedAt: DateTime.makeUnsafe(at(2)),
+    type: "subagent" as const,
+    subagentId: NodeId.make("task-1"),
+    origin: "app_owned" as const,
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    childThreadId: ThreadId.make("thread-task-1"),
+    prompt: "task-1",
+    result: null,
+  };
+  const notice = {
+    ...base("wake-failed", at(4), 3),
+    type: "notification" as const,
+    source: { kind: "delegated_task" as const, taskIds: [NodeId.make("task-1")] },
+    outcome: "failed" as const,
+    summary: "Subagent failed",
+  };
+  const feed = buildThreadFeed([
+    projected(userMessage(at(1)), 0),
+    projected(child, 1),
+    projected(notice, 2),
+    projected(assistantMessage(at(5)), 3),
+  ]);
+  for (const hasSubagents of [undefined, false] as const) {
+    const rows = deriveThreadFeedPresentation(
+      feed,
+      { runId, status: "completed", startedAt: at(1), completedAt: at(5) },
+      new Set(),
+      new Set(),
+      null,
+      false,
+      undefined,
+      {
+        ...(hasSubagents === undefined ? {} : { hasSubagents }),
+        toolCallVisibility: "zen",
+        revealedMessageId: null,
+      },
+    );
+    const items = rows.flatMap((entry) =>
+      entry.type === "activity-group"
+        ? entry.activities.map((activity) => activity.projectedItem.item)
+        : [],
+    );
+    expect(items.filter((item) => item.type === "notification")).toHaveLength(1);
+  }
+});
+
+it("keeps a delegated_task failure notice after a later user prompt", () => {
+  const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+  const otherRun = RunId.make("run-2");
+  const wakeRun = RunId.make("run-3");
+  const feed = buildThreadFeed([
+    projected(userMessage(at(1)), 0),
+    projected(
+      {
+        ...base("child-task", at(2), 2),
+        status: "failed",
+        type: "subagent",
+        subagentId: NodeId.make("task-1"),
+        origin: "app_owned",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId: ThreadId.make("thread-task-1"),
+        prompt: "task-1",
+        result: null,
+      },
+      1,
+    ),
+    projected(
+      {
+        ...userMessage(at(10)),
+        id: TurnItemId.make("item-user-2"),
+        messageId: MessageId.make("message-user-2"),
+        runId: otherRun,
+        text: "Next prompt",
+      },
+      2,
+    ),
+    projected(
+      {
+        ...base("wake-failed", at(20), 3),
+        runId: wakeRun,
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: [NodeId.make("task-1")] },
+        outcome: "failed",
+        summary: "Subagent failed",
+      },
+      3,
+    ),
+    projected(
+      {
+        ...assistantMessage(at(21)),
+        id: TurnItemId.make("item-final"),
+        messageId: MessageId.make("message-final"),
+        runId: wakeRun,
+      },
+      4,
+    ),
+  ]);
+  const rows = deriveThreadFeedPresentation(
+    feed,
+    { runId: wakeRun, status: "completed", startedAt: at(20), completedAt: at(21) },
+    new Set(),
+  );
+  const items = rows.flatMap((entry) =>
+    entry.type === "activity-group"
+      ? entry.activities.map((activity) => activity.projectedItem.item)
+      : [],
+  );
+  expect(items.some((item) => item.type === "notification" && item.id === "wake-failed")).toBe(
+    true,
+  );
+});
+
+it.each([
+  { name: "still running", statuses: ["running"] as const, outcome: "failed" as const },
+  {
+    name: "resumed after failing",
+    statuses: ["failed", "running"] as const,
+    outcome: "failed" as const,
+  },
+  { name: "updated question", statuses: ["failed"] as const, outcome: "updated" as const },
+])("keeps a $name subagent notice visible", ({ statuses, outcome }) => {
+  const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+  const feed = buildThreadFeed([
+    projected(userMessage(at(1)), 0),
+    ...statuses.map((status, index) =>
+      projected(
+        {
+          ...base(`child-${index}`, at(2), index + 2),
+          status,
+          completedAt: status === "running" ? null : DateTime.makeUnsafe(at(2)),
+          type: "subagent",
+          subagentId: NodeId.make("task-1"),
+          origin: "app_owned",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          childThreadId: ThreadId.make("thread-task-1"),
+          prompt: "task-1",
+          result: null,
+        },
+        index + 1,
+      ),
+    ),
+    projected(
+      {
+        ...base("wake-failed", at(4), 5),
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: [NodeId.make("task-1")] },
+        outcome,
+        summary: "Subagent notice",
+      },
+      statuses.length + 1,
+    ),
+    projected(assistantMessage(at(5)), statuses.length + 2),
+  ]);
+  const rows = deriveThreadFeedPresentation(
+    feed,
+    { runId, status: "completed", startedAt: at(1), completedAt: at(5) },
+    new Set(),
+  );
+  const items = rows.flatMap((entry) =>
+    entry.type === "activity-group"
+      ? entry.activities.map((activity) => activity.projectedItem.item)
+      : [],
+  );
+  expect(items.some((item) => item.type === "notification" && item.id === "wake-failed")).toBe(
+    true,
+  );
+});
+
 it.each(["/compact", "Continue"])(
   "keeps a completed compaction divider visible while other settled work folds for %s",
   (promptText) => {

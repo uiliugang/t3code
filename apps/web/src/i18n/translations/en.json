@@ -6091,6 +6091,12 @@
     ["title"]
   ],
   "4c67dcaaac41ba4d": "New thread default",
+  "999f795360886d5f": "Preference selection",
+  "f9c66d69f02625c7": "Fixed preferences",
+  "6930dac610cab2dd": "Last selection",
+  "373b91362c6f1519": "Clear last selection",
+  "ebcda7f32ef7966d": "New threads with this tag use the last server you chose.",
+  "08b59c350d2d27e3": "New threads with this tag use the server and repositories you last chose.",
   "0314a661c93fdee2": "Preferred server",
   "ab1fe109073e8bd4": "Default repositories",
   "7129a05dbf7190b9": "Preferred repositories",
@@ -6881,6 +6887,7 @@
   "55be5bf2ac6ed38e": [["first"], " and ", ["second"]],
   "55c39062c69ac536": "Pull requests start with this method. Last selected reuses whatever you chose most recently on this device.",
   "55c5e772a15a272b": "Path to the OpenCode binary.",
+  "3bea4ac100c896a1": "Path to the GitHub Copilot CLI binary.",
   "55c60f20f43cc38d": "Only available in the desktop app.",
   "55d31a8be7b38f9a": "Provider native (Codex / Claude)",
   "55db22de95835682": "Enter a backend host.",
@@ -10765,6 +10772,8 @@
       }
     ]
   ],
+  "5d48cc4533cba440": "Choose a tag",
+  "7b8a36e9f822be31": "Remember last selection",
   "873ae13250e5bc5c": "All environments",
   "873edbf8d44ec332": ["Waiting for ", ["host"], " to connect."],
   "874596678e6f3e2c": "Not granted",
@@ -10961,6 +10970,14 @@
   "88ebc386a522f422": "No threads in these projects yet",
   "88f29e56d5447e8d": "Stopping...",
   "88f2ab1f71cc4b0d": "Scratch threads are unavailable on the selected environment.",
+  "ffc07d96582e3286": [
+    "Remember last selection for",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "88f60e3d23ebcdd8": "Checking T3 Connect…",
   "89052811c1c99cf6": "idle",
   "89070b90c828c15d": [["changeRequest"], " #", ["number"], " already merged"],
@@ -11555,6 +11572,8 @@
   "909b97f1dfced5df": "Suggestion source",
   "909d75a87db4ea85": "Days",
   "90a349d827d1dcf5": "Discard draft",
+  "77d8ab4841892a28": "Agent",
+  "b6747ae52f672928": "Running agents",
   "90a42517eff26d7c": "Enter a name for this source.",
   "90aa1603550454ad": "Open pull requests in T3 Code",
   "90aed6b8143a3c63": [["host"], " now uses ", ["key"], "."],
@@ -11674,6 +11693,9 @@
   "92b38d7625968c1e": "Incorrect password. Try again.",
   "92b3fd4692be3196": "This question was closed somewhere else, so nothing here can answer it. Press J for the next one.",
   "92beda1a69c0e207": "New thread default",
+  "ee9699d46b0a5e90": "Unavailable server",
+  "ea110ab9237eaf7c": "Unavailable repository",
+  "51662f298a073af6": "No selection yet",
   "6b4dc5995f227572": "Preferred server",
   "aae66cfa9680ba02": "Follow default",
   "92dc35c84197a455": "Accent color",
@@ -11711,6 +11733,7 @@
   "933e1fd1e99baa07": "Failed to copy connection diagnostics to the clipboard.",
   "933f40af3b5876b3": "Usage: Limits",
   "934dbff92115ad4d": "These are in the agents' own configs, which T3 Code never changes.",
+  "169e4fc028407576": "Turning it off for an environment stops Claude, Codex and GitHub Copilot from loading it there. Other agents still do.",
   "934e34d29c3f289b": ["Stop forwarding localhost:", ["port"]],
   "93518930036bf744": "Thread forked",
   "9361a5a94ab1a281": [
@@ -11801,7 +11824,6 @@
   "94906bc2c1703d86": "Codex setup failed. Try again.",
   "949398bd7daa657e": "Resizing preview...",
   "949a62297ff4f474": "Search skills, or enter #tag",
-  "949f08d9aff2ddd9": "None of Claude, Codex, Grok Build or Antigravity names one in its config.",
   "94a0ee4100b8c7f5": ["Reinstall ", ["name"]],
   "94a4108f41bb9fa7": ["The t3@", ["version"], " update rolled-back."],
   "94a54b6af4ff09a7": "Failed to undo settle",
@@ -12439,6 +12461,7 @@
     ]
   ],
   "9c14669e3cb7e075": "click file path chip preview dialog popup modal right panel side panel",
+  "5c6adf23faa563b1": "installed cli versions newer available codex claude cursor grok opencode copilot",
   "9c16b6c4dda2ddbd": "That extension package has no ZIP directory.",
   "9c1fceb7e582ad71": "Theme saved, but it could not be made active. Try again.",
   "9c1fd8d1616cfe23": "Attach the interrupted files again or remove them",
@@ -12509,7 +12532,6 @@
       }
     ]
   ],
-  "9d4d6599f0fad84d": "Turning it off for an environment stops Claude and Codex from loading it there. Other agents still do.",
   "9d4dd7d1d3c2c1bf": "Issues unavailable",
   "9d4f6d521e23b390": "Could not reject the machine:",
   "9d5919ee08628e3e": "Running",
@@ -13977,7 +13999,6 @@
   "ae6274867c074936": "Rocket",
   "ae6be3b731a97a6c": "CPU Time",
   "ae6f351d081f2eb1": "Gear",
-  "ae70d2bfb7757d6b": "agents cli codex claude cursor grok opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
   "ae718f151c87307e": "Interface",
   "ae7447aa55b1f564": "One literal argument per row, in launch order.",
   "ae7501d6e36b6604": "Unsupported version",
@@ -14092,10 +14113,13 @@
   "af87981015b053ad": "Pixel art (SVG)",
   "af9995aeed81e353": "Writing guide...",
   "afa0931235ed3081": "No MCP servers found",
+  "cf48e87b5e3032f3": "None of Claude, Codex, Grok Build, GitHub Copilot or Antigravity names one in its config.",
   "afa988b92bfd930b": "Its workflows show again when it reconnects. Pick another environment to see its runs.",
   "afae21a9147c094f": "T3 Connect route added",
   "afb2d6c9004a4265": "Could not search this PDF.",
   "afb937fdab286709": [["label"], " in ", ["elapsed"]],
+  "5970c4e2fa669746": [["first"], ", ", ["rest"]],
+  "e9f7bbee69f6ff6b": [["items"], " and ", ["last"]],
   "afbbef0baf3004c3": "Code",
   "afbd60f79b703561": ["Asks: ", ["question"]],
   "afc3969c9af141ca": [
@@ -15556,6 +15580,7 @@
   "c2bc67f3ce7ee110": "Choose an icon, emoji, or monogram.",
   "c2bcf348a720aa4f": "No Meituan repositories have changes to merge. No workflow will start.",
   "c2beebce85252a36": "Display name",
+  "bf911f576a7bcdbb": "agents cli codex claude cursor grok opencode github copilot antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
   "c2c58c0234355f79": "Subagent",
   "c2c6dc4b52093b02": [["used"], " tokens"],
   "c2cd1abeed1da46d": "Context compaction",
@@ -15575,7 +15600,6 @@
   "c2df5bdda884d8bc": "Hand off thread to a git worktree",
   "c2e2e420465925fb": "Everyone",
   "c2e3c3c3b63ea680": "Open VSX took too long to respond.",
-  "c2f00fc98236f9a0": "installed cli versions newer available codex claude cursor grok opencode",
   "c2f0a1ca6aa41d1e": "Add a project from the sidebar to configure it here.",
   "c301d61dac5c8752": ["Opened in ", ["editor"]],
   "c3117cc485d775d5": "Watch an iOS Simulator or Android Emulator.",
@@ -15740,6 +15764,7 @@
   "c51c7df222f6c7a0": "Local discovery",
   "c540d39fddb04f50": "Scan ~/.ssh/config on this host",
   "c5425ea5ecdf5fcf": ["This opens ", ["host"], " in a new tab. Paste your code there."],
+  "485513f4125ce404": "Save your sign-in",
   "c545435b9a68df44": "combine matching repositories environments sidebar",
   "c5472047ef243c8f": "Could not send message to Bot.",
   "c54e82dfb776c756": "Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. T3 Code will restart.",
@@ -16280,6 +16305,8 @@
     " ",
     "in your browser."
   ],
+  "59984eb7e6bf5d9e": "Save without encryption",
+  "e04df0aa4c7bceef": "Don't save",
   "cc423ba542c74378": "Reload",
   "cc4357b6e1673481": "Extension",
   "cc4b5db1a8591d73": ["Could not open ", ["name"], "."],
@@ -19337,6 +19364,7 @@
   "eff1b91c43c2b398": "Waiting for installer",
   "eff1bc5c16169972": "Project scripts",
   "effd613ec02d2f4c": "Enter your credentials below.",
+  "7ce2be46cd87362b": "Choose how to save your sign-in below.",
   "f000b56920d8deae": "Starting",
   "f000d0d8b2ca17c5": "Supervision paused",
   "f00677a25c67c859": "Cancelled",
@@ -19896,6 +19924,18 @@
         "other": [["count"], " hidden"]
       }
     ]
+  ],
+  "41379495b4ddb3c5": [
+    "This also signs out Copilot in the terminal and every other GitHub Copilot provider that uses this login on ",
+    ["environment"],
+    "."
+  ],
+  "bb5e3a87d739eb2c": "Copilot is using your GitHub CLI login, so you can't sign out here. Use Change account to give Copilot its own login.",
+  "e5b98b9e13862f12": [
+    ["provider"],
+    " found no system keychain on ",
+    ["environment"],
+    ". It can save your sign-in in a file there without encryption. Anyone who can read your files could use it."
   ],
   "f79fceddc0490be3": "Read threads, status, checkpoints, and configuration.",
   "f7a70ef48552c98f": "Open question",

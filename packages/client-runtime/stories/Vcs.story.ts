@@ -134,7 +134,7 @@ describe("Spec: VCS Subscriptions, Cached Refs, and Stacked Actions", () => {
           Vcs.remoteUpdated({ aheadCount: 3, behindCount: 3, refsRevision: 2 }),
         ),
         Vcs.expectStatus(box, "full", { behindCount: 3 }, { awaitBehindCount: 3 }),
-        Vcs.expectRefs(box, { revision: 2, clears: 2 }),
+        Vcs.expectRefs(box, { revision: 2, clears: 1 }),
         Vcs.expectStatusStream(box, {
           subscriptions: [localSlim, fullSlim],
           liveStreams: 1,
@@ -323,28 +323,28 @@ describe("Spec: VCS Subscriptions, Cached Refs, and Stacked Actions", () => {
         Vcs.expectRefs(box, { revision: 1, clears: 1, cacheSize: 0 }),
 
         Vcs.run(box, "refreshStatus", { cwd: "/repo" }),
-        Vcs.expectRefs(box, { revision: 2, clears: 2 }),
+        Vcs.expectRefs(box, { revision: 2, clears: 1 }),
         Vcs.run(box, "refreshStatus", { cwd: "/repo" }),
         Vcs.run(box, "refreshStatus", { cwd: "/repo", omitResult: true }),
-        Vcs.expectRefs(box, { revision: 2, clears: 2 }),
+        Vcs.expectRefs(box, { revision: 2, clears: 1 }),
 
         Vcs.configureRefs(box, { digest: "refs-b" }),
         Vcs.run(box, "refreshStatus", { cwd: "/repo", omitResult: true }),
-        Vcs.expectRefs(box, { revision: 3, clears: 3 }),
+        Vcs.expectRefs(box, { revision: 3, clears: 1 }),
 
         Vcs.run(box, "refreshPicker", { cwd: "/repo" }),
-        Vcs.expectRefs(box, { revision: 3, clears: 3 }),
+        Vcs.expectRefs(box, { revision: 3, clears: 1 }),
 
         Vcs.configureRefs(box, { pickerRefreshFails: true }),
         Vcs.run(box, "refreshPicker", { cwd: "/repo" }, { expect: "failure" }),
         Vcs.configureRefs(box, { pickerRefreshFails: false }),
-        Vcs.expectRefs(box, { revision: 3, clears: 3 }),
+        Vcs.expectRefs(box, { revision: 3, clears: 1 }),
 
         Vcs.configureRefs(box, { digest: "refs-c" }),
         Vcs.run(box, "refreshPicker", { cwd: "/repo" }),
         Vcs.expectRefs(box, {
           revision: 4,
-          clears: 4,
+          clears: 1,
           refreshInputs: [
             { cwd: "/repo" },
             { cwd: "/repo" },
@@ -361,16 +361,16 @@ describe("Spec: VCS Subscriptions, Cached Refs, and Stacked Actions", () => {
           reference: "42",
           mode: "local",
         }),
-        Vcs.expectRefs(box, { revision: 5, clears: 5 }),
+        Vcs.expectRefs(box, { revision: 5, clears: 1 }),
 
         Vcs.run(box, "refreshStatus", { cwd: "/repo" }),
-        Vcs.expectRefs(box, { revision: 6, clears: 6 }),
+        Vcs.expectRefs(box, { revision: 6, clears: 1 }),
         Vcs.run(box, "refreshStatus", { cwd: "/repo" }),
-        Vcs.expectRefs(box, { revision: 6, clears: 6 }),
+        Vcs.expectRefs(box, { revision: 6, clears: 1 }),
 
         Vcs.run(box, "pull", { cwd: "/repo-worktree" }, { expect: "any" }),
         Vcs.run(box, "refreshStatus", { cwd: "/repo" }),
-        Vcs.expectRefs(box, { revision: 8, clears: 8 }),
+        Vcs.expectRefs(box, { revision: 8, clears: 1 }),
       );
     },
   );

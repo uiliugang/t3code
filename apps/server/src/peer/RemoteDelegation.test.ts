@@ -29,6 +29,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -2401,6 +2402,151 @@ it.effect("a follow-up is still a task when an old run of its parent cannot be r
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "names remote follow-up task ids with a short digest free of nested percent-encoding",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "All green.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const remoteThreadId = delegated.remoteChild.threadId;
+        const send = (clientRequestId: string, message: string) =>
+          a
+            .call("t3_thread_send", {
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              message,
+              clientRequestId,
+            })
+            .pipe(
+              Effect.map((sent) => {
+                expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+                return sent.structuredContent as {
+                  readonly taskId?: NodeId;
+                  readonly messageId?: MessageId;
+                };
+              }),
+            );
+        const shortFollowUpId = /^node:delegated-task:command-remote-followup-[A-Za-z0-9_-]{22}$/;
+
+        const first = yield* send("follow-up-short-1", "Now run the slow suite too.");
+        expect(String(first.messageId)).toContain("%3A");
+        expect(first.taskId).toMatch(shortFollowUpId);
+        expect(first.taskId).not.toContain("%");
+
+        const beforeReplay = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents
+          .length;
+        const replayed = yield* send("follow-up-short-1", "Now run the slow suite too.");
+        expect(replayed.taskId).toBe(first.taskId);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.length).toBe(
+          beforeReplay,
+        );
+
+        const second = yield* send("follow-up-short-2", "Then run the e2e suite too.");
+        expect(second.taskId).toMatch(shortFollowUpId);
+        expect(second.taskId).not.toBe(first.taskId);
+
+        const status = yield* a.call("task_status", { taskId: first.taskId! });
+        expect(status.isError, JSON.stringify(status.content)).toBe(false);
+        expect(status.structuredContent).toMatchObject({ taskId: first.taskId });
+
+        const cancel = yield* a.call("task_cancel", {
+          taskId: first.taskId!,
+          clientRequestId: "cancel-short-1",
+        });
+        expect(cancel.isError, JSON.stringify(cancel.content)).toBe(false);
+        expect(cancel.structuredContent).toEqual({
+          taskId: first.taskId,
+          status: "cancel_requested",
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "keeps a historical percent-encoded remote follow-up task addressable and replayable",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: false });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "All green.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const finished = yield* taskResult(a, delegated.taskId);
+        expect(finished?.result).toBe("All green.");
+        yield* Ref.set(thread.status, "running");
+
+        const remoteThreadId = delegated.remoteChild.threadId;
+        const legacyMessageId = MessageId.make(
+          "message:mcp:remote-task%3Athread%3Alaptop-parent:send-thread:legacy-key",
+        );
+        const legacyCommandId = CommandId.make(
+          `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(box.environmentId)}:${encodeURIComponent(legacyMessageId)}`,
+        );
+        const legacyTaskId = IdAllocator.derive.delegatedTaskNode({
+          commandId: legacyCommandId,
+        });
+        expect(legacyTaskId).toContain("%25253A");
+
+        yield* a.orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: legacyCommandId,
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Historical follow-up",
+          driver: finished!.driver,
+          modelSelection: { instanceId: finished!.providerInstanceId, model: finished!.model! },
+          remoteChild: {
+            environmentId: box.environmentId,
+            threadId: remoteThreadId,
+            label: "Box",
+            runId: boxRunId,
+          },
+          completionWake: "always",
+        });
+        const beforeReplay = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents
+          .length;
+
+        const replayed = yield* a.remote.followUp(
+          parentScope,
+          box.environmentId,
+          { message: "Replay historical follow-up", clientRequestId: "legacy-replay" },
+          {
+            threadId: remoteThreadId,
+            messageId: legacyMessageId,
+            runId: boxRunId,
+            status: "running",
+            delivery: "started",
+          },
+        );
+        expect(replayed.taskId).toBe(legacyTaskId);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.length).toBe(
+          beforeReplay,
+        );
+
+        const status = yield* a.call("task_status", { taskId: legacyTaskId });
+        expect(status.isError, JSON.stringify(status.content)).toBe(false);
+        expect(status.structuredContent).toMatchObject({ taskId: legacyTaskId });
+
+        const cancel = yield* a.call("task_cancel", {
+          taskId: legacyTaskId,
+          clientRequestId: "cancel-legacy-1",
+        });
+        expect(cancel.isError, JSON.stringify(cancel.content)).toBe(false);
+        expect(cancel.structuredContent).toEqual({
+          taskId: legacyTaskId,
+          status: "cancel_requested",
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 /** A finished task there, then one follow-up that starts its run and, unless told not to, one queued behind it. */
 const followUpsBehindEachOther = Effect.fnUntraced(function* (
   queueBehind = true,
@@ -3025,6 +3171,65 @@ it.effect(
           true,
           undefined,
         ]);
+        expect(followSpans.every((span) => Option.isNone(span.parent))).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "RemoteDelegation.recoverParent forks detached followers without waiting for recovered tasks to finish",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+
+        const delegated = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            return yield* delegateToBox(before);
+          }),
+        );
+
+        const recoverEnded = yield* Deferred.make<void>();
+        const followEnded = yield* Deferred.make<void>();
+        const { ended, tracer } = makeSpanCollector((span) => {
+          if (span.name === "RemoteDelegation.recoverParent") {
+            Deferred.doneUnsafe(recoverEnded, Effect.void);
+          } else if (span.name === "RemoteDelegation.followOnce") {
+            Deferred.doneUnsafe(followEnded, Effect.void);
+          }
+        });
+
+        yield* Effect.gen(function* () {
+          const after = yield* makeLaptop(database, offers);
+          yield* linkTo(after.links, b, "full-access");
+          yield* after.remote.start();
+          // Recovery must finish before the remote task completes, rather than holding recoverParent open.
+          yield* Deferred.await(recoverEnded);
+          yield* Deferred.await(thread.waitStarted);
+
+          yield* Ref.set(thread.reply, "Finished after recovery.");
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+
+          const task = yield* taskResult(after, delegated.taskId);
+          expect(task).toMatchObject({ status: "completed", result: "Finished after recovery." });
+          yield* Deferred.await(followEnded);
+        }).pipe(Effect.provideService(Tracer.Tracer, tracer));
+
+        const recoverSpans = ended.filter((span) => span.name === "RemoteDelegation.recoverParent");
+        const followSpans = ended.filter((span) => span.name === "RemoteDelegation.followOnce");
+        expect(recoverSpans).toHaveLength(1);
+        expect(followSpans.length).toBeGreaterThanOrEqual(1);
+        expect(followSpans.every((span) => Option.isNone(span.parent))).toBe(true);
+        expect(followSpans.every((span) => span.traceId !== recoverSpans[0]!.traceId)).toBe(true);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

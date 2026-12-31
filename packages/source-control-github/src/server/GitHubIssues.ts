@@ -1,11 +1,18 @@
 import { RequirementIssueError, type Issue, type IssueSource } from "@t3tools/contracts";
+import * as Cache from "effect/Cache";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
+import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import type * as Provider from "@t3tools/source-control-core/server/SourceControlProvider";
 
 const Person = Schema.Struct({ login: Schema.String });
 const MAX_ASSIGNEE_PAGES = 10;
+const VIEWER_CACHE_CAPACITY = 16;
+const VIEWER_CACHE_TTL = Duration.minutes(30);
 const Row = Schema.Struct({
   number: Schema.Number,
   html_url: Schema.String,
@@ -32,7 +39,7 @@ const issue = (row: typeof Row.Type): Issue => ({
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
   const request = Effect.fn("GitHubIssues.request")(function* <A>(
-    source: IssueSource,
+    host: string,
     path: string,
     schema: Schema.Codec<A, unknown, never, never>,
     method: "GET" | "POST" | "PATCH" = "GET",
@@ -40,7 +47,7 @@ export const make = Effect.gen(function* () {
   ) {
     return yield* api
       .rest({
-        host: source.host,
+        host,
         operation: "issues",
         path,
         method,
@@ -75,13 +82,40 @@ export const make = Effect.gen(function* () {
         ),
       );
   });
+  const viewerLoginByCredential = yield* Cache.makeWith(
+    (key: string) => {
+      const host = key.slice(0, key.indexOf("\0"));
+      return request(host, "user", Person).pipe(Effect.map((person) => person.login));
+    },
+    {
+      capacity: VIEWER_CACHE_CAPACITY,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? VIEWER_CACHE_TTL : Duration.zero),
+    },
+  );
   const viewer = Effect.fn("GitHubIssues.viewer")(function* (source: IssueSource) {
-    return (yield* request(source, "user", Person)).login;
+    const host = GitHubCredentials.normalizeGitHubHost(source.host);
+    const credential = yield* api
+      .credential(host)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new RequirementIssueError({ operation: "github", reason: "unavailable", cause }),
+        ),
+      );
+    return yield* Cache.get(viewerLoginByCredential, `${host}\0${credential.fingerprint}`).pipe(
+      Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+        host,
+        token: credential.token,
+        credentialFingerprint: credential.fingerprint,
+        ...(credential.source === undefined ? {} : { source: credential.source }),
+        ...(credential.account === undefined ? {} : { account: credential.account }),
+      }),
+    );
   });
   const read: NonNullable<Provider.SourceControlProvider["Service"]["issueBoard"]>["read"] =
     Effect.fn("GitHubIssues.read")(function* ({ source, id }) {
       const row = yield* request(
-        source,
+        source.host,
         `repos/${source.scope}/issues/${encodeURIComponent(id)}`,
         Row,
       );
@@ -128,7 +162,7 @@ export const make = Effect.gen(function* () {
           page: String(input.page),
         });
         const result = yield* request(
-          input.source,
+          input.source.host,
           `search/issues?${params}`,
           Schema.Struct({ items: Schema.Array(Row), total_count: Schema.Number }),
         );
@@ -146,7 +180,7 @@ export const make = Effect.gen(function* () {
       });
       if (assignee !== "all") params.set("assignee", assignee === "unassigned" ? "none" : assignee);
       const rows = yield* request(
-        input.source,
+        input.source.host,
         `repos/${input.source.scope}/issues?${params}`,
         Schema.Array(Row),
       );
@@ -161,7 +195,7 @@ export const make = Effect.gen(function* () {
       const keyword = query.toLowerCase();
       for (let page = 1; page <= MAX_ASSIGNEE_PAGES; page++) {
         const rows = yield* request(
-          source,
+          source.host,
           `repos/${source.scope}/assignees?per_page=100&page=${page}`,
           Schema.Array(Person),
         );
@@ -177,7 +211,7 @@ export const make = Effect.gen(function* () {
     metadata: () => Effect.succeed({ subtypes: [], fields: [] }),
     create: Effect.fn("GitHubIssues.create")(function* (input) {
       return issue(
-        yield* request(input.source, `repos/${input.source.scope}/issues`, Row, "POST", {
+        yield* request(input.source.host, `repos/${input.source.scope}/issues`, Row, "POST", {
           title: input.title,
           body: input.body,
           assignees: input.assignees,
@@ -189,7 +223,7 @@ export const make = Effect.gen(function* () {
       if (!current.transitions.some((option) => option.value === input.state))
         return yield* new RequirementIssueError({ operation: "setState", reason: "invalid-state" });
       yield* request(
-        input.source,
+        input.source.host,
         `repos/${input.source.scope}/issues/${encodeURIComponent(input.id)}`,
         Row,
         "PATCH",

@@ -7,6 +7,7 @@ import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Kbd } from "../ui/kbd";
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import { modelPickerModelKey } from "./modelPickerKeys";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -33,6 +34,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   showInstanceBadge: boolean;
   showNewBadge?: boolean;
   unavailable?: boolean;
+  notice?: string | undefined;
   jumpLabel?: string | null;
   disabledReason?: string | null;
   /** In the stacked picker the rows are roomier and the selected one keeps its star in view. */
@@ -110,6 +112,14 @@ export const ModelListRow = memo(function ModelListRow(props: {
         {props.showSubProvider && props.subProvider ? (
           <div dir="auto" className="truncate text-xs leading-snug text-muted-foreground/70">
             {props.subProvider}
+          </div>
+        ) : null}
+        {props.notice ? (
+          <div
+            className="mt-1 text-xs font-normal leading-snug text-muted-foreground wrap-break-word"
+            dir={textDirection(props.notice)}
+          >
+            {props.notice}
           </div>
         ) : null}
       </div>

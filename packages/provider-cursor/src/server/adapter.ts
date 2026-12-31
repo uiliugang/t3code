@@ -80,6 +80,8 @@ import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import {
   formatManagedSkillsIndexForPlan,
   resolveExplicitManagedSkillPrompt,
+  resolveInstructionDeliveryMode,
+  resolveInstructionRole,
   t3OrchestrationPrompt,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -3232,6 +3234,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   turnInput.runtimePolicy.cwd ?? undefined,
                   turnInput.inlineContextLength,
                 );
+          const role = resolveInstructionRole(turnInput.appThread, mcpSession);
+          const delivery = resolveInstructionDeliveryMode(turnInput.appThread);
           const newText = t3OrchestrationPrompt({
             prompt: yield* providerMessageTextWithAttachmentPaths({
               text: skillResolvedText,
@@ -3243,6 +3247,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             hasDeviceTools,
             nativeSubagents,
             hasBrowserTools,
+            role,
+            delivery,
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             browserInstructionsDelivered: delivered.browser,
@@ -3294,6 +3300,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             harness: "Cursor",
             model: turnInput.modelSelection.model,
             runtimePolicy: turnInput.runtimePolicy,
+            role,
           });
           // Resend only on a new/compacted/rewound conversation or when the model changes.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;

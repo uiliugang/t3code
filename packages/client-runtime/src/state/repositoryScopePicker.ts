@@ -7,9 +7,8 @@ import {
   resolveCanonicalTagId,
   resolveRepositoryKey as resolveContractRepositoryKey,
   resolveTagDraftScopeDefault,
-  resolveTagPreferredEnvironmentId,
-  resolveTagPreferredRepositoryKeys,
   type ScopedProjectRef,
+  type TagDraftScopeDefault,
   type TagId,
 } from "@t3tools/contracts";
 import { mSource, msg, type M } from "gt-i18n";
@@ -1150,6 +1149,39 @@ export function deriveTagBoundRepositories<TProject extends PickerProject = Pick
     });
 }
 
+export function resolveDraftPreferences(config: TagDraftScopeDefault) {
+  const selection = config.rememberLastSelection ? config.lastSelection : undefined;
+  return {
+    selection,
+    preferredEnvironmentId: config.rememberLastSelection
+      ? (selection?.environmentId ?? null)
+      : (config.preferredEnvironmentId ?? null),
+    repositoryKeys:
+      config.mode === "scratch"
+        ? []
+        : config.rememberLastSelection
+          ? (selection?.repositoryKeys ?? [])
+          : (config.repositoryKeys ?? []),
+  };
+}
+
+function matchTagRepositories<TProject extends PickerProject>(
+  entries: ReadonlyArray<PickerRepositoryEntry<TProject>>,
+  repositoryKeys: ReadonlyArray<string>,
+) {
+  if (repositoryKeys.length === 0 || repositoryKeys.length > MAX_TAG_DRAFT_SCOPE_REPOSITORIES) {
+    return null;
+  }
+  const matched: Array<PickerRepositoryEntry<TProject>> = [];
+  for (const key of repositoryKeys) {
+    const matches = entries.filter((entry) => entry.repositoryKey === key);
+    // A repository key alone cannot distinguish multiple clones on one host.
+    if (matches.length !== 1) return null;
+    matched.push(matches[0]!);
+  }
+  return matched;
+}
+
 export interface ResolveTagPickerPreferencesInput<TProject extends PickerProject = PickerProject> {
   readonly tagId: TagId | null;
   readonly projects: ReadonlyArray<TProject>;
@@ -1217,18 +1249,8 @@ export function resolveTagPickerPreferences<TProject extends PickerProject = Pic
     preferredRepoKeys: ReadonlyArray<string>,
     scope: EnvironmentId | "all",
   ): ReadonlyArray<string> | null => {
-    if (
-      preferredRepoKeys.length === 0 ||
-      preferredRepoKeys.length > MAX_TAG_DRAFT_SCOPE_REPOSITORIES
-    ) {
-      return null;
-    }
-    const matchedEntries: Array<PickerRepositoryEntry<TProject>> = [];
-    for (const repoKey of preferredRepoKeys) {
-      const matches = entries.filter((entry) => entry.repositoryKey === repoKey);
-      if (matches.length !== 1) return null;
-      matchedEntries.push(matches[0]!);
-    }
+    const matchedEntries = matchTagRepositories(entries, preferredRepoKeys);
+    if (matchedEntries === null) return null;
     const matchedKeys = matchedEntries.map((entry) => entry.key);
     if (scope === "all") {
       const compatibleEnvIds = computeCompatibleEnvironmentIds(entries, matchedKeys);
@@ -1244,8 +1266,11 @@ export function resolveTagPickerPreferences<TProject extends PickerProject = Pic
   };
 
   const defaultConfig = resolveTagDraftScopeDefault(tag);
-  const preferredEnvId = resolveTagPreferredEnvironmentId(tag);
-  const preferredRepoKeys = resolveTagPreferredRepositoryKeys(tag);
+  const {
+    selection,
+    preferredEnvironmentId: preferredEnvId,
+    repositoryKeys: preferredRepoKeys,
+  } = resolveDraftPreferences(defaultConfig);
   const explicitScope = input.explicitEnvironmentScope ?? null;
 
   let environmentScope: EnvironmentId | "all" = explicitScope ?? input.defaultEnvironmentScope;
@@ -1260,7 +1285,7 @@ export function resolveTagPickerPreferences<TProject extends PickerProject = Pic
     isConnected(preferredEnvId);
 
   if (canUsePreferredEnv) {
-    if (defaultConfig.mode === "scratch") {
+    if (defaultConfig.mode === "scratch" || selection?.repositoryKeys.length === 0) {
       environmentScope = preferredEnvId;
       usedPreferredEnvironment = true;
     } else {
@@ -1282,7 +1307,8 @@ export function resolveTagPickerPreferences<TProject extends PickerProject = Pic
     }
   }
 
-  if (preferredRepoKeys.length > 0) {
+  // Remembered repositories belong to one machine, even if another has identical remotes.
+  if (preferredRepoKeys.length > 0 && (!selection || usedPreferredEnvironment)) {
     const entriesInScope = scopedEntries ?? getTaggedEntries(environmentScope);
     const directMatches = matchPreferredKeys(entriesInScope, preferredRepoKeys, environmentScope);
     if (directMatches !== null) {
@@ -1374,7 +1400,12 @@ export function resolveTagQuickStartAction<TProject extends PickerProject = Pick
   const preferredEnvironmentId = input.preferredEnvironmentId ?? null;
   const availableEnvironmentIds = input.availableEnvironmentIds ?? [];
   const connectedEnvironmentIds = input.connectedEnvironmentIds;
-  const tagPreferredEnvId = resolveTagPreferredEnvironmentId(tag);
+  const defaultConfig = resolveTagDraftScopeDefault(tag);
+  const {
+    selection,
+    preferredEnvironmentId: tagPreferredEnvId,
+    repositoryKeys,
+  } = resolveDraftPreferences(defaultConfig);
 
   const isConnected = (envId: EnvironmentId): boolean =>
     connectedEnvironmentIds === undefined || connectedEnvironmentIds.has(envId);
@@ -1496,13 +1527,11 @@ export function resolveTagQuickStartAction<TProject extends PickerProject = Pick
       kind: "open-picker",
       initialTagFilter: tag.id,
       initialSelectedKeys: prefs.selectedKeys,
-      ...(prefs.usedPreferredEnvironment
+      ...(prefs.usedPreferredEnvironment || environmentScope !== "all"
         ? { initialEnvironmentScope: prefs.environmentScope }
         : {}),
     };
   };
-
-  const defaultConfig = resolveTagDraftScopeDefault(tag);
 
   const resolveConfiguredRepositories = (): {
     readonly selectedKeys: ReadonlyArray<string>;
@@ -1510,24 +1539,13 @@ export function resolveTagQuickStartAction<TProject extends PickerProject = Pick
     readonly projects: ReadonlyArray<TProject>;
     readonly usedPreferredEnvironment: boolean;
   } | null => {
-    if (defaultConfig.mode !== "repositories") return null;
-    if (
-      defaultConfig.repositoryKeys.length === 0 ||
-      defaultConfig.repositoryKeys.length > MAX_TAG_DRAFT_SCOPE_REPOSITORIES
-    ) {
+    if (defaultConfig.rememberLastSelection && (!selection || activeTagPreferredEnvId === null)) {
       return null;
     }
-    // When the preferred server holds repositories for this tag, require all configured sub-repos
-    // to resolve on that server rather than silently jumping to a different machine.
     const candidateEntries =
       activeTagPreferredEnvId !== null ? tagPreferredEnvEntries : taggedEntries;
-    const matchedEntries: Array<PickerRepositoryEntry<TProject>> = [];
-    for (const repoKey of defaultConfig.repositoryKeys) {
-      const matches = candidateEntries.filter((entry) => entry.repositoryKey === repoKey);
-      // Require an unambiguous single entry per configured repo (duplicate same-host clones fall back to picker).
-      if (matches.length !== 1) return null;
-      matchedEntries.push(matches[0]!);
-    }
+    const matchedEntries = matchTagRepositories(candidateEntries, repositoryKeys);
+    if (matchedEntries === null) return null;
     const selectedKeys = matchedEntries.map((entry) => entry.key);
     const compatibleEnvIds = computeCompatibleEnvironmentIds(candidateEntries, selectedKeys);
     if (compatibleEnvIds === null || compatibleEnvIds.size === 0) return null;
@@ -1550,7 +1568,16 @@ export function resolveTagQuickStartAction<TProject extends PickerProject = Pick
     };
   };
 
-  if (input.forcePicker) {
+  const useRememberedEnvironment =
+    selection !== undefined &&
+    (environmentScope === "all" || environmentScope === selection.environmentId);
+  if (
+    input.forcePicker ||
+    (useRememberedEnvironment && !tagPreferredEnvEligible) ||
+    (defaultConfig.rememberLastSelection &&
+      environmentScope !== "all" &&
+      (!isConnected(environmentScope) || !isAvailable(environmentScope)))
+  ) {
     return openPickerAction();
   }
 
@@ -1583,7 +1610,14 @@ export function resolveTagQuickStartAction<TProject extends PickerProject = Pick
       };
     }
     case "auto": {
-      if (taggedEntries.length !== 1) {
+      if (taggedEntries.length !== 1 || selection?.repositoryKeys.length === 0) {
+        return openPickerAction();
+      }
+      if (
+        useRememberedEnvironment &&
+        (activeTagPreferredEnvId === null ||
+          !matchTagRepositories(tagPreferredEnvEntries, repositoryKeys))
+      ) {
         return openPickerAction();
       }
       const singleEntry = taggedEntries[0]!;

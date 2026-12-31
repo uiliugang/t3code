@@ -717,6 +717,8 @@
     ]
   ],
   "0f76020eb2fe072e": ["Sign in to ", ["provider"]],
+  "1f32e116266bab27": "Save without encryption",
+  "9d0b4fc88b00d724": "Don't save",
   "0f789aa53e979191": "Revoking…",
   "0f8f5455c3cd666f": ["Created ", ["label"]],
   "0f9626425493a0bf": "No speech model is loaded.",
@@ -828,6 +830,9 @@
   "126d8b835b452613": "Trusted Noise pairing link",
   "126fbad19fa72d64": "Old file has no newline at end of file.",
   "127bb80fd8485e4f": "Could not update repository tags",
+  "51662f298a073af6": "No selection yet",
+  "ee9699d46b0a5e90": "Unavailable server",
+  "ea110ab9237eaf7c": "Unavailable repository",
   "127d03b4d22e1c7e": ["The last attempt failed: ", ["reason"]],
   "127f416f5b8ac336": "macOS can include local agents and their tools in T3 Code’s memory total.",
   "128f0ff976464016": "does not equal",
@@ -3782,6 +3787,7 @@
   ],
   "4a5656545d7afcc7": "All kinds",
   "4a5edce8eacf5f5a": "Remove incomplete connection",
+  "3914739e91f90ad4": "Can't sign out",
   "4a60e1b3c669ce36": "Name branch",
   "4a60f0faf05b4ef1": "Machine",
   "4a6cef2560bb9a7d": [["first"], ", ", ["rest"]],
@@ -7800,6 +7806,10 @@
   "92aea06216a52d30": "Restart and reclaim",
   "92b38d7625968c1e": "Incorrect password. Try again.",
   "92beda1a69c0e207": "New thread default",
+  "25a1866d2a2d1651": "Preference selection",
+  "88aee07d4c74f196": "Fixed preferences",
+  "a102299309acd198": "Last selection",
+  "7a0ce9030a8bdf36": "Clear last selection",
   "6b4dc5995f227572": "Preferred server",
   "aae66cfa9680ba02": "Follow default",
   "a1d3aa660a94d7cc": "Default repositories",
@@ -7816,6 +7826,7 @@
   "93195db6f63012c0": "Unavailable",
   "932382623564401f": "Paste the full pull request URL; this thread has no repository to resolve the number against.",
   "934dbff92115ad4d": "These are in the agents' own configs, which T3 Code never changes.",
+  "169e4fc028407576": "Turning it off for an environment stops Claude, Codex and GitHub Copilot from loading it there. Other agents still do.",
   "93518930036bf744": "Thread forked",
   "93588122692ad0be": "Opening thread…",
   "935cb589bd5676b6": "Approved before the latest commit",
@@ -8397,6 +8408,9 @@
     ]
   ],
   "99f5c34487ae495c": "No matching single repositories.",
+  "51e394bf67497a2c": ["Run on ", ["server"]],
+  "bd9f8df241111bfc": ["Remember last selection for #", ["tag"]],
+  "5d48cc4533cba440": "Choose a tag",
   "9a0aa0b29b94b524": "Turn off the agents' own copy",
   "9a0dec0467a9d35e": ["Could not connect to ", ["target"], "."],
   "9a26c77caf8469e4": "No active agents",
@@ -8610,7 +8624,6 @@
       }
     ]
   ],
-  "9d4d6599f0fad84d": "Turning it off for an environment stops Claude and Codex from loading it there. Other agents still do.",
   "9d4f6d521e23b390": "Could not reject the machine:",
   "9d66c6d090b00f0d": "Camera access was denied for this app. Open Settings to enable it.",
   "9d81377ebcc1ad8c": ["Value of ", ["name"]],
@@ -9606,6 +9619,8 @@
   ],
   "af8f2a96e9672196": [["error"], " Save the ZIP to open it in another app."],
   "afb937fdab286709": [["label"], " in ", ["elapsed"]],
+  "5970c4e2fa669746": [["first"], ", ", ["rest"]],
+  "e9f7bbee69f6ff6b": [["items"], " and ", ["last"]],
   "afbd60f79b703561": ["Asks: ", ["question"]],
   "afbfe24dc5a37287": "Some context is unavailable",
   "afc329bbe82009fa": "This restores the selected local version as the desired release.",
@@ -11000,6 +11015,7 @@
     ]
   ],
   "ccd37f629ce74639": "Default: No repository",
+  "7b8a36e9f822be31": "Remember last selection",
   "ccd81a802354be9d": [
     [
       "count",
@@ -13577,6 +13593,18 @@
         "other": [["count"], " hidden"]
       }
     ]
+  ],
+  "41379495b4ddb3c5": [
+    "This also signs out Copilot in the terminal and every other GitHub Copilot provider that uses this login on ",
+    ["environment"],
+    "."
+  ],
+  "bb5e3a87d739eb2c": "Copilot is using your GitHub CLI login, so you can't sign out here. Use Change account to give Copilot its own login.",
+  "e5b98b9e13862f12": [
+    ["provider"],
+    " found no system keychain on ",
+    ["environment"],
+    ". It can save your sign-in in a file there without encryption. Anyone who can read your files could use it."
   ],
   "f79fceddc0490be3": "Read threads, status, checkpoints, and configuration.",
   "f7ac5250636f5042": "Mentions",

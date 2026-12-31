@@ -29,6 +29,7 @@ import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
+import { describeLastSelection } from "./describeLastSelection";
 import {
   nextDefaultTagColor,
   TAG_COLOR_OPTIONS,
@@ -39,6 +40,37 @@ import {
 } from "./TagGlyph";
 
 type TagDraftDefaultMode = TagDraftScopeDefault["mode"];
+
+function PreferenceOption(props: {
+  readonly label: string;
+  readonly selected: boolean;
+  readonly disabled: boolean;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityLabel={props.label}
+      accessibilityState={{ checked: props.selected, disabled: props.disabled }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      className={cn(
+        "rounded-full border px-3 py-1.5",
+        props.selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
+        props.disabled && "opacity-45",
+      )}
+    >
+      <Text
+        className={cn(
+          "text-xs font-t3-medium",
+          props.selected ? "text-primary-foreground" : "text-foreground",
+        )}
+      >
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}
 
 export function TagEditorSheet(props: {
   readonly mode: "create" | "edit";
@@ -71,6 +103,10 @@ export function TagEditorSheet(props: {
     normalizeTagIconName(props.initialTag?.icon),
   );
   const [defaultMode, setDefaultMode] = useState<TagDraftDefaultMode>(initialDefault.mode);
+  const [rememberLastSelection, setRememberLastSelection] = useState(
+    initialDefault.rememberLastSelection ?? false,
+  );
+  const [lastSelection, setLastSelection] = useState(initialDefault.lastSelection);
   const [preferredEnvironmentId, setPreferredEnvironmentId] = useState<EnvironmentId | null>(
     resolveTagPreferredEnvironmentId(props.initialTag),
   );
@@ -139,33 +175,33 @@ export function TagEditorSheet(props: {
         normalizeTagName(tag.normalizedName || tag.name) === normalized,
     );
   const requiresRepositories =
-    defaultMode === "repositories" && activeSelectedRepoKeys.length === 0;
+    !rememberLastSelection && defaultMode === "repositories" && activeSelectedRepoKeys.length === 0;
   const canSave =
     trimmed.length > 0 && trimmed.length <= 40 && !duplicate && !requiresRepositories && !saving;
 
   const buildDraftScopeDefault = (): TagDraftScopeDefault | null => {
-    const envField = preferredEnvironmentId === null ? {} : { preferredEnvironmentId };
+    const preferences = {
+      ...(preferredEnvironmentId === null ? {} : { preferredEnvironmentId }),
+      ...(rememberLastSelection ? { rememberLastSelection } : {}),
+      ...(lastSelection
+        ? {
+            lastSelection:
+              defaultMode === "scratch" ? { ...lastSelection, repositoryKeys: [] } : lastSelection,
+          }
+        : {}),
+    };
     if (defaultMode === "scratch") {
-      return normalizeTagDraftScopeDefault({ mode: "scratch", ...envField });
+      return normalizeTagDraftScopeDefault({ mode: "scratch", ...preferences });
     }
-    const repositoryKeys = activeSelectedRepoKeys.map((key) => TrimmedNonEmptyString.make(key));
+    const repositoryKeys = (rememberLastSelection ? defaultRepoKeys : activeSelectedRepoKeys).map(
+      (key) => TrimmedNonEmptyString.make(key),
+    );
     if (defaultMode === "repositories") {
-      return normalizeTagDraftScopeDefault({
-        mode: "repositories",
-        ...envField,
-        repositoryKeys,
-      });
-    }
-    if (defaultMode === "ask") {
-      return normalizeTagDraftScopeDefault({
-        mode: "ask",
-        ...envField,
-        ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
-      });
+      return normalizeTagDraftScopeDefault({ mode: defaultMode, ...preferences, repositoryKeys });
     }
     return normalizeTagDraftScopeDefault({
-      mode: "auto",
-      ...envField,
+      mode: defaultMode,
+      ...preferences,
       ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
     });
   };
@@ -229,7 +265,7 @@ export function TagEditorSheet(props: {
     {
       value: "repositories",
       label: gt`Specific repositories`,
-      disabled: boundRepositories.length === 0,
+      disabled: !rememberLastSelection && boundRepositories.length === 0,
     },
     { value: "scratch", label: gt`No repository` },
     { value: "ask", label: gt`Always ask` },
@@ -354,38 +390,71 @@ export function TagEditorSheet(props: {
               {gt`New thread default`}
             </Text>
             <View className="flex-row flex-wrap gap-1.5">
-              {modeOptions.map((option) => {
-                const selected = defaultMode === option.value;
-                const isDisabled = saving || option.disabled === true;
-                return (
-                  <Pressable
-                    key={option.value}
-                    accessibilityRole="radio"
-                    accessibilityLabel={option.label}
-                    accessibilityState={{ checked: selected, disabled: isDisabled }}
-                    disabled={isDisabled}
-                    onPress={() => setDefaultMode(option.value)}
-                    className={cn(
-                      "rounded-full border px-3 py-1.5",
-                      selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
-                      isDisabled && "opacity-45",
-                    )}
-                  >
-                    <Text
-                      className={cn(
-                        "text-xs font-t3-medium",
-                        selected ? "text-primary-foreground" : "text-foreground",
-                      )}
-                    >
-                      {option.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+              {modeOptions.map((option) => (
+                <PreferenceOption
+                  key={option.value}
+                  label={option.label}
+                  selected={defaultMode === option.value}
+                  disabled={saving || option.disabled === true}
+                  onPress={() => setDefaultMode(option.value)}
+                />
+              ))}
             </View>
           </View>
 
-          {envOptions.length > 0 ? (
+          <View className="gap-2">
+            <Text className="text-xs font-t3-medium text-foreground-muted">
+              {gt`Preference selection`}
+            </Text>
+            <View className="flex-row flex-wrap gap-1.5">
+              <PreferenceOption
+                label={gt`Fixed preferences`}
+                selected={!rememberLastSelection}
+                disabled={saving}
+                onPress={() => setRememberLastSelection(false)}
+              />
+              <PreferenceOption
+                label={gt`Remember last selection`}
+                selected={rememberLastSelection}
+                disabled={saving}
+                onPress={() => setRememberLastSelection(true)}
+              />
+            </View>
+          </View>
+
+          {rememberLastSelection ? (
+            <View className="gap-1.5">
+              <View className="flex-row items-center justify-between gap-2">
+                <Text className="text-xs font-t3-medium text-foreground-muted">
+                  {gt`Last selection`}
+                </Text>
+                {lastSelection ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={saving}
+                    onPress={() => setLastSelection(undefined)}
+                    className="px-1.5 py-1"
+                  >
+                    <Text className="text-xs font-t3-medium text-foreground">
+                      {gt`Clear last selection`}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <Text className="text-sm text-foreground">
+                {describeLastSelection(
+                  gt,
+                  defaultMode,
+                  lastSelection,
+                  (id) => envOptions.find((env) => env.environmentId === id)?.label,
+                  (key) =>
+                    boundRepositories.find((repo) => repo.repositoryKey === key)?.displayName,
+                )}
+              </Text>
+            </View>
+          ) : null}
+
+          {!rememberLastSelection && envOptions.length > 0 ? (
             <View className="gap-2">
               <Text className="text-xs font-t3-medium text-foreground-muted">
                 {gt`Preferred server`}
@@ -459,7 +528,7 @@ export function TagEditorSheet(props: {
             </View>
           ) : null}
 
-          {showRepositoriesPicker ? (
+          {!rememberLastSelection && showRepositoriesPicker ? (
             <View className="gap-2">
               <View className="flex-row items-center justify-between gap-2">
                 <Text className="text-xs font-t3-medium text-foreground-muted">

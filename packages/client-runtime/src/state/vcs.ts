@@ -36,9 +36,12 @@ import { type AtomCommand, followStreamInEnvironment, runAtomCommand } from "./r
 import { resolveDefaultWorktreeBaseBranch } from "./vcsRef.ts";
 import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
 import {
+  forgetVcsRefsCached,
   invalidateCachedVcsRefs,
   invalidateCachedVcsRefsIfChanged,
+  markVcsRefsCacheHydrated,
   recordVcsCwdRepository,
+  recordVcsRefsCached,
   vcsRefsCacheStateAtom,
   vcsRefsCwdCacheStateAtom,
   vcsRefsEnvironmentCacheStateAtom,
@@ -100,7 +103,7 @@ const commitVcsRefsRefresh = Effect.fn("CachedVcsRefsState.commitRefresh")(funct
         let envReadable = envState.persistedCacheReadable;
         let cwdReadable = cwdState.persistedCacheReadable;
         if (!envReadable) {
-          envReadable = yield* cache.clearVcsRefs(input.environmentId).pipe(
+          const cleared = yield* cache.clearVcsRefs(input.environmentId).pipe(
             Effect.as(true),
             Effect.catch((error) =>
               Effect.logWarning("Could not recover invalidated cached Git refs.").pipe(
@@ -113,8 +116,13 @@ const commitVcsRefsRefresh = Effect.fn("CachedVcsRefsState.commitRefresh")(funct
               ),
             ),
           );
+          envReadable = cleared;
+          if (cleared) {
+            forgetVcsRefsCached(registry, { environmentId: input.environmentId });
+            markVcsRefsCacheHydrated(registry, input.environmentId);
+          }
         } else if (!cwdReadable) {
-          cwdReadable = yield* cache.removeVcsRefs(input.environmentId, input.cwd).pipe(
+          const removed = yield* cache.removeVcsRefs(input.environmentId, input.cwd).pipe(
             Effect.as(true),
             Effect.catch((error) =>
               Effect.logWarning("Could not recover invalidated cached Git refs.").pipe(
@@ -127,8 +135,16 @@ const commitVcsRefsRefresh = Effect.fn("CachedVcsRefsState.commitRefresh")(funct
               ),
             ),
           );
+          cwdReadable = removed;
+          if (removed) {
+            forgetVcsRefsCached(registry, {
+              environmentId: input.environmentId,
+              cwd: input.cwd,
+            });
+          }
         }
-        yield* cache.saveVcsRefs(input.environmentId, input.cwd, input.refs).pipe(
+        const saved = yield* cache.saveVcsRefs(input.environmentId, input.cwd, input.refs).pipe(
+          Effect.as(true),
           Effect.catch((error) =>
             Effect.logWarning("Could not persist cached Git refs.").pipe(
               Effect.annotateLogs({
@@ -136,9 +152,16 @@ const commitVcsRefsRefresh = Effect.fn("CachedVcsRefsState.commitRefresh")(funct
                 cwd: input.cwd,
                 ...safeErrorLogAttributes(error),
               }),
+              Effect.as(false),
             ),
           ),
         );
+        if (saved) {
+          recordVcsRefsCached(registry, {
+            environmentId: input.environmentId,
+            cwd: input.cwd,
+          });
+        }
         if (envReadable !== envState.persistedCacheReadable) {
           registry.update(envStateAtom, (current) =>
             current.revision === envState.revision
@@ -189,12 +212,15 @@ export const makeCachedVcsRefsChanges = Effect.fn("CachedVcsRefsState.makeChange
           ),
         )
       : Option.none<VcsListRefsResult>();
-  if (registry !== undefined && Option.isSome(cached) && cached.value.repositoryId !== undefined) {
-    recordVcsCwdRepository(registry, {
-      environmentId,
-      cwd: input.cwd,
-      repositoryId: cached.value.repositoryId,
-    });
+  if (registry !== undefined && Option.isSome(cached)) {
+    recordVcsRefsCached(registry, { environmentId, cwd: input.cwd });
+    if (cached.value.repositoryId !== undefined) {
+      recordVcsCwdRepository(registry, {
+        environmentId,
+        cwd: input.cwd,
+        repositoryId: cached.value.repositoryId,
+      });
+    }
   }
   const refresh = Effect.fn("CachedVcsRefsState.refresh")(function* () {
     const revisionAtom = serverRefsRevisionAtom(
@@ -216,6 +242,13 @@ export const makeCachedVcsRefsChanges = Effect.fn("CachedVcsRefsState.makeChange
       });
     }
     const persist = cache.saveVcsRefs(environmentId, input.cwd, refs).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          if (registry !== undefined) {
+            recordVcsRefsCached(registry, { environmentId, cwd: input.cwd });
+          }
+        }),
+      ),
       Effect.catch((error) =>
         Effect.logWarning("Could not persist cached Git refs.").pipe(
           Effect.annotateLogs({

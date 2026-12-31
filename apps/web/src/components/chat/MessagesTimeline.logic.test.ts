@@ -3107,6 +3107,385 @@ it.each([false, true])(
   },
 );
 
+it.each(["active", "collapsed", "expanded"] as const)(
+  "shows a failed subagent once when its delegated_task failure notice lands in the same run (%s)",
+  (state) => {
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const run = RunId.make("run-1");
+    const delay = RunId.make("wake-failed");
+    const user: TimelineEntry = {
+      kind: "message",
+      id: "user-1",
+      createdAt: time(0),
+      message: {
+        id: MessageId.make("user-1"),
+        role: "user",
+        text: "Run checks",
+        runId: run,
+        createdAt: time(0),
+        updatedAt: time(0),
+        streaming: false,
+      },
+    };
+    const work = (id: string, second: number): TimelineEntry => ({
+      kind: "work",
+      id,
+      createdAt: time(second),
+      entry: {
+        id,
+        runId: run,
+        createdAt: time(second),
+        label: id,
+        tone: "info",
+      },
+    });
+    const failedSubagent: TimelineEntry = {
+      kind: "event",
+      id: "failed-child",
+      createdAt: time(2),
+      projectedItem: {
+        item: {
+          type: "subagent",
+          runId: run,
+          subagentId: NodeId.make("failed-task"),
+          status: "failed",
+        },
+      } as never,
+    };
+    const notification: TimelineEntry = {
+      kind: "work",
+      id: delay,
+      createdAt: time(4),
+      entry: {
+        id: delay,
+        runId: run,
+        createdAt: time(4),
+        label: delay,
+        tone: "info",
+        itemType: "notification",
+        projectedItem: {
+          item: {
+            type: "notification",
+            runId: run,
+            source: { kind: "delegated_task", taskIds: [NodeId.make("failed-task")] },
+            outcome: "failed",
+            summary: "Subagent failed",
+          },
+        } as never,
+      },
+    };
+    const answer: TimelineEntry = {
+      kind: "message",
+      id: "summary",
+      createdAt: time(5),
+      message: {
+        id: MessageId.make("summary"),
+        role: "assistant",
+        text: "Summary",
+        runId: run,
+        createdAt: time(5),
+        updatedAt: time(5),
+        streaming: false,
+      },
+    };
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [user, work("launch", 1), failedSubagent, notification, answer],
+      latestRun:
+        state === "active"
+          ? { runId: run, status: "running", startedAt: time(0), completedAt: null }
+          : { runId: run, status: "completed", startedAt: time(0), completedAt: time(5) },
+      isWorking: state === "active",
+      activeTurnStartedAt: state === "active" ? time(0) : null,
+      ...(state === "expanded" ? { expandedRunIds: new Set([run]) } : {}),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const ids = rows.flatMap((row) => {
+      if (row.kind === "event")
+        return [row.id, ...(row.subagents?.map((subagent) => subagent.item.id) ?? [])];
+      if (row.kind === "work" || row.kind === "work-live")
+        return [row.id, ...row.groupedEntries.map((entry) => entry.id)];
+      return [row.id];
+    });
+    expect(ids).toContain("failed-child");
+    expect(ids.filter((id) => id === "failed-child")).toHaveLength(1);
+    expect(ids).not.toContain(delay);
+  },
+);
+
+it.each(["collapsed", "expanded"] as const)(
+  "folds a cross-run delegated_task failure wake until its launching run expands (%s)",
+  (state) => {
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const initial = RunId.make("run-initial");
+    const wakeRun = RunId.make("run-wake");
+    const user: TimelineEntry = {
+      kind: "message",
+      id: "user-1",
+      createdAt: time(0),
+      message: {
+        id: MessageId.make("user-1"),
+        role: "user",
+        text: "Run checks",
+        runId: initial,
+        createdAt: time(0),
+        updatedAt: time(0),
+        streaming: false,
+      },
+    };
+    const failedSubagent: TimelineEntry = {
+      kind: "event",
+      id: "failed-child",
+      createdAt: time(2),
+      projectedItem: {
+        item: {
+          type: "subagent",
+          runId: initial,
+          subagentId: NodeId.make("failed-task"),
+          status: "failed",
+        },
+      } as never,
+    };
+    const wake: TimelineEntry = {
+      kind: "work",
+      id: "wake-failed",
+      createdAt: time(4),
+      entry: {
+        id: "wake-failed",
+        runId: wakeRun,
+        createdAt: time(4),
+        label: "wake-failed",
+        tone: "info",
+        itemType: "notification",
+        projectedItem: {
+          item: {
+            type: "notification",
+            runId: wakeRun,
+            source: { kind: "delegated_task", taskIds: [NodeId.make("failed-task")] },
+            outcome: "failed",
+            summary: "Subagent failed",
+          },
+        } as never,
+      },
+    };
+    const answer: TimelineEntry = {
+      kind: "message",
+      id: "summary",
+      createdAt: time(5),
+      message: {
+        id: MessageId.make("summary"),
+        role: "assistant",
+        text: "Summary",
+        runId: wakeRun,
+        createdAt: time(5),
+        updatedAt: time(5),
+        streaming: false,
+      },
+    };
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [user, failedSubagent, wake, answer],
+      latestRun: {
+        runId: initial,
+        status: "completed",
+        startedAt: time(0),
+        completedAt: time(5),
+      },
+      isWorking: false,
+      activeTurnStartedAt: null,
+      ...(state === "expanded" ? { expandedRunIds: new Set([initial]) } : {}),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const ids = rows.flatMap((row) => {
+      if (row.kind === "event") return [row.id];
+      if (row.kind === "work" || row.kind === "work-live")
+        return [row.id, ...row.groupedEntries.map((entry) => entry.id)];
+      return [row.id];
+    });
+    if (state === "expanded") {
+      expect(ids).toContain("wake-failed");
+    } else {
+      expect(ids).not.toContain("wake-failed");
+    }
+    expect(ids.filter((id) => id === "failed-child")).toEqual(["failed-child"]);
+  },
+);
+
+it("keeps a delegated_task failure notice after a later user prompt", () => {
+  const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+  const launch = RunId.make("launch");
+  const other = RunId.make("other");
+  const wake = RunId.make("wake");
+  const user = (
+    id: string,
+    run: RunId,
+    second: number,
+    role: "user" | "assistant",
+  ): TimelineEntry => ({
+    kind: "message",
+    id,
+    createdAt: time(second),
+    message: {
+      id: MessageId.make(id),
+      role,
+      text: id,
+      runId: run,
+      createdAt: time(second),
+      updatedAt: time(second),
+      streaming: false,
+    },
+  });
+  const rows = deriveMessagesTimelineRows({
+    timelineEntries: [
+      user("user-1", launch, 0, "user"),
+      {
+        kind: "event",
+        id: "failed-child",
+        createdAt: time(2),
+        projectedItem: {
+          item: {
+            type: "subagent",
+            runId: launch,
+            subagentId: NodeId.make("failed-task"),
+            status: "failed",
+          },
+        } as never,
+      },
+      user("user-2", other, 10, "user"),
+      {
+        kind: "work",
+        id: "wake-failed",
+        createdAt: time(20),
+        entry: {
+          id: "wake-failed",
+          runId: wake,
+          createdAt: time(20),
+          label: "wake-failed",
+          tone: "info",
+          itemType: "notification",
+          projectedItem: {
+            item: {
+              type: "notification",
+              runId: wake,
+              source: { kind: "delegated_task", taskIds: [NodeId.make("failed-task")] },
+              outcome: "failed",
+              summary: "Subagent failed",
+            },
+          } as never,
+        },
+      },
+      user("summary", wake, 21, "assistant"),
+    ],
+    latestRun: { runId: wake, status: "completed", startedAt: time(20), completedAt: time(21) },
+    isWorking: false,
+    activeTurnStartedAt: null,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  });
+  const ids = rows.flatMap((row) => {
+    if (row.kind === "event") return [row.id];
+    if (row.kind === "work" || row.kind === "work-live")
+      return [row.id, ...row.groupedEntries.map((entry) => entry.id)];
+    return [row.id];
+  });
+  expect(ids).toContain("wake-failed");
+});
+
+it.each([
+  { name: "still running", statuses: ["running"] as const, outcome: "failed" as const },
+  {
+    name: "resumed after failing",
+    statuses: ["failed", "running"] as const,
+    outcome: "failed" as const,
+  },
+  { name: "updated question", statuses: ["failed"] as const, outcome: "updated" as const },
+])("keeps a $name delegated_task notice visible", ({ statuses, outcome }) => {
+  const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+  const run = RunId.make("run-1");
+  const prompt: TimelineEntry = {
+    kind: "message",
+    id: "user-1",
+    createdAt: time(0),
+    message: {
+      id: MessageId.make("user-1"),
+      role: "user",
+      text: "Run checks",
+      runId: run,
+      createdAt: time(0),
+      updatedAt: time(0),
+      streaming: false,
+    },
+  };
+  const subagent = (status: "failed" | "running", index: number): TimelineEntry => ({
+    kind: "event",
+    id: `child-${index}`,
+    createdAt: time(2),
+    projectedItem: {
+      item: {
+        type: "subagent",
+        runId: run,
+        subagentId: NodeId.make("task-1"),
+        status,
+      },
+    } as never,
+  });
+  const rows = deriveMessagesTimelineRows({
+    timelineEntries: [
+      prompt,
+      ...statuses.map((status, index) => subagent(status, index)),
+      {
+        kind: "work",
+        id: "wake-failed",
+        createdAt: time(4),
+        entry: {
+          id: "wake-failed",
+          runId: run,
+          createdAt: time(4),
+          label: "wake-failed",
+          tone: "info",
+          itemType: "notification",
+          projectedItem: {
+            item: {
+              type: "notification",
+              runId: run,
+              source: { kind: "delegated_task", taskIds: [NodeId.make("task-1")] },
+              outcome,
+              summary: "Subagent notice",
+            },
+          } as never,
+        },
+      },
+      {
+        kind: "message",
+        id: "summary",
+        createdAt: time(5),
+        message: {
+          id: MessageId.make("summary"),
+          role: "assistant",
+          text: "Summary",
+          runId: run,
+          createdAt: time(5),
+          updatedAt: time(5),
+          streaming: false,
+        },
+      },
+    ],
+    latestRun: { runId: run, status: "completed", startedAt: time(0), completedAt: time(5) },
+    isWorking: false,
+    activeTurnStartedAt: null,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  });
+  const ids = rows.flatMap((row) => {
+    if (row.kind === "event")
+      return [row.id, ...(row.subagents?.map((subagent) => subagent.item.id) ?? [])];
+    if (row.kind === "work" || row.kind === "work-live")
+      return [row.id, ...row.groupedEntries.map((entry) => entry.id)];
+    return [row.id];
+  });
+  expect(ids).toContain("wake-failed");
+});
+
 it.each([
   ["before", 2],
   ["after", 10],

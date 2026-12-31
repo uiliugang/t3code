@@ -5454,32 +5454,33 @@ const layerWsRpc = (
               .pipe(Effect.tap(() => refreshStatus(input.cwd))),
           [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
           [WS_METHODS.vcsCreateWorktree]: (input) =>
-            // A project that tracks repositories gets a task folder, as its new worktree threads do.
-            workspaceAccess
-              .run(
-                input,
-                (input.ahead
-                  ? Effect.succeed(null)
-                  : taskFolders.createForProjectFolder(input, { projectCommands })
-                ).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new GitCommandError({
-                        operation: "TaskFolders.create",
-                        command: "git worktree add",
-                        cwd: input.cwd,
-                        detail: cause.detail,
-                      }),
-                  ),
-                  Effect.filterOrElse(
-                    (created) => created !== null,
-                    () => gitWorkflow.createWorktree(input),
-                  ),
-                ),
-                // `ahead` never mutates `input.cwd`; allow pre-creation alongside borrowed Local threads.
-                !input.ahead,
-              )
-              .pipe(Effect.tap(() => refreshStatus(input.cwd))),
+            input.ahead
+              ? // `ahead` never mutates `input.cwd` and waits up to 5 minutes; validate without holding WorkspaceAccess.run open or refreshing unchanged status.
+                workspaceAccess
+                  .validate(input, false)
+                  .pipe(Effect.andThen(gitWorkflow.createWorktree(input)))
+              : // A project that tracks repositories gets a task folder, as its new worktree threads do.
+                workspaceAccess
+                  .run(
+                    input,
+                    taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new GitCommandError({
+                            operation: "TaskFolders.create",
+                            command: "git worktree add",
+                            cwd: input.cwd,
+                            detail: cause.detail,
+                          }),
+                      ),
+                      Effect.filterOrElse(
+                        (created) => created !== null,
+                        () => gitWorkflow.createWorktree(input),
+                      ),
+                    ),
+                    true,
+                  )
+                  .pipe(Effect.tap(() => refreshStatus(input.cwd))),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
             // A thread's worktree may be a task folder: its repositories' worktrees go with it.
             workspaceAccess.validate({ cwd: input.path }).pipe(

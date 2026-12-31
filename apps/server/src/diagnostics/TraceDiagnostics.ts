@@ -88,6 +88,7 @@ const LIFECYCLE_SPAN_NAMES: ReadonlySet<string> = new Set([
   "WorkflowAgentThreads.result",
   "WorkflowAgentLinks.result",
   "WorkflowAgentLinks.owed",
+  "createWorktreeAhead",
   "WechatBridge.receive",
   "WechatClient.updates",
 ]);

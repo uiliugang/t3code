@@ -89,7 +89,10 @@ export function reconcileProjectedSubagent<
 export function resolvePanelSubagentStopTarget(input: {
   readonly subagent: OrchestrationV2Subagent | null | undefined;
   readonly childThreadId: ThreadId | null;
-  readonly childThread: Pick<OrchestrationV2ThreadShell, "lineage" | "creationSource"> | null;
+  readonly childThread:
+    | (Pick<OrchestrationV2ThreadShell, "lineage" | "creationSource"> &
+        Partial<Pick<OrchestrationV2ThreadShell, "delegatedFrom">>)
+    | null;
   readonly active: boolean;
   readonly canOperate: boolean;
   readonly canOperateWorkflow: boolean;

@@ -386,10 +386,21 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
         .removeCache(environmentId, "vcs-refs", cwd)
         .pipe(Effect.mapError(mapDatabaseError("remove-vcs-refs"))),
     ),
+    removeVcsRefsBatch: Effect.fn("MobileEnvironmentCache.removeVcsRefsBatch")(
+      (environmentId, cwds) =>
+        database
+          .removeCacheBatch(environmentId, "vcs-refs", cwds)
+          .pipe(Effect.mapError(mapDatabaseError("remove-vcs-refs"))),
+    ),
     clearVcsRefs: Effect.fn("MobileEnvironmentCache.clearVcsRefs")((environmentId) =>
       database
         .clearCacheKind(environmentId, "vcs-refs")
         .pipe(Effect.mapError(mapDatabaseError("clear-vcs-refs"))),
+    ),
+    listVcsRefsCwds: Effect.fn("MobileEnvironmentCache.listVcsRefsCwds")((environmentId) =>
+      database
+        .listCacheKeys(environmentId, "vcs-refs")
+        .pipe(Effect.mapError(mapDatabaseError("load-vcs-refs"))),
     ),
     clear: Effect.fn("MobileEnvironmentCache.clear")((environmentId) => {
       threadWriteOrder.clearEnvironment(environmentId);

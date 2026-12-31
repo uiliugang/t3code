@@ -1,5 +1,5 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
-import { translateUi } from "@t3tools/shared/uiLocale";
+import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 import { Spinner } from "~/components/ui/spinner";
 import type {
   PullRequestActor,
@@ -152,7 +152,7 @@ export function resolvePullRequestConflict(
     readonly mergeability?: PullRequestMergeability;
     readonly baseBranch?: string;
   },
-  t = translateUi.bind(null, "en"),
+  t: UiTranslator = translateUi.bind(null, "en"),
 ): PullRequestConflictPresentation | null {
   if (input.state !== "open" || input.isDraft || input.mergeability !== "conflicting") {
     return null;
@@ -681,7 +681,7 @@ export function pullRequestChecksCountLabel(
 
 export function summarizePullRequestChecks(
   checks: ReadonlyArray<PullRequestCheck>,
-  t = translateUi.bind(null, "en"),
+  t: UiTranslator = translateUi.bind(null, "en"),
 ): string {
   if (checks.length === 0) return t("No checks reported");
   const actionRequired = checks.filter((check) => check.status === "action-required");

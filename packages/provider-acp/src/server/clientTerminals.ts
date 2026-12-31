@@ -144,6 +144,7 @@ function acpTerminalCommand(input: {
   const options: ChildProcess.CommandOptions = {
     cwd: input.request.cwd ?? input.defaultCwd,
     env: input.environment,
+    extendEnv: false,
     // ACP has no request to write or close stdin, so a pipe would leave readers waiting forever.
     stdin: "ignore",
     forceKillAfter: input.forceKillAfter,
@@ -237,12 +238,17 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
               `ACP terminal/create exceeded the limit of ${MAX_LIVE_TERMINALS} concurrent terminals.`,
             );
           }
-          // Thread credentials and identity must come from the requesting session.
+          // Thread credentials, identity, and Electron's run-as-Node flag must not leak from the host.
           const inheritedEnvironment = Object.fromEntries(
             Object.entries(options.environment ?? (yield* HostProcess.Environment)).filter(
-              ([name]) =>
-                !name.toUpperCase().startsWith("T3_ACP_MCP_") &&
-                name.toUpperCase() !== "T3CODE_THREAD_ID",
+              ([name]) => {
+                const upper = name.toUpperCase();
+                return (
+                  !upper.startsWith("T3_ACP_MCP_") &&
+                  upper !== "T3CODE_THREAD_ID" &&
+                  upper !== "ELECTRON_RUN_AS_NODE"
+                );
+              },
             ),
           );
           const sessionEnvironment = options.environmentForSession?.(request.sessionId);

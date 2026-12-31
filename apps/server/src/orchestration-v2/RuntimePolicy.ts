@@ -87,6 +87,8 @@ export interface RuntimePolicyV2Shape {
     /** Deferred dispatch validates policy before its isolated checkout is provisioned. */
     readonly preparingWorkspace?: boolean;
     readonly includeWorkspace?: boolean;
+    /** Checks which other task currently occupies the checkout a root task is about to switch. */
+    readonly targetCheckoutRoot?: string;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterRuntimePolicy, RuntimePolicyV2Error>;
 }
 
@@ -199,6 +201,14 @@ export const layerFromProjectStore: Layer.Layer<
         INDEXED BY orchestration_v2_projection_runs_recovery_idx
       WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
         AND status <> 'queued'
+        AND NOT (
+          status = 'preparing'
+          AND COALESCE(
+            CASE WHEN json_valid(payload_json)
+              THEN json_extract(payload_json, '$.workspacePreparation.type') END,
+            ''
+          ) = 'worktree'
+        )
       UNION
       SELECT thread_id
       FROM orchestration_v2_projection_provider_threads
@@ -212,7 +222,20 @@ export const layerFromProjectStore: Layer.Layer<
       LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = i.run_id
       WHERE i.type IN ('command_execution', 'dynamic_tool', 'subagent')
         AND i.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
-        AND (i.run_id IS NULL OR r.status <> 'rolled_back')
+        AND (
+          i.run_id IS NULL
+          OR (
+            r.status <> 'rolled_back'
+            AND NOT (
+              r.status = 'preparing'
+              AND COALESCE(
+                CASE WHEN json_valid(r.payload_json)
+                  THEN json_extract(r.payload_json, '$.workspacePreparation.type') END,
+                ''
+              ) = 'worktree'
+            )
+          )
+        )
       UNION
       -- Pinned: without SQLite stats the planner scans every turn item instead of owed subagents.
       SELECT task.thread_id
@@ -250,7 +273,11 @@ export const layerFromProjectStore: Layer.Layer<
     const selectCandidateThreadIds = (
       sql: SqlClient.SqlClient,
       excludedThreadId: ThreadId,
-      options: { readonly requireWorkspace: boolean; readonly includePendingRestores: boolean },
+      options: {
+        readonly requireWorkspace: boolean;
+        readonly includePendingRestores: boolean;
+        readonly excludeSharedReadOnly: boolean;
+      },
     ) =>
       sql<{ readonly thread_id: string }>`
         WITH candidate_thread_ids(thread_id) AS MATERIALIZED (
@@ -304,22 +331,40 @@ export const layerFromProjectStore: Layer.Layer<
               THEN json_extract(t.payload_json, '$.lineage.readOnlyWorkspace') END,
             0
           ) != 1
+          ${
+            options.excludeSharedReadOnly
+              ? sql`
+                  AND COALESCE(
+                    CASE WHEN json_valid(t.payload_json)
+                      THEN json_extract(t.payload_json, '$.lineage.sharedReadOnly') END,
+                    0
+                  ) != 1
+                `
+              : sql``
+          }
       `;
 
-    const selectBusyCandidateThreadIds = (sql: SqlClient.SqlClient, excludedThreadId: ThreadId) =>
+    const selectBusyCandidateThreadIds = (
+      sql: SqlClient.SqlClient,
+      excludedThreadId: ThreadId,
+      excludeSharedReadOnly: boolean,
+    ) =>
       selectCandidateThreadIds(sql, excludedThreadId, {
         requireWorkspace: false,
         includePendingRestores: false,
+        excludeSharedReadOnly,
       });
 
     const selectWorkspaceCandidateThreadIds = (
       sql: SqlClient.SqlClient,
       excludedThreadId: ThreadId,
       includePendingRestores: boolean,
+      excludeSharedReadOnly: boolean,
     ) =>
       selectCandidateThreadIds(sql, excludedThreadId, {
         requireWorkspace: true,
         includePendingRestores,
+        excludeSharedReadOnly,
       });
 
     // A directory that exists but has no Git directory cannot be another task's checkout, so it
@@ -352,6 +397,7 @@ export const layerFromProjectStore: Layer.Layer<
         if (!input.preparingWorkspace) yield* requireIsolatedWorkspace(input.thread);
         const sideChat = input.thread.lineage.sideChat === true;
         const readOnly = sideChat || input.thread.lineage.readOnlyWorkspace === true;
+        const sharedReadOnly = input.thread.lineage.sharedReadOnly === true;
         const capabilities =
           !readOnly || instance === undefined
             ? undefined
@@ -395,7 +441,11 @@ export const layerFromProjectStore: Layer.Layer<
           const workspace = input.thread.workspace;
           if (!readOnly && !input.preparingWorkspace && Option.isSome(projections)) {
             const candidateThreadIds = Option.isSome(sqlOption)
-              ? yield* selectBusyCandidateThreadIds(sqlOption.value, input.thread.id).pipe(
+              ? yield* selectBusyCandidateThreadIds(
+                  sqlOption.value,
+                  input.thread.id,
+                  sharedReadOnly,
+                ).pipe(
                   NodeSqliteClient.readOnly,
                   Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
                   Effect.mapError(
@@ -429,15 +479,27 @@ export const layerFromProjectStore: Layer.Layer<
                 workspace.resources.map((resource) => resource.checkoutRoot),
               );
               for (const thread of [...shell.threads, ...shell.archivedThreads]) {
-                // In-place forks inherit the parent's workspace revision and share its worktree.
+                // In-place forks and parent/child delegations inherit the parent's workspace revision;
+                // sibling subagents sharing that revision still enforce read/write exclusion.
+                const siblingSubagentReadWriteConflict =
+                  input.thread.lineage.relationshipToParent === "subagent" &&
+                  thread.lineage.relationshipToParent === "subagent" &&
+                  input.thread.lineage.parentThreadId !== thread.id &&
+                  thread.lineage.parentThreadId !== input.thread.id &&
+                  sharedReadOnly !== (thread.lineage.sharedReadOnly === true);
                 const sharesInheritedWorkspace =
                   thread.lineage.rootThreadId === input.thread.lineage.rootThreadId &&
-                  thread.workspace?.id === workspace.id;
+                  thread.workspace?.id === workspace.id &&
+                  !siblingSubagentReadWriteConflict;
                 if (
                   thread.id === input.thread.id ||
                   sharesInheritedWorkspace ||
                   thread.lineage.sideChat === true ||
                   thread.lineage.readOnlyWorkspace === true ||
+                  (sharedReadOnly && thread.lineage.sharedReadOnly === true) ||
+                  (thread.lineage.isolatedWorkspace === true &&
+                    !thread.workspace &&
+                    thread.worktreePath === null) ||
                   thread.deletedAt !== null ||
                   (!["preparing", "starting", "running", "waiting"].includes(thread.status) &&
                     (thread.pendingBackgroundTasks?.length ?? 0) === 0)
@@ -544,6 +606,144 @@ export const layerFromProjectStore: Layer.Layer<
             });
           }
         }
+        if (
+          input.targetCheckoutRoot !== undefined &&
+          !readOnly &&
+          !input.preparingWorkspace &&
+          Option.isSome(projections) &&
+          Option.isSome(repositoryResolver)
+        ) {
+          const targetRoot = input.targetCheckoutRoot;
+          const resolver = repositoryResolver.value;
+          // Fail closed: the caller already verified this directory is a Git checkout, so a probe
+          // error or a null result must not skip the busy-thread scan and let `main` be switched
+          // out from under a running task.
+          const targetIdentity = Object.hasOwn(resolver, "inspectIfRepository")
+            ? yield* resolver.inspectIfRepository(targetRoot).pipe(
+                Effect.map(Option.fromNullOr),
+                Effect.mapError(
+                  (cause) =>
+                    new RuntimePolicyResolveError({
+                      projectId: input.thread.projectId,
+                      providerInstanceId: input.modelSelection.instanceId,
+                      cause,
+                    }),
+                ),
+              )
+            : yield* resolver.inspect(targetRoot).pipe(
+                Effect.asSome,
+                Effect.mapError(
+                  (cause) =>
+                    new RuntimePolicyResolveError({
+                      projectId: input.thread.projectId,
+                      providerInstanceId: input.modelSelection.instanceId,
+                      cause,
+                    }),
+                ),
+              );
+          if (Option.isNone(targetIdentity)) {
+            return yield* new RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause: "Could not inspect the target repository checkout before switching branches.",
+            });
+          }
+          inspectedRepositories.set(targetRoot, Option.some(targetIdentity.value));
+          const candidateThreadIds = Option.isSome(sqlOption)
+            ? yield* selectBusyCandidateThreadIds(
+                sqlOption.value,
+                input.thread.id,
+                sharedReadOnly,
+              ).pipe(
+                NodeSqliteClient.readOnly,
+                Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
+                Effect.mapError(
+                  (cause) =>
+                    new RuntimePolicyResolveError({
+                      projectId: input.thread.projectId,
+                      providerInstanceId: input.modelSelection.instanceId,
+                      cause,
+                    }),
+                ),
+              )
+            : undefined;
+          if (candidateThreadIds === undefined || candidateThreadIds.length > 0) {
+            const shell = yield* projections.value
+              .getShellSnapshot(
+                candidateThreadIds === undefined ? undefined : { threadIds: candidateThreadIds },
+              )
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new RuntimePolicyResolveError({
+                      projectId: input.thread.projectId,
+                      providerInstanceId: input.modelSelection.instanceId,
+                      cause,
+                    }),
+                ),
+              );
+            const identity = targetIdentity.value;
+            for (const thread of [...shell.threads, ...shell.archivedThreads]) {
+              if (
+                thread.id === input.thread.id ||
+                thread.lineage.sideChat === true ||
+                thread.lineage.readOnlyWorkspace === true ||
+                (sharedReadOnly && thread.lineage.sharedReadOnly === true) ||
+                (thread.lineage.isolatedWorkspace === true &&
+                  !thread.workspace &&
+                  thread.worktreePath === null) ||
+                thread.deletedAt !== null ||
+                (!["preparing", "starting", "running", "waiting"].includes(thread.status) &&
+                  (thread.pendingBackgroundTasks?.length ?? 0) === 0)
+              )
+                continue;
+              let occupies = false;
+              if (thread.workspace !== undefined) {
+                occupies = thread.workspace.resources.some(
+                  (resource) =>
+                    resource.checkoutRoot === targetRoot ||
+                    resource.identity.checkoutRoot === identity.checkoutRoot ||
+                    resource.identity.gitDir === identity.gitDir,
+                );
+              } else {
+                const cwd =
+                  thread.worktreePath ??
+                  thread.projectWorkspaceRoot ??
+                  Option.getOrUndefined(
+                    yield* projects.get(thread.projectId).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new RuntimePolicyResolveError({
+                            projectId: input.thread.projectId,
+                            providerInstanceId: input.modelSelection.instanceId,
+                            cause,
+                          }),
+                      ),
+                    ),
+                  )?.workspaceRoot;
+                if (cwd !== undefined) {
+                  if (cwd === targetRoot) {
+                    occupies = true;
+                  } else {
+                    const checkout = yield* inspectRepositoryOnce(cwd);
+                    occupies =
+                      Option.isSome(checkout) &&
+                      (checkout.value.checkoutRoot === identity.checkoutRoot ||
+                        checkout.value.gitDir === identity.gitDir);
+                  }
+                }
+              }
+              if (occupies) {
+                return yield* new RuntimePolicyResolveError({
+                  projectId: input.thread.projectId,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  cause:
+                    "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.",
+                });
+              }
+            }
+          }
+        }
         const cwd =
           (input.thread.workspace === undefined
             ? undefined
@@ -587,6 +787,7 @@ export const layerFromProjectStore: Layer.Layer<
                   sqlOption.value,
                   input.thread.id,
                   Option.isSome(workspaceRestore),
+                  sharedReadOnly,
                 ).pipe(
                   NodeSqliteClient.readOnly,
                   Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
@@ -602,6 +803,7 @@ export const layerFromProjectStore: Layer.Layer<
                 thread.id !== input.thread.id &&
                 thread.lineage.sideChat !== true &&
                 thread.lineage.readOnlyWorkspace !== true &&
+                !(sharedReadOnly && thread.lineage.sharedReadOnly === true) &&
                 thread.deletedAt === null &&
                 thread.workspace !== undefined,
             );

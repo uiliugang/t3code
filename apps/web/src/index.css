@@ -2296,6 +2296,36 @@ code {
   margin-top: 0.25rem;
 }
 
+.work-item-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 0.5rem 0.25rem;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.work-item-markdown h1 {
+  font-size: 1rem;
+}
+
+.work-item-markdown h2 {
+  font-size: 0.9375rem;
+}
+
+.work-item-markdown :is(p, ul, ol, blockquote, pre),
+.work-item-markdown > :is(.chat-markdown-table-container, .chat-markdown-codeblock) {
+  margin-block: 0.25rem;
+}
+
+.work-item-markdown li + li,
+.work-item-markdown li > :is(ul, ol),
+.work-item-markdown > :first-child {
+  margin-top: 0;
+}
+
+.work-item-markdown li > :is(ul, ol),
+.work-item-markdown > :last-child {
+  margin-bottom: 0;
+}
+
 /* GitHub-style task lists: the checkbox replaces the list marker. */
 .chat-markdown li.task-list-item {
   list-style-type: none;

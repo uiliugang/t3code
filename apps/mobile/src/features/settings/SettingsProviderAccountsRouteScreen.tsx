@@ -1,4 +1,9 @@
 import { canSignOutOfAcpAgent } from "@t3tools/client-runtime/acp-sessions";
+import {
+  plaintextStorageQuestion,
+  providerSignOutBlocked,
+  providerSignOutNote,
+} from "@t3tools/client-runtime/provider-sign-in";
 import type { ProvidersEnvironment } from "@t3tools/client-runtime/providers-matrix";
 import { usageAccessReadsSentence } from "@t3tools/client-runtime/state/usage-access";
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
@@ -952,6 +957,7 @@ function ProviderAccount({
   const canSignOut =
     !active &&
     (signOutOfAgent || (signedIn && (provider.auth.canLogout ?? provider.setup?.canAuthenticate)));
+  const signOutBlocked = active ? null : providerSignOutBlocked(provider);
   const agentAction = active ? undefined : provider.auth.action;
   const documentationUrl = needsExternalSetup ? provider.setup?.documentationUrl : undefined;
   const showCallback =
@@ -1006,24 +1012,29 @@ function ProviderAccount({
     void run(() => start(methodId ? { environmentId, input: { instanceId, methodId } } : target));
   }
   function signOut() {
-    Dialog.alert(
-      t("Sign out?"),
-      t("Running threads sharing this sign-in on {name} will stop. Thread history is kept.", {
+    if (signOutBlocked !== null) {
+      Dialog.alert(gt`Can't sign out`, m(signOutBlocked));
+      return;
+    }
+    const warning = t(
+      "Running threads sharing this sign-in on {name} will stop. Thread history is kept.",
+      {
         name: environment.label,
-      }),
-      [
-        { text: t("Cancel"), style: "cancel" },
-        {
-          text: t("Sign out"),
-          style: "destructive",
-          onPress: () => {
-            void run(() => (signOutOfAgent ? logoutAgent(target) : logout(target))).then((done) => {
-              if (done && signOutOfAgent) setSignedOutOfAgent(true);
-            });
-          },
-        },
-      ],
+      },
     );
+    const note = providerSignOutNote(provider, environment.label);
+    Dialog.alert(t("Sign out?"), note === null ? warning : `${warning}\n\n${m(note)}`, [
+      { text: t("Cancel"), style: "cancel" },
+      {
+        text: t("Sign out"),
+        style: "destructive",
+        onPress: () => {
+          void run(() => (signOutOfAgent ? logoutAgent(target) : logout(target))).then((done) => {
+            if (done && signOutOfAgent) setSignedOutOfAgent(true);
+          });
+        },
+      },
+    ]);
   }
   function openDocs(docsUrl: string) {
     void tryOpenExternalUrl(docsUrl).then((opened) => {
@@ -1087,7 +1098,7 @@ function ProviderAccount({
           },
         ]
       : []),
-    ...(canSignOut
+    ...(canSignOut || signOutBlocked !== null
       ? [
           {
             id: "signOut",
@@ -1205,6 +1216,7 @@ function ProviderAccount({
         {interaction?.type === "deviceCode" ||
         interaction?.type === "terminal" ||
         interaction?.type === "credentials" ||
+        interaction?.type === "plaintextStorage" ||
         showCallback ||
         error ||
         auth.error ? (
@@ -1252,6 +1264,25 @@ function ProviderAccount({
                       if (sent) setDraft({ id: "", values: {} });
                     });
                   }}
+                />
+              </>
+            ) : null}
+            {interaction?.type === "plaintextStorage" ? (
+              <>
+                <Text className="text-foreground">
+                  {m(plaintextStorageQuestion(name, environment.label))}
+                </Text>
+                <SettingsActionRow
+                  icon="doc.text"
+                  label={gt`Save without encryption`}
+                  disabled={disabled}
+                  onPress={() => void send({ type: "plaintextStorage", allow: true })}
+                />
+                <SettingsActionRow
+                  icon="xmark"
+                  label={gt`Don't save`}
+                  disabled={disabled}
+                  onPress={() => void send({ type: "plaintextStorage", allow: false })}
                 />
               </>
             ) : null}

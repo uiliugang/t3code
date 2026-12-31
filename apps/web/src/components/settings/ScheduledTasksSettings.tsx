@@ -599,6 +599,7 @@ function ScheduledTaskEnvironmentList({
   readonly onUseTemplate: ((template: Partial<DraftState>) => void) | undefined;
 }) {
   const messages = useMessages();
+  const t = useUiTranslation();
   const gt = useGT();
   const { scope, environments } = useSettingsScope();
   const connectedIds = environments.flatMap((environment) =>
@@ -641,7 +642,7 @@ function ScheduledTaskEnvironmentList({
     const label = settingsScopeEnvironmentLabel(environment, environments);
     if (!connected) {
       summaries["Not connected:"]!.push(
-        `${label} (${connectionStatusTitle(environment.connection, messages)})`,
+        `${label} (${connectionStatusTitle(environment.connection, t)})`,
       );
     } else if (error !== null) {
       summaries["Could not load scheduled tasks:"]!.push(`${label}: ${error}`);
@@ -673,10 +674,10 @@ function ScheduledTaskEnvironmentList({
               >
                 <ConnectionStatusDot
                   dotClassName={connectionPhaseDotClassName(environment.connection.phase)}
-                  tooltipText={connectionStatusTitle(environment.connection, messages)}
+                  tooltipText={connectionStatusTitle(environment.connection, t)}
                 />
                 <span className="text-xs text-muted-foreground">
-                  {connectionStatusTitle(environment.connection, messages)}
+                  {connectionStatusTitle(environment.connection, t)}
                 </span>
               </EnvironmentRow>
               {tasks?.map((task) => (

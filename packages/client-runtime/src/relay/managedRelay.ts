@@ -396,6 +396,18 @@ export interface ManagedRelayAuthorization {
   readonly thumbprint: string;
 }
 
+export type ManagedRelayDpopSubjectAuth<E = never> =
+  | {
+      readonly clerkToken: string;
+      readonly accountId?: undefined;
+      readonly resolveClerkToken?: undefined;
+    }
+  | {
+      readonly accountId: string;
+      readonly resolveClerkToken: Effect.Effect<string, E>;
+      readonly clerkToken?: undefined;
+    };
+
 export interface ManagedRelayClientLayerOptions {
   readonly relayUrl: string;
   readonly clientId: RelayPublicClientId;
@@ -454,12 +466,13 @@ export class ManagedRelayClient extends Context.Service<
       readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
       readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
     }) => Effect.Effect<RelayEnvironmentStatusResponse, ManagedRelayClientError>;
-    readonly connectEnvironment: (input: {
-      readonly clerkToken: string;
-      readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
-      readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
-      readonly deviceId?: string;
-    }) => Effect.Effect<RelayEnvironmentConnectResponse, ManagedRelayClientError>;
+    readonly connectEnvironment: <E = never>(
+      input: ManagedRelayDpopSubjectAuth<E> & {
+        readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
+        readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
+        readonly deviceId?: string;
+      },
+    ) => Effect.Effect<RelayEnvironmentConnectResponse, ManagedRelayClientError | E>;
     readonly registerDevice: (input: {
       readonly clerkToken: string;
       readonly payload: RelayDeviceRegistrationRequest;
@@ -720,94 +733,124 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     },
   );
 
-  const obtainAccessToken = Effect.fn("clientRuntime.managedRelay.obtainAccessToken")(
-    function* (input: {
-      readonly clerkToken: string;
+  const obtainAccessToken = Effect.fn("clientRuntime.managedRelay.obtainAccessToken")(function* <
+    E = never,
+  >(
+    input: ManagedRelayDpopSubjectAuth<E> & {
       readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
       readonly thumbprint: string;
-    }) {
+    },
+  ): Effect.fn.Return<ManagedRelayAccessTokenCacheEntry, ManagedRelayClientError | E> {
+    yield* Effect.annotateCurrentSpan({
+      "relay.client_id": options.clientId,
+      "relay.scopes": input.scopes.join(" "),
+    });
+    const nowMillis = yield* Clock.currentTimeMillis;
+    const accountId =
+      input.clerkToken !== undefined
+        ? yield* relayAccountId(input.clerkToken)
+        : input.accountId.length > 0
+          ? Option.some(input.accountId)
+          : Option.none<string>();
+    if (Option.isNone(accountId)) {
       yield* Effect.annotateCurrentSpan({
-        "relay.client_id": options.clientId,
-        "relay.scopes": input.scopes.join(" "),
+        "relay.token_cache.result": "bypass",
+        "relay.token_cache.bypass_reason": "invalid_subject_token",
       });
-      const nowMillis = yield* Clock.currentTimeMillis;
-      const accountId = yield* relayAccountId(input.clerkToken);
-      if (Option.isNone(accountId)) {
+      const clerkToken =
+        input.clerkToken !== undefined ? input.clerkToken : yield* input.resolveClerkToken;
+      const exchangeStartMillis = yield* Clock.currentTimeMillis;
+      const response = yield* exchangeAccessToken({ clerkToken, scopes: input.scopes });
+      return {
+        accountId: "",
+        clientId: options.clientId,
+        relayUrl,
+        thumbprint: input.thumbprint,
+        scopes: input.scopes,
+        accessToken: response.access_token,
+        expiresAtMillis: exchangeStartMillis + response.expires_in * 1_000,
+      } satisfies ManagedRelayAccessTokenCacheEntry;
+    }
+    const match = {
+      accountId: accountId.value,
+      clientId: options.clientId,
+      relayUrl,
+      thumbprint: input.thumbprint,
+      scopes: input.scopes,
+      nowMillis,
+    };
+    const cached = (yield* SynchronizedRef.get(cachedTokens)).find((token) =>
+      tokenMatches(token, match),
+    );
+    if (cached) {
+      yield* Effect.annotateCurrentSpan({
+        "relay.token_cache.result": "hit",
+      });
+      return cached;
+    }
+    return yield* SynchronizedRef.modifyEffect(cachedTokens, (tokens) =>
+      Effect.gen(function* () {
+        const lookupMillis = yield* Clock.currentTimeMillis;
+        const activeTokens = tokens.filter(
+          (token) => token.expiresAtMillis > lookupMillis + ACCESS_TOKEN_RENEWAL_SKEW_MS,
+        );
+        const cached = activeTokens.find((token) =>
+          tokenMatches(token, { ...match, nowMillis: lookupMillis }),
+        );
+        if (cached) {
+          yield* Effect.annotateCurrentSpan({
+            "relay.token_cache.result": "hit",
+          });
+          return [cached, activeTokens] as const;
+        }
         yield* Effect.annotateCurrentSpan({
-          "relay.token_cache.result": "bypass",
-          "relay.token_cache.bypass_reason": "invalid_subject_token",
+          "relay.token_cache.result": "miss",
         });
-        const response = yield* exchangeAccessToken(input);
-        return {
-          accountId: "",
+        const clerkToken =
+          input.clerkToken !== undefined ? input.clerkToken : yield* input.resolveClerkToken;
+        const resolvedAccountId =
+          input.clerkToken !== undefined ? accountId : yield* relayAccountId(clerkToken);
+        const cacheableAccountId =
+          Option.isSome(resolvedAccountId) && resolvedAccountId.value === accountId.value
+            ? resolvedAccountId.value
+            : null;
+        if (cacheableAccountId === null) {
+          yield* Effect.annotateCurrentSpan({
+            "relay.token_cache.result": "bypass",
+            "relay.token_cache.bypass_reason": Option.isNone(resolvedAccountId)
+              ? "invalid_subject_token"
+              : "account_mismatch",
+          });
+        }
+        const exchangeStartMillis = yield* Clock.currentTimeMillis;
+        const response = yield* exchangeAccessToken({ clerkToken, scopes: input.scopes });
+        const next: ManagedRelayAccessTokenCacheEntry = {
+          accountId: cacheableAccountId ?? "",
           clientId: options.clientId,
           relayUrl,
           thumbprint: input.thumbprint,
           scopes: input.scopes,
           accessToken: response.access_token,
-          expiresAtMillis: nowMillis + response.expires_in * 1_000,
-        } satisfies ManagedRelayAccessTokenCacheEntry;
-      }
-      const match = {
-        accountId: accountId.value,
-        clientId: options.clientId,
-        relayUrl,
-        thumbprint: input.thumbprint,
-        scopes: input.scopes,
-        nowMillis,
-      };
-      const cached = (yield* SynchronizedRef.get(cachedTokens)).find((token) =>
-        tokenMatches(token, match),
-      );
-      if (cached) {
-        yield* Effect.annotateCurrentSpan({
-          "relay.token_cache.result": "hit",
-        });
-        return cached;
-      }
-      return yield* SynchronizedRef.modifyEffect(cachedTokens, (tokens) =>
-        Effect.gen(function* () {
-          const lookupMillis = yield* Clock.currentTimeMillis;
-          const activeTokens = tokens.filter(
-            (token) => token.expiresAtMillis > lookupMillis + ACCESS_TOKEN_RENEWAL_SKEW_MS,
-          );
-          const cached = activeTokens.find((token) =>
-            tokenMatches(token, { ...match, nowMillis: lookupMillis }),
-          );
-          if (cached) {
-            yield* Effect.annotateCurrentSpan({
-              "relay.token_cache.result": "hit",
-            });
-            return [cached, activeTokens] as const;
-          }
-          yield* Effect.annotateCurrentSpan({
-            "relay.token_cache.result": "miss",
-          });
-          const response = yield* exchangeAccessToken(input);
-          const next: ManagedRelayAccessTokenCacheEntry = {
-            accountId: accountId.value,
-            clientId: options.clientId,
-            relayUrl,
-            thumbprint: input.thumbprint,
-            scopes: input.scopes,
-            accessToken: response.access_token,
-            expiresAtMillis: lookupMillis + response.expires_in * 1_000,
-          };
-          const nextTokens = [...activeTokens, next];
-          if (options.accessTokenStore) {
-            yield* options.accessTokenStore.save(nextTokens);
-          }
-          return [next, nextTokens] as const;
-        }),
-      ).pipe(Effect.withSpan("clientRuntime.managedRelay.tokenCacheCriticalSection"));
-    },
-  );
+          expiresAtMillis: exchangeStartMillis + response.expires_in * 1_000,
+        };
+        if (cacheableAccountId === null) {
+          return [next, activeTokens] as const;
+        }
+        const nextTokens = [...activeTokens, next];
+        if (options.accessTokenStore) {
+          yield* options.accessTokenStore.save(nextTokens);
+        }
+        return [next, nextTokens] as const;
+      }),
+    ).pipe(Effect.withSpan("clientRuntime.managedRelay.tokenCacheCriticalSection"));
+  });
 
-  const authorize = Effect.fn("clientRuntime.managedRelay.authorize")(function* (input: {
-    readonly clerkToken: string;
-    readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
-    readonly target: DpopProofTarget;
-  }) {
+  const authorize = Effect.fn("clientRuntime.managedRelay.authorize")(function* <E = never>(
+    input: ManagedRelayDpopSubjectAuth<E> & {
+      readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
+      readonly target: DpopProofTarget;
+    },
+  ): Effect.fn.Return<ManagedRelayAuthorization, ManagedRelayClientError | E> {
     yield* Effect.annotateCurrentSpan({
       "relay.client_id": options.clientId,
       "relay.scopes": input.scopes.join(" "),
@@ -815,8 +858,12 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       "url.full": input.target.url,
     });
     const thumbprint = yield* signer.thumbprint;
+    const subjectAuth: ManagedRelayDpopSubjectAuth<E> =
+      input.clerkToken !== undefined
+        ? { clerkToken: input.clerkToken }
+        : { accountId: input.accountId, resolveClerkToken: input.resolveClerkToken };
     const token = yield* obtainAccessToken({
-      clerkToken: input.clerkToken,
+      ...subjectAuth,
       scopes: input.scopes,
       thumbprint,
     });
@@ -847,17 +894,18 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     },
   );
 
-  const runDpopRequest = <A>(
-    input: {
-      readonly clerkToken: string;
+  const runDpopRequest = <A, E = never>(
+    input: ManagedRelayDpopSubjectAuth<E> & {
       readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
       readonly target: DpopProofTarget;
     },
     request: (
       authorization: ManagedRelayAuthorization,
     ) => Effect.Effect<A, ManagedRelayClientError>,
-  ): Effect.Effect<A, ManagedRelayClientError> => {
-    const attempt = (refreshRejectedToken: boolean): Effect.Effect<A, ManagedRelayClientError> =>
+  ): Effect.Effect<A, ManagedRelayClientError | E> => {
+    const attempt = (
+      refreshRejectedToken: boolean,
+    ): Effect.Effect<A, ManagedRelayClientError | E> =>
       authorize(input).pipe(
         Effect.flatMap((authorization) =>
           request(authorization).pipe(
@@ -1037,13 +1085,23 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
             ),
       );
     }, Effect.withSpan("clientRuntime.managedRelay.getEnvironmentStatus")),
-    connectEnvironment: Effect.fnUntraced(function* (input) {
+    connectEnvironment: Effect.fnUntraced(function* <E = never>(
+      input: ManagedRelayDpopSubjectAuth<E> & {
+        readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
+        readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
+        readonly deviceId?: string;
+      },
+    ): Effect.fn.Return<RelayEnvironmentConnectResponse, ManagedRelayClientError | E> {
       yield* Effect.annotateCurrentSpan({
         "environment.id": input.environmentId,
       });
+      const subjectAuth: ManagedRelayDpopSubjectAuth<E> =
+        input.clerkToken !== undefined
+          ? { clerkToken: input.clerkToken }
+          : { accountId: input.accountId, resolveClerkToken: input.resolveClerkToken };
       return yield* runDpopRequest(
         {
-          clerkToken: input.clerkToken,
+          ...subjectAuth,
           scopes: input.scopes,
           target: dpopProofTargets.connectEnvironment(input.environmentId),
         },

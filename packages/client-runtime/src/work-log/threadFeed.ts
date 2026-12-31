@@ -57,6 +57,7 @@ import type {
   ChatAttachment,
   EnvironmentId,
   MessageId,
+  NodeId,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2ExecutionNode,
@@ -1552,6 +1553,7 @@ function groupFeedEntriesByRun(
   runlessKey: RunId | null;
   wakeTargetByRunId: ReadonlyMap<RunId, RunId>;
   wakeEntryIds: ReadonlySet<string>;
+  redundantWakeEntryIds: ReadonlySet<string>;
 } {
   const promptIndexByRunId = new Map<RunId, number>();
   for (const [index, entry] of feed.entries()) {
@@ -1571,6 +1573,7 @@ function groupFeedEntriesByRun(
   let pendingUserBoundary: string | null = null;
   const wakeTargetByRunId = new Map<RunId, RunId>();
   const wakeEntryIds = new Set<string>();
+  const redundantWakeEntryIds = new Set<string>();
   const wakes = createSubagentWakeMatcher();
   let previousKey: RunId | null = null;
   for (const [index, entry] of feed.entries()) {
@@ -1596,13 +1599,19 @@ function groupFeedEntriesByRun(
     if (!ownRunId) continue;
     if (
       previousKey !== null &&
-      previousKey !== ownRunId &&
-      !separateWakeRunIds.has(ownRunId) &&
       entry.type === "activity-group" &&
-      wakes.matches(entry.activities[0]?.projectedItem.item, previousKey)
+      wakes.matches(entry.activities[0]?.projectedItem.item, previousKey) &&
+      (previousKey === ownRunId || !separateWakeRunIds.has(ownRunId))
     ) {
-      wakeTargetByRunId.set(ownRunId, previousKey);
-      wakeEntryIds.add(entry.id);
+      if (previousKey !== ownRunId) {
+        wakeTargetByRunId.set(ownRunId, previousKey);
+        wakeEntryIds.add(entry.id);
+      } else if (
+        entry.activities.length === 1 &&
+        wakes.matchesSettledDelegatedTask(entry.activities[0]?.projectedItem.item, previousKey)
+      ) {
+        redundantWakeEntryIds.add(entry.id);
+      }
     }
     // Resumed subagents keep their original turn position and fold, leaving later run folds under their own prompts.
     const resolvedRunId =
@@ -1632,7 +1641,7 @@ function groupFeedEntriesByRun(
     }
     group.entries.push(entry);
   }
-  return { groupsByRunId, runlessKey, wakeTargetByRunId, wakeEntryIds };
+  return { groupsByRunId, runlessKey, wakeTargetByRunId, wakeEntryIds, redundantWakeEntryIds };
 }
 
 function feedRunGroupIsStreaming(group: FeedRunGroup): boolean {
@@ -2342,7 +2351,7 @@ export function deriveThreadFeedPresentation(
   const failedRunIds = failedFeedRunIds(feed, latestRun);
   const zen = toolCallVisibility === "zen";
   const answering = isWorking && latestRun?.turnEnded !== true;
-  const { groupsByRunId, runlessKey } = groupFeedEntriesByRun(
+  const { groupsByRunId, runlessKey, redundantWakeEntryIds } = groupFeedEntriesByRun(
     start === 0 ? feed : feed.slice(start),
     separateSubagentWakeRunIds(latestRun),
   );
@@ -2460,6 +2469,8 @@ export function deriveThreadFeedPresentation(
         display.hasSubagents === true,
         display.cutOffRun,
       );
+  // Cross-run wakes stay reachable when their run fold expands; same-run duplicates stay hidden
+  // whenever their subagent row is visible (in zen mode, only failed subagent rows stay visible).
   const collapsedEntryIds = new Set<string>();
   for (const fold of foldsByAnchorId.values()) {
     if (!expandedRunIds.has(fold.runId)) {
@@ -2514,6 +2525,37 @@ export function deriveThreadFeedPresentation(
           resolve,
         ),
       );
+    }
+  }
+  const visibleSubagentIds = new Set<NodeId>();
+  if (display.hasSubagents) {
+    for (const agents of agentsByRun.values()) {
+      for (const activity of agents.visible) {
+        if (activity.projectedItem.item.type === "subagent") {
+          visibleSubagentIds.add(activity.projectedItem.item.subagentId);
+        }
+      }
+    }
+  } else {
+    for (const entry of sourceFeed) {
+      if (collapsedEntryIds.has(entry.id) || !isAgentGroup(entry)) continue;
+      for (const activity of entry.activities) {
+        if (activity.projectedItem.item.type === "subagent") {
+          visibleSubagentIds.add(activity.projectedItem.item.subagentId);
+        }
+      }
+    }
+  }
+  for (const entry of sourceFeed) {
+    if (!redundantWakeEntryIds.has(entry.id)) continue;
+    const item =
+      entry.type === "activity-group" ? entry.activities[0]?.projectedItem.item : undefined;
+    if (
+      item?.type === "notification" &&
+      item.source.kind === "delegated_task" &&
+      item.source.taskIds.every((id) => visibleSubagentIds.has(id))
+    ) {
+      collapsedEntryIds.add(entry.id);
     }
   }
   const liveAgents = liveFold && agentsByRun.get(liveFold.runId);

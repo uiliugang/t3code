@@ -24,6 +24,7 @@ import {
   AuthEnvironmentScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  AuthSourceControlWriteScope,
   AuthSessionId,
   CALM_HOST_PRESSURE,
   CheckpointId,
@@ -5639,6 +5640,7 @@ it.effect(
         ORCHESTRATION_V2_WS_METHODS.subscribeShell,
         ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
         WS_METHODS.serverProbe,
+        WS_METHODS.vcsCreateWorktree,
       ] as const;
       type TestedTag = (typeof tested)[number];
       type AllWsTag = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
@@ -5661,7 +5663,10 @@ it.effect(
               () => Stream.empty,
             ),
             group.toLayerHandler(WS_METHODS.serverProbe, () => Effect.succeed({})),
-            RpcAuthorization.layer([AuthOrchestrationReadScope]),
+            group.toLayerHandler(WS_METHODS.vcsCreateWorktree, () =>
+              Effect.succeed({ worktree: { path: "/tmp/wt", refName: "main" } }),
+            ),
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthSourceControlWriteScope]),
             makeRpcInstrumentationLayer({ userAgent: undefined, surface: undefined }),
           ),
         ),
@@ -5684,9 +5689,23 @@ it.effect(
           }),
         ),
         client[WS_METHODS.serverProbe]({}),
+        client[WS_METHODS.vcsCreateWorktree]({
+          cwd: "/repo",
+          refName: "main",
+          path: null,
+          ahead: true,
+        }).pipe(Effect.withSpan("GET")),
+        client[WS_METHODS.vcsCreateWorktree]({
+          cwd: "/repo",
+          refName: "main",
+          path: null,
+        }).pipe(Effect.withSpan("GET")),
       ]).pipe(Effect.withTracer(tracer), Effect.withTracerEnabled(true));
 
       const byName = new Map(spans.map((span) => [span.name, span]));
+      const createWorktreeSpans = spans.filter(
+        (span) => span.name === `ws.rpc.${WS_METHODS.vcsCreateWorktree}`,
+      );
       assert.strictEqual(
         byName
           .get(`ws.rpc.${ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput}`)
@@ -5709,5 +5728,10 @@ it.effect(
       assert.isUndefined(
         byName.get(`ws.rpc.${WS_METHODS.serverProbe}`)?.attributes.get("t3.trace.long_lived"),
       );
+      assert.strictEqual(createWorktreeSpans.length, 2);
+      assert.isTrue(Option.isNone(createWorktreeSpans[0]!.parent));
+      assert.strictEqual(createWorktreeSpans[0]?.attributes.get("t3.trace.long_lived"), true);
+      assert.isTrue(Option.isNone(createWorktreeSpans[1]!.parent));
+      assert.isUndefined(createWorktreeSpans[1]?.attributes.get("t3.trace.long_lived"));
     }).pipe(Effect.scoped),
 );

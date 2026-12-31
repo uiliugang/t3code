@@ -19,6 +19,7 @@ import {
   WorkItemError,
   WorkItemExecutionId,
   WorkItemId,
+  isBotLaneThreadId,
   isMeituanServiceEnabled,
   parseBranchIssueUrl,
   IssueTrackerKind,
@@ -77,6 +78,10 @@ import {
 } from "./deliveryDecision.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  unwatchBotLaunchedThreadInSettings,
+  watchBotLaunchedThreadInSettings,
+} from "../assistant/botSupervisionLists.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 export class WorkItemService extends Context.Service<
@@ -578,17 +583,20 @@ const make = Effect.gen(function* () {
             Effect.gen(function* () {
               if (execution.runId === null) return;
               const result = yield* Effect.result(
-                threads.getThreadRecords(execution.threadId, [
-                  "runs",
-                  "nodes",
-                  "runtimeRequests",
-                  "turnItems",
-                  "messages",
-                  "subagents",
-                  "providerThreads",
-                  "checkpointScopes",
-                  "checkpoints",
-                ]),
+                threads.getThreadRecords(
+                  execution.threadId,
+                  [
+                    "runs",
+                    "nodes",
+                    "runtimeRequests",
+                    "messages",
+                    "subagents",
+                    "providerThreads",
+                    "checkpointScopes",
+                    "checkpoints",
+                  ],
+                  { runtimeRequestStatuses: ["pending"] },
+                ),
               );
               if (result._tag === "Failure") {
                 if (executionIsActive(execution) && execution.status !== "recovering")
@@ -690,6 +698,23 @@ const make = Effect.gen(function* () {
                 owned.runIds,
                 yield* nowIso,
               );
+              const failedRun =
+                status === "failed" && (progress.resultRun ?? root).status === "failed"
+                  ? (progress.resultRun ?? root)
+                  : null;
+              const failedTurnItems =
+                failedRun === null
+                  ? []
+                  : yield* threads
+                      .getThreadRecords(execution.threadId, ["turnItems"], {
+                        turnItemRunId: failedRun.id,
+                        turnItemTypes: ["error"],
+                        turnItemStatuses: ["failed"],
+                      })
+                      .pipe(
+                        Effect.map((failed) => failed.turnItems),
+                        Effect.orElseSucceed(() => []),
+                      );
               yield* updateExecution(
                 item.id,
                 execution.id,
@@ -701,8 +726,8 @@ const make = Effect.gen(function* () {
                   summary,
                   error:
                     status === "failed"
-                      ? (latestRootProviderFailure(progress.resultRun ?? root, records.turnItems)
-                          ?.message ?? "Agent execution failed. Open its conversation for details.")
+                      ? (latestRootProviderFailure(failedRun, failedTurnItems)?.message ??
+                        "Agent execution failed. Open its conversation for details.")
                       : null,
                   ...evidence,
                 },
@@ -757,6 +782,43 @@ const make = Effect.gen(function* () {
         "checkpoints",
       ]),
     };
+  });
+
+  // Covered by the enclosing WorkItemService.drain span.
+  const watchBotLaunchedWorkItemThread = Effect.fnUntraced(function* (
+    callerThreadId: ThreadId,
+    threadId: ThreadId,
+    respectExcluded: boolean,
+  ) {
+    const currentSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (
+      currentSettings !== null &&
+      currentSettings.botEnabled &&
+      (currentSettings.botThreadId === callerThreadId || isBotLaneThreadId(callerThreadId))
+    ) {
+      yield* watchBotLaunchedThreadInSettings({
+        settingsService: settings,
+        threadId,
+        respectExcluded,
+      });
+    }
+  });
+
+  // Covered by the enclosing WorkItemService.drain span.
+  const unwatchBotLaunchedWorkItemThread = Effect.fnUntraced(function* (
+    callerThreadId: ThreadId,
+    threadId: ThreadId,
+  ) {
+    const currentSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (
+      currentSettings !== null &&
+      (currentSettings.botThreadId === callerThreadId || isBotLaneThreadId(callerThreadId))
+    ) {
+      yield* unwatchBotLaunchedThreadInSettings({
+        settingsService: settings,
+        threadId,
+      });
+    }
   });
 
   const runPending = Effect.fn("WorkItemService.drain", { attributes: routineSpan })(function* () {
@@ -822,6 +884,13 @@ const make = Effect.gen(function* () {
                     row.caller_thread_id === null
                       ? null
                       : yield* threads.getThreadShell(ThreadId.make(row.caller_thread_id));
+                  if (caller !== null && execution.sideChatOf === undefined) {
+                    yield* watchBotLaunchedWorkItemThread(
+                      caller.id,
+                      execution.threadId,
+                      execution.status === "recovering",
+                    );
+                  }
                   const result = yield* Effect.result(
                     row.caller_thread_id !== null && caller === null
                       ? Effect.fail(
@@ -845,10 +914,12 @@ const make = Effect.gen(function* () {
                                 : {}),
                               createdBy: caller === null ? "user" : "agent",
                               creationSource: "server",
+                              ...(caller === null ? {} : { launchedFrom: { threadId: caller.id } }),
                               initialMessage: {
                                 messageId: MessageId.make(`work-item:${execution.id}`),
                                 text: execution.prompt,
                                 attachments: [],
+                                ...(caller === null ? {} : { senderThreadId: caller.id }),
                               },
                             })
                           : launchSideChat(
@@ -893,6 +964,9 @@ const make = Effect.gen(function* () {
                       return;
                     }
                     if (shell.success === null) {
+                      if (caller !== null && execution.sideChatOf === undefined) {
+                        yield* unwatchBotLaunchedWorkItemThread(caller.id, execution.threadId);
+                      }
                       yield* updateExecution(item.id, execution.id, {
                         status: "failed",
                         error:

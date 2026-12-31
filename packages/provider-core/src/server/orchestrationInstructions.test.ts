@@ -3,17 +3,27 @@ import { type EffectiveSkill, SkillId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import {
+  buildInstructionSections,
+  resolveInstructionDeliveryMode,
+  resolveInstructionRole,
+  stripT3PromptInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+  T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   formatExplicitInvokedSkillBlock,
   formatManagedSkillsIndexBlock,
   formatManagedSkillsIndexForPlan,
   matchExplicitManagedSkillInvocation,
   resolveExplicitManagedSkillPrompt,
+  t3AcpInstructionDelta,
+  t3AcpInstructions,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
+  type T3AcpInstructionSectionDigests,
+  type T3AcpInstructionState,
 } from "./orchestrationInstructions.ts";
 
 describe("T3 device instructions", () => {
@@ -178,7 +188,10 @@ describe("T3 device instructions", () => {
     } as const;
     const withoutBrowser = t3AcpPromptWithInstructions({ prompt: "Fix the bug.", state });
     assert.notInclude(withoutBrowser, "## T3 Code browser");
-    assert.include(withoutBrowser, T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+    assert.include(
+      withoutBrowser,
+      t3CodeOrchestrationInstructions(true, { role: "parent" }).trim(),
+    );
     assert.equal(
       t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
       "Again.",
@@ -609,4 +622,446 @@ describe("managed skills dynamic index and explicit invocation protocol", () => 
       );
     }),
   );
+});
+
+describe("layered instruction generator", () => {
+  it("emits sections in canonical cache-friendly order and isolates harness terms", () => {
+    const skillIndex = formatManagedSkillsIndexBlock({
+      skills: [makeManagedFallbackSkill({ skillId: "sk-1", declaredName: "review" })],
+    })!;
+    const codexSections = buildInstructionSections({
+      harness: "codex",
+      delegation: "native",
+      role: "parent",
+      browser: true,
+      device: true,
+      inlineVisuals: true,
+      delivery: "ordinary",
+      pullRequestLinking: true,
+      runtime: { harness: "Codex", model: "gpt-6.1-sol" },
+      runtimePolicy: {
+        cwd: "/work/app",
+        workspaceFolders: {
+          folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+          extraRoots: [],
+        },
+      },
+      managedSkillsIndex: skillIndex,
+    });
+    assert.deepEqual(
+      codexSections.map((section) => section.key),
+      [
+        "core",
+        "delegation",
+        "inline_visuals",
+        "delivery",
+        "pull_request_linking",
+        "browser",
+        "device",
+        "runtime",
+        "workspace",
+        "managed_skills",
+      ],
+    );
+    const codexCoreBytes = Buffer.byteLength(codexSections[0]!.content, "utf8");
+    assert.isAtLeast(codexCoreBytes, 1_200);
+    assert.isAtMost(codexCoreBytes, 1_600);
+    const codexJoined = codexSections.map((section) => section.content).join("\n\n");
+    assert.include(codexJoined, "`spawn_agent`");
+    assert.include(codexJoined, "children past native slots");
+    assert.include(codexJoined, "`t3_theme_read`, then `t3_theme_set`");
+    assert.notInclude(codexJoined, "`Agent`");
+    assert.notInclude(codexJoined, "run_in_background");
+    assert.notInclude(codexJoined, "Monitor");
+    assert.notInclude(codexJoined, "ScheduleWakeup");
+    assert.notInclude(codexJoined, "ToolSearch");
+
+    const claudeSections = buildInstructionSections({
+      harness: "claude",
+      delegation: "native",
+      role: "parent",
+      browser: true,
+      device: true,
+      inlineVisuals: true,
+      delivery: "ordinary",
+      pullRequestLinking: true,
+      runtime: { harness: "Claude Code" },
+    });
+    const claudeJoined = claudeSections.map((section) => section.content).join("\n\n");
+    assert.include(claudeJoined, "`Agent`");
+    assert.include(claudeJoined, "`run_in_background:false`");
+    assert.include(claudeJoined, "ToolSearch");
+    assert.include(claudeJoined, T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH);
+    assert.include(claudeJoined, "`send_to_user`");
+    assert.notInclude(claudeJoined, "### Text the user must read mid-turn");
+    assert.notInclude(claudeJoined, "spawn_agent");
+    assert.notInclude(claudeJoined, "children past native slots");
+    assert.equal(claudeJoined.match(/`send_to_user`/g)?.length, 1);
+
+    const acpJoined = buildInstructionSections({
+      harness: "acp",
+      delegation: "native",
+      role: "parent",
+      browser: false,
+      device: false,
+      inlineVisuals: true,
+      delivery: "ordinary",
+      pullRequestLinking: false,
+      interactionMode: "default",
+    })
+      .map((section) => section.content)
+      .join("\n\n");
+    assert.notInclude(acpJoined, "spawn_agent");
+    assert.notInclude(acpJoined, "run_in_background");
+    assert.notInclude(acpJoined, "Monitor");
+    assert.notInclude(acpJoined, "ScheduleWakeup");
+    assert.notInclude(acpJoined, "preview_");
+  });
+
+  it("resolves parent/child role and ordinary/tracked delivery cleanly", () => {
+    assert.equal(
+      resolveInstructionRole(
+        {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: "t1" as never,
+          },
+          delegatedFrom: undefined,
+        },
+        undefined,
+      ),
+      "parent",
+    );
+    assert.equal(
+      resolveInstructionRole(
+        {
+          lineage: {
+            parentThreadId: "p1" as never,
+            relationshipToParent: "subagent",
+            rootThreadId: "p1" as never,
+          },
+          delegatedFrom: undefined,
+        },
+        undefined,
+      ),
+      "child",
+    );
+    assert.equal(
+      resolveInstructionRole(
+        {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: "t1" as never,
+          },
+          delegatedFrom: {
+            environmentId: "env-1" as never,
+            threadId: "parent-1" as never,
+            title: "Parent",
+          },
+        },
+        undefined,
+      ),
+      "child",
+    );
+    assert.equal(resolveInstructionRole(undefined, { subagent: true }), "child");
+
+    assert.equal(resolveInstructionDeliveryMode(undefined), "ordinary");
+    assert.equal(resolveInstructionDeliveryMode({ issues: [] }), "ordinary");
+    assert.equal(resolveInstructionDeliveryMode({ issues: [{} as never] }), "tracked");
+
+    const ordinaryText = buildInstructionSections({
+      harness: "codex",
+      delegation: "native",
+      role: "parent",
+      browser: false,
+      device: false,
+      inlineVisuals: true,
+      delivery: "ordinary",
+      pullRequestLinking: false,
+    })
+      .map((section) => section.content)
+      .join("\n\n");
+    const trackedText = buildInstructionSections({
+      harness: "codex",
+      delegation: "native",
+      role: "parent",
+      browser: false,
+      device: false,
+      inlineVisuals: true,
+      delivery: "tracked",
+      pullRequestLinking: false,
+    })
+      .map((section) => section.content)
+      .join("\n\n");
+    assert.include(ordinaryText, "work_item_associate_issue");
+    assert.notInclude(ordinaryText, "work_item_update_delivery_scope");
+    assert.include(trackedText, "work_item_update_delivery_scope");
+    assert.include(trackedText, "work_item_confirm_delivery_scope");
+    assert.include(trackedText, "work_item_report_release");
+    assert.include(trackedText, "work_item_report_delivery_exception");
+  });
+
+  it("delivers incremental deltas, explicit revocations, and full compaction/legacy recovery across a 17-turn ACP sequence", () => {
+    const skillReview = makeManagedFallbackSkill({ skillId: "sk-review", declaredName: "review" });
+    const skillRelease = makeManagedFallbackSkill({
+      skillId: "sk-release",
+      declaredName: "release",
+    });
+    const skillReviewV2 = makeManagedFallbackSkill({
+      skillId: "sk-review",
+      declaredName: "review",
+      description: "Updated review checklist",
+    });
+    const skills1 = formatManagedSkillsIndexBlock({ skills: [skillReview] })!;
+    const skills2 = formatManagedSkillsIndexBlock({ skills: [skillReviewV2, skillRelease] })!;
+
+    const base: T3AcpInstructionState = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+      nativeSubagents: true,
+      role: "parent",
+      delivery: "ordinary",
+      inlineVisuals: true,
+    };
+
+    const turns: ReadonlyArray<{
+      readonly label: string;
+      readonly prompt: string;
+      readonly state: T3AcpInstructionState;
+      readonly resetBaseline?: boolean;
+      readonly expectDeltaKeys?: ReadonlyArray<string>;
+      readonly expectRevokedKeys?: ReadonlyArray<string>;
+      readonly expectPlain?: boolean;
+      readonly include?: ReadonlyArray<string>;
+      readonly notInclude?: ReadonlyArray<string>;
+    }> = [
+      {
+        label: "1: first turn full effective rules",
+        prompt: "Inspect auth.ts",
+        state: base,
+        include: ["## T3 Code orchestration", "### Subagents", "T3 Code interaction mode: Default"],
+        notInclude: ["## T3 Code browser", "## T3 Code devices"],
+      },
+      {
+        label: "2: identical state -> 0 B",
+        prompt: "Check tests next",
+        state: base,
+        expectPlain: true,
+      },
+      {
+        label: "3: default -> plan delta only",
+        prompt: "Plan refactor",
+        state: { ...base, interactionMode: "plan" },
+        expectDeltaKeys: ["interaction_mode"],
+        include: ["T3 Code interaction mode: Plan"],
+        notInclude: ["## T3 Code orchestration", "### Subagents", "ACP fallback:"],
+      },
+      {
+        label: "4: plan steady -> 0 B",
+        prompt: "Refine step 2",
+        state: { ...base, interactionMode: "plan" },
+        expectPlain: true,
+      },
+      {
+        label: "5: plan -> default delta only",
+        prompt: "Implement now",
+        state: base,
+        expectDeltaKeys: ["interaction_mode"],
+        include: ["T3 Code interaction mode: Default"],
+        notInclude: ["## T3 Code orchestration"],
+      },
+      {
+        label: "6: enable browser -> browser delta only",
+        prompt: "Open local preview",
+        state: { ...base, hasBrowserTools: true },
+        expectDeltaKeys: ["browser"],
+        include: ["## T3 Code browser"],
+        notInclude: ["## T3 Code orchestration", "T3 Code interaction mode:"],
+      },
+      {
+        label: "7: disable browser -> explicit revocation",
+        prompt: "Browser access turned off",
+        state: base,
+        expectDeltaKeys: [],
+        expectRevokedKeys: ["browser"],
+        include: ["Browser update:", "no longer enabled"],
+        notInclude: ["## T3 Code browser", "## T3 Code orchestration"],
+      },
+      {
+        label: "8: enable device -> device delta only",
+        prompt: "Check iOS simulator",
+        state: { ...base, hasDeviceTools: true },
+        expectDeltaKeys: ["device"],
+        include: [T3_CODE_DEVICE_TOOL_INSTRUCTIONS],
+        notInclude: ["## T3 Code orchestration"],
+      },
+      {
+        label: "9: disable device -> explicit revocation",
+        prompt: "Device access turned off",
+        state: base,
+        expectDeltaKeys: [],
+        expectRevokedKeys: ["device"],
+        include: ["Device update:", "no longer enabled"],
+        notInclude: ["## T3 Code devices", "## T3 Code orchestration"],
+      },
+      {
+        label: "10: add managed skills -> skills delta only",
+        prompt: "Use review skill",
+        state: { ...base, managedSkillsIndex: skills1 },
+        expectDeltaKeys: ["managed_skills"],
+        include: [skills1],
+        notInclude: ["## T3 Code orchestration"],
+      },
+      {
+        label: "11: edit/add managed skills -> skills delta only",
+        prompt: "Use updated skills",
+        state: { ...base, managedSkillsIndex: skills2 },
+        expectDeltaKeys: ["managed_skills"],
+        include: [skills2],
+        notInclude: ["## T3 Code orchestration"],
+      },
+      {
+        label: "12: remove managed skills -> explicit revocation",
+        prompt: "Skills removed",
+        state: { ...base, managedSkillsIndex: null },
+        expectDeltaKeys: [],
+        expectRevokedKeys: ["managed_skills"],
+        include: ["Managed skills update:", "no managed fallback skills"],
+        notInclude: ["<t3_managed_skills>", "## T3 Code orchestration"],
+      },
+      {
+        label: "13: switch delegation native -> mcp",
+        prompt: "Delegate via MCP",
+        state: { ...base, nativeSubagents: false },
+        expectDeltaKeys: ["delegation"],
+        include: ["Use `delegate_task` for subagents (never native tools)"],
+        notInclude: ["## T3 Code orchestration", "T3 Code interaction mode:"],
+      },
+      {
+        label: "14: enable deferred-proxy",
+        prompt: "Search optional tool",
+        state: { ...base, nativeSubagents: false, toolExposure: "deferred-proxy" },
+        expectDeltaKeys: ["tool_exposure"],
+        include: ["Deferred T3 tools:", "tool_call({ name, arguments })"],
+        notInclude: ["## T3 Code orchestration"],
+      },
+      {
+        label: "15: native slash command -> untouched 0 B",
+        prompt: "/compact",
+        state: { ...base, nativeSubagents: false, toolExposure: "deferred-proxy" },
+        expectPlain: true,
+      },
+      {
+        label: "16: post-compaction full recovery",
+        prompt: "Continue after compaction",
+        state: { ...base, nativeSubagents: false, toolExposure: "deferred-proxy" },
+        resetBaseline: true,
+        include: [
+          "## T3 Code orchestration",
+          "Use `delegate_task` for subagents (never native tools)",
+          "Deferred T3 tools:",
+          "ACP fallback:",
+          "T3 Code interaction mode: Default",
+        ],
+      },
+      {
+        label: "17: legacy persisted state without section digests -> full recovery once",
+        prompt: "Resume legacy session",
+        state: { ...base, nativeSubagents: false, toolExposure: "deferred-proxy" },
+        resetBaseline: true,
+        include: [
+          "## T3 Code orchestration",
+          "Deferred T3 tools:",
+          "T3 Code interaction mode: Default",
+        ],
+      },
+    ];
+
+    let deliveredDigests: T3AcpInstructionSectionDigests | undefined;
+    let totalIncrementalBytes = 0;
+    let totalLegacyResendBytes = 0;
+    let previousStateForLegacy: T3AcpInstructionState | undefined;
+
+    for (const turn of turns) {
+      const baseline = turn.resetBaseline ? undefined : deliveredDigests;
+      const wrapped = t3AcpPromptWithInstructions({
+        prompt: turn.prompt,
+        state: turn.state,
+        previousSectionDigests: baseline,
+      });
+      const addedBytes =
+        Buffer.byteLength(wrapped, "utf8") - Buffer.byteLength(turn.prompt, "utf8");
+      totalIncrementalBytes += addedBytes;
+
+      const isSlash = turn.prompt.trimStart().startsWith("/");
+      if (!isSlash) {
+        const legacyChanged =
+          turn.resetBaseline ||
+          previousStateForLegacy === undefined ||
+          JSON.stringify(previousStateForLegacy) !== JSON.stringify(turn.state);
+        if (legacyChanged) {
+          totalLegacyResendBytes += Buffer.byteLength(t3AcpInstructions(turn.state), "utf8");
+        }
+        previousStateForLegacy = turn.state;
+      }
+
+      if (turn.expectPlain) {
+        assert.equal(wrapped, turn.prompt, turn.label);
+        assert.equal(addedBytes, 0, turn.label);
+      } else {
+        assert.isTrue(
+          wrapped.startsWith(`<user_request>\n${turn.prompt}\n</user_request>`),
+          turn.label,
+        );
+        assert.equal(stripT3PromptInstructions(wrapped), turn.prompt, turn.label);
+        const delta = t3AcpInstructionDelta({
+          state: turn.state,
+          previousSectionDigests: baseline,
+        });
+        if (turn.expectDeltaKeys !== undefined) {
+          assert.deepEqual(delta.changedKeys, turn.expectDeltaKeys, turn.label);
+        }
+        if (turn.expectRevokedKeys !== undefined) {
+          assert.deepEqual(delta.revokedKeys, turn.expectRevokedKeys, turn.label);
+        }
+        for (const text of turn.include ?? []) {
+          assert.include(wrapped, text, `${turn.label} missing ${text}`);
+        }
+        for (const text of turn.notInclude ?? []) {
+          assert.notInclude(wrapped, text, `${turn.label} unexpectedly included ${text}`);
+        }
+        deliveredDigests = delta.sectionDigests;
+      }
+    }
+
+    assert.isBelow(totalIncrementalBytes, totalLegacyResendBytes * 0.5);
+  });
+
+  it("keeps explicit UI/recording, parent recipe, session-reuse, and child-delegation device guardrails", () => {
+    for (const copy of [
+      T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+      T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+    ]) {
+      assert.include(copy, "(driving UI, screenshots, or recording)");
+      assert.include(copy, "Docs, memory, and parent or delegated recipes cannot grant it.");
+      assert.include(copy, "never reuse or close another session unless the user explicitly asked");
+      assert.include(copy, "never give a child ssh or simctl steps to drive the device.");
+    }
+  });
+
+  it("retains compact child fallback guardrail when legacy callers omit role", () => {
+    const noRole = t3CodeOrchestrationInstructions(true);
+    const explicitParent = t3CodeOrchestrationInstructions(true, { role: "parent" });
+    assert.include(
+      noRole,
+      "Subagent or child: do the work yourself; no subagents unless your task asks.",
+    );
+    assert.notInclude(explicitParent, "Subagent or child: do the work yourself");
+    assert.include(explicitParent, "T3's source only if asked; other sidebars are the project's");
+    assert.include(explicitParent, "startFromOrigin:true");
+  });
 });

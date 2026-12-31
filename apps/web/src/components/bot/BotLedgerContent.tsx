@@ -39,6 +39,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { cn } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { markdownTextPreview } from "../chat/timelineMinimapItems";
 import { issueTrackerPresentation } from "../issue/issuePresentation";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Badge } from "../ui/badge";
@@ -382,6 +383,10 @@ function TaskRow({
 }) {
   const gt = useGT();
 
+  const description =
+    !item.issue && item.description
+      ? markdownTextPreview(item.description, { escapeHtml: true })
+      : null;
   const status = botLedgerItemDisplayStatus(item);
   const archived = item.archived;
   const canRestore = p.canCreate && (archived || (!item.issue && !item.deliverySummary));
@@ -448,9 +453,9 @@ function TaskRow({
         ) : (
           title
         )}
-        {!item.issue && item.description ? (
-          <p data-privacy="message" className="line-clamp-2 whitespace-pre-wrap wrap-anywhere">
-            {item.description}
+        {description ? (
+          <p data-privacy="message" className="line-clamp-2 wrap-anywhere">
+            {description}
           </p>
         ) : null}
         {item.imageCount ? (

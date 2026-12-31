@@ -49,8 +49,10 @@ const MobileDatabaseOperation = Schema.Literals([
   "migrate",
   "load-cache",
   "list-cache",
+  "list-cache-keys",
   "save-cache",
   "remove-cache",
+  "remove-cache-batch",
   "clear-cache-kind",
   "clear-environment-cache",
   "clear-all-caches",
@@ -86,6 +88,10 @@ export class MobileDatabase extends Context.Service<
     readonly listCache: (
       kind: ClientCacheKind,
     ) => Effect.Effect<ReadonlyArray<string>, MobileDatabaseError>;
+    readonly listCacheKeys: (
+      environmentId: EnvironmentId,
+      kind: ClientCacheKind,
+    ) => Effect.Effect<ReadonlyArray<string>, MobileDatabaseError>;
     readonly saveCache: (
       environmentId: EnvironmentId,
       kind: ClientCacheKind,
@@ -97,6 +103,11 @@ export class MobileDatabase extends Context.Service<
       environmentId: EnvironmentId,
       kind: ClientCacheKind,
       cacheKey: string,
+    ) => Effect.Effect<void, MobileDatabaseError>;
+    readonly removeCacheBatch: (
+      environmentId: EnvironmentId,
+      kind: ClientCacheKind,
+      cacheKeys: ReadonlyArray<string>,
     ) => Effect.Effect<void, MobileDatabaseError>;
     readonly clearCacheKind: (
       environmentId: EnvironmentId,
@@ -241,6 +252,15 @@ const makeLazy = Effect.gen(function* () {
           ),
         ).pipe(Effect.map((rows) => rows.map((row) => row.payload))),
       ),
+      listCacheKeys: Effect.fn("MobileDatabase.listCacheKeys")((environmentId, kind) =>
+        withDatabase("list-cache-keys", (database) =>
+          database.getAllAsync<{ readonly cacheKey: string }>(
+            "SELECT cache_key AS cacheKey FROM client_cache WHERE environment_id = ? AND kind = ?",
+            environmentId,
+            kind,
+          ),
+        ).pipe(Effect.map((rows) => rows.map((row) => row.cacheKey))),
+      ),
       saveCache: Effect.fn("MobileDatabase.saveCache")(
         (environmentId, kind, cacheKey, schemaVersion, payload) =>
           withDatabase("save-cache", async (database) => {
@@ -299,6 +319,36 @@ const makeLazy = Effect.gen(function* () {
             cacheKey,
           ),
         ).pipe(Effect.asVoid),
+      ),
+      removeCacheBatch: Effect.fn("MobileDatabase.removeCacheBatch")(
+        (environmentId, kind, cacheKeys) => {
+          const uniqueKeys = Array.from(new Set(cacheKeys));
+          if (uniqueKeys.length === 0) return Effect.void;
+          const chunkSize = 500;
+          const deleteChunk = (
+            executor: Pick<SQLiteDatabase, "runAsync">,
+            keys: ReadonlyArray<string>,
+          ) =>
+            executor.runAsync(
+              `DELETE FROM client_cache
+               WHERE environment_id = ? AND kind = ?
+                 AND cache_key IN (${keys.map(() => "?").join(", ")})`,
+              environmentId,
+              kind,
+              ...keys,
+            );
+          return withDatabase("remove-cache-batch", async (database) => {
+            if (uniqueKeys.length <= chunkSize) {
+              await deleteChunk(database, uniqueKeys);
+              return;
+            }
+            await database.withExclusiveTransactionAsync(async (transaction) => {
+              for (let start = 0; start < uniqueKeys.length; start += chunkSize) {
+                await deleteChunk(transaction, uniqueKeys.slice(start, start + chunkSize));
+              }
+            });
+          }).pipe(Effect.asVoid);
+        },
       ),
       clearCacheKind: Effect.fn("MobileDatabase.clearCacheKind")((environmentId, kind) =>
         withDatabase("clear-cache-kind", (database) =>

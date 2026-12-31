@@ -7,8 +7,6 @@ import {
   normalizeTagDraftScopeDefault,
   normalizeTagIconName,
   resolveTagDraftScopeDefault,
-  resolveTagPreferredEnvironmentId,
-  resolveTagPreferredRepositoryKeys,
   TrimmedNonEmptyString,
   type EnvironmentId,
   type EnvironmentMachineKind,
@@ -44,6 +42,7 @@ import {
 } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
+import { Toggle, ToggleGroup } from "./ui/toggle-group";
 
 export function ScratchThreadTagDialog({
   open,
@@ -201,33 +200,39 @@ export function TagEditDialog({
   const gt = useGT();
   const m = useMessages();
   const initialDefault = resolveTagDraftScopeDefault(tag);
+  const initialRepoKeys =
+    initialDefault.mode === "scratch" ? [] : (initialDefault.repositoryKeys ?? []);
   const [name, setName] = useState(tag?.name ?? "");
   const [color, setColor] = useState<ProjectIconColor>(tag?.color ?? defaultColor);
   const [icon, setIcon] = useState<TagIconName | null>(normalizeTagIconName(tag?.icon));
   const [defaultMode, setDefaultMode] = useState<TagDraftDefaultMode>(initialDefault.mode);
-  const [preferredEnvironmentId, setPreferredEnvironmentId] = useState<EnvironmentId | null>(
-    resolveTagPreferredEnvironmentId(tag),
+  const [rememberLastSelection, setRememberLastSelection] = useState(
+    initialDefault.rememberLastSelection ?? false,
   );
-  const [defaultRepoKeys, setDefaultRepoKeys] = useState<ReadonlyArray<string>>(() => [
-    ...resolveTagPreferredRepositoryKeys(tag),
-  ]);
+  const [selectionCleared, setSelectionCleared] = useState(false);
+  const lastSelection = selectionCleared ? undefined : initialDefault.lastSelection;
+  const [preferredEnvironmentId, setPreferredEnvironmentId] = useState<EnvironmentId | null>(
+    initialDefault.preferredEnvironmentId ?? null,
+  );
+  const [defaultRepoKeys, setDefaultRepoKeys] = useState<ReadonlyArray<string>>(initialRepoKeys);
   const [lastKey, setLastKey] = useState<string | null>(null);
   const currentKey = open ? (tag?.id ?? "__new__") : null;
   if (currentKey !== lastKey) {
     setLastKey(currentKey);
     if (open) {
-      const nextDefault = resolveTagDraftScopeDefault(tag);
       setName(tag?.name ?? "");
       setColor(tag?.color ?? defaultColor);
       setIcon(normalizeTagIconName(tag?.icon));
-      setDefaultMode(nextDefault.mode);
-      setPreferredEnvironmentId(resolveTagPreferredEnvironmentId(tag));
-      setDefaultRepoKeys([...resolveTagPreferredRepositoryKeys(tag)]);
+      setDefaultMode(initialDefault.mode);
+      setRememberLastSelection(initialDefault.rememberLastSelection ?? false);
+      setSelectionCleared(false);
+      setPreferredEnvironmentId(initialDefault.preferredEnvironmentId ?? null);
+      setDefaultRepoKeys(initialRepoKeys);
     }
   }
   const trimmedName = name.trim();
-  const boundRepoKeySet = new Set(boundRepositories.map((repo) => repo.repositoryKey));
-  const activeSelectedRepoKeys = defaultRepoKeys.filter((key) => boundRepoKeySet.has(key));
+  const boundReposByKey = new Map(boundRepositories.map((repo) => [repo.repositoryKey, repo]));
+  const activeSelectedRepoKeys = defaultRepoKeys.filter((key) => boundReposByKey.has(key));
   const envOptions: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
@@ -263,33 +268,37 @@ export function TagEditDialog({
     activeSelectedRepoKeys,
   );
   const buildDraftScopeDefault = (): TagDraftScopeDefault | null => {
-    const envField = preferredEnvironmentId === null ? {} : { preferredEnvironmentId };
+    const preferences = {
+      ...(preferredEnvironmentId === null ? {} : { preferredEnvironmentId }),
+      ...(rememberLastSelection ? { rememberLastSelection } : {}),
+      ...(lastSelection
+        ? {
+            lastSelection:
+              defaultMode === "scratch" ? { ...lastSelection, repositoryKeys: [] } : lastSelection,
+          }
+        : {}),
+    };
     if (defaultMode === "scratch") {
-      return normalizeTagDraftScopeDefault({ mode: "scratch", ...envField });
+      return normalizeTagDraftScopeDefault({ mode: "scratch", ...preferences });
     }
-    const repositoryKeys = activeSelectedRepoKeys.map((key) => TrimmedNonEmptyString.make(key));
+    const repositoryKeys = (rememberLastSelection ? defaultRepoKeys : activeSelectedRepoKeys).map(
+      (key) => TrimmedNonEmptyString.make(key),
+    );
     if (defaultMode === "repositories") {
       return normalizeTagDraftScopeDefault({
         mode: "repositories",
-        ...envField,
+        ...preferences,
         repositoryKeys,
       });
     }
-    if (defaultMode === "ask") {
-      return normalizeTagDraftScopeDefault({
-        mode: "ask",
-        ...envField,
-        ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
-      });
-    }
     return normalizeTagDraftScopeDefault({
-      mode: "auto",
-      ...envField,
+      mode: defaultMode,
+      ...preferences,
       ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
     });
   };
   const requiresRepositories =
-    defaultMode === "repositories" && activeSelectedRepoKeys.length === 0;
+    !rememberLastSelection && defaultMode === "repositories" && activeSelectedRepoKeys.length === 0;
   const canSave = !saving && trimmedName.length > 0 && !requiresRepositories;
   const selectedIconColorClass = tagColorIconClassName(color);
 
@@ -316,7 +325,7 @@ export function TagEditDialog({
     ) {
       setDefaultRepoKeys((current) =>
         current.filter((key) => {
-          const repo = boundRepositories.find((item) => item.repositoryKey === key);
+          const repo = boundReposByKey.get(key);
           if (!repo) return false;
           return (
             repo.availableEnvironmentIds.length === 0 ||
@@ -330,7 +339,7 @@ export function TagEditDialog({
   const toggleDefaultRepo = (repositoryKey: string, disabled: boolean) => {
     if (disabled && !activeSelectedRepoKeys.includes(repositoryKey)) return;
     setDefaultRepoKeys((current) => {
-      const active = current.filter((key) => boundRepoKeySet.has(key));
+      const active = current.filter((key) => boundReposByKey.has(key));
       if (active.includes(repositoryKey)) {
         return active.filter((key) => key !== repositoryKey);
       }
@@ -504,7 +513,10 @@ export function TagEditDialog({
                   </SelectTrigger>
                   <SelectPopup alignItemWithTrigger={false} className="w-(--anchor-width)">
                     <SelectItem value="auto">{modeLabel("auto")}</SelectItem>
-                    <SelectItem value="repositories" disabled={boundRepositories.length === 0}>
+                    <SelectItem
+                      value="repositories"
+                      disabled={!rememberLastSelection && boundRepositories.length === 0}
+                    >
                       {modeLabel("repositories")}
                     </SelectItem>
                     <SelectItem value="scratch">{modeLabel("scratch")}</SelectItem>
@@ -513,7 +525,101 @@ export function TagEditDialog({
                 </Select>
               </div>
 
-              {envOptions.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                <span
+                  id="tag-edit-preferences"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  <T>Preference selection</T>
+                </span>
+                <ToggleGroup
+                  aria-labelledby="tag-edit-preferences"
+                  disabled={saving}
+                  value={[rememberLastSelection ? "remember" : "fixed"]}
+                  onValueChange={([value]) => {
+                    if (value) setRememberLastSelection(value === "remember");
+                  }}
+                >
+                  <Toggle value="fixed">
+                    <T>Fixed preferences</T>
+                  </Toggle>
+                  <Toggle value="remember">{gt`Remember last selection`}</Toggle>
+                </ToggleGroup>
+              </div>
+
+              {rememberLastSelection ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      <T>Last selection</T>
+                    </span>
+                    {lastSelection ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={saving}
+                        onClick={() => setSelectionCleared(true)}
+                      >
+                        <T>Clear last selection</T>
+                      </Button>
+                    ) : null}
+                  </div>
+                  {lastSelection ? (
+                    <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/20 px-3 py-2 text-sm">
+                      <div className="flex items-center gap-2">
+                        <EnvironmentMachineIcon
+                          aria-hidden
+                          kind={
+                            environmentMachinesById?.get(lastSelection.environmentId) ?? "server"
+                          }
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                        <span data-privacy="project" className="min-w-0 wrap-anywhere">
+                          {environments.find(
+                            (env) => env.environmentId === lastSelection.environmentId,
+                          )?.label ??
+                            environmentLabelsById?.get(lastSelection.environmentId) ??
+                            gt`Unavailable server`}
+                        </span>
+                      </div>
+                      {defaultMode !== "scratch" ? (
+                        <div className="flex items-start gap-2">
+                          <FolderIcon
+                            aria-hidden
+                            className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                          />
+                          <span data-privacy="project" className="min-w-0 wrap-anywhere">
+                            {lastSelection.repositoryKeys.length === 0
+                              ? gt`No repository`
+                              : lastSelection.repositoryKeys
+                                  .map((key) => {
+                                    const repo = boundReposByKey.get(key);
+                                    return repo && repo.displayName !== key
+                                      ? repo.displayName
+                                      : gt`Unavailable repository`;
+                                  })
+                                  .join(", ")}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p className="text-sm">{gt`No selection yet`}</p>
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    {defaultMode === "scratch" ? (
+                      <T>New threads with this tag use the last server you chose.</T>
+                    ) : (
+                      <T>
+                        New threads with this tag use the server and repositories you last chose.
+                      </T>
+                    )}
+                  </p>
+                </div>
+              ) : null}
+
+              {!rememberLastSelection && envOptions.length > 0 ? (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-xs font-medium text-muted-foreground">
                     <T>Preferred server</T>
@@ -586,7 +692,7 @@ export function TagEditDialog({
                 </div>
               ) : null}
 
-              {showRepositoriesPicker ? (
+              {!rememberLastSelection && showRepositoriesPicker ? (
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-muted-foreground">

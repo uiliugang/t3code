@@ -112,7 +112,7 @@ const ProjectListTool = Tool.make("t3_project_list", {
   .annotate(Tool.Destructive, false);
 const ProjectReadTool = Tool.make("t3_project_read", {
   ...shared,
-  description: "Read one project: workspace and saved scripts.",
+  description: "Read one project's workspace & scripts.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
@@ -123,7 +123,7 @@ const ProjectReadTool = Tool.make("t3_project_read", {
 const ProjectCreateTool = Tool.make("t3_project_create", {
   ...shared,
   description:
-    "Register folder or `workspaceConfig` roots (default `workspaceRoot`: first selected sourcePath; `createWorkspaceRootIfMissing` creates it). Neither: git repo from `title` with README/icon/first commit (`commitError` on failure; project kept). Clone first via `t3_project_clone`.",
+    "Register folder/`workspaceConfig` (or init new repo from `title`). Clone first via `t3_project_clone`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...ProjectCreatePayload.fields,
@@ -135,7 +135,7 @@ const ProjectCreateTool = Tool.make("t3_project_create", {
 }).annotate(Tool.Destructive, true);
 const ProjectUpdateTool = Tool.make("t3_project_update", {
   ...shared,
-  description: "Update one project's settings. Omitted fields are unchanged.",
+  description: "Update project settings (omitted fields stay).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
@@ -145,7 +145,7 @@ const ProjectUpdateTool = Tool.make("t3_project_update", {
 }).annotate(Tool.Destructive, true);
 const ProjectDeleteTool = Tool.make("t3_project_delete", {
   ...shared,
-  description: "Delete project (nonempty needs `force:true`). Keeps folder on disk.",
+  description: "Delete project (`force:true` if nonempty; files kept).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
@@ -160,7 +160,7 @@ const ProjectDeleteTool = Tool.make("t3_project_delete", {
 const ProjectCloneTool = Tool.make("t3_project_clone", {
   ...shared,
   description:
-    "Clone repo (`destinationPath` new/empty). Register after via `t3_project_create` with same `environmentId`.",
+    "Clone repo into new/empty `destinationPath`, then register via `t3_project_create`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...SourceControlCloneRepositoryInput.fields,
@@ -202,30 +202,30 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (<= yours). Outside a thread: `projectId`, `projectIds`/`repositoryKeys` (multi-repo), or `scratch`/`tagId`. Reuse `clientRequestId` to retry/check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
+    "Top-level thread (task in `message`; inherits project/model/modes <= yours). Outside thread: `projectId`, `projectIds`/`repositoryKeys` (multi-repo), or `scratch`/`tagId`. Reuse `clientRequestId` on retry. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
     projectIds: Schema.optional(
       Schema.Array(ProjectId).check(Schema.isMinLength(1), Schema.isMaxLength(16)).annotate({
-        description: "Peerless multi-repo project ids.",
+        description: "Multi-repo project ids.",
       }),
     ),
     repositoryKeys: Schema.optional(
       Schema.Array(TrimmedNonEmptyString)
         .check(Schema.isMinLength(1), Schema.isMaxLength(16))
         .annotate({
-          description: "Peerless multi-repo repository keys.",
+          description: "Multi-repo repository keys.",
         }),
     ),
     tagId: Schema.optional(
       TagId.annotate({
-        description: "Scratch launch tag; ignored with repos.",
+        description: "Scratch tag.",
       }),
     ),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
-        description: "New Scratch folder; not with repo targets or `workspaceStrategy`.",
+        description: "New scratch folder (no repo/`workspaceStrategy`).",
       }),
     ),
     title: TrimmedNonEmptyString,
@@ -236,29 +236,21 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     workspaceStrategy: Schema.optional(
       ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "'worktree': new checkout from `baseRef` (default: project default branch; independent work uses `remote/branch` + `startFromOrigin:true`, else local default; unpublished/stacked: local base, `startFromOrigin:false`). 'existing_worktree': bind `worktreePath`. 'root': project checkout (default, not your worktree). Uncommitted edits stay out.",
+          "'worktree': new checkout from `baseRef` (independent: `remote/branch` + `startFromOrigin:true`; stacked/unpublished: local base). 'existing_worktree': bind `worktreePath`. Default: 'root'. Uncommitted edits stay out.",
       }),
     ),
     message: Schema.optional(
       Schema.String.check(Schema.isMaxLength(120000)).annotate({
-        description: "First prompt. Omit it and `attachments` for idle.",
+        description: "First prompt (omit for idle).",
       }),
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
-    outputSchema: Schema.optional(
-      Schema.Record(Schema.String, Schema.Json).annotate({
-        description: "As in `t3_thread_send`. Needs `message`.",
-      }),
-    ),
+    outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     workspaceContextMode: Schema.optional(
       Schema.Literals(["auto", "remote-repo-only", "attach-local-diff"]),
     ),
-    notifyOnCompletion: Schema.optional(
-      Schema.Boolean.annotate({
-        description: "Best-effort wake once when first run ends.",
-      }),
-    ),
+    notifyOnCompletion: Schema.optional(Schema.Boolean),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
@@ -340,7 +332,7 @@ export const ProjectToolkit = Toolkit.make(
   Tool.make("t3_branch_issues_update", {
     ...shared,
     description:
-      "Link or unlink a pushed branch's issue URL (1 per branch; unlink first). GitHub stays in T3 without closing; Meituan Code updates MEP ONES.",
+      "Link/unlink pushed branch's issue URL (1/branch; GitHub stored in T3 without closing; Meituan updates MEP ONES).",
     parameters: Schema.Struct({
       environmentId: OrchestratorMcpEnvironmentTarget,
       ...BranchIssuesUpdateInput.fields,

@@ -194,6 +194,7 @@ vi.mock("../../state/new-thread-project", () => ({
   readNewThreadProject: (project: EnvironmentProject) => harness.readNewThreadProject(project),
 }));
 vi.mock("../../state/tags", () => ({
+  tagEnvironment: { updateTag: "updateTag" },
   useMergedTagRegistry: () =>
     harness.tagRegistry ?? {
       tags: [],

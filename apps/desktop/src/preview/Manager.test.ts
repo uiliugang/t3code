@@ -1937,6 +1937,91 @@ describe("PreviewManager", () => {
     ),
   );
 
+  const makeDevToolsWebContents = (id: number, initiallyOpen = false) => {
+    const listeners = new Map<string, (...args: never[]) => void>();
+    let devToolsOpen = initiallyOpen;
+    const wc = {
+      id,
+      isDestroyed: () => false,
+      isDevToolsOpened: () => devToolsOpen,
+      devToolsWebContents: { focus: vi.fn() },
+      openDevTools: vi.fn(),
+      closeDevTools: vi.fn(),
+      getType: () => "webview",
+      getURL: () => "https://example.com",
+      getTitle: () => "Example",
+      isLoadingMainFrame: () => false,
+      getZoomFactor: () => 1,
+      setZoomFactor: vi.fn(),
+      setAudioMuted: vi.fn(),
+      isCurrentlyAudible: () => false,
+      on: vi.fn((event: string, listener: (...args: never[]) => void) => {
+        listeners.set(event, listener);
+      }),
+      off: vi.fn((event: string) => {
+        listeners.delete(event);
+      }),
+      ipc: { on: vi.fn(), off: vi.fn() },
+      send: webviewSend,
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+      setIgnoreMenuShortcuts: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      debugger: {
+        isAttached: () => false,
+        attach: vi.fn(),
+        sendCommand: vi.fn(async () => undefined),
+        on: vi.fn(),
+        off: vi.fn(),
+      },
+    } as never;
+    return {
+      wc,
+      emitDevToolsOpened: () => {
+        devToolsOpen = true;
+        listeners.get("devtools-opened")?.();
+      },
+      emitDevToolsClosed: () => {
+        devToolsOpen = false;
+        listeners.get("devtools-closed")?.();
+      },
+    };
+  };
+
+  effectIt.effect("tracks whether the guest's DevTools are open", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const guest = makeDevToolsWebContents(51);
+        fromId.mockReturnValue(guest.wc);
+        const states: PreviewManager.PreviewTabState[] = [];
+        yield* manager.subscribeStateChanges((_tabId, state) =>
+          Effect.sync(() => {
+            states.push(state);
+          }),
+        );
+        yield* manager.createTab("tab_devtools_state");
+        expect(states.at(-1)?.devToolsOpen).toBe(false);
+        yield* manager.registerWebview("tab_devtools_state", 51);
+        yield* Effect.yieldNow;
+        expect(states.at(-1)?.devToolsOpen).toBe(false);
+
+        guest.emitDevToolsOpened();
+        yield* Effect.yieldNow;
+        expect(states.at(-1)?.devToolsOpen).toBe(true);
+
+        guest.emitDevToolsClosed();
+        yield* Effect.yieldNow;
+        expect(states.at(-1)?.devToolsOpen).toBe(false);
+
+        const alreadyOpen = makeDevToolsWebContents(52, true);
+        fromId.mockReturnValue(alreadyOpen.wc);
+        yield* manager.createTab("tab_devtools_already_open");
+        yield* manager.registerWebview("tab_devtools_already_open", 52);
+        yield* Effect.yieldNow;
+        expect(states.at(-1)?.devToolsOpen).toBe(true);
+      }),
+    ),
+  );
+
   effectIt.effect("blocks late webview and capture starts during tab close", () =>
     withManager((manager) =>
       Effect.gen(function* () {

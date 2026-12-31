@@ -465,6 +465,10 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             Effect.sync(() => {
               vcsRefsCache.delete(vcsKey(environmentId, cwd));
             }),
+          removeVcsRefsBatch: (environmentId, cwds) =>
+            Effect.sync(() => {
+              for (const cwd of cwds) vcsRefsCache.delete(vcsKey(environmentId, cwd));
+            }),
           clearVcsRefs: (environmentId) =>
             Effect.sync(() => {
               counters.vcsRefsClears += 1;
@@ -472,6 +476,13 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
               for (const key of Array.from(vcsRefsCache.keys())) {
                 if (key.startsWith(prefix)) vcsRefsCache.delete(key);
               }
+            }),
+          listVcsRefsCwds: (environmentId) =>
+            Effect.sync(() => {
+              const prefix = `${environmentId}::`;
+              return Array.from(vcsRefsCache.keys())
+                .filter((key) => key.startsWith(prefix))
+                .map((key) => key.slice(prefix.length));
             }),
           clear: (environmentId) =>
             Effect.sync(() => {

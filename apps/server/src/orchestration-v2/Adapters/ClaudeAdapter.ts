@@ -287,11 +287,15 @@ import {
 } from "../../provider/claudeUsageLimits.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
+  buildInstructionSections,
+  CLAUDE_BROWSER_NOT_INSTALLED_RULE,
+  resolveInstructionDeliveryMode,
+  resolveInstructionRole,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-  t3CodeOrchestrationInstructions,
+  type InstructionDeliveryMode,
+  type InstructionRole,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   extractStreamedToolField,
   mcpToolPresentation,
@@ -3134,29 +3138,7 @@ function splitClaudeSleepTimerSteps(tail: string): string[] | undefined {
   return steps;
 }
 
-// Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
-// to reach for t3_background_wait.
-const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
-### Waiting
-
-To wait for background work (not dev servers), call \`t3_background_wait\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.
-`;
-
-// Claude Code words every `Query.backgroundTasks` move as the user's, and only T3 calls it.
-const CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS = `
-
-"Manually backgrounded by user" means T3 Code moved it to deliver a message, not the user.`;
-
-// Claude 5.1+ returns text written before a tool call as a progress update, which the API
-// returns only as a summary.
-const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
-### Text the user must read mid-turn
-
-Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
-`;
-
-// Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
-const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.`;
+const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} ${CLAUDE_BROWSER_NOT_INSTALLED_RULE}`;
 
 // Native subagents start from their task, not this session's system prompt.
 const subagentInstructions =
@@ -3175,6 +3157,8 @@ export function makeClaudeQueryOptions(input: {
   readonly nativeSubagentPolicy?: NativeSubagentPolicy;
   /** Disable Claude's built-in `Agent` tool so all subagent delegation uses MCP `delegate_task`. */
   readonly disableNativeSubagents?: boolean;
+  readonly role?: InstructionRole;
+  readonly delivery?: InstructionDeliveryMode;
   readonly nativeThreadId: string;
   readonly title?: string;
   readonly resume: boolean;
@@ -3457,20 +3441,21 @@ export function makeClaudeQueryOptions(input: {
       type: "preset" as const,
       preset: "claude_code" as const,
       append: [
-        buildRuntimeInstructions({
-          harness: "Claude Code",
+        buildInstructionSections({
+          harness: "claude",
+          delegation: disableNativeSubagents ? "mcp" : "native",
+          role: input.role ?? "parent",
+          browser: browserInstructions,
+          device: deviceInstructions,
+          inlineVisuals: (input.role ?? "parent") !== "child",
+          delivery: input.delivery ?? "ordinary",
+          pullRequestLinking: true,
+          hasT3Mcp: input.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined,
+          runtime: { harness: "Claude Code" },
           runtimePolicy: { cwd: input.cwd, workspaceFolders: input.workspaceFolders },
-        }) +
-          CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
-          (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
-            ? ""
-            : t3CodeOrchestrationInstructions(!disableNativeSubagents) +
-              CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-              CLAUDE_SEND_TO_USER_INSTRUCTIONS +
-              (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
-              (deviceInstructions
-                ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
-                : "")),
+        })
+          .map((section) => section.content)
+          .join("\n\n"),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -17715,6 +17700,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const queryOptions = makeClaudeQueryOptions({
             ...(nativeSubagentPolicy === undefined ? {} : { nativeSubagentPolicy }),
             ...(disableNativeSubagents ? { disableNativeSubagents: true } : {}),
+            role: resolveInstructionRole(turnInput.appThread, mcpSession),
+            delivery: resolveInstructionDeliveryMode(turnInput.appThread),
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),

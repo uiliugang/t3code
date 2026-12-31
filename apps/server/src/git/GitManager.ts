@@ -1460,6 +1460,7 @@ export const make = Effect.gen(function* () {
   )(
     function* (input, options) {
       if (input.ahead) {
+        yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
         return yield* gitCore.createWorktree(input, {
           ...(yield* readWorktreeCreationSettings),
           ...options,

@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 
 import {
   ClaudeManagedSkillDirectory,
@@ -665,6 +666,110 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         skills.map(({ name, enabled, scope }) => ({ name, enabled, scope })),
         [{ name: "demo-tools:review", enabled: true, scope: "user" }],
       );
+    }),
+  );
+
+  it.effect("caches plugin manifests until the file changes or is removed", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const plugin = path.join(configDir, "skills", "demo-wrapper");
+      const manifestPath = path.join(plugin, ".claude-plugin", "plugin.json");
+      yield* writeSkill(path.join(plugin, "skills"), "review", "# Review");
+      yield* fs.makeDirectory(path.join(plugin, ".claude-plugin"), { recursive: true });
+      yield* fs.writeFileString(manifestPath, '{"name":"demo-tools"}');
+      let manifestReads = 0;
+      const countingFs = FileSystem.FileSystem.of({
+        ...fs,
+        readFileString: (candidate, encoding) => {
+          if (candidate === manifestPath) manifestReads++;
+          return fs.readFileString(candidate, encoding);
+        },
+      });
+      const discover = () =>
+        discoverClaudeSkills({ homePath: configDir }).pipe(
+          Effect.provideService(FileSystem.FileSystem, countingFs),
+        );
+
+      assert.deepEqual(
+        (yield* discover()).map((skill) => skill.name),
+        ["demo-tools:review"],
+      );
+      assert.deepEqual(
+        (yield* discover()).map((skill) => skill.name),
+        ["demo-tools:review"],
+      );
+      assert.equal(manifestReads, 1);
+
+      yield* writeSkill(path.join(plugin, "tools"), "new-skill", "# New");
+      yield* fs.writeFileString(manifestPath, '{"name":"renamed-tools","skills":["./tools"]}');
+      assert.deepEqual(
+        (yield* discover()).map((skill) => skill.name),
+        ["renamed-tools:new-skill", "renamed-tools:review"],
+      );
+      assert.equal(manifestReads, 2);
+      assert.deepEqual(
+        (yield* discover()).map((skill) => skill.name),
+        ["renamed-tools:new-skill", "renamed-tools:review"],
+      );
+      assert.equal(manifestReads, 2);
+
+      yield* fs.remove(manifestPath);
+      assert.deepEqual(yield* discover(), []);
+      assert.equal(manifestReads, 2);
+    }),
+  );
+
+  it.effect("does not cache a transient manifest read failure", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const plugin = path.join(configDir, "skills", "flaky-wrapper");
+      const manifestPath = path.join(plugin, ".claude-plugin", "plugin.json");
+      yield* writeSkill(path.join(plugin, "skills"), "review", "# Review");
+      yield* fs.makeDirectory(path.join(plugin, ".claude-plugin"), { recursive: true });
+      yield* fs.writeFileString(manifestPath, '{"name":"flaky-tools"}');
+      let manifestReads = 0;
+      let failNextRead = true;
+      const flakyFs = FileSystem.FileSystem.of({
+        ...fs,
+        readFileString: (candidate, encoding) => {
+          if (candidate === manifestPath) {
+            manifestReads++;
+            if (failNextRead) {
+              failNextRead = false;
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "readFileString",
+                  pathOrDescriptor: candidate,
+                  cause: new Error("EMFILE: too many open files, open 'plugin.json'"),
+                }),
+              );
+            }
+          }
+          return fs.readFileString(candidate, encoding);
+        },
+      });
+      const discover = () =>
+        discoverClaudeSkills({ homePath: configDir }).pipe(
+          Effect.provideService(FileSystem.FileSystem, flakyFs),
+        );
+
+      assert.deepEqual(yield* discover(), []);
+      assert.equal(manifestReads, 1);
+
+      // The transient failure left the cache empty, so recovery reads the real manifest.
+      assert.deepEqual(
+        (yield* discover()).map((skill) => ({ name: skill.name, enabled: skill.enabled })),
+        [{ name: "flaky-tools:review", enabled: true }],
+      );
+      assert.equal(manifestReads, 2);
     }),
   );
 

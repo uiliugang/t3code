@@ -755,6 +755,12 @@ it.effect("record reads restrict provider histories to delivery identities", () 
       })).providerThreads,
       1,
     );
+    assert.deepEqual(
+      (yield* store.getThreadRecords(threadId, ["providerThreads"], {
+        providerThreadIds: [ProviderThreadId.make("provider-thread:owned")],
+      })).providerThreads.map((row) => row.id),
+      ["provider-thread:owned"],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1139,6 +1145,103 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
     assert.deepEqual(
       records.contextTransfers.map((transfer) => transfer.id),
       ["transfer:idle-compaction:pending"],
+    );
+    // Turns without a provider thread row (synthetic fixtures) fall back to the thread read.
+    const fallbackTurns = yield* store.getThreadRecords(threadId, ["providerTurns"], {
+      latestProviderTurnUsageOnly: true,
+    });
+    assert.deepEqual(
+      fallbackTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-other-thread"],
+    );
+    const other = ProviderThreadId.make("provider-thread:idle-other");
+    for (const providerThreadId of [selected, other]) {
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          `event:provider-thread:${providerThreadId}`,
+          makeProviderThread(threadId, providerThreadId, now),
+        ),
+      );
+    }
+    const explainProviderTurnQuery = Effect.fnUntraced(function* (query: string) {
+      return (yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`))
+        .map((row) => row.detail)
+        .join("\n");
+    });
+    const selectedUsage = traceSqlStatements();
+    const selectedUsageTurns = yield* store
+      .getThreadRecords(threadId, ["providerTurns"], {
+        providerTurnThreadIds: [selected],
+        latestProviderTurnUsageOnly: true,
+      })
+      .pipe(Effect.withTracer(selectedUsage.tracer));
+    assert.deepEqual(
+      selectedUsageTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-newest"],
+    );
+    const selectedUsageQuery = selectedUsage.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_provider_turns"),
+    );
+    assert.isDefined(selectedUsageQuery);
+    const selectedUsagePlan = yield* explainProviderTurnQuery(selectedUsageQuery);
+    assert.include(
+      selectedUsagePlan,
+      "USING INDEX orchestration_v2_projection_provider_turns_usage_idx",
+    );
+    assert.notInclude(selectedUsagePlan, "orchestration_v2_projection_provider_turns_thread_idx");
+
+    const indexedUsage = traceSqlStatements();
+    const indexedUsageTurns = yield* store
+      .getThreadRecords(threadId, ["providerTurns"], { latestProviderTurnUsageOnly: true })
+      .pipe(Effect.withTracer(indexedUsage.tracer));
+    assert.deepEqual(
+      indexedUsageTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-other-thread"],
+    );
+    const indexedUsageQuery = indexedUsage.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_provider_turns"),
+    );
+    assert.isDefined(indexedUsageQuery);
+    const indexedUsagePlan = yield* explainProviderTurnQuery(indexedUsageQuery);
+    assert.include(
+      indexedUsagePlan,
+      "USING INDEX orchestration_v2_projection_provider_turns_usage_idx",
+    );
+    assert.notInclude(indexedUsagePlan, "orchestration_v2_projection_provider_turns_thread_idx");
+
+    const tieAt = minutes(12);
+    for (const [id, providerThreadId, ordinal] of [
+      ["turn:idle-tie-selected", selected, 6],
+      ["turn:idle-tie-other", other, 2],
+      ["turn:idle-tie-other-later", other, 5],
+    ] as const) {
+      yield* store.apply({
+        id: EventId.make(`event:${id}`),
+        type: "provider-turn.updated",
+        threadId,
+        nodeId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make(id),
+          providerThreadId,
+          nodeId,
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          tokenUsage: { usedTokens: 200_000, updatedAt: DateTime.formatIso(tieAt) },
+        },
+      });
+    }
+    const tieTurns = yield* store.getThreadRecords(threadId, ["providerTurns"], {
+      latestProviderTurnUsageOnly: true,
+    });
+    assert.deepEqual(
+      tieTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-tie-other"],
     );
     const empty = yield* store.getThreadRecords(threadId, ["runs", "providerTurns"], {
       runStatuses: [],
@@ -2501,7 +2604,7 @@ it.effect(
       const emitSubagentItem = (
         id: string,
         status: "running" | "pending" | "idle" | "completed",
-        childThreadId: ThreadId,
+        childThreadId: ThreadId | null,
       ) =>
         store.apply({
           id: EventId.make(`event:running-subagent-count:item:${seq++}`),
@@ -2517,7 +2620,7 @@ it.effect(
             nodeId: NodeId.make(`node:running-subagent-count:${id}`),
             type: "subagent",
             subagentId: NodeId.make(`node:running-subagent-count:${id}`),
-            origin: "app_owned",
+            origin: childThreadId === null ? "provider_native" : "app_owned",
             driver,
             providerInstanceId,
             childThreadId,
@@ -2532,7 +2635,10 @@ it.effect(
       yield* emitSubagentItem("b", "pending", ThreadId.make("thread:running-subagent-count:b"));
       yield* emitSubagentItem("idle", "idle", ThreadId.make("thread:running-subagent-count:idle"));
 
-      const assertCount = Effect.fnUntraced(function* (expected: number | undefined) {
+      const assertCount = Effect.fnUntraced(function* (
+        expected: number | undefined,
+        inline?: number,
+      ) {
         const fromGet = yield* store.getThreadShell(threadId);
         const fromSnapshot = (yield* store.getShellSnapshot()).threads.find(
           (row) => row.id === threadId,
@@ -2544,9 +2650,15 @@ it.effect(
           assert.equal(shell?.status, "running");
           assert.deepEqual(shell?.pendingBackgroundTasks, []);
           assert.equal(shell?.runningSubagentCount, expected);
+          assert.equal(shell?.runningInlineSubagentCount, inline);
         }
       });
 
+      yield* emitSubagentItem("native", "pending", null);
+      yield* assertCount(3);
+      yield* emitSubagentItem("native", "running", null);
+      yield* assertCount(3, 1);
+      yield* emitSubagentItem("native", "completed", null);
       yield* assertCount(2);
       yield* emitSubagentItem("a", "completed", ThreadId.make("thread:running-subagent-count:a"));
       yield* assertCount(1);
@@ -3189,6 +3301,64 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     assert.notInclude(plan, `SCAN orchestration_v2_projection_${table}`);
     assert.notInclude(plan, "subagents_settled_idx (thread_id=?)");
   }
+  const fullProviderTrace = traceSqlStatements();
+  const fullProviderRecords = yield* store
+    .getThreadRecords(threadId, ["providerThreads"])
+    .pipe(Effect.withTracer(fullProviderTrace.tracer));
+  assert.lengthOf(fullProviderRecords.providerThreads, subagents.length);
+  const fullProviderQuery = fullProviderTrace.statements.find((statement) =>
+    statement.includes("FROM orchestration_v2_projection_provider_threads"),
+  );
+  assert.isDefined(fullProviderQuery);
+  const fullProviderPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+    `EXPLAIN QUERY PLAN ${fullProviderQuery}`,
+  ))
+    .map((row) => row.detail)
+    .join("\n");
+  assert.include(
+    fullProviderPlan,
+    "SEARCH orchestration_v2_projection_provider_threads USING INTEGER PRIMARY KEY",
+  );
+  assert.include(
+    fullProviderPlan,
+    "SEARCH owned USING COVERING INDEX orchestration_v2_projection_provider_threads_owner_idx",
+  );
+  assert.notInclude(fullProviderPlan, "SCAN owned");
+  assert.include(fullProviderPlan, "orchestration_v2_projection_provider_threads_owner_idx");
+  assert.notInclude(fullProviderPlan, "SCAN orchestration_v2_projection_provider_threads");
+  const requestedProviderThreadId = ProviderThreadId.make(
+    "provider-thread:settled-subagents:delivered",
+  );
+  const selectedProviderTrace = traceSqlStatements();
+  const selectedProviderRecords = yield* store
+    .getThreadRecords(threadId, ["providerThreads"], {
+      providerThreadIds: [requestedProviderThreadId],
+    })
+    .pipe(Effect.withTracer(selectedProviderTrace.tracer));
+  assert.deepEqual(
+    selectedProviderRecords.providerThreads.map((row) => row.id),
+    [requestedProviderThreadId],
+  );
+  const selectedProviderQuery = selectedProviderTrace.statements.find((statement) =>
+    statement.includes("FROM orchestration_v2_projection_provider_threads"),
+  );
+  assert.isDefined(selectedProviderQuery);
+  const selectedProviderPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+    `EXPLAIN QUERY PLAN ${selectedProviderQuery}`,
+  ))
+    .map((row) => row.detail)
+    .join("\n");
+  assert.include(
+    selectedProviderPlan,
+    "sqlite_autoindex_orchestration_v2_projection_provider_threads_1 (provider_thread_id=?)",
+  );
+  assert.include(
+    selectedProviderPlan,
+    "USING COVERING INDEX orchestration_v2_projection_subagents_provider_thread_idx (provider_thread_id=? AND thread_id=?)",
+  );
+  assert.notInclude(selectedProviderPlan, "SCAN orchestration_v2_projection_provider_threads");
+  assert.notInclude(selectedProviderPlan, "MERGE (UNION)");
+  assert.notInclude(selectedProviderPlan, "subagents_settled_idx (thread_id=?)");
   const subagentNames = (records: {
     readonly subagents: ReadonlyArray<{ readonly title: string | null }>;
   }) => records.subagents.map((subagent) => subagent.title ?? "").toSorted();

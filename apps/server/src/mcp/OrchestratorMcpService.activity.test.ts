@@ -1206,6 +1206,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           });
           expect(pasted.status).toBe("saved");
           expect("file" in pasted && typeof pasted.file === "string").toBe(true);
+          expect("note" in pasted && typeof pasted.note === "string").toBe(true);
+          if ("note" in pasted && typeof pasted.note === "string") {
+            expect(pasted.note).toContain("sudo -S");
+          }
           expect(JSON.stringify(pasted)).not.toContain("482916");
           if ("file" in pasted && pasted.file !== undefined) {
             expect(yield* fileSystem.readFileString(pasted.file)).toBe("482916");

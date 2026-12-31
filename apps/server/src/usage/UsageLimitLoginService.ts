@@ -42,7 +42,7 @@ export const make = Effect.gen(function* () {
     {
       readonly sessionId: string;
       readonly threadId: string;
-      readonly tabId: string;
+      readonly submitCode?: (code: string) => Effect.Effect<boolean>;
       readonly sourceId: UsageLimitSourceId;
       readonly profile: string;
       readonly done: Deferred.Deferred<void>;
@@ -50,26 +50,45 @@ export const make = Effect.gen(function* () {
   >();
   const mutate = Effect.fn("UsageLimitLoginService.mutate")(
     function* (input: UsageLimitLoginInput, sessionId: string) {
-      if (input.action === "cancel") {
+      if (input.action !== "start") {
         const session = [...sessions.values()].find(
           (entry) => entry.threadId === input.threadId && entry.sessionId === sessionId,
         );
-        if (session) yield* Deferred.succeed(session.done, undefined);
-        return null;
-      }
-      if (input.action === "finish") {
-        const session = [...sessions.values()].find(
-          (entry) => entry.threadId === input.threadId && entry.sessionId === sessionId,
-        );
+        if (input.action === "submitCode") {
+          if (!session?.submitCode || (yield* Deferred.isDone(session.done))) {
+            return yield* new UsageLimitSourceError({
+              detail: "This sign-in is no longer available.",
+            });
+          }
+          const current = (yield* settings.getSettings).usageLimitSources[session.sourceId];
+          if (
+            !current?.enabled ||
+            current.format !== "meituanOidc" ||
+            usageLimitLoginProfile(session.sourceId, current) !== session.profile
+          ) {
+            yield* Deferred.succeed(session.done, undefined);
+            return yield* new UsageLimitSourceError({
+              detail: "The quota source changed during sign-in.",
+            });
+          }
+          if (!(yield* session.submitCode(input.code))) {
+            return yield* new UsageLimitSourceError({
+              detail: "Could not verify the authorization code.",
+            });
+          }
+          yield* Deferred.succeed(session.done, undefined);
+          yield* sources.refreshSource(session.sourceId);
+          return null;
+        }
         if (!session) return null;
-        // The refresh reads the cookies of the profile this session opened; a changed config
-        // would point it at another profile, so close without refreshing that unrelated source.
-        const current = (yield* settings.getSettings).usageLimitSources[session.sourceId];
-        if (
-          current?.enabled &&
-          usageLimitLoginProfile(session.sourceId, current) === session.profile
-        ) {
-          yield* sources.refreshSource(session.sourceId).pipe(Effect.ignoreCause({ log: true }));
+        if (input.action === "finish" && !session.submitCode) {
+          const current = (yield* settings.getSettings).usageLimitSources[session.sourceId];
+          if (
+            current?.enabled &&
+            usageLimitLoginProfile(session.sourceId, current) === session.profile
+          ) {
+            yield* sources.refreshSource(session.sourceId).pipe(Effect.ignoreCause({ log: true }));
+          }
         }
         yield* Deferred.succeed(session.done, undefined);
         return null;
@@ -94,26 +113,36 @@ export const make = Effect.gen(function* () {
         });
       const profile = usageLimitLoginProfile(input.sourceId, config);
       const child = yield* Scope.fork(scope);
-      const oidcSession =
-        config.format === "meituanOidc"
-          ? yield* meituanOidc.startLoginSession.pipe(
-              Scope.provide(child),
-              Effect.onError(() => Scope.close(child, Exit.void)),
-            )
-          : null;
-      const targetUrl = oidcSession?.authorizeUrl ?? input.url;
-      const tab = yield* browser.openPrivateTab(targetUrl, sessionId, profile).pipe(
+      const opened = yield* Effect.gen(function* () {
+        const oidcSession =
+          config.format === "meituanOidc" ? yield* meituanOidc.startLoginSession : null;
+        const tab = yield* browser.openPrivateTab(
+          oidcSession?.authorizeUrl ?? input.url,
+          sessionId,
+          profile,
+        );
+        return { threadId: tab.threadId, tabId: tab.tabId, oidcSession };
+      }).pipe(
         Scope.provide(child),
         Effect.onError(() => Scope.close(child, Exit.void)),
+        Effect.result,
       );
       const done = yield* Deferred.make<void>();
-      sessions.set(input.sourceId, {
-        ...tab,
-        sourceId: input.sourceId,
-        profile,
-        sessionId,
-        done,
-      });
+      const owner = { sourceId: input.sourceId, profile, sessionId, done };
+      if (opened._tag === "Failure") {
+        if (config.format !== "meituanOidc" || !input.supportsCode) return yield* opened.failure;
+        const { state, codeUrl, submitCode } = yield* meituanOidc.startCodeLogin;
+        const threadId = `oidc-code:${state}`;
+        sessions.set(input.sourceId, { ...owner, threadId, submitCode });
+        yield* Deferred.await(done).pipe(
+          Effect.timeoutOption("10 minutes"),
+          Effect.ensuring(Effect.sync(() => sessions.delete(input.sourceId))),
+          Effect.forkIn(scope),
+        );
+        return { threadId, codeUrl };
+      }
+      const { threadId, tabId, oidcSession } = opened.success;
+      sessions.set(input.sourceId, { ...owner, threadId });
       // A healthy account satisfies this check at once, so a deliberate re-login must not poll.
       const check = oidcSession
         ? oidcSession.waitForCompletion.pipe(
@@ -154,7 +183,7 @@ export const make = Effect.gen(function* () {
         Effect.ignoreCause({ log: true }),
         Effect.forkIn(scope),
       );
-      return { threadId: tab.threadId, tabId: tab.tabId };
+      return { threadId, tabId };
     },
     lock.withPermits(1),
     Effect.mapError((error) =>

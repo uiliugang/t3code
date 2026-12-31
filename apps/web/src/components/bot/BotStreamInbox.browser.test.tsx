@@ -1134,7 +1134,7 @@ it("renders a collapsed inline pill switcher that expands on click or hover and 
   void screen;
 });
 
-it("keeps the inline switcher readable beside header controls in a narrow header and supports RTL", async () => {
+it("keeps the inline switcher readable beside header controls in a narrow header, supports RTL, and round-trips All machines", async () => {
   const onSelect = vi.fn();
   const fiveItems = [
     {
@@ -1165,42 +1165,87 @@ it("keeps the inline switcher readable beside header controls in a narrow header
   ];
 
   const onSiblingClick = vi.fn();
-  await using narrowScreen = await render(
-    <div
-      className="@container/chat-header flex items-center gap-2 overflow-hidden"
-      style={{ width: 420 }}
-    >
-      <BotEnvironmentSwitcher
-        items={fiveItems}
-        activeEnvironmentId={fiveItems[0]!.environmentId}
-        onSelectEnvironment={onSelect}
-      />
-      <button type="button" onClick={onSiblingClick}>
-        Brief
-      </button>
-    </div>,
-    { router: false },
-  );
+  {
+    await using narrowScreen = await render(
+      <div
+        className="@container/chat-header flex items-center gap-2 overflow-hidden"
+        style={{ width: 420 }}
+      >
+        <BotEnvironmentSwitcher
+          items={fiveItems}
+          activeEnvironmentId={fiveItems[0]!.environmentId}
+          onSelectEnvironment={onSelect}
+        />
+        <button type="button" onClick={onSiblingClick}>
+          Brief
+        </button>
+      </div>,
+      { router: false },
+    );
 
-  const switcher = page.getByTestId("bot-environment-switcher");
-  const trigger = page.getByRole("button", {
-    name: "Switch Bot machine, GM5pro, 3 pending and error elsewhere",
-  });
-  await userEvent.click(trigger);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "true");
+    const switcher = page.getByTestId("bot-environment-switcher");
+    const trigger = page.getByRole("button", {
+      name: "Switch Bot machine, GM5pro, 3 pending and error elsewhere",
+    });
+    await userEvent.click(trigger);
+    await expect.element(switcher).toHaveAttribute("data-expanded", "true");
 
-  // Clicking a sibling header button while expanded delivers its click and collapses the switcher.
-  await userEvent.click(page.getByRole("button", { name: "Brief" }));
-  expect(onSiblingClick).toHaveBeenCalledTimes(1);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "false");
+    // Clicking a sibling header button while expanded delivers its click and collapses the switcher.
+    await userEvent.click(page.getByRole("button", { name: "Brief" }));
+    expect(onSiblingClick).toHaveBeenCalledTimes(1);
+    await expect.element(switcher).toHaveAttribute("data-expanded", "false");
 
-  // Re-expand and pick a sibling machine from the scrollable strip.
-  await userEvent.click(trigger);
-  const cloudVps = page.getByRole("button", { name: "Cloud-VPS, 1 pending, error" });
-  await expect.element(cloudVps).toBeVisible();
-  await userEvent.click(cloudVps);
-  expect(onSelect).toHaveBeenCalledWith(fiveItems[2]!.environmentId);
-  void narrowScreen;
+    // Re-expand and pick a sibling machine from the scrollable strip.
+    await userEvent.click(trigger);
+    const cloudVps = page.getByRole("button", { name: "Cloud-VPS, 1 pending, error" });
+    await expect.element(cloudVps).toBeVisible();
+    await userEvent.click(cloudVps);
+    expect(onSelect).toHaveBeenCalledWith(fiveItems[2]!.environmentId);
+    void narrowScreen;
+  }
+
+  // Brief mode includes All machines in the same inline capsule and round-trips to null.
+  {
+    await using allScreen = await render(
+      <div className="@container/chat-header flex items-center gap-2" style={{ width: 640 }}>
+        <BotEnvironmentSwitcher
+          allowAll
+          items={fiveItems.slice(0, 2)}
+          activeEnvironmentId={null}
+          onSelectEnvironment={onSelect}
+        />
+      </div>,
+      { router: false },
+    );
+    const allTrigger = page.getByRole("button", { name: "Switch Bot machine, All machines" });
+    expect(allTrigger.element().textContent).toContain("All machines");
+    expect(allTrigger.element().textContent).toContain("2");
+    expect(laneDot(allTrigger.element())).toContain("bg-warning");
+    await userEvent.click(allTrigger);
+    await userEvent.click(page.getByRole("button", { name: "GM5pro" }));
+    expect(onSelect).toHaveBeenLastCalledWith(fiveItems[0]!.environmentId);
+    void allScreen;
+  }
+  {
+    await using scopedScreen = await render(
+      <div className="@container/chat-header flex items-center gap-2" style={{ width: 640 }}>
+        <BotEnvironmentSwitcher
+          allowAll
+          items={fiveItems.slice(0, 2)}
+          activeEnvironmentId={fiveItems[0]!.environmentId}
+          onSelectEnvironment={onSelect}
+        />
+      </div>,
+      { router: false },
+    );
+    const scopedTrigger = page.getByRole("button", {
+      name: "Switch Bot machine, GM5pro, 2 pending elsewhere",
+    });
+    await userEvent.click(scopedTrigger);
+    await userEvent.click(page.getByRole("button", { name: "All machines" }));
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+    void scopedScreen;
+  }
 
   // RTL uses ArrowLeft to expand and navigate forward.
   await using rtlScreen = await render(

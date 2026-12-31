@@ -9,5 +9,6 @@ export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKi
     opencode: "#5b9bbd",
     antigravity: "#8c7bd1",
     pi: "#4d9f8a",
+    githubCopilot: "#be62bb",
   };
 }

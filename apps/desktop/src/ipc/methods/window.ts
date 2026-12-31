@@ -17,6 +17,7 @@ import {
 import { PROJECT_FAVICON_EXTENSIONS } from "@t3tools/shared/projectFavicon";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
@@ -170,13 +171,13 @@ export const getLocalEnvironmentBearerToken = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL,
   payload: Schema.UndefinedOr(Schema.String),
   result: Schema.String,
-  handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBearerToken")(
-    function* (rejectedToken) {
-      const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
-      if (rejectedToken !== undefined) yield* localAuth.forgetBearerToken(rejectedToken);
-      return yield* localAuth.getBearerToken;
-    },
-  ),
+  handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBearerToken", {
+    attributes: routineSpan,
+  })(function* (rejectedToken) {
+    const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
+    if (rejectedToken !== undefined) yield* localAuth.forgetBearerToken(rejectedToken);
+    return yield* localAuth.getBearerToken;
+  }),
 });
 
 export const pickFolder = DesktopIpc.makeIpcMethod({

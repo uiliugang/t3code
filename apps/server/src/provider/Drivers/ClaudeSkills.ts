@@ -11,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { parseCliArgs, tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import { parse as parseYamlDocument } from "yaml";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -388,6 +389,7 @@ const PluginManifest = Schema.fromJsonString(
     defaultEnabled: Schema.optional(Schema.Unknown),
   }),
 );
+const decodePluginManifest = Schema.decodeEffect(PluginManifest);
 const KnownMarketplaces = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
 const decodeKnownMarketplace = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -436,15 +438,68 @@ function isInsideDirectory(path: Path.Path, directory: string, candidate: string
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-const readPluginManifest = Effect.fn("readPluginManifest")(function* (pluginPath: string) {
+const MAX_PLUGIN_MANIFEST_CACHE_ENTRIES = 512;
+
+type CachedPluginManifest = {
+  readonly mtimeMs: number;
+  readonly size: bigint;
+  readonly manifest: typeof PluginManifest.Type | undefined;
+};
+
+// Keyed by the FileSystem instance so test fixtures never share entries and released services free them.
+const pluginManifestCache = new WeakMap<FileSystem.FileSystem, Map<string, CachedPluginManifest>>();
+
+const readPluginManifest = Effect.fn("readPluginManifest", { attributes: routineSpan })(function* (
+  pluginPath: string,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  return yield* fileSystem
-    .readFileString(path.join(pluginPath, ".claude-plugin", "plugin.json"))
-    .pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(PluginManifest)),
-      Effect.orElseSucceed(() => undefined),
-    );
+  const manifestPath = path.join(pluginPath, ".claude-plugin", "plugin.json");
+  let cache = pluginManifestCache.get(fileSystem);
+  if (cache === undefined) {
+    cache = new Map();
+    pluginManifestCache.set(fileSystem, cache);
+  }
+  const stat = yield* fileSystem.stat(manifestPath).pipe(Effect.option);
+  if (Option.isNone(stat) || stat.value.type !== "File") {
+    cache.delete(manifestPath);
+    return undefined;
+  }
+  const mtime = stat.value.mtime;
+  if (Option.isNone(mtime)) {
+    cache.delete(manifestPath);
+  } else {
+    const cached = cache.get(manifestPath);
+    if (
+      cached !== undefined &&
+      cached.mtimeMs === mtime.value.getTime() &&
+      cached.size === stat.value.size
+    ) {
+      // Refresh recency so the bounded map evicts the least recently read manifest first.
+      cache.delete(manifestPath);
+      cache.set(manifestPath, cached);
+      return cached.manifest;
+    }
+  }
+  const raw = yield* fileSystem.readFileString(manifestPath).pipe(Effect.option);
+  // A transient read failure (EMFILE, EBUSY) must not pin an empty manifest in the cache.
+  if (Option.isNone(raw)) return undefined;
+  const manifest = yield* decodePluginManifest(raw.value).pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (Option.isSome(mtime)) {
+    const replacing = cache.delete(manifestPath);
+    if (!replacing && cache.size >= MAX_PLUGIN_MANIFEST_CACHE_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(manifestPath, {
+      mtimeMs: mtime.value.getTime(),
+      size: stat.value.size,
+      manifest,
+    });
+  }
+  return manifest;
 });
 
 /** Declared skill folders that exist inside the install, through symlinks too, as the native loader requires. */

@@ -43,7 +43,7 @@ export function withDesktopTab(tabId: string, operation: () => Promise<void>): v
   void enqueueDesktopTabOperation(tabId, operation).catch(() => undefined);
 }
 
-/** Tabs whose DevTools were opened here; the user may have closed that window since. */
+/** Tabs whose DevTools were opened here, so closing their thread or panel closes them too. */
 const devToolsTabs = new Map<string, { readonly threadKey: string; readonly stop: () => void }>();
 
 function forgetDevTools(tabId: string): void {

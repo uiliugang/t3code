@@ -14,8 +14,6 @@ import {
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   resolveTagDraftScopeDefault,
-  resolveTagPreferredEnvironmentId,
-  resolveTagPreferredRepositoryKeys,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectIconColor,
@@ -161,43 +159,39 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
 
   const describeDraftScopeDefaults = (tag: TagEntity): ReadonlyArray<string> => {
     const config = resolveTagDraftScopeDefault(tag);
-    const preferredEnvId = resolveTagPreferredEnvironmentId(tag);
-    const preferredRepoKeys = resolveTagPreferredRepositoryKeys(tag);
     const parts: string[] = [];
-    if (preferredEnvId !== null) {
-      parts.push(
+    if (config.mode === "ask") parts.push(gt`Default: Always ask`);
+    if (config.mode === "scratch") parts.push(gt`Default: No repository`);
+    if (config.rememberLastSelection) {
+      parts.push(gt`Remember last selection`);
+      if (!config.lastSelection) return [...parts, gt`No selection yet`];
+      const { environmentId, repositoryKeys } = config.lastSelection;
+      const environment = envLabelById.get(environmentId) ?? gt`Unavailable server`;
+      parts.push(gt`Server: ${{ environment }}`);
+      if (config.mode !== "scratch") {
+        parts.push(
+          repositoryKeys.length === 0
+            ? gt`No repository`
+            : repositoryKeys
+                .map((key) => repoDisplayNameByKey.get(key) ?? gt`Unavailable repository`)
+                .join(", "),
+        );
+      }
+      return parts;
+    }
+    const preferredEnvId = config.preferredEnvironmentId;
+    if (preferredEnvId) {
+      parts.unshift(
         gt`Server: ${{ environment: envLabelById.get(preferredEnvId) ?? preferredEnvId }}`,
       );
     }
-    const formatPreferredRepos = (): string | null => {
-      if (preferredRepoKeys.length === 0) return null;
-      if (preferredRepoKeys.length === 1) {
-        const key = preferredRepoKeys[0]!;
-        const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
-        return gt`Default: ${{ repository: name }}`;
-      }
-      return gt`Default: ${{ count: preferredRepoKeys.length }} repositories`;
-    };
-    switch (config.mode) {
-      case "auto": {
-        const repoPart = formatPreferredRepos();
-        if (repoPart) parts.push(repoPart);
-        break;
-      }
-      case "ask": {
-        parts.push(gt`Default: Always ask`);
-        const repoPart = formatPreferredRepos();
-        if (repoPart) parts.push(repoPart);
-        break;
-      }
-      case "scratch":
-        parts.push(gt`Default: No repository`);
-        break;
-      case "repositories": {
-        const repoPart = formatPreferredRepos();
-        if (repoPart) parts.push(repoPart);
-        break;
-      }
+    const preferredRepoKeys = config.mode === "scratch" ? [] : (config.repositoryKeys ?? []);
+    if (preferredRepoKeys.length === 1) {
+      const key = preferredRepoKeys[0]!;
+      const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
+      parts.push(gt`Default: ${{ repository: name }}`);
+    } else if (preferredRepoKeys.length > 1) {
+      parts.push(gt`Default: ${{ count: preferredRepoKeys.length }} repositories`);
     }
     return parts;
   };
@@ -324,7 +318,6 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
             const descriptionParts = [
               ...(tag.pinnedAt ? [gt`Pinned`] : []),
               gt`${{ count: boundCount }} bound repositories`,
-              ...defaultSummaries,
             ];
             return (
               <SettingsRow
@@ -342,7 +335,17 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
                     <span>{tag.name}</span>
                   </span>
                 }
-                description={descriptionParts.join(" · ")}
+                description={
+                  <>
+                    {descriptionParts.join(" · ")}
+                    {defaultSummaries.length > 0 ? (
+                      <span data-privacy="project" className="wrap-anywhere">
+                        {" · "}
+                        {defaultSummaries.join(" · ")}
+                      </span>
+                    ) : null}
+                  </>
+                }
                 control={
                   <div className="flex items-center gap-1">
                     <Button

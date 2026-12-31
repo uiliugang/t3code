@@ -4,7 +4,12 @@ import {
   RelayConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import { TokenStore } from "@t3tools/client-runtime/authorization";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2ThreadDetailSnapshot,
+} from "@t3tools/contracts";
 import {
   ConnectionCatalogDocument,
   Persistence,
@@ -14,11 +19,13 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { afterEach, vi } from "vite-plus/test";
 
+import { makeThreadProjectionFixture } from "../test-fixtures";
 import * as ConnectionStorage from "./storage";
 
 const emptyCatalog = {
@@ -37,6 +44,112 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+const THREAD_ID = ThreadId.make("thread-storage");
+
+function threadSnapshot(
+  snapshotSequence: number,
+  text: string,
+  itemCount = 1,
+): OrchestrationV2ThreadDetailSnapshot {
+  const projection = makeThreadProjectionFixture();
+  const now = projection.updatedAt;
+  const turnItems = Array.from({ length: itemCount }, (_, index) => ({
+    id: TurnItemId.make(`notice-${snapshotSequence}-${index}`),
+    threadId: THREAD_ID,
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: index,
+    status: "completed" as const,
+    title: null,
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+    type: "system_notice" as const,
+    message: text,
+  }));
+  return {
+    snapshotSequence,
+    projection: {
+      ...projection,
+      thread: {
+        ...projection.thread,
+        id: THREAD_ID,
+        lineage: { ...projection.thread.lineage, rootThreadId: THREAD_ID },
+      },
+      turnItems,
+      visibleTurnItems: turnItems.map((item, position) => ({
+        position,
+        visibility: "local" as const,
+        sourceThreadId: THREAD_ID,
+        sourceItemId: item.id,
+        item,
+      })),
+    },
+  };
+}
+
+interface FakeTransaction {
+  readonly storeName: string;
+  readonly mode: IDBTransactionMode;
+  readonly deleted: Array<string>;
+  readonly puts: Array<string>;
+}
+
+function makeFakeIndexedDB(seed: Record<string, Record<string, unknown>> = {}) {
+  const stores = new Map<string, Map<string, unknown>>();
+  for (const [storeName, entries] of Object.entries(seed)) {
+    stores.set(storeName, new Map(Object.entries(entries)));
+  }
+  const transactions: Array<FakeTransaction> = [];
+  const open = vi.fn(() => {
+    const database = Object.assign(new EventTarget(), {
+      objectStoreNames: { contains: (name: string) => stores.has(name) },
+      createObjectStore: (name: string) => {
+        if (!stores.has(name)) stores.set(name, new Map());
+        return {};
+      },
+      close: vi.fn(),
+      transaction: (storeName: string, mode: IDBTransactionMode) => {
+        const data = stores.get(storeName) ?? new Map<string, unknown>();
+        stores.set(storeName, data);
+        const record: FakeTransaction = { storeName, mode, deleted: [], puts: [] };
+        transactions.push(record);
+        const transaction = Object.assign(new EventTarget(), {});
+        const store = {
+          delete: (key: IDBValidKey) => {
+            record.deleted.push(String(key));
+            data.delete(String(key));
+          },
+          put: (value: unknown, key: IDBValidKey) => {
+            record.puts.push(String(key));
+            data.set(String(key), value);
+          },
+          get: (key: IDBValidKey) => {
+            const request = Object.assign(new EventTarget(), {
+              result: data.get(String(key)),
+              error: null,
+            });
+            queueMicrotask(() => request.dispatchEvent(new Event("success")));
+            return request;
+          },
+        };
+        Object.assign(transaction, { objectStore: () => store });
+        queueMicrotask(() => transaction.dispatchEvent(new Event("complete")));
+        return transaction;
+      },
+    });
+    const request = Object.assign(new EventTarget(), { result: database, error: null });
+    queueMicrotask(() => request.dispatchEvent(new Event("success")));
+    return request;
+  });
+  vi.stubGlobal("indexedDB", { open });
+  return { stores, transactions, open };
+}
 
 describe("ConnectionStorage.makeCatalogStore", () => {
   it.effect("quarantines malformed catalogs and starts from an empty document", () =>
@@ -293,6 +406,93 @@ describe("browser GitHub routing permissions", () => {
         ConnectionTransientError,
       );
       expect(yield* second.get(entry)).toBe("off");
+    }),
+  );
+});
+
+describe("IndexedDB vcs ref batches and thread packing", () => {
+  it.effect(
+    "skips transactions for empty vcs ref batches and removes multiple checkouts in one transaction",
+    () =>
+      Effect.gen(function* () {
+        const { stores, transactions, open } = makeFakeIndexedDB({
+          "vcs-refs": {
+            "env:/repo-a": "a",
+            "env:/repo-b": "b",
+            "env:/repo-c": "c",
+          },
+        });
+        vi.stubGlobal("window", {});
+        const environmentId = EnvironmentId.make("env");
+
+        yield* Effect.gen(function* () {
+          const cache = yield* Persistence.EnvironmentCacheStore;
+          yield* cache.removeVcsRefsBatch!(environmentId, []);
+          yield* cache.removeVcsRefsBatch!(environmentId, ["", ""]);
+          expect(transactions).toEqual([]);
+          expect(open).not.toHaveBeenCalled();
+
+          yield* cache.removeVcsRefsBatch!(environmentId, ["/repo-a", "/repo-a", "/repo-b", ""]);
+          expect(transactions).toHaveLength(1);
+          expect(transactions[0]).toMatchObject({ storeName: "vcs-refs", mode: "readwrite" });
+          expect(transactions[0]!.deleted).toEqual(["env:/repo-a", "env:/repo-b"]);
+          expect([...stores.get("vcs-refs")!.keys()]).toEqual(["env:/repo-c"]);
+        }).pipe(Effect.provide(ConnectionStorage.layer));
+      }),
+  );
+
+  it.effect("aborts packaging an outdated thread save before writing to IndexedDB", () =>
+    Effect.gen(function* () {
+      const { stores } = makeFakeIndexedDB();
+      vi.stubGlobal("window", {});
+      const idleCallbacks: Array<(deadline: IdleDeadline) => void> = [];
+      vi.stubGlobal("requestIdleCallback", (callback: (deadline: IdleDeadline) => void) => {
+        idleCallbacks.push(callback);
+        return idleCallbacks.length;
+      });
+      vi.stubGlobal("cancelIdleCallback", vi.fn());
+      const deadline = (timeRemaining: number): IdleDeadline => ({
+        didTimeout: false,
+        timeRemaining: () => timeRemaining,
+      });
+      const resumeIdle = (timeRemaining: number) => {
+        const callback = idleCallbacks.shift();
+        if (callback === undefined) throw new Error("No idle callback queued");
+        callback(deadline(timeRemaining));
+      };
+      const environmentId = EnvironmentId.make("env");
+      const first = threadSnapshot(1, "large-payload ".repeat(4000));
+      const second = threadSnapshot(2, "small-payload");
+
+      yield* Effect.gen(function* () {
+        const cache = yield* Persistence.EnvironmentCacheStore;
+        const firstSave = yield* cache
+          .saveThread(environmentId, first)
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        expect(idleCallbacks).toHaveLength(1);
+        // Finish encoding; packaging waits for its first idle slice.
+        resumeIdle(50);
+        expect(idleCallbacks).toHaveLength(1);
+        // Give packaging no budget so it writes the first chunk and yields before the second.
+        resumeIdle(0);
+        yield* Effect.yieldNow;
+        expect(idleCallbacks).toHaveLength(1);
+
+        const secondSave = yield* cache
+          .saveThread(environmentId, second)
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        expect(idleCallbacks).toHaveLength(2);
+        // The superseded save resumes, sees it is stale, and aborts its compressor.
+        resumeIdle(50);
+        yield* Fiber.join(firstSave);
+        expect(stores.get("thread")?.size ?? 0).toBe(0);
+
+        // Let the newer save finish encoding and packing.
+        resumeIdle(50);
+        resumeIdle(50);
+        yield* Fiber.join(secondSave);
+        expect(yield* cache.loadThread(environmentId, THREAD_ID)).toEqual(Option.some(second));
+      }).pipe(Effect.provide(ConnectionStorage.layer));
     }),
   );
 });

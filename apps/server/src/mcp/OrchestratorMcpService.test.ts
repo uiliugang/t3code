@@ -17,6 +17,7 @@ import {
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestratorMcpCapabilitiesResult,
+  type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpThreadListResult,
   type Project,
   OrchestratorMcpTarget,
@@ -51,6 +52,8 @@ import {
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
   UsageLimitSourceId,
+  WorkspaceRootId,
+  TrimmedNonEmptyString,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -115,6 +118,15 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
+import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -437,6 +449,7 @@ interface McpServiceOverrides {
   readonly peerModelCatalog?: PeerModelCatalogService.PeerModelCatalogService["Service"];
   readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"];
   readonly peerRouteDecisions?: PeerRouteDecisionStore.PeerRouteDecisionStoreShape;
+  readonly wrapPeerLinks?: (real: PeerLinks.PeerLinks["Service"]) => PeerLinks.PeerLinks["Service"];
   readonly repositoryIdentities?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"];
   readonly wrapRemoteDelegation?: (
     real: RemoteDelegation.RemoteDelegation["Service"],
@@ -561,6 +574,12 @@ const layerOrchestratorMcp = (
       ),
     );
   }
+  if (overrides.wrapPeerLinks !== undefined) {
+    const wrap = overrides.wrapPeerLinks;
+    layer = layer.pipe(
+      Layer.provide(Layer.effect(PeerLinks.PeerLinks, Effect.map(PeerLinks.PeerLinks, wrap))),
+    );
+  }
   if (overrides.repositoryIdentities !== undefined) {
     layer = layer.pipe(
       Layer.provide(
@@ -610,6 +629,7 @@ const layerIsolatedMcpEnvironment = (options: {
     real: RemoteDelegation.RemoteDelegation["Service"],
     orchestrator: Orchestrator.OrchestratorV2["Service"],
   ) => RemoteDelegation.RemoteDelegation["Service"];
+  readonly realWorkspaceProvisioner?: boolean;
 }) => {
   const layerConfig = ServerConfig.layerTest(process.cwd(), {
     prefix: `t3-${options.name}-`,
@@ -662,7 +682,65 @@ const layerIsolatedMcpEnvironment = (options: {
     Layer.provideMerge(PeerLinks.layer),
     Layer.provide(FetchHttpClient.layer),
   );
-  const layerSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
+  const layerProvisioner =
+    options.realWorkspaceProvisioner === true
+      ? (() => {
+          const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+          const layerGit = GitVcsDriver.layer.pipe(
+            Layer.provideMerge(layerConfig),
+            Layer.provide(layerNode),
+          );
+          const layerVcsRegistry = VcsDriverRegistry.layer.pipe(
+            Layer.provide(VcsProcess.layer.pipe(Layer.provide(layerNode))),
+            Layer.provide(layerConfig),
+            Layer.provide(layerNode),
+          );
+          const layerCheckpoints = CheckpointStore.layer.pipe(
+            Layer.provide(layerGit),
+            Layer.provide(layerVcsRegistry),
+            Layer.provide(layerNode),
+          );
+          const layerTerminals = Layer.effect(
+            TerminalManager.TerminalManager,
+            Effect.flatMap(ServerConfig.ServerConfig, (config) =>
+              TerminalManager.makeWithOptions({
+                logsDir: config.terminalLogsDir,
+                ptyAdapter: { spawn: () => Effect.die("unused pty") },
+              }),
+            ),
+          ).pipe(
+            Layer.provide(ProcessRunner.layer),
+            Layer.provide(layerConfig),
+            Layer.provide(layerNode),
+          );
+          return WorkspaceProvisioner.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                layerGit,
+                layerConfig,
+                layerSettings,
+                layerDatabase,
+                layerCheckpoints,
+                layerTerminals,
+                WorktreeSetupTracker.layer,
+                Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
+                  runForThread: () => Effect.succeed({ status: "no-script" as const }),
+                }),
+                WorkspaceRepositoryResolver.layer.pipe(
+                  Layer.provide(layerGit),
+                  Layer.provide(layerNode),
+                ),
+                layerNode,
+              ),
+            ),
+          );
+        })()
+      : undefined;
+  const layerToolkitSupport =
+    layerProvisioner === undefined
+      ? McpToolkitSupport.layerMcpToolkitSupport
+      : McpToolkitSupport.layerMcpToolkitSupport.pipe(Layer.provide(layerProvisioner));
+  const layerSupport = layerToolkitSupport.pipe(
     Layer.provideMerge(layerPeerLinks),
     Layer.provideMerge(layerEnv),
     Layer.provideMerge(layerThreadsBase),
@@ -3891,6 +3969,506 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
+  it.effect(
+    "refuses shared delegation for multi-repository parents before provider resolution without blocking cross-project or remote work",
+    () =>
+      Effect.gen(function* () {
+        const multiRootProjectId = ProjectId.make("project:mcp-multi-root");
+        const singleRepoProjectId = ProjectId.make("project:mcp-single-repo");
+        const remoteEnvironmentId = EnvironmentId.make("environment:peer-remote");
+        const multiRootConfig = {
+          version: 1,
+          roots: [
+            {
+              id: WorkspaceRootId.make("root-a"),
+              alias: "repo-a",
+              sourcePath: "/work/multi-a",
+              description: "",
+              defaultSelected: true,
+              accessIntent: "write" as const,
+            },
+            {
+              id: WorkspaceRootId.make("root-b"),
+              alias: "repo-b",
+              sourcePath: "/work/multi-b",
+              description: "",
+              defaultSelected: true,
+              accessIntent: "write" as const,
+            },
+          ],
+        };
+        const multiRootProject = makeProject({
+          id: multiRootProjectId,
+          title: "multi",
+          workspaceRoot: "/work/multi",
+          workspaceConfig: multiRootConfig,
+        });
+        const singleRepoProject = makeProject({
+          id: singleRepoProjectId,
+          title: "single",
+          workspaceRoot: "/work/single",
+        });
+        const remoteTaskId = NodeId.make("node:mcp-remote-target-task");
+        const localTask = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+        });
+        const remoteTask = makeSubagent({
+          id: remoteTaskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+          remoteChild: {
+            environmentId: remoteEnvironmentId,
+            threadId: ThreadId.make("thread:remote-target-child"),
+            label: "Remote",
+            runId: RunId.make("run:remote-target-child"),
+          },
+        });
+        const dispatched: Array<OrchestrationV2ServerCommand> = [];
+        const remoteTargets: Array<NonNullable<OrchestratorMcpDelegateTaskInput["target"]>> = [];
+        let providerReads = 0;
+        let gitCalls = 0;
+        let threadLaunchReads = 0;
+        let remoteDelegations = 0;
+        const remoteOnlyModel = "gpt-remote-only";
+        let threadOverride: Partial<OrchestrationV2ThreadProjection["thread"]> = {};
+        const makeParentProjection = () => {
+          const base = parentProjection([localTask, remoteTask]);
+          return {
+            ...base,
+            thread: {
+              ...base.thread,
+              projectId: multiRootProjectId,
+              ...threadOverride,
+            },
+          };
+        };
+        const layer = layerOrchestratorMcp({
+          providers: [
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ],
+          adapterInstanceIds: [codexInstanceId],
+          peerModelCatalog: {
+            localCatalog: Effect.succeed({
+              environmentId: defaultEnvDescriptor.environmentId,
+              environmentLabel: defaultEnvDescriptor.label,
+              fetchedAt: "2026-12-29T00:00:00.000Z",
+              providers: [],
+            }),
+            listPeerCatalogs: () =>
+              Effect.succeed({
+                environments: [
+                  {
+                    environmentId: remoteEnvironmentId,
+                    label: "Remote",
+                    status: "reachable" as const,
+                    access: "full-access" as const,
+                    fetchedAt: "2026-12-29T00:00:00.000Z",
+                    partial: false,
+                    providers: [
+                      {
+                        providerInstanceId: codexInstanceId,
+                        driverKind: ProviderDriverKind.make("codex"),
+                        displayName: "Remote Codex",
+                        canRunChildTask: true,
+                        quotaStatus: "available" as const,
+                        unavailableReasons: [],
+                        models: [
+                          {
+                            slug: remoteOnlyModel,
+                            name: "Remote Only",
+                            quotaStatus: "available" as const,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }),
+            evict: () => Effect.void,
+            start: Effect.void,
+          },
+          wrapPeerLinks: (real) =>
+            PeerLinks.PeerLinks.of({
+              ...real,
+              names: Effect.succeed([{ environmentId: remoteEnvironmentId, label: "Remote" }]),
+            }),
+          wrapProviderRegistry: (real) =>
+            ProviderRegistry.ProviderRegistry.of({
+              ...real,
+              getProviders: Effect.sync(() => {
+                providerReads += 1;
+              }).pipe(Effect.andThen(real.getProviders)),
+            }),
+          wrapGit: (real) =>
+            GitVcsDriver.GitVcsDriver.of({
+              ...real,
+              resolveCommit: (input) =>
+                Effect.sync(() => {
+                  gitCalls += 1;
+                }).pipe(Effect.andThen(real.resolveCommit(input))),
+              execute: (input) =>
+                Effect.sync(() => {
+                  gitCalls += 1;
+                }).pipe(Effect.andThen(real.execute(input))),
+            }),
+          wrapThreadLaunch: (real) =>
+            ThreadLaunchService.ThreadLaunchService.of({
+              ...real,
+              isNonGitProject: (id) =>
+                Effect.sync(() => {
+                  threadLaunchReads += 1;
+                }).pipe(Effect.andThen(real.isNonGitProject(id))),
+            }),
+          wrapProjects: (real) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: (id) =>
+                Effect.succeedSome(
+                  id === singleRepoProjectId ? singleRepoProject : multiRootProject,
+                ),
+            }),
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              hasReceipt: () => Effect.succeed(false),
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              assertProviderInstanceEnabled: () => Effect.void,
+              getThreadRecords: (threadId) =>
+                Effect.succeed(
+                  threadId === parentThreadId ? makeParentProjection() : childProjection,
+                ),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatched.push(command);
+                  return {
+                    sequence: 1,
+                    storedEvents: [subagentUpdatedEvent(1, localTask)],
+                  };
+                }),
+            }),
+          wrapRemoteDelegation: (real) =>
+            RemoteDelegation.RemoteDelegation.of({
+              ...real,
+              delegate: (_scope, delegateInput) =>
+                Effect.sync(() => {
+                  remoteDelegations += 1;
+                  if (delegateInput.target !== undefined) remoteTargets.push(delegateInput.target);
+                  return { taskId: remoteTaskId, initialRunStatus: "running" as const };
+                }),
+            }),
+        });
+        const runDelegate = (input: OrchestratorMcpDelegateTaskInput) =>
+          Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.delegateTask(scope, input).pipe(Effect.result);
+          }).pipe(Effect.provide(layer));
+        const multiRepoMessage =
+          "Delegate multi-repository work with worktree isolation so the child receives a complete independent repository group.";
+
+        threadOverride = { workspaceConfiguration: multiRootConfig };
+        const shared = yield* runDelegate({
+          task: "Inspect both repositories.",
+          isolation: "shared",
+          mode: "async",
+          clientRequestId: "multi-shared-thread-config",
+        });
+        assert.isTrue(Result.isFailure(shared));
+        if (Result.isFailure(shared)) {
+          assert.equal(shared.failure.code, "invalid_request");
+          assert.equal(shared.failure.message, multiRepoMessage);
+        }
+        assert.equal(providerReads, 0);
+        assert.equal(gitCalls, 0);
+        assert.equal(threadLaunchReads, 0);
+
+        threadOverride = {};
+        const omitted = yield* runDelegate({
+          task: "Inspect both repositories.",
+          mode: "async",
+          clientRequestId: "multi-omitted-project-config",
+        });
+        assert.isTrue(Result.isFailure(omitted));
+        if (Result.isFailure(omitted)) {
+          assert.equal(omitted.failure.code, "invalid_request");
+          assert.equal(omitted.failure.message, multiRepoMessage);
+        }
+        assert.equal(providerReads, 0);
+        assert.equal(gitCalls, 0);
+        assert.equal(threadLaunchReads, 0);
+
+        threadOverride = { workspaceConfiguration: multiRootConfig };
+        const crossProject = yield* runDelegate({
+          task: "Inspect the single repository.",
+          target: { projectId: singleRepoProjectId },
+          isolation: "shared",
+          mode: "async",
+          clientRequestId: "cross-project-single-repo",
+        });
+        assert.isTrue(Result.isSuccess(crossProject));
+        const crossCommand = dispatched.find(
+          (command) => command.type === "delegated_task.request",
+        ) as Extract<OrchestrationV2ServerCommand, { type: "delegated_task.request" }> | undefined;
+        assert.equal(crossCommand?.projectId, singleRepoProjectId);
+        assert.deepEqual(crossCommand?.workspaceStrategy, { type: "root" });
+
+        const remote = yield* runDelegate({
+          task: "Inspect the remote repository.",
+          target: {
+            environmentId: remoteEnvironmentId,
+            providerInstanceId: codexInstanceId,
+            model: "gpt-5.4",
+          },
+          isolation: "shared",
+          workspaceContextMode: "remote-repo-only",
+          mode: "async",
+          clientRequestId: "explicit-remote-multi-repo",
+        });
+        assert.isTrue(Result.isSuccess(remote));
+        assert.equal(remoteDelegations, 1);
+
+        threadOverride = { workspaceConfiguration: multiRootConfig };
+        const autoRouted = yield* runDelegate({
+          task: "Inspect the remote repository.",
+          target: { model: remoteOnlyModel },
+          workspaceContextMode: "remote-repo-only",
+          mode: "async",
+          clientRequestId: "linked-auto-route-multi-repo",
+        });
+        assert.isTrue(Result.isSuccess(autoRouted));
+        assert.equal(remoteDelegations, 2);
+        assert.equal(remoteTargets.at(-1)?.environmentId, remoteEnvironmentId);
+        assert.equal(remoteTargets.at(-1)?.model, remoteOnlyModel);
+
+        threadOverride = { workspaceConfiguration: multiRootConfig };
+        const dispatchedBeforeLocalShared = dispatched.length;
+        const localShared = yield* runDelegate({
+          task: "Inspect both repositories in place.",
+          target: { model: "gpt-5.4" },
+          isolation: "shared",
+          mode: "async",
+          clientRequestId: "linked-local-model-shared-multi-repo",
+        });
+        assert.isTrue(Result.isFailure(localShared));
+        if (Result.isFailure(localShared)) {
+          assert.equal(localShared.failure.code, "invalid_request");
+          assert.equal(localShared.failure.message, multiRepoMessage);
+        }
+        assert.equal(dispatched.length, dispatchedBeforeLocalShared);
+        assert.equal(gitCalls, 0);
+        assert.equal(threadLaunchReads, 0);
+      }),
+  );
+
+  it.effect(
+    "refuses to pin or fall back locally for a shared multi-repository delegation when its remote target is unavailable",
+    () =>
+      Effect.gen(function* () {
+        const multiRootProjectId = ProjectId.make("project:mcp-multi-root-fallback");
+        const remoteEnvironmentId = EnvironmentId.make("environment:mcp-remote-fallback");
+        const remoteInstanceId = ProviderInstanceId.make("codex-remote-fallback");
+        const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+        const remoteTaskId = NodeId.make("node:mcp-remote-fallback-task");
+        const multiRootConfig = {
+          version: 1,
+          roots: [
+            {
+              id: WorkspaceRootId.make("root-a"),
+              alias: "repo-a",
+              sourcePath: "/work/multi-a",
+              description: "",
+              defaultSelected: true,
+              accessIntent: "write" as const,
+            },
+            {
+              id: WorkspaceRootId.make("root-b"),
+              alias: "repo-b",
+              sourcePath: "/work/multi-b",
+              description: "",
+              defaultSelected: true,
+              accessIntent: "write" as const,
+            },
+          ],
+        };
+        const multiRootProject = makeProject({
+          id: multiRootProjectId,
+          title: "multi",
+          workspaceRoot: "/work/multi",
+          workspaceConfig: multiRootConfig,
+        });
+        const remoteTask = makeSubagent({
+          id: remoteTaskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          providerInstanceId: remoteInstanceId,
+          model: "gpt-remote",
+          status: "running",
+          remoteChild: {
+            environmentId: remoteEnvironmentId,
+            threadId: ThreadId.make("thread:remote-fallback-child"),
+            label: "Remote",
+            runId: RunId.make("run:remote-fallback-child"),
+          },
+        });
+        const localCommands: Array<OrchestrationV2ServerCommand> = [];
+        const remoteTargets: Array<NonNullable<OrchestratorMcpDelegateTaskInput["target"]>> = [];
+        const decisions = new Map<string, PeerRouteDecisionStore.PeerRouteDecision>();
+        const pinnedDecisions: Array<PeerRouteDecisionStore.PeerRouteDecision> = [];
+        let remoteUnavailable = true;
+        const makeParentProjection = () => {
+          const base = parentProjection([remoteTask]);
+          return {
+            ...base,
+            thread: {
+              ...base.thread,
+              projectId: multiRootProjectId,
+              workspaceConfiguration: multiRootConfig,
+            },
+          };
+        };
+        const layer = layerOrchestratorMcp({
+          settings: {
+            virtualModels: {
+              "backup-vm": {
+                name: "Backup VM",
+                binding: { instanceId: claudeInstanceId, model: "claude-opus-4-6" },
+              },
+            },
+            peerProviderPolicies: {
+              [peerProviderPolicyKey(remoteEnvironmentId, remoteInstanceId)]: {
+                mode: "virtual-model-fallback",
+                virtualModelId: "backup-vm",
+              },
+            },
+          },
+          providers: [
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+            providerSnapshot({
+              instanceId: claudeInstanceId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              model: "claude-opus-4-6",
+            }),
+          ],
+          adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+          peerRouteDecisions: {
+            withKeyLock: (_key, effect) => effect,
+            get: (key) => Effect.succeed(decisions.get(key)),
+            pin: (key, decision) =>
+              Effect.sync(() => {
+                decisions.set(key, decision);
+                pinnedDecisions.push(decision);
+              }),
+            clear: (key) =>
+              Effect.sync(() => {
+                decisions.delete(key);
+              }),
+          },
+          wrapProjects: (real) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: () => Effect.succeedSome(multiRootProject),
+            }),
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              hasReceipt: () => Effect.succeed(false),
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              assertProviderInstanceEnabled: () => Effect.void,
+              getThreadRecords: (threadId) =>
+                Effect.succeed(
+                  threadId === parentThreadId ? makeParentProjection() : childProjection,
+                ),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  localCommands.push(command);
+                  return {
+                    sequence: 1,
+                    storedEvents: [subagentUpdatedEvent(1, remoteTask)],
+                  };
+                }),
+            }),
+          wrapRemoteDelegation: (real) =>
+            RemoteDelegation.RemoteDelegation.of({
+              ...real,
+              delegate: (_scope, delegateInput) => {
+                if (remoteUnavailable) {
+                  return Effect.fail(
+                    new PeerMcpClient.PeerTransportFailure({
+                      code: "orchestration_error",
+                      message: "Remote unreachable",
+                      loss: {
+                        kind: "unreachable",
+                        label: "Remote",
+                        urls: ["https://remote.example"],
+                      },
+                    }),
+                  );
+                }
+                return Effect.sync(() => {
+                  if (delegateInput.target !== undefined) remoteTargets.push(delegateInput.target);
+                  return { taskId: remoteTaskId, initialRunStatus: "running" as const };
+                });
+              },
+            }),
+        });
+        const request = {
+          task: "Inspect the remote repository.",
+          target: {
+            environmentId: remoteEnvironmentId,
+            providerInstanceId: remoteInstanceId,
+            model: "gpt-remote",
+          },
+          isolation: "shared" as const,
+          workspaceContextMode: "remote-repo-only" as const,
+          mode: "async" as const,
+          clientRequestId: "multi-shared-remote-fallback",
+        };
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const failed = yield* service.delegateTask(scope, request).pipe(Effect.result);
+          assert.isTrue(Result.isFailure(failed));
+          if (Result.isFailure(failed)) {
+            assert.equal(failed.failure.code, "orchestration_error");
+            assert.include(failed.failure.message, "Remote unreachable");
+          }
+          assert.equal(localCommands.length, 0);
+          assert.isFalse(pinnedDecisions.some((decision) => decision.kind === "local"));
+          assert.isFalse(
+            Array.from(decisions.values()).some((decision) => decision.kind === "local"),
+          );
+
+          remoteUnavailable = false;
+          const retried = yield* service.delegateTask(scope, request).pipe(Effect.result);
+          assert.isTrue(Result.isSuccess(retried));
+          if (Result.isSuccess(retried)) {
+            assert.equal(retried.success.taskId, remoteTaskId);
+          }
+          assert.equal(localCommands.length, 0);
+          assert.equal(remoteTargets.at(-1)?.environmentId, remoteEnvironmentId);
+          assert.equal(remoteTargets.at(-1)?.model, "gpt-remote");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");
@@ -5648,6 +6226,148 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           );
         }
       }),
+  );
+
+  it.effect("marks research and review shared delegations as sharedReadOnly", () =>
+    Effect.gen(function* () {
+      const driver = ProviderDriverKind.make("codex");
+      const cases = [
+        {
+          name: "research-shared",
+          input: { role: "research" as const, isolation: "shared" as const },
+          expected: true,
+        },
+        {
+          name: "research-default-isolation",
+          input: { role: "research" as const },
+          expected: true,
+        },
+        {
+          name: "review-shared",
+          input: { role: "review" as const, isolation: "shared" as const },
+          expected: true,
+        },
+        { name: "review-default-isolation", input: { role: "review" as const }, expected: true },
+        {
+          name: "implementation-shared",
+          input: { role: "implementation" as const, isolation: "shared" as const },
+          expected: false,
+        },
+        {
+          name: "general-shared",
+          input: { role: "general" as const, isolation: "shared" as const },
+          expected: false,
+        },
+        { name: "no-role-shared", input: { isolation: "shared" as const }, expected: false },
+        {
+          name: "research-worktree",
+          input: { role: "research" as const, isolation: "worktree" as const },
+          expected: false,
+        },
+      ] as const;
+      for (const testCase of cases) {
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          driver,
+          providerInstanceId: codexInstanceId,
+          childThreadId,
+          prompt: "Check the diff.",
+          model: "gpt-5.4",
+          status: "running",
+        });
+        let delegated = false;
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* service.delegateTask(scope, {
+            task: "Check the diff.",
+            ...testCase.input,
+            mode: "async",
+            clientRequestId: `delegate-shared-read-only-${testCase.name}`,
+          });
+          const commands = yield* Ref.get(dispatched);
+          assert.equal(commands.length, 1, testCase.name);
+          const request = commands[0] as {
+            readonly type: string;
+            readonly sharedReadOnly?: boolean;
+          };
+          assert.equal(request.type, "delegated_task.request", testCase.name);
+          assert.equal(request.sharedReadOnly, testCase.expected ? true : undefined, testCase.name);
+          assert.equal("sharedReadOnly" in request, testCase.expected, testCase.name);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              providers: [
+                providerSnapshot({
+                  instanceId: codexInstanceId,
+                  driver,
+                  model: "gpt-5.4",
+                }),
+              ],
+              adapterInstanceIds: [codexInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  assertProviderInstanceEnabled: () => Effect.void,
+                  isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection(delegated ? [task as never] : [])
+                        : childProjection,
+                    ),
+                  dispatch: (command) =>
+                    Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          delegated = true;
+                        }),
+                      ),
+                      Effect.as({
+                        sequence: 1,
+                        storedEvents: [subagentUpdatedEvent(1, task)],
+                      }),
+                    ),
+                }),
+              wrapThreadLaunch: (real) =>
+                ThreadLaunchService.ThreadLaunchService.of({
+                  ...real,
+                  isNonGitProject: () => Effect.succeed(false),
+                }),
+              wrapProjects: (real) =>
+                ProjectService.ProjectService.of({
+                  ...real,
+                  getById: () =>
+                    Effect.succeedSome(
+                      makeProject({
+                        id: projectId,
+                        title: "parent",
+                        workspaceRoot: "/repo/parent",
+                      }),
+                    ),
+                }),
+              wrapGit: (real) =>
+                GitVcsDriver.GitVcsDriver.of({
+                  ...real,
+                  resolveCommit: () => Effect.succeed({ commitSha: "abc123" }),
+                  execute: () =>
+                    Effect.succeed({
+                      exitCode: 0 as never,
+                      stdout: "main\n",
+                      stderr: "",
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                    }),
+                }),
+            }),
+          ),
+        );
+      }
+    }),
   );
 
   describe("scheduled tasks at modes above the caller's", () => {
@@ -8729,6 +9449,455 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
     },
   );
 });
+
+it.live(
+  "delegates multi-repository worktree children from non-Git parent containers and cross-project multi-repository targets",
+  () => {
+    const codexInstanceId = ProviderInstanceId.make("codex");
+    const driver = ProviderDriverKind.make("codex");
+    const modelSelection = { instanceId: codexInstanceId, model: "gpt-5.4" };
+    const provider: ServerProvider = {
+      instanceId: codexInstanceId,
+      driver,
+      enabled: true,
+      installed: true,
+      version: "test",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-09-13T00:00:00.000Z",
+      models: [{ slug: "gpt-5.4", name: "gpt-5.4", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    };
+    const delegatedCommands: Array<
+      Extract<OrchestrationV2ServerCommand, { type: "delegated_task.request" }>
+    > = [];
+    const layer = layerIsolatedMcpEnvironment({
+      name: "mcp-multi-repo-delegate",
+      settings: {
+        providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+        branchNamingMode: "static",
+      },
+      providers: [provider],
+      adapters: [makeStubAdapter(codexInstanceId, driver)],
+      realWorkspaceProvisioner: true,
+      wrapThreads: (real) =>
+        ThreadManagementService.ThreadManagementService.of({
+          ...real,
+          dispatch: (command) =>
+            Effect.gen(function* () {
+              if (command.type === "delegated_task.request") delegatedCommands.push(command);
+              return yield* real.dispatch(command);
+            }),
+        }),
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projects = yield* ProjectService.ProjectService;
+        const launches = yield* ThreadLaunchService.ThreadLaunchService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+        const tempRoot = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-multi-repo-" }),
+        );
+        const initRepo = (
+          name: string,
+          baseBranch: string,
+          feature?: { readonly branch: string; readonly message: string },
+        ) =>
+          Effect.gen(function* () {
+            const repoDir = path.join(tempRoot, name);
+            yield* fs.makeDirectory(repoDir);
+            const commands: Array<ReadonlyArray<string>> = [
+              ["init", "-b", baseBranch],
+              ["config", "user.email", "delegate@example.test"],
+              ["config", "user.name", "Delegate"],
+              ["commit", "--allow-empty", "-m", `${name} base`],
+              ...(feature === undefined
+                ? []
+                : [
+                    ["checkout", "-b", feature.branch],
+                    ["commit", "--allow-empty", "-m", feature.message],
+                  ]),
+            ];
+            for (const args of commands) {
+              yield* git.execute({ operation: "mcp-multi-repo-test", cwd: repoDir, args });
+            }
+            return yield* fs.realPath(repoDir);
+          });
+        const repoA = yield* initRepo("repo-a", "main", {
+          branch: "feature/a",
+          message: "repo-a feature",
+        });
+        const repoB = yield* initRepo("repo-b", "main", {
+          branch: "feature/b",
+          message: "repo-b feature",
+        });
+        const targetRepoA = yield* initRepo("target-repo-a", "main");
+        const targetRepoB = yield* initRepo("target-repo-b", "main", {
+          branch: "other",
+          message: "target-repo-b other",
+        });
+        const sourceRepo = yield* initRepo("source-repo", "main");
+
+        const rootConfig = (
+          roots: ReadonlyArray<{
+            readonly id: string;
+            readonly alias: string;
+            readonly sourcePath: string;
+            readonly defaultBaseRef?: string;
+          }>,
+        ) => ({
+          roots: roots.map((root) => ({
+            id: WorkspaceRootId.make(root.id),
+            alias: TrimmedNonEmptyString.make(root.alias),
+            sourcePath: TrimmedNonEmptyString.make(root.sourcePath),
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write" as const,
+            ...(root.defaultBaseRef === undefined ? {} : { defaultBaseRef: root.defaultBaseRef }),
+          })),
+        });
+        const multiProject = yield* projects.create({
+          commandId: CommandId.make("mcp-multi-repo-project"),
+          projectId: ProjectId.make("project:mcp-multi-repo-delegate"),
+          title: TrimmedNonEmptyString.make("multi repo"),
+          workspaceRoot: repoA,
+          workspaceConfig: rootConfig([
+            { id: "root-a", alias: "repo-a", sourcePath: repoA },
+            { id: "root-b", alias: "repo-b", sourcePath: repoB },
+          ]),
+        });
+        const targetProject = yield* projects.create({
+          commandId: CommandId.make("mcp-multi-repo-target-project"),
+          projectId: ProjectId.make("project:mcp-multi-repo-target"),
+          title: TrimmedNonEmptyString.make("target multi repo"),
+          workspaceRoot: targetRepoA,
+          workspaceConfig: rootConfig([
+            {
+              id: "target-root-a",
+              alias: "target-repo-a",
+              sourcePath: targetRepoA,
+              defaultBaseRef: "HEAD",
+            },
+            {
+              id: "target-root-b",
+              alias: "target-repo-b",
+              sourcePath: targetRepoB,
+              defaultBaseRef: "main",
+            },
+          ]),
+        });
+        const sourceProject = yield* projects.create({
+          commandId: CommandId.make("mcp-cross-source-project"),
+          projectId: ProjectId.make("project:mcp-cross-source"),
+          title: TrimmedNonEmptyString.make("source repo"),
+          workspaceRoot: sourceRepo,
+        });
+
+        const settledStatuses = new Set(["starting", "failed", "cancelled"]);
+        const waitPrepared = (threadId: ThreadId) =>
+          Effect.gen(function* () {
+            const current = yield* threads.getThreadProjection(threadId);
+            if (settledStatuses.has(current.runs[0]?.status ?? "")) return current;
+            yield* threads.streamStoredEventsFrom({ threadId, eventType: "run.updated" }).pipe(
+              Stream.filter(
+                (stored) =>
+                  stored.event.type === "run.updated" &&
+                  settledStatuses.has(stored.event.payload.status),
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+            );
+            return yield* threads.getThreadProjection(threadId);
+          });
+        const expectPrepared = (threadId: ThreadId, label: string) =>
+          waitPrepared(threadId).pipe(
+            Effect.tap((projection) =>
+              Effect.sync(() => {
+                assert.equal(
+                  projection.runs[0]?.status,
+                  "starting",
+                  `${label}: expected the run to leave preparing, got ${projection.runs[0]?.status}`,
+                );
+              }),
+            ),
+          );
+        const launchParent = (input: {
+          readonly key: string;
+          readonly projectId: ProjectId;
+          readonly strategy: ThreadLaunchService.ThreadLaunchWorkspaceStrategy;
+          readonly title: string;
+        }) =>
+          Effect.gen(function* () {
+            const launched = yield* launches.launch({
+              commandId: CommandId.make(`launch:${input.key}`),
+              threadId: ThreadId.make(`thread:${input.key}`),
+              projectId: input.projectId,
+              title: input.title,
+              titleRenamed: true,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              workspaceStrategy: input.strategy,
+              initialMessage: {
+                messageId: MessageId.make(`message:${input.key}`),
+                text: "Work on the repositories in this parent thread.",
+                attachments: [],
+              },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const prepared = yield* expectPrepared(launched.threadId, input.key);
+            return prepared;
+          });
+        const scopeFor = (threadId: ThreadId): McpInvocationScope => ({
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: `provider-session:${threadId}`,
+          thread: {
+            threadId,
+            providerSessionId: `provider-session:${threadId}`,
+            providerInstanceId: codexInstanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        });
+        const delegateWorktree = (input: {
+          readonly key: string;
+          readonly parentThreadId: ThreadId;
+          readonly projectId?: ProjectId;
+        }) =>
+          Effect.gen(function* () {
+            const delegated = yield* service.delegateTask(scopeFor(input.parentThreadId), {
+              task: "Change both repositories in an isolated worktree.",
+              title: `Worktree ${input.key}`,
+              ...(input.projectId === undefined ? {} : { target: { projectId: input.projectId } }),
+              isolation: "worktree",
+              mode: "async",
+              clientRequestId: `delegate:${input.key}`,
+            });
+            const parent = yield* orchestrator.getThreadProjection(input.parentThreadId);
+            const childThreadId = parent.subagents.find(
+              (task) => task.id === delegated.taskId,
+            )?.childThreadId;
+            assert.isNotNull(childThreadId ?? null);
+            const child = yield* expectPrepared(childThreadId!, input.key);
+            return { child, childThreadId: childThreadId! };
+          });
+        const commitOf = (cwd: string, revision: string) =>
+          git.resolveCommit({ cwd, revision }).pipe(Effect.map((commit) => commit.commitSha));
+        const headOf = (cwd: string) => commitOf(cwd, "HEAD");
+        const assertSameProjectChild = (input: {
+          readonly parent: OrchestrationV2ThreadProjection;
+          readonly childThreadId: ThreadId;
+        }) =>
+          Effect.gen(function* () {
+            const child = yield* orchestrator.getThreadProjection(input.childThreadId);
+            const parentBindings = input.parent.thread.workspace?.bindings ?? [];
+            const childBindings = child.thread.workspace?.bindings ?? [];
+            assert.lengthOf(parentBindings, 2);
+            assert.lengthOf(childBindings, 2);
+            assert.deepEqual(
+              childBindings.map((binding) => binding.rootId).toSorted(),
+              parentBindings.map((binding) => binding.rootId).toSorted(),
+            );
+            for (const parentBinding of parentBindings) {
+              const childBinding = childBindings.find(
+                (binding) => binding.rootId === parentBinding.rootId,
+              )!;
+              assert.notEqual(childBinding.executionPath, parentBinding.executionPath);
+              assert.equal(
+                yield* headOf(childBinding.executionPath),
+                yield* headOf(parentBinding.executionPath),
+              );
+            }
+          });
+
+        const parentExisting = yield* launchParent({
+          key: "multi-parent-existing",
+          projectId: multiProject.id,
+          strategy: { type: "root" },
+          title: "Parent existing",
+        });
+        assert.equal(parentExisting.thread.workspace?.mode, "existing");
+        const existingChild = yield* delegateWorktree({
+          key: "multi-child-existing",
+          parentThreadId: parentExisting.thread.id,
+        });
+        yield* assertSameProjectChild({
+          parent: parentExisting,
+          childThreadId: existingChild.childThreadId,
+        });
+
+        const parentIsolated = yield* launchParent({
+          key: "multi-parent-isolated",
+          projectId: multiProject.id,
+          strategy: {
+            type: "worktree",
+            baseRef: "HEAD",
+            branch: "parent-isolated",
+            startFromOrigin: false,
+          },
+          title: "Parent isolated",
+        });
+        assert.equal(parentIsolated.thread.workspace?.mode, "isolated");
+        const isolatedChild = yield* delegateWorktree({
+          key: "multi-child-isolated",
+          parentThreadId: parentIsolated.thread.id,
+        });
+        yield* assertSameProjectChild({
+          parent: parentIsolated,
+          childThreadId: isolatedChild.childThreadId,
+        });
+
+        const tempParentKey = "multi-parent-temp";
+        const tempParentThreadId = ThreadId.make(`thread:${tempParentKey}`);
+        yield* launches.launch({
+          commandId: CommandId.make(`launch:${tempParentKey}`),
+          threadId: tempParentThreadId,
+          projectId: multiProject.id,
+          title: "Parent temp branch",
+          titleRenamed: true,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: false },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* threads
+          .streamStoredEventsFrom({
+            threadId: tempParentThreadId,
+            eventType: "thread.metadata-updated",
+          })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "thread.metadata-updated" &&
+                stored.event.payload.workspace !== undefined,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+        const parentTemp = yield* orchestrator.getThreadProjection(tempParentThreadId);
+        const tempBindings = parentTemp.thread.workspace?.bindings ?? [];
+        assert.lengthOf(tempBindings, 2);
+        for (const binding of tempBindings) {
+          assert.match(binding.launchBranch ?? "", /^t3-multi-/);
+        }
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`start:${tempParentKey}`),
+          threadId: tempParentThreadId,
+          messageId: MessageId.make(`message:${tempParentKey}`),
+          text: "Work on the repositories in this parent thread.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const tempBeforeDelegation = delegatedCommands.length;
+        const tempDelegation = yield* service.delegateTask(scopeFor(tempParentThreadId), {
+          task: "Change both repositories in an isolated worktree.",
+          title: "Worktree multi-child-temp",
+          isolation: "worktree",
+          mode: "async",
+          clientRequestId: "delegate:multi-child-temp",
+        });
+        const tempParentAfterDelegate = yield* orchestrator.getThreadProjection(tempParentThreadId);
+        const tempChildThreadId = tempParentAfterDelegate.subagents.find(
+          (task) => task.id === tempDelegation.taskId,
+        )?.childThreadId;
+        assert.isNotNull(tempChildThreadId ?? null);
+        const tempDelegationCommand = delegatedCommands
+          .slice(tempBeforeDelegation)
+          .find((command) => command.type === "delegated_task.request");
+        assert.isNotNull(tempDelegationCommand ?? null);
+        const tempWorkspaceStrategy = tempDelegationCommand!.workspaceStrategy;
+        assert.equal(tempWorkspaceStrategy?.type, "worktree");
+        const tempBaseRefByRootId =
+          tempWorkspaceStrategy?.type === "worktree"
+            ? tempWorkspaceStrategy.baseRefByRootId
+            : undefined;
+        assert.isNotNull(tempBaseRefByRootId ?? null);
+        const tempBaseRefValues = Object.values(tempBaseRefByRootId!);
+        assert.lengthOf(tempBaseRefValues, 2);
+        for (const baseRef of tempBaseRefValues) {
+          assert.match(baseRef, /^[0-9a-f]{40}$/);
+          assert.notMatch(baseRef, /^t3-multi-/);
+        }
+        yield* expectPrepared(tempChildThreadId!, "multi-child-temp");
+        yield* assertSameProjectChild({
+          parent: tempParentAfterDelegate,
+          childThreadId: tempChildThreadId!,
+        });
+
+        const sourceParent = yield* launchParent({
+          key: "cross-source-parent",
+          projectId: sourceProject.id,
+          strategy: { type: "root" },
+          title: "Source parent",
+        });
+        const expectedTargetHeads = new Map<string, string>([
+          ["target-root-a", yield* headOf(targetRepoA)],
+          ["target-root-b", yield* commitOf(targetRepoB, "main")],
+        ]);
+        assert.notEqual(
+          yield* commitOf(targetRepoB, "main"),
+          yield* headOf(targetRepoB),
+          "the target repository is checked out on another branch than its defaultBaseRef",
+        );
+        const crossBeforeDelegation = delegatedCommands.length;
+        const crossChild = yield* delegateWorktree({
+          key: "cross-multi-child",
+          parentThreadId: sourceParent.thread.id,
+          projectId: targetProject.id,
+        });
+        const crossDelegationCommand = delegatedCommands
+          .slice(crossBeforeDelegation)
+          .find((command) => command.type === "delegated_task.request");
+        assert.isNotNull(crossDelegationCommand ?? null);
+        const crossWorkspaceStrategy = crossDelegationCommand!.workspaceStrategy;
+        assert.equal(crossWorkspaceStrategy?.type, "worktree");
+        const crossBaseRefByRootId =
+          crossWorkspaceStrategy?.type === "worktree"
+            ? crossWorkspaceStrategy.baseRefByRootId
+            : undefined;
+        assert.isNotNull(crossBaseRefByRootId ?? null);
+        const crossRootABaseRef = crossBaseRefByRootId![WorkspaceRootId.make("target-root-a")];
+        assert.notEqual(crossRootABaseRef, "HEAD");
+        assert.match(crossRootABaseRef ?? "", /^(main|[0-9a-f]{40})$/);
+        assert.equal(crossBaseRefByRootId![WorkspaceRootId.make("target-root-b")], "main");
+        const crossThread = yield* orchestrator.getThreadProjection(crossChild.childThreadId);
+        assert.equal(crossThread.thread.projectId, targetProject.id);
+        assert.deepEqual(crossThread.thread.workspaceConfiguration, targetProject.workspaceConfig);
+        const crossBindings = crossThread.thread.workspace?.bindings ?? [];
+        assert.lengthOf(crossBindings, 2);
+        for (const binding of crossBindings) {
+          const expectedHead = expectedTargetHeads.get(binding.rootId);
+          assert.isDefined(expectedHead);
+          assert.notEqual(
+            binding.executionPath,
+            binding.sourcePathAtBind,
+            "the child must get independent checkouts",
+          );
+          assert.equal(yield* headOf(binding.executionPath), expectedHead);
+        }
+      }).pipe(
+        Effect.provide(
+          layer.pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+        ),
+      ),
+    );
+  },
+);
 
 describe("OrchestratorMcpService thread stop", () => {
   const driver = ProviderDriverKind.make("codex");

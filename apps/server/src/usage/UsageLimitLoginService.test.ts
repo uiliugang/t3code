@@ -9,7 +9,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
-import { ServerBrowser } from "../preview/ServerBrowser.ts";
+import { MeituanOidcService, MEITUAN_OIDC_LOGIN_URL } from "../meituan/MeituanOidcService.ts";
+import { ServerBrowser, ServerBrowserLaunchError } from "../preview/ServerBrowser.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { UsageLimitSources } from "./UsageLimitSources.ts";
 import * as Login from "./UsageLimitLoginService.ts";
@@ -30,7 +31,7 @@ const start = {
   url: "https://login.test/sign-in",
 } as const;
 
-const setup = Effect.gen(function* () {
+const setup = Effect.fnUntraced(function* (oidc = false) {
   const closed = yield* Deferred.make<void>();
   const refreshed = yield* Deferred.make<void>();
   const refreshes = yield* Ref.make(0);
@@ -60,7 +61,7 @@ const setup = Effect.gen(function* () {
       Layer.mock(ServerSettingsService)({
         getSettings: Effect.succeed({
           ...DEFAULT_SERVER_SETTINGS,
-          usageLimitSources: { [sourceId]: config },
+          usageLimitSources: { [sourceId]: oidc ? { ...config, format: "meituanOidc" } : config },
         }),
       }),
       Layer.mock(UsageLimitSources)({
@@ -72,9 +73,25 @@ const setup = Effect.gen(function* () {
             yield* Deferred.succeed(refreshed, undefined);
           }),
       }),
+      Layer.succeed(MeituanOidcService, {
+        ...MeituanOidcService.defaultValue(),
+        startLoginSession: Effect.gen(function* () {
+          yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
+          return { authorizeUrl: "https://ssosv.test/authorize", waitForCompletion: Effect.never };
+        }),
+        startCodeLogin: Effect.succeed({
+          state: "state",
+          codeUrl: "https://ssosv.sankuai.com/sson/auth/oidc/v1/authorize?state=state",
+          submitCode: (code: string) => Effect.succeed(code === "valid"),
+        }),
+      }),
       Layer.mock(ServerBrowser)({
         openPrivateTab: (url, sessionId, profileId) =>
           Effect.gen(function* () {
+            if (oidc)
+              return yield* new ServerBrowserLaunchError({
+                cause: new Error("Missing browser libraries"),
+              });
             expect(url).toBe(start.url);
             expect(sessionId).toBe("owner");
             expect(profileId).toBe(usageLimitLoginProfile(sourceId, config));
@@ -89,7 +106,7 @@ const setup = Effect.gen(function* () {
 
 it.effect("refreshes the selected source until its account recovers, then closes the browser", () =>
   Effect.gen(function* () {
-    const h = yield* setup;
+    const h = yield* setup();
     expect(yield* h.login.mutate(start, "owner")).toEqual({
       threadId: "private-browser:quota",
       tabId: "login",
@@ -104,7 +121,7 @@ it.effect("refreshes the selected source until its account recovers, then closes
 
 it.effect("keeps a manual sign-in open for a healthy account until its owner finishes it", () =>
   Effect.gen(function* () {
-    const h = yield* setup;
+    const h = yield* setup();
     yield* Ref.set(h.recovered, true);
     expect(yield* h.login.mutate({ ...start, manual: true }, "owner")).toEqual({
       threadId: "private-browser:quota",
@@ -133,7 +150,7 @@ it.effect(
   "rejects unconfigured login sites and keeps cancellation scoped to the initiating session",
   () =>
     Effect.gen(function* () {
-      const h = yield* setup;
+      const h = yield* setup();
       expect(
         (yield* Effect.result(h.login.mutate({ ...start, url: "https://other.test/" }, "owner")))
           ._tag,
@@ -149,7 +166,7 @@ it.effect(
 
 it.effect("expires abandoned logins without leaving a browser or refresh task", () =>
   Effect.gen(function* () {
-    const h = yield* setup;
+    const h = yield* setup();
     yield* h.login.mutate(start, "owner");
     yield* Deferred.await(h.refreshed);
     yield* TestClock.adjust("10 minutes");
@@ -173,3 +190,25 @@ it("only offers configured HTTP login URLs and isolates profiles when the source
     usageLimitLoginProfile(sourceId, { ...config, url: "https://another.test/usage" }),
   );
 });
+
+it.effect(
+  "only the initiating session can redeem the OIDC fallback after a failed browser launch",
+  () =>
+    Effect.gen(function* () {
+      const h = yield* setup(true);
+      const input = { ...start, url: MEITUAN_OIDC_LOGIN_URL };
+      expect((yield* Effect.result(h.login.mutate(input, "owner")))._tag).toBe("Failure");
+      const login = yield* h.login.mutate({ ...input, supportsCode: true }, "owner");
+      expect(login).toHaveProperty("codeUrl");
+      expect(yield* Deferred.isDone(h.closed)).toBe(true);
+      const submit = { action: "submitCode", threadId: login!.threadId, code: "valid" } as const;
+      expect((yield* Effect.result(h.login.mutate(submit, "other")))._tag).toBe("Failure");
+      expect(
+        (yield* Effect.result(h.login.mutate({ ...submit, code: "invalid" }, "owner")))._tag,
+      ).toBe("Failure");
+      expect(yield* Ref.get(h.refreshes)).toBe(0);
+      yield* h.login.mutate(submit, "owner");
+      expect(yield* Ref.get(h.refreshes)).toBe(1);
+      expect((yield* Effect.result(h.login.mutate(submit, "owner")))._tag).toBe("Failure");
+    }).pipe(Effect.scoped),
+);

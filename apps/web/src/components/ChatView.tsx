@@ -1443,9 +1443,19 @@ export default function ChatView(props: ChatViewProps) {
     }
     if (delegatedFrom === null || delegatedFromRef === null) return null;
     const parentRef = delegatedFromRef;
+    const title = delegatedFromTitle ?? delegatedFrom.title;
+    const environmentLabel =
+      delegatedFromEnvironment?.label ?? activeThread?.linkOrigin?.label ?? "";
+    // Embedded in its parent's panel, the parent is the view around it.
+    if (
+      parentPanel !== undefined &&
+      scopedThreadKey(parentPanel.hostRef) === scopedThreadKey(parentRef)
+    ) {
+      return { title, environmentLabel };
+    }
     return {
-      title: delegatedFromTitle ?? delegatedFrom.title,
-      environmentLabel: delegatedFromEnvironment?.label ?? activeThread?.linkOrigin?.label ?? "",
+      title,
+      environmentLabel,
       // Only an environment this client is connected to can open the parent.
       ...(delegatedFromEnvironment === null
         ? {}
@@ -4792,7 +4802,7 @@ export default function ChatView(props: ChatViewProps) {
                             : "idle"
                       }
                     />
-                    <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
+                    <h2 className="sr-only min-w-0 truncate text-sm font-semibold text-foreground @[480px]/chat-header:not-sr-only">
                       {botDisplayName}
                     </h2>
                     {typeof botHeaderAddon === "function"

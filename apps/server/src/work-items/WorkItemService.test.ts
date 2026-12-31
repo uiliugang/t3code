@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ChatAttachmentId,
   CommandId,
+  botLaneThreadIdFor,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
@@ -62,6 +63,10 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { threadShellFromProjection } from "../orchestration-v2/ProjectionStore.ts";
+import type {
+  ProjectionRecordField,
+  ProjectionRecordFilter,
+} from "../orchestration-v2/ProjectionStore.ts";
 import { workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -157,6 +162,11 @@ function setup(
   const unreferences: UnlinkThreadIssueInput[] = [];
   const recordBarriers = new Map<ThreadId, Effect.Effect<void>>();
   const threadRecordReads: ThreadId[] = [];
+  const threadRecordCalls: Array<{
+    readonly threadId: ThreadId;
+    readonly fields: ReadonlyArray<ProjectionRecordField>;
+    readonly filter: ProjectionRecordFilter | undefined;
+  }> = [];
   const launched: Array<Parameters<ThreadLaunch.ThreadLaunchService["Service"]["launch"]>[0]> = [];
   const stopped: ThreadId[] = [];
   const dispatched = new Map<CommandId, OrchestrationV2ServerCommand>();
@@ -164,6 +174,7 @@ function setup(
     shell: false,
     records: false,
     launch: false,
+    launchCreatesShell: true,
     dispatchReply: false,
     unsupported: false,
   };
@@ -199,6 +210,15 @@ function setup(
           const result = yield* Effect.sync(() => {
             const threadId = input.threadId ?? ThreadId.make("missing");
             launched.push(input);
+            if (failures.launch && !failures.launchCreatesShell) {
+              return {
+                threadId,
+                projection: null as never,
+                resumed: launched.some(
+                  (prior) => prior !== input && prior.commandId === input.commandId,
+                ),
+              };
+            }
             const current = projections.get(threadId) ?? projection(threadId);
             projections.set(threadId, current);
             return {
@@ -243,11 +263,12 @@ function setup(
                 ? threadShellFromProjection(projections.get(id) ?? projection(id))
                 : null,
             ),
-      getThreadRecords: (id) =>
+      getThreadRecords: (id, fields, filter) =>
         failures.records
           ? Effect.fail(new Orchestrator.OrchestratorProjectionError({ threadId: id }))
           : Effect.sync(() => {
               threadRecordReads.push(id);
+              threadRecordCalls.push({ threadId: id, fields, filter });
             }).pipe(
               Effect.andThen(Effect.succeed(projections.get(id) ?? projection(id))),
               Effect.tap(() => recordBarriers.get(id) ?? Effect.void),
@@ -366,6 +387,7 @@ function setup(
     unreferences,
     recordBarriers,
     threadRecordReads,
+    threadRecordCalls,
     launched,
     stopped,
     failures,
@@ -2426,6 +2448,13 @@ it.effect("does not replace a failed execution with a later unrelated successful
     yield* service.drain();
     const execution = (yield* service.get(item.id)).executions[0];
     assert.ok(execution);
+    const refreshCall = test.threadRecordCalls.find(
+      (call) => call.threadId === execution.threadId && call.fields.includes("runtimeRequests"),
+    );
+    assert.isDefined(refreshCall);
+    assert.notInclude(refreshCall.fields, "turnItems");
+    assert.deepEqual(refreshCall.filter, { runtimeRequestStatuses: ["pending"] });
+    assert.isFalse(test.threadRecordCalls.some((call) => call.fields.includes("turnItems")));
     const current = test.projections.get(execution.threadId);
     const root = current?.runs[0];
     assert.ok(current && root);
@@ -2483,6 +2512,16 @@ it.effect("does not replace a failed execution with a later unrelated successful
       ],
     });
     yield* service.drain();
+    const failureCalls = test.threadRecordCalls.filter(
+      (call) => call.threadId === execution.threadId && call.fields.includes("turnItems"),
+    );
+    assert.equal(failureCalls.length, 1);
+    assert.deepEqual(failureCalls[0]?.fields, ["turnItems"]);
+    assert.deepEqual(failureCalls[0]?.filter, {
+      turnItemRunId: root.id,
+      turnItemTypes: ["error"],
+      turnItemStatuses: ["failed"],
+    });
     const result = (yield* service.get(item.id)).executions[0];
     assert.equal(result?.status, "failed");
     assert.equal(result?.error, "Branch policy requires main.");
@@ -4765,4 +4804,191 @@ it.effect("release_plans keeps syncError when only stale plans are dismissed", (
       "Could not verify deployment of PR #1: commit abcdef1 reverted it.",
     );
   }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
+it.effect("records Bot-launched provenance and watches started work item threads", () => {
+  const botThreadId = ThreadId.make("bot:work-item-watcher");
+  const laneCallerId = botLaneThreadIdFor(ThreadId.make("thread:lane-owner"));
+  const codingCallerId = ThreadId.make("thread:coding-caller");
+  const test = setup(
+    undefined,
+    undefined,
+    ServerSettings.layerTest({ botEnabled: true, botThreadId }),
+  );
+  test.projections.set(botThreadId, projection(botThreadId));
+  test.projections.set(laneCallerId, projection(laneCallerId));
+  test.projections.set(codingCallerId, projection(codingCallerId));
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    const settings = yield* ServerSettings.ServerSettingsService;
+
+    // 1. Bot caller: provenance is stamped and the launched thread is watched.
+    const botCreate = yield* create(service, "watch-bot-create");
+    const botStarted = yield* service.mutate(
+      {
+        type: "start",
+        commandId: command("watch-bot-start"),
+        id: botCreate.item.id,
+        specRevision: 1,
+        participants: [participant],
+      },
+      botThreadId,
+    );
+    const botExecution = botStarted.item.executions[0]!;
+    yield* service.drain();
+    const botLaunch = test.launched.find((entry) => entry.threadId === botExecution.threadId);
+    assert.equal(botLaunch?.createdBy, "agent");
+    assert.deepEqual(botLaunch?.launchedFrom, { threadId: botThreadId });
+    assert.equal(botLaunch?.initialMessage?.senderThreadId, botThreadId);
+    assert.include((yield* settings.getSettings).botWatchedThreadIds, botExecution.threadId);
+
+    // 2. Bot lane caller: also watched.
+    const laneCreate = yield* create(service, "watch-lane-create");
+    const laneStarted = yield* service.mutate(
+      {
+        type: "start",
+        commandId: command("watch-lane-start"),
+        id: laneCreate.item.id,
+        specRevision: 1,
+        participants: [participant],
+      },
+      laneCallerId,
+    );
+    const laneExecution = laneStarted.item.executions[0]!;
+    yield* service.drain();
+    const laneLaunch = test.launched.find((entry) => entry.threadId === laneExecution.threadId);
+    assert.equal(laneLaunch?.createdBy, "agent");
+    assert.deepEqual(laneLaunch?.launchedFrom, { threadId: laneCallerId });
+    assert.equal(laneLaunch?.initialMessage?.senderThreadId, laneCallerId);
+    assert.include((yield* settings.getSettings).botWatchedThreadIds, laneExecution.threadId);
+
+    // 3. Coding caller: provenance stamped but supervision lists untouched.
+    const codingCreate = yield* create(service, "watch-coding-create");
+    const beforeCoding = yield* settings.getSettings;
+    const codingStarted = yield* service.mutate(
+      {
+        type: "start",
+        commandId: command("watch-coding-start"),
+        id: codingCreate.item.id,
+        specRevision: 1,
+        participants: [participant],
+      },
+      codingCallerId,
+    );
+    const codingExecution = codingStarted.item.executions[0]!;
+    yield* service.drain();
+    const codingLaunch = test.launched.find((entry) => entry.threadId === codingExecution.threadId);
+    assert.equal(codingLaunch?.createdBy, "agent");
+    assert.deepEqual(codingLaunch?.launchedFrom, { threadId: codingCallerId });
+    assert.equal(codingLaunch?.initialMessage?.senderThreadId, codingCallerId);
+    const afterCoding = yield* settings.getSettings;
+    assert.deepEqual(afterCoding.botWatchedThreadIds, beforeCoding.botWatchedThreadIds);
+    assert.deepEqual(afterCoding.botExcludedThreadIds, beforeCoding.botExcludedThreadIds);
+
+    // 4. UI/no caller: user provenance, lists untouched.
+    const userCreate = yield* create(service, "watch-user-create");
+    const beforeUser = yield* settings.getSettings;
+    const userStarted = yield* service.mutate({
+      type: "start",
+      commandId: command("watch-user-start"),
+      id: userCreate.item.id,
+      specRevision: 1,
+      participants: [participant],
+    });
+    const userExecution = userStarted.item.executions[0]!;
+    yield* service.drain();
+    const userLaunch = test.launched.find((entry) => entry.threadId === userExecution.threadId);
+    assert.equal(userLaunch?.createdBy, "user");
+    assert.isUndefined(userLaunch?.launchedFrom);
+    assert.isUndefined(userLaunch?.initialMessage?.senderThreadId);
+    const afterUser = yield* settings.getSettings;
+    assert.deepEqual(afterUser.botWatchedThreadIds, beforeUser.botWatchedThreadIds);
+    assert.deepEqual(afterUser.botExcludedThreadIds, beforeUser.botExcludedThreadIds);
+
+    // 5. Disabled Bot still stamps provenance but never touches supervision lists.
+    yield* settings.updateSettings({ botEnabled: false });
+    const beforeDisabled = yield* settings.getSettings;
+    const disabledCreate = yield* create(service, "watch-disabled-create");
+    const disabledStarted = yield* service.mutate(
+      {
+        type: "start",
+        commandId: command("watch-disabled-start"),
+        id: disabledCreate.item.id,
+        specRevision: 1,
+        participants: [participant],
+      },
+      botThreadId,
+    );
+    const disabledExecution = disabledStarted.item.executions[0]!;
+    yield* service.drain();
+    const disabledLaunch = test.launched.find(
+      (entry) => entry.threadId === disabledExecution.threadId,
+    );
+    assert.equal(disabledLaunch?.createdBy, "agent");
+    assert.deepEqual(disabledLaunch?.launchedFrom, { threadId: botThreadId });
+    assert.equal(disabledLaunch?.initialMessage?.senderThreadId, botThreadId);
+    const afterDisabled = yield* settings.getSettings;
+    assert.deepEqual(afterDisabled.botWatchedThreadIds, beforeDisabled.botWatchedThreadIds);
+    assert.deepEqual(afterDisabled.botExcludedThreadIds, beforeDisabled.botExcludedThreadIds);
+    yield* settings.updateSettings({ botEnabled: true });
+
+    // 6. A failed launch whose thread never materialized must not leave a phantom watch entry.
+    test.failures.launch = true;
+    test.failures.launchCreatesShell = false;
+    const failedCreate = yield* create(service, "watch-failed-create");
+    const failedStarted = yield* service.mutate(
+      {
+        type: "start",
+        commandId: command("watch-failed-start"),
+        id: failedCreate.item.id,
+        specRevision: 1,
+        participants: [participant],
+      },
+      botThreadId,
+    );
+    const failedExecution = failedStarted.item.executions[0]!;
+    yield* service.drain();
+    assert.equal((yield* service.get(failedCreate.item.id)).executions[0]?.status, "failed");
+    assert.isFalse(test.projections.has(failedExecution.threadId));
+    assert.notInclude((yield* settings.getSettings).botWatchedThreadIds, failedExecution.threadId);
+
+    // 7. A failed launch that may have created its thread recovers and gets watched.
+    test.failures.launch = true;
+    test.failures.launchCreatesShell = true;
+    test.failures.records = true;
+    const recoverCreate = yield* create(service, "watch-recover-create");
+    const recoverStarted = yield* service.mutate(
+      {
+        type: "start",
+        commandId: command("watch-recover-start"),
+        id: recoverCreate.item.id,
+        specRevision: 1,
+        participants: [participant],
+      },
+      botThreadId,
+    );
+    const recoverExecution = recoverStarted.item.executions[0]!;
+    yield* service.drain();
+    assert.equal((yield* service.get(recoverCreate.item.id)).executions[0]?.status, "recovering");
+    assert.include((yield* settings.getSettings).botWatchedThreadIds, recoverExecution.threadId);
+
+    // 8. A manual exclusion made while recovering survives subsequent retries and recovery.
+    yield* settings.updateBotSupervisionLists((current) => ({
+      botWatchedThreadIds: current.botWatchedThreadIds.filter(
+        (id) => id !== recoverExecution.threadId,
+      ),
+      botExcludedThreadIds: [...current.botExcludedThreadIds, recoverExecution.threadId],
+    }));
+    yield* service.drain();
+    const afterRetryFailure = yield* settings.getSettings;
+    assert.include(afterRetryFailure.botExcludedThreadIds, recoverExecution.threadId);
+    assert.notInclude(afterRetryFailure.botWatchedThreadIds, recoverExecution.threadId);
+
+    test.failures.launch = false;
+    test.failures.records = false;
+    yield* service.drain();
+    const afterRecover = yield* settings.getSettings;
+    assert.include(afterRecover.botExcludedThreadIds, recoverExecution.threadId);
+    assert.notInclude(afterRecover.botWatchedThreadIds, recoverExecution.threadId);
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
 });

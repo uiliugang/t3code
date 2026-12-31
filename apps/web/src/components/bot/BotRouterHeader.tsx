@@ -6,6 +6,7 @@ import {
   BookOpenIcon,
   CalendarClockIcon,
   EllipsisIcon,
+  LayersIcon,
   MessageCircleIcon,
   PanelRightIcon,
   SettingsIcon,
@@ -71,12 +72,67 @@ export function BotRouterHeaderTrailing({
   );
 }
 
+export function BotViewModeToggle({
+  activeView,
+  onOpenBrief,
+  onOpenChat,
+  chatDisabled = false,
+}: {
+  readonly activeView: "brief" | "chat";
+  readonly onOpenBrief?: (() => void) | undefined;
+  readonly onOpenChat?: (() => void) | undefined;
+  readonly chatDisabled?: boolean | undefined;
+}) {
+  const gt = useGT();
+  const isBrief = activeView === "brief";
+
+  return (
+    <div
+      role="group"
+      aria-label={gt`Bot view mode`}
+      className="inline-flex h-7 shrink-0 items-center rounded-lg bg-muted/65 p-0.5 [-webkit-app-region:no-drag]"
+    >
+      <button
+        type="button"
+        aria-current={isBrief ? "page" : undefined}
+        onClick={isBrief ? undefined : onOpenBrief}
+        className={cn(
+          "inline-flex h-6 items-center rounded-md px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          isBrief
+            ? "cursor-default bg-background text-foreground shadow-2xs"
+            : "cursor-pointer text-muted-foreground hover:text-foreground",
+        )}
+      >
+        {gt`Brief`}
+      </button>
+      <button
+        type="button"
+        aria-current={!isBrief ? "page" : undefined}
+        disabled={isBrief && chatDisabled}
+        onClick={!isBrief ? undefined : onOpenChat}
+        className={cn(
+          "inline-flex h-6 items-center rounded-md px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+          !isBrief
+            ? "cursor-default bg-background text-foreground shadow-2xs"
+            : "cursor-pointer text-muted-foreground hover:text-foreground",
+        )}
+      >
+        {gt`Chat`}
+      </button>
+    </div>
+  );
+}
+
 export function BotRouterOverflowMenu({
   onOpenMemory,
+  onOpenLedger,
   onOpenWatchdog,
+  triggerVariant = "router",
 }: {
   readonly onOpenMemory: () => void;
+  readonly onOpenLedger?: (() => void) | undefined;
   readonly onOpenWatchdog: () => void;
+  readonly triggerVariant?: "router" | "brief" | undefined;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -89,7 +145,8 @@ export function BotRouterOverflowMenu({
             type="button"
             variant="ghost"
             size="icon-sm"
-            data-bot-overflow-trigger
+            data-bot-overflow-trigger={triggerVariant === "router" ? "" : undefined}
+            data-bot-brief-overflow={triggerVariant === "brief" ? "" : undefined}
             className="shrink-0 [-webkit-app-region:no-drag]"
             aria-label={gt`More Bot options`}
           />
@@ -102,6 +159,12 @@ export function BotRouterOverflowMenu({
           <BookOpenIcon aria-hidden strokeWidth={1.5} />
           {gt`Memory & instructions`}
         </MenuItem>
+        {onOpenLedger !== undefined ? (
+          <MenuItem onClick={onOpenLedger}>
+            <LayersIcon aria-hidden strokeWidth={1.5} />
+            {gt`Delivery ledger`}
+          </MenuItem>
+        ) : null}
         <MenuItem onClick={() => void navigate({ to: "/settings/scheduled-tasks" })}>
           <CalendarClockIcon aria-hidden strokeWidth={1.5} />
           {gt`Scheduled tasks`}
@@ -149,7 +212,9 @@ export function BotRouterFallbackHeader({
       <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
           <BotPetIcon environmentId={environmentId} visualState={visualState} />
-          <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{botName}</h2>
+          <h2 className="sr-only min-w-0 truncate text-sm font-semibold text-foreground @[480px]/chat-header:not-sr-only">
+            {botName}
+          </h2>
           {addon}
         </div>
         {trailing}

@@ -63,6 +63,79 @@ const repositoryIndexByRegistry = new WeakMap<
   Map<EnvironmentId, EnvironmentRepositoryIndex>
 >();
 
+const cachedCwdsByRegistry = new WeakMap<
+  AtomRegistry.AtomRegistry,
+  Map<EnvironmentId, Set<string>>
+>();
+
+/**
+ * Environments whose in-memory checkout set mirrors every key persisted on disk. Hydration is
+ * per registry so a fresh session cannot skip disk deletes for rows an older session wrote.
+ */
+const hydratedEnvironmentsByRegistry = new WeakMap<AtomRegistry.AtomRegistry, Set<EnvironmentId>>();
+
+function isVcsRefsCacheHydrated(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+): boolean {
+  return hydratedEnvironmentsByRegistry.get(registry)?.has(environmentId) ?? false;
+}
+
+/** The in-memory checkout set now matches every row stored for the environment. */
+export function markVcsRefsCacheHydrated(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+): void {
+  let hydrated = hydratedEnvironmentsByRegistry.get(registry);
+  if (hydrated === undefined) {
+    hydrated = new Set();
+    hydratedEnvironmentsByRegistry.set(registry, hydrated);
+  }
+  hydrated.add(environmentId);
+}
+
+function cachedCwdSet(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+): Set<string> | undefined {
+  return cachedCwdsByRegistry.get(registry)?.get(environmentId);
+}
+
+/** Records a checkout whose refs were loaded from or saved to the persistent cache. */
+export function recordVcsRefsCached(
+  registry: AtomRegistry.AtomRegistry,
+  target: CachedVcsRefsInvalidationTarget,
+): void {
+  let byEnvironment = cachedCwdsByRegistry.get(registry);
+  if (byEnvironment === undefined) {
+    byEnvironment = new Map();
+    cachedCwdsByRegistry.set(registry, byEnvironment);
+  }
+  let cwds = byEnvironment.get(target.environmentId);
+  if (cwds === undefined) {
+    cwds = new Set();
+    byEnvironment.set(target.environmentId, cwds);
+  }
+  cwds.add(target.cwd);
+}
+
+/** Forgets cached checkouts whose rows were removed or whose persisted cache is unreadable. */
+export function forgetVcsRefsCached(
+  registry: AtomRegistry.AtomRegistry,
+  target: VcsRefsInvalidationTarget,
+): void {
+  const byEnvironment = cachedCwdsByRegistry.get(registry);
+  if (byEnvironment === undefined) return;
+  if (target.cwd === undefined) {
+    byEnvironment.delete(target.environmentId);
+    return;
+  }
+  const cwds = byEnvironment.get(target.environmentId);
+  if (cwds === undefined) return;
+  cwds.delete(target.cwd);
+  if (cwds.size === 0) byEnvironment.delete(target.environmentId);
+}
+
 function repositoryIndexFor(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
@@ -172,7 +245,36 @@ const clearCachedVcsRefs = Effect.fn("VcsRefsState.invalidateCached")(function* 
     target.environmentId,
     Effect.gen(function* () {
       const affectedCwds = resolveAffectedRepositoryCwds(registry, target);
+      let hydrated = isVcsRefsCacheHydrated(registry, target.environmentId);
+      if (!hydrated && cache.listVcsRefsCwds !== undefined) {
+        const listed = yield* cache.listVcsRefsCwds(target.environmentId).pipe(
+          Effect.map((cwds) => ({ ok: true as const, cwds })),
+          Effect.catch((error) =>
+            Effect.logWarning("Could not list cached Git refs.").pipe(
+              Effect.annotateLogs({
+                environmentId: target.environmentId,
+                ...safeErrorLogAttributes(error),
+              }),
+              Effect.as({ ok: false as const, cwds: [] as ReadonlyArray<string> }),
+            ),
+          ),
+        );
+        if (listed.ok) {
+          for (const cwd of listed.cwds) {
+            recordVcsRefsCached(registry, { environmentId: target.environmentId, cwd });
+          }
+          markVcsRefsCacheHydrated(registry, target.environmentId);
+          hydrated = true;
+        }
+      }
+      const cachedCwds = cachedCwdSet(registry, target.environmentId);
       if (affectedCwds === null) {
+        // A hydrated empty set proves no persisted row exists, so the readwrite clear is noise.
+        if (hydrated && (cachedCwds === undefined || cachedCwds.size === 0)) {
+          updateDigests(null);
+          invalidateVcsRefs(registry, { environmentId: target.environmentId }, true);
+          return;
+        }
         const persistedCacheReadable = yield* cache.clearVcsRefs(target.environmentId).pipe(
           Effect.as(true),
           Effect.catch((error) =>
@@ -186,6 +288,10 @@ const clearCachedVcsRefs = Effect.fn("VcsRefsState.invalidateCached")(function* 
             ),
           ),
         );
+        if (persistedCacheReadable) {
+          forgetVcsRefsCached(registry, { environmentId: target.environmentId });
+          markVcsRefsCacheHydrated(registry, target.environmentId);
+        }
         updateDigests(null);
         invalidateVcsRefs(
           registry,
@@ -195,31 +301,77 @@ const clearCachedVcsRefs = Effect.fn("VcsRefsState.invalidateCached")(function* 
         return;
       }
 
-      const readabilityByCwd = yield* Effect.forEach(
-        affectedCwds,
-        (memberCwd) =>
-          cache.removeVcsRefs(target.environmentId, memberCwd).pipe(
+      const cachedAffected: Array<string> = [];
+      const uncachedAffected: Array<string> = [];
+      for (const memberCwd of affectedCwds) {
+        if (!hydrated || cachedCwds?.has(memberCwd) === true) cachedAffected.push(memberCwd);
+        else uncachedAffected.push(memberCwd);
+      }
+      if (cachedAffected.length === 0) {
+        updateDigests(affectedCwds);
+        for (const memberCwd of affectedCwds) {
+          invalidateVcsRefs(
+            registry,
+            { environmentId: target.environmentId, cwd: memberCwd },
+            hydrated,
+          );
+        }
+        return;
+      }
+
+      const batchSucceeded = yield* cache.removeVcsRefsBatch !== undefined
+        ? cache.removeVcsRefsBatch(target.environmentId, cachedAffected).pipe(
             Effect.as(true),
             Effect.catch((error) =>
               Effect.logWarning("Could not remove invalidated cached Git refs.").pipe(
                 Effect.annotateLogs({
                   environmentId: target.environmentId,
-                  cwd: memberCwd,
+                  cwds: cachedAffected,
                   ...safeErrorLogAttributes(error),
                 }),
                 Effect.as(false),
               ),
             ),
-            Effect.map((readable) => [memberCwd, readable] as const),
-          ),
-        { concurrency: "unbounded" },
-      );
+          )
+        : Effect.forEach(
+            cachedAffected,
+            (memberCwd) =>
+              cache.removeVcsRefs(target.environmentId, memberCwd).pipe(
+                Effect.as(true),
+                Effect.catch((error) =>
+                  Effect.logWarning("Could not remove invalidated cached Git refs.").pipe(
+                    Effect.annotateLogs({
+                      environmentId: target.environmentId,
+                      cwd: memberCwd,
+                      ...safeErrorLogAttributes(error),
+                    }),
+                    Effect.as(false),
+                  ),
+                ),
+              ),
+            { concurrency: "unbounded" },
+          ).pipe(Effect.map((results) => results.every(Boolean)));
+      if (batchSucceeded) {
+        for (const memberCwd of cachedAffected) {
+          forgetVcsRefsCached(registry, {
+            environmentId: target.environmentId,
+            cwd: memberCwd,
+          });
+        }
+      }
       updateDigests(affectedCwds);
-      for (const [memberCwd, readable] of readabilityByCwd) {
+      for (const memberCwd of cachedAffected) {
         invalidateVcsRefs(
           registry,
           { environmentId: target.environmentId, cwd: memberCwd },
-          readable,
+          batchSucceeded,
+        );
+      }
+      for (const memberCwd of uncachedAffected) {
+        invalidateVcsRefs(
+          registry,
+          { environmentId: target.environmentId, cwd: memberCwd },
+          hydrated,
         );
       }
     }),

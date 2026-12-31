@@ -18,6 +18,7 @@ import { configuredHostedAppUrl } from "../../hostedPairing";
 import { useThreadRefs } from "../../state/entities";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { canOpenLinkedReadInPanel } from "../../lib/relatedThreadPanel";
 import { openLinkedThreadRead } from "../../lib/sideChatPane";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -106,6 +107,7 @@ export function MarkdownThreadLink(props: {
   if (linked && linkedLabel !== undefined) {
     const knownTitle = props.label ?? written?.title ?? null;
     const title = knownTitle ?? gt`Thread on ${{ label: linkedLabel }}`;
+    const canOpenInPanel = () => canOpenLinkedReadInPanel(writtenRef, panelRef);
     return (
       <SharedTooltipTrigger
         render={
@@ -117,7 +119,7 @@ export function MarkdownThreadLink(props: {
                 {...trigger(
                   (intent) =>
                     openLinkedThreadRead({
-                      panelRef,
+                      panelRef: canOpenInPanel() ? panelRef : null,
                       target: {
                         viaEnvironmentId: props.environmentId,
                         ...writtenRef,
@@ -127,8 +129,8 @@ export function MarkdownThreadLink(props: {
                       intent,
                       navigate,
                     }),
-                  // Outside a thread there is no panel to read it in.
-                  { panel: panelRef !== null },
+                  // Outside a thread, for a direct parent, or in a pop-out, there is no panel to read it in.
+                  { panel: canOpenInPanel },
                 )}
               />
             }
@@ -154,6 +156,7 @@ export function MarkdownThreadLink(props: {
   return (
     <ThreadContextChip
       record={{ ...ref, title }}
+      panelRef={panelRef}
       projectId={resolved?.metadata.projectId ?? null}
       copyMarkdown={formatHostedThreadLink(ref, title, configuredHostedAppUrl())}
     />

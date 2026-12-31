@@ -384,7 +384,7 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
       layerCommandReceiptStoreProvided,
       layerEventSink,
       IdAllocator.layer,
-    ).pipe(Layer.provideMerge(layerProjectService)),
+    ).pipe(Layer.provideMerge(layerProjectService), Layer.provideMerge(layerRuntimePolicyProvided)),
   ),
 );
 const layerThreadImportProvided = ThreadImportService.layer.pipe(

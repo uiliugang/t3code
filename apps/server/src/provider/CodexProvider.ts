@@ -121,7 +121,7 @@ function codexRouteBaseUrl(config: unknown): string | null | undefined {
   return provider ? (provider.base_url ?? null) : undefined;
 }
 
-function routesToNativeOpenai(config: unknown): boolean {
+export function routesToNativeOpenai(config: unknown): boolean {
   const baseUrl = codexRouteBaseUrl(config);
   if (baseUrl === undefined) return false;
   if (baseUrl === null) return true;

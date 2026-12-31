@@ -407,7 +407,7 @@ export function ThreadDetailsPrRow({
                       }
                     />
                     <div className="min-w-0 truncate text-foreground/75">
-                      {describePullRequestChecks(detail.checks, m)}
+                      {describePullRequestChecks(detail.checks, t)}
                     </div>
                   </div>
                 ) : null}

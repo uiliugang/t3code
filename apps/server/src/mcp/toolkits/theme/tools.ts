@@ -28,11 +28,9 @@ const shared = {
 const ThemeReadTool = Tool.make("t3_theme_read", {
   ...shared,
   description:
-    "Read T3 Code's own themes and the guide to restyle it: color roles and CSS selectors. Call before `t3_theme_set`.",
+    "Read T3 Code themes, sidebar layout, and restyling guide. Call before `t3_theme_set`.",
   parameters: Schema.Struct({
-    themeId: Schema.optionalKey(
-      EnvironmentThemeId.annotate({ description: "Also return this published theme's file." }),
-    ),
+    themeId: Schema.optionalKey(EnvironmentThemeId),
   }),
   success: Schema.Struct({
     current: DefaultThemePreference,
@@ -57,7 +55,7 @@ const ThemeReadTool = Tool.make("t3_theme_read", {
 const ThemeSetTool = Tool.make("t3_theme_set", {
   ...shared,
   description:
-    "Restyle T3 Code only on request. `theme`: publish as `themeId` (same id updates), switch this server's web and this machine's desktop, not remote desktops. No `theme`: switch built-in/published `themeId`. `appearance`: light/dark/system. Live full-access/default caller thread only.",
+    "Restyle T3 Code / arrange sidebar rows only on request (this server's web & local desktop, not remote desktops; full-access/default). Publish `theme` as `themeId` or switch built-in/published `themeId` / `appearance` (light/dark/system).",
   parameters: Schema.Struct({
     themeId: Schema.optionalKey(EnvironmentThemeId),
     theme: Schema.optionalKey(EnvironmentThemeFile),

@@ -101,6 +101,10 @@ import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -124,6 +128,7 @@ import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { BotIssueTriageService } from "./BotIssueTriageService.ts";
@@ -14963,27 +14968,26 @@ function makeReactorBaseHarness(input: {
         Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
       >();
     const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+    const orchestratorLayer = Layer.mock(Orchestrator.OrchestratorV2)({
+      streamDomainEvents: Stream.fromQueue(domainEvents),
+      dispatch: (command) =>
+        Effect.gen(function* () {
+          input.onCommand?.(command as OrchestrationV2Command);
+          if (command.type === "message.dispatch") {
+            if (input.failDispatch?.(command as OrchestrationV2Command) === true) {
+              if (input.onDispatchFailure !== undefined) {
+                yield* input.onDispatchFailure(command as OrchestrationV2Command);
+              }
+              return yield* Effect.die(new Error("simulated orchestrator dispatch failure"));
+            }
+            yield* Queue.offer(wakes, command);
+          }
+          return { sequence: 1, storedEvents: [] } as never;
+        }),
+    });
     const layer = BotWatchReactor.layer.pipe(
       Layer.provideMerge(MilestoneHub.layer),
-      Layer.provide(
-        Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.fromQueue(domainEvents),
-          dispatch: (command) =>
-            Effect.gen(function* () {
-              input.onCommand?.(command as OrchestrationV2Command);
-              if (command.type === "message.dispatch") {
-                if (input.failDispatch?.(command as OrchestrationV2Command) === true) {
-                  if (input.onDispatchFailure !== undefined) {
-                    yield* input.onDispatchFailure(command as OrchestrationV2Command);
-                  }
-                  return yield* Effect.die(new Error("simulated orchestrator dispatch failure"));
-                }
-                yield* Queue.offer(wakes, command);
-              }
-              return { sequence: 1, storedEvents: [] } as never;
-            }),
-        }),
-      ),
+      Layer.provide(orchestratorLayer),
       Layer.provide(
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThreadShell:
@@ -15024,7 +15028,7 @@ function makeReactorBaseHarness(input: {
       ),
       Layer.provide(NodeCrypto.layer),
     );
-    return { layer, wakes, domainEvents };
+    return { layer, wakes, domainEvents, orchestratorLayer };
   });
 }
 
@@ -43246,6 +43250,355 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
             ],
           );
         }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
+    "wakes the Bot router once for clean-workspace completions of Bot-started work item executions while keeping user and coding-thread completions silent",
+    () =>
+      Effect.gen(function* () {
+        const { baseDir, botWorktreePath } = yield* initTempBaseDir("bot-work-item-start-");
+        const botThreadId = ThreadId.make("bot:work-item-start");
+        const codingThreadId = ThreadId.make("thread:work-item-coding-caller");
+        const projectId = ProjectId.make("project:app");
+        const settings = makeBotSettings(botThreadId, {
+          botGlobalSupervision: false,
+          botWatchedThreadIds: [],
+          botExcludedThreadIds: [],
+        });
+        const settingsLayer = ServerSettings.layerTest(settings);
+        const recordsByThread = new Map<ThreadId, Partial<Omit<WatchdogThreadRecords, "thread">>>();
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          settingsLayer,
+          recordsByThread,
+          shells: [
+            makeThreadShell({
+              id: botThreadId,
+              projectId,
+              title: "Router",
+              worktreePath: botWorktreePath,
+              status: "running",
+              activeRunId: RunId.make("run:bot-router-live"),
+              createdBy: "agent",
+            }),
+            makeThreadShell({
+              id: codingThreadId,
+              projectId,
+              title: "Coding caller",
+              status: "running",
+              activeRunId: RunId.make("run:coding-caller-live"),
+            }),
+          ],
+        });
+        const shells = fixture.shells;
+        const recordsFor = (threadId: ThreadId) => {
+          const shell = shells.get(threadId);
+          if (shell === undefined) return null;
+          return {
+            ...makeWatchdogRecords(shell, recordsByThread.get(threadId)),
+            attempts: [],
+            nodes: [],
+            providerSessions: [],
+            providerThreads: [],
+            plans: [],
+            checkpointScopes: [],
+            checkpoints: [],
+            contextHandoffs: [],
+            contextTransfers: [],
+            visibleTurnItems: [],
+            updatedAt: NOW_UTC,
+          } as never;
+        };
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- no lightweight in-memory ThreadLaunchService; records launched threads for the real Bot services.
+        const launchLayer = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) =>
+            Effect.sync(() => {
+              const threadId = input.threadId ?? ThreadId.make("launched:missing");
+              const runId = RunId.make(`run:${String(threadId)}`);
+              shells.set(
+                threadId,
+                makeThreadShell({
+                  id: threadId,
+                  projectId: input.projectId,
+                  title: input.title,
+                  status: "running",
+                  activeRunId: runId,
+                  latestRunId: runId,
+                  createdBy: input.createdBy,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  modelSlug: input.modelSelection.model,
+                }),
+              );
+              const messageId =
+                input.initialMessage?.messageId ?? MessageId.make(`message:${String(threadId)}`);
+              const userMessage = {
+                id: messageId,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "user",
+                text: input.initialMessage?.text ?? "",
+                attachments: [],
+                streaming: false,
+                createdAt: NOW_UTC,
+                updatedAt: NOW_UTC,
+                createdBy: input.createdBy,
+                creationSource: input.creationSource,
+                ...(input.initialMessage?.senderThreadId === undefined
+                  ? {}
+                  : { senderThreadId: input.initialMessage.senderThreadId }),
+              } as unknown as OrchestrationV2ConversationMessage;
+              const run = {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: input.modelSelection.instanceId,
+                modelSelection: input.modelSelection,
+                providerThreadId: null,
+                userMessageId: messageId,
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "running",
+                requestedAt: NOW_UTC,
+                startedAt: NOW_UTC,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              } as unknown as OrchestrationV2Run;
+              recordsByThread.set(threadId, { runs: [run], messages: [userMessage] });
+              return { threadId, projection: recordsFor(threadId) as never, resumed: false };
+            }),
+        });
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- exposes the shared shells and records without booting the orchestrator.
+        const threadManagementLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          streamDomainEvents: Stream.never,
+          getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+          getThreadRecords: (threadId) => Effect.succeed(recordsFor(threadId) as never),
+          dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+          listAppOwnedChildThreadIds: () => Effect.succeed([]),
+          stopDelegatedTasks: () => Effect.void,
+        });
+        const textGenerationLayer = Layer.succeed(
+          TextGeneration.TextGeneration,
+          TextGeneration.TextGeneration.of({
+            generateWorkItemDraft: () =>
+              Effect.succeed({
+                title: "Draft",
+                description: "",
+                constraints: [],
+                acceptanceCriteria: [],
+              }),
+          } as never),
+        );
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          settingsLayer,
+          shells,
+          laneServiceLayer: fixture.layer,
+          getThreadRecords: (threadId) => Effect.succeed(recordsFor(threadId) as never),
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+        const workItemsDeps = Layer.mergeAll(
+          settingsLayer,
+          threadManagementLayer,
+          launchLayer,
+          textGenerationLayer,
+          harness.orchestratorLayer,
+          ServerConfig.layerTest(baseDir, baseDir),
+          DocumentText.layer,
+          NodeCrypto.layer,
+          Sqlite.layerMemory,
+        );
+        const workItemsLayer = WorkItems.layer.pipe(
+          Layer.provide(ThreadIssueService.layer),
+          Layer.provideMerge(ProjectStore.layer),
+          Layer.provide(workItemsDeps),
+        );
+        const testLayer = Layer.mergeAll(harness.layer, workItemsLayer);
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          const workItems = yield* WorkItems.WorkItemService;
+          const projectStore = yield* ProjectStore.ProjectStoreV2;
+          yield* projectStore.apply({
+            aggregateKind: "project",
+            aggregateId: projectId,
+            occurredAt: NOW_ISO,
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            sequence: 1,
+            eventId: EventId.make("event:bot-work-item-project-created"),
+            type: "project.created",
+            payload: {
+              projectId,
+              title: "Project",
+              workspaceRoot: baseDir,
+              defaultModelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+              scripts: [],
+              createdAt: NOW_ISO,
+              updatedAt: NOW_ISO,
+            },
+          });
+          const startItem = (
+            suffix: string,
+            callerThreadId?: ThreadId,
+            assignments: ReadonlyArray<string> = ["Technical design", "UI proposal"],
+          ) =>
+            Effect.gen(function* () {
+              const created = yield* workItems.mutate({
+                type: "create",
+                commandId: CommandId.make(`work-item-bot-test:${suffix}:create`),
+                projectId,
+                title: `Design ${suffix}`,
+                description: "Design only; wait for user sign-off",
+                constraints: [],
+                acceptanceCriteria: [],
+                priority: "P2",
+                sources: [],
+              });
+              const started = yield* workItems.mutate(
+                {
+                  type: "start",
+                  commandId: CommandId.make(`work-item-bot-test:${suffix}:start`),
+                  id: created.item.id,
+                  specRevision: 1,
+                  participants: assignments.map((assignment) => ({
+                    assignment,
+                    modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+                    runtimeMode: "full-access" as const,
+                    interactionMode: "default" as const,
+                    workspaceStrategy: { type: "root" as const },
+                  })),
+                },
+                callerThreadId,
+              );
+              yield* workItems.drain();
+              return started.item.executions;
+            });
+          const routerDispatches = () =>
+            fixture.commands.filter(
+              (
+                command,
+              ): command is Extract<
+                OrchestrationV2Command,
+                { readonly type: "message.dispatch" }
+              > => command.type === "message.dispatch" && command.threadId === botThreadId,
+            );
+          const milestoneKeys = (threadId: ThreadId) =>
+            lane.listUnresolvedInboxDedupeKeys({
+              targetThreadId: threadId,
+              kinds: ["milestone_ready"],
+            });
+          let seq = 0;
+          const publishCompleted = (threadId: ThreadId, runId: RunId) =>
+            Effect.gen(function* () {
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:work-item:${String(threadId)}:${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+              yield* TestClock.adjust("2 seconds");
+              yield* TestClock.adjust(0);
+            });
+          const completeThread = (threadId: ThreadId) => {
+            const runId = RunId.make(`run:${String(threadId)}`);
+            const shell = shells.get(threadId);
+            assert.ok(shell, `expected a shell for ${String(threadId)}`);
+            shells.set(threadId, {
+              ...shell,
+              status: "completed",
+              activeRunId: null,
+              latestRunId: runId,
+            });
+            const records = recordsByThread.get(threadId);
+            recordsByThread.set(threadId, {
+              ...records,
+              runs: (records?.runs ?? []).map((run) =>
+                run.id === runId ? { ...run, status: "completed", completedAt: NOW_UTC } : run,
+              ),
+            });
+            return runId;
+          };
+          const expectWake = (threadId: ThreadId, runId: RunId) =>
+            Effect.gen(function* () {
+              const before = routerDispatches().length;
+              yield* publishCompleted(threadId, runId);
+              const dispatches = routerDispatches();
+              assert.lengthOf(dispatches, before + 1);
+              assert.deepEqual(dispatches.at(-1)?.notification?.source, {
+                kind: "monitor",
+                completedRuns: [{ threadId, runId }],
+              });
+              assert.include(
+                yield* milestoneKeys(threadId),
+                `${String(threadId)}\0milestone_ready`,
+              );
+            });
+
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          // 1. Bot starts 2 design participants with global supervision off: both auto-watch and wake once.
+          const firstExecutions = yield* startItem("bot-round-one", botThreadId);
+          assert.lengthOf(firstExecutions, 2);
+          const watchedAfterFirst = (yield* settingsService.getSettings).botWatchedThreadIds;
+          for (const execution of firstExecutions) {
+            assert.include(watchedAfterFirst, execution.threadId);
+            const runId = completeThread(execution.threadId);
+            yield* expectWake(execution.threadId, runId);
+            const afterWake = routerDispatches().length;
+            yield* publishCompleted(execution.threadId, runId);
+            assert.lengthOf(routerDispatches(), afterWake);
+          }
+          assert.lengthOf(routerDispatches(), 2);
+
+          // 2. Global supervision on: Bot-started clean completions still wake once.
+          yield* settingsService.updateSettings({ botGlobalSupervision: true });
+          yield* TestClock.adjust(0);
+          const globalBotExecutions = yield* startItem("global-bot-started", botThreadId, [
+            "Technical design",
+          ]);
+          const globalBotExecution = globalBotExecutions[0]!;
+          assert.include(
+            (yield* settingsService.getSettings).botWatchedThreadIds,
+            globalBotExecution.threadId,
+          );
+          yield* expectWake(
+            globalBotExecution.threadId,
+            completeThread(globalBotExecution.threadId),
+          );
+          assert.lengthOf(routerDispatches(), 3);
+
+          // 3. Zero-noise controls: user-started and coding-thread-started completions stay silent.
+          const silentCases = [
+            ["user-started", undefined],
+            ["coding-thread-started", codingThreadId],
+          ] as const;
+          for (const [suffix, callerThreadId] of silentCases) {
+            const [execution] = yield* startItem(suffix, callerThreadId, ["Technical design"]);
+            assert.ok(execution, `expected launch for ${suffix}`);
+            yield* publishCompleted(execution.threadId, completeThread(execution.threadId));
+            assert.lengthOf(routerDispatches(), 3);
+            assert.include(
+              yield* milestoneKeys(execution.threadId),
+              `${String(execution.threadId)}\0milestone_ready`,
+            );
+          }
+        }).pipe(Effect.provide(testLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

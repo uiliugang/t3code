@@ -13950,6 +13950,51 @@ describe("ClaudeAdapter fork customizations", () => {
     }
   });
 
+  it("isolates Claude instructions, merges send_to_user guidance, and separates child and tracked delivery prompts", () => {
+    const appendOf = (opts: ClaudeAdapter.ClaudeAgentSdkQueryOptions) =>
+      typeof opts.systemPrompt === "object" &&
+      opts.systemPrompt !== null &&
+      "append" in opts.systemPrompt
+        ? (opts.systemPrompt.append ?? "")
+        : "";
+    const baseInput = {
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "claude-layering-thread",
+      resume: false,
+      cwd: "/workspace",
+      mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1:43123/mcp" } },
+      browserToolsAvailable: false,
+      deviceToolsAvailable: false,
+    };
+
+    const parentOrdinary = appendOf(ClaudeAdapter.makeClaudeQueryOptions(baseInput));
+    assert.include(parentOrdinary, "`Agent`");
+    assert.include(parentOrdinary, "`run_in_background:false`");
+    assert.include(parentOrdinary, "`send_to_user`");
+    assert.include(parentOrdinary, "no sleep, loops, gh --watch, Monitor or ScheduleWakeup");
+    assert.include(parentOrdinary, "T3's source only if asked; other sidebars are the project's");
+    assert.notInclude(parentOrdinary, "### Text the user must read mid-turn");
+    assert.notInclude(parentOrdinary, "spawn_agent");
+    assert.notInclude(parentOrdinary, "preview_");
+    assert.notInclude(parentOrdinary, "work_item_update_delivery_scope");
+
+    const parentTracked = appendOf(
+      ClaudeAdapter.makeClaudeQueryOptions({ ...baseInput, delivery: "tracked" }),
+    );
+    assert.include(parentTracked, "### Tracked delivery");
+    assert.include(parentTracked, "work_item_update_delivery_scope");
+    assert.include(parentTracked, "work_item_confirm_delivery_scope");
+
+    const child = appendOf(ClaudeAdapter.makeClaudeQueryOptions({ ...baseInput, role: "child" }));
+    assert.include(child, "## T3 Code delegated child");
+    assert.include(child, "`request_secret`");
+    assert.include(child, "PR <full URL>, head <SHA>, checks and reviews <state>");
+    assert.include(child, "Monitor or ScheduleWakeup");
+    assert.notInclude(child, "`t3_thread_launch`");
+    assert.notInclude(child, "### Subagents");
+    assert.notInclude(child, "### Inline visuals");
+  });
+
   it("keeps BYOK model IDs opaque and credentials out of flag settings", () => {
     const options = ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "CaseSensitive" },

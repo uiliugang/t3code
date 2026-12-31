@@ -46,10 +46,12 @@ import * as Persistence from "../platform/persistence.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { runAtomCommand } from "./runtime.ts";
 import {
+  buildTagSelectionUpdate,
   createTagAtoms,
   createTagFanoutWriter,
   deriveMergedTagRegistry,
   generateTagUuidV4,
+  getSelectionTags,
   getTagsForRepositoryKey,
   orderTagWriteTargets,
   partitionFilterTags,
@@ -82,6 +84,30 @@ function makeTag(
     mergedIntoTagId: overrides.mergedIntoTagId ?? null,
   };
 }
+
+it("only remembers a common tag and restores its fixed preferences when disabled", () => {
+  const fixed = { mode: "auto", preferredEnvironmentId: envLocal } as const;
+  const a = makeTag({ id: "a", name: "A", draftScopeDefault: fixed });
+  const b = makeTag({ id: "b", name: "B" });
+  const registry = deriveMergedTagRegistry([{ tags: [a, b], repositoryTags: [] }]);
+  const entries = [{ tagIds: [a.id, b.id] }, { tagIds: [a.id] }];
+  expect(getSelectionTags(registry, null, entries)).toEqual([a]);
+  expect(getSelectionTags(registry, b.id, entries)).toEqual([]);
+  expect(getSelectionTags(registry, null, [])).toEqual([]);
+  const update = buildTagSelectionUpdate(a, true, envRemoteA, ["one", "two"]);
+  const lastSelection = { environmentId: envRemoteA, repositoryKeys: ["one", "two"] };
+  expect(update?.draftScopeDefault).toEqual({
+    ...fixed,
+    rememberLastSelection: true,
+    lastSelection,
+  });
+  const saved = { ...a, draftScopeDefault: update?.draftScopeDefault ?? null };
+  expect(buildTagSelectionUpdate(saved, true, envRemoteA, ["two", "one"])).toBeNull();
+  expect(buildTagSelectionUpdate(saved, false, envRemoteB, [])?.draftScopeDefault).toEqual({
+    ...fixed,
+    lastSelection,
+  });
+});
 
 describe("deriveMergedTagRegistry", () => {
   it("merges multi-environment snapshots and resolves offline duplicate merges deterministically", () => {

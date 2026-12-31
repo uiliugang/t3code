@@ -908,7 +908,16 @@ export interface PendingBackgroundWorkPresentation {
   readonly waiting: boolean;
 }
 
-function joinWithAnd(parts: ReadonlyArray<string>, t: UiTranslator): string {
+function joinWithAnd(parts: ReadonlyArray<string>, resolve: M): string {
+  if (parts.length <= 1) return parts.join("");
+  const items = parts
+    .slice(0, -1)
+    .reduceRight((rest, first) => resolve(msg`${{ first }}, ${{ rest }}`));
+  const last = parts.at(-1) ?? "";
+  return resolve(msg`${{ items }} and ${{ last }}`);
+}
+
+function joinWithAndUi(parts: ReadonlyArray<string>, t: UiTranslator): string {
   if (parts.length <= 1) return parts.join("");
   const items = parts
     .slice(0, -1)
@@ -1126,7 +1135,7 @@ export function presentPendingBackgroundWork(
   });
   return {
     title: t(waiting ? "Waiting on {tasks}" : "Running {tasks}", {
-      tasks: joinWithAnd(groups, t),
+      tasks: joinWithAndUi(groups, t),
     }),
     items,
     waiting,
@@ -1152,7 +1161,7 @@ export function splitPendingBackgroundWork(
         : {
             ...forUser,
             title: t("Waiting on you · {tasks}", {
-              tasks: joinWithAnd(
+              tasks: joinWithAndUi(
                 forUser.items.map((item) => item.label),
                 t,
               ),

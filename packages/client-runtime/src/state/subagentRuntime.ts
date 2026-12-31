@@ -109,10 +109,13 @@ export function isLiveSubagentTurnItem(item: OrchestrationV2TurnItem): boolean {
 export function createSubagentWakeMatcher() {
   const tasks = new Map<NodeId, RunId>();
   const threads = new Map<ThreadId, RunId>();
+  const settledTasks = new Set<NodeId>();
   return {
     record(item: OrchestrationV2TurnItem, runId: RunId) {
       if (item.type !== "subagent") return;
       tasks.set(item.subagentId, runId);
+      if (isTerminalSubagentStatus(item.status)) settledTasks.add(item.subagentId);
+      else settledTasks.delete(item.subagentId);
       if (item.childThreadId != null) threads.set(item.childThreadId, runId);
     },
     matches(item: OrchestrationV2TurnItem | undefined, runId: RunId) {
@@ -130,6 +133,16 @@ export function createSubagentWakeMatcher() {
       return (
         source.kind === "subagent" &&
         (item.sourceRunId ?? (source.childThreadId && threads.get(source.childThreadId))) === runId
+      );
+    },
+    matchesSettledDelegatedTask(item: OrchestrationV2TurnItem | undefined, runId: RunId) {
+      return (
+        item?.type === "notification" &&
+        item.source.kind === "delegated_task" &&
+        item.outcome !== "updated" &&
+        item.outcome !== "unknown" &&
+        item.source.taskIds.length > 0 &&
+        item.source.taskIds.every((id) => tasks.get(id) === runId && settledTasks.has(id))
       );
     },
   };

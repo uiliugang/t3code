@@ -71,12 +71,18 @@ import { popOutThread, useReturnToMainWindow } from "../../threadPopoutActions";
 import { threadPopoutsSupported } from "../../threadPopoutStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "../../composerDraftStore";
 import { useEnvironmentScope, useEnvironmentScopeDenied } from "~/state/session";
-import { readLinkedThreadOpen } from "../../state/linkedThreadView";
+import { readLinkedEnvironmentLabel, readLinkedThreadOpen } from "../../state/linkedThreadView";
 import { threadTitlesRead } from "../../state/orchestration";
 import { linkedThreadRouteParams } from "../../linkedThreadSurface";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
-import { useChildThreadInputs, readThreadShell, waitForThreadShell } from "../../state/entities";
+import {
+  useChildThreadInputs,
+  readThreadProjectionThread,
+  readThreadShell,
+  readThreadSubagents,
+  waitForThreadShell,
+} from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { environmentShell } from "../../state/shell";
 import { ThreadStatusLine } from "./ThreadStatusLine";
@@ -100,7 +106,14 @@ import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-e
 import { Atom } from "effect/reactivity";
 import { environmentThreadDetails } from "../../state/threads";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
-import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
+import {
+  isDirectParentThread,
+  matchesPanelSubagent,
+  openLinkedThreadRead,
+  openSideThread,
+  resolveThreadOpenRoute,
+  type OpenRelatedThreadOptions,
+} from "../../lib/sideChatPane";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 const RELATED_THREAD_SHELL_WAIT_MS = 1_000;
 
@@ -510,13 +523,16 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const openRelatedThreadGenerationRef = useRef(0);
   const readThreadTitles = useAtomCommand(threadTitlesRead, { reportFailure: false });
   // A task delegated to a linked environment opens there; the default is this thread's own.
-  // `intent` comes from the rows that open a subagent, and says the thread is one. Without it the
-  // link leads to any thread, such as where a message came from, which may be out of reach or gone.
+  // `intent` without `verifyTarget` comes from rows that open a known subagent; otherwise linked,
+  // missing, and side-target checks run while still honoring the click/menu `intent`.
   const onOpenRelatedThread = async (
     threadId: ThreadId,
     threadEnvironmentId: EnvironmentId = environmentId,
     intent?: SideThreadOpenIntent,
+    options?: OpenRelatedThreadOptions,
   ) => {
+    const knownSideTarget = intent !== undefined && options?.verifyTarget !== true;
+    const openIntent: SideThreadOpenIntent = intent ?? "primary";
     const generation = ++openRelatedThreadGenerationRef.current;
     const threadRef = scopeThreadRef(threadEnvironmentId, threadId);
     const location = router.latestLocation;
@@ -524,7 +540,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       generation !== openRelatedThreadGenerationRef.current ||
       currentRouteThreadKeyRef.current !== routeThreadKey ||
       router.latestLocation !== location;
-    if (intent === undefined) {
+    if (!knownSideTarget) {
       const open = await readLinkedThreadOpen(environmentId, threadEnvironmentId);
       if (superseded()) return;
       // Work from there took a link from there to here, which never promised one back.
@@ -538,6 +554,26 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         ...(detail?.messages.map((message) => message.linkedSender) ?? []),
       ].some((from) => from?.environmentId === threadEnvironmentId && from.threadId === threadId);
       if (open === "linked" || (open === "unavailable" && !cameFromThere)) {
+        const isDirectParent =
+          activeThreadRef !== null &&
+          (isDirectParentThread(threadRef, activeThreadRef, activeThread) ||
+            isDirectParentThread(threadRef, activeThreadRef, activeThreadShell));
+        if (open === "linked" && activeThreadRef !== null && !isDirectParent) {
+          openLinkedThreadRead({
+            panelRef: activeThreadRef,
+            target: {
+              viaEnvironmentId: environmentId,
+              ...threadRef,
+              label:
+                readLinkedEnvironmentLabel(environmentId, threadEnvironmentId) ??
+                threadEnvironmentId,
+              title: null,
+            },
+            intent: openIntent,
+            navigate,
+          });
+          return;
+        }
         void navigate({
           to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
           params: linkedThreadRouteParams({ viaEnvironmentId: environmentId, ...threadRef }),
@@ -561,7 +597,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     let missing =
       shell === null ? !shellOmitsChildren && isEnvironmentLive() : shell.deletedAt != null;
     // Shells leave archived threads out too, so any thread they lack is asked for.
-    if (shell === null && intent === undefined && isEnvironmentLive()) {
+    if (shell === null && !knownSideTarget && isEnvironmentLive()) {
       const titles = await readThreadTitles({
         environmentId: threadEnvironmentId,
         input: { threadIds: [threadId] },
@@ -576,14 +612,21 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     }
     // A subagent or side chat opens beside this thread or in its place; its own parent, like any
     // other thread, only in its place.
-    if (
-      (intent !== undefined || sideThreadKindOf(shell) !== null) &&
-      activeThread?.lineage?.parentThreadId !== threadId
-    ) {
+    const targetMeta = shell?.source ?? shell ?? readThreadProjectionThread(threadRef);
+    const isSideTarget =
+      sideThreadKindOf(targetMeta) !== null ||
+      (targetMeta === null &&
+        activeThreadRef !== null &&
+        matchesPanelSubagent(threadRef, activeThreadRef, readThreadSubagents(activeThreadRef)));
+    const isDirectParent =
+      activeThreadRef !== null &&
+      (isDirectParentThread(threadRef, activeThreadRef, activeThread) ||
+        isDirectParentThread(threadRef, activeThreadRef, activeThreadShell));
+    if ((knownSideTarget || isSideTarget) && !isDirectParent) {
       openSideThread({
         threadRef,
         panelRef: activeThreadRef,
-        intent: intent ?? "primary",
+        intent: openIntent,
         navigate: (ref) =>
           void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
       });

@@ -7,6 +7,7 @@ import { HttpClient } from "effect/http";
 import {
   MEITUAN_OIDC_AUDIENCE_CATPAW,
   MEITUAN_OIDC_AUDIENCE_FRIDAY,
+  MeituanOidcService,
   type MeituanOidcServiceShape,
 } from "../meituan/MeituanOidcService.ts";
 import { readMeituanOidcAccounts } from "./meituanOidcUsage.ts";
@@ -20,6 +21,7 @@ it.effect("reads CatPaw and FRIDAY accounts concurrently when both fall back to 
     let maxInFlight = 0;
 
     const oidc: MeituanOidcServiceShape = {
+      ...MeituanOidcService.defaultValue(),
       readStatus: Effect.succeed({ authenticated: true, modifiedAt: null, mis: null }),
       refreshRootSession: Effect.succeed(false),
       tokenExchange: (audience) =>
@@ -27,9 +29,7 @@ it.effect("reads CatPaw and FRIDAY accounts concurrently when both fall back to 
           exchangedAudiences.push(audience);
           return null;
         }),
-      invalidateAudience: () => Effect.void,
       syncMcmToken: Effect.succeed(false),
-      startLoginSession: Effect.die("unused"),
       fetchWithMtcurl: (input) =>
         Effect.gen(function* () {
           inFlight += 1;
@@ -60,7 +60,6 @@ it.effect("reads CatPaw and FRIDAY accounts concurrently when both fall back to 
           }
           return null;
         }),
-      startKeepalive: Effect.void,
     };
 
     const unusedHttp = HttpClient.make(() => Effect.die("unused"));
@@ -91,12 +90,11 @@ it.effect("caches FRIDAY tenantId across refreshes and refreshes once on invalid
     let personalInfoCalls = 0;
     let currentTenant = "t-1";
     const oidc: MeituanOidcServiceShape = {
+      ...MeituanOidcService.defaultValue(),
       readStatus: Effect.succeed({ authenticated: true, modifiedAt: null, mis: null }),
       refreshRootSession: Effect.succeed(false),
       tokenExchange: () => Effect.succeed(null),
-      invalidateAudience: () => Effect.void,
       syncMcmToken: Effect.succeed(false),
-      startLoginSession: Effect.die("unused"),
       fetchWithMtcurl: (input) =>
         Effect.sync(() => {
           if (input.url.includes("/api/console/credit-hub/personal/quota")) {
@@ -129,7 +127,6 @@ it.effect("caches FRIDAY tenantId across refreshes and refreshes once on invalid
           }
           return null;
         }),
-      startKeepalive: Effect.void,
     };
 
     const unusedHttp = HttpClient.make(() => Effect.die("unused"));

@@ -164,10 +164,14 @@ import {
   formatManagedSkillsIndexForPlan,
   mayContainT3PromptInstructions,
   resolveExplicitManagedSkillPrompt,
+  resolveInstructionDeliveryMode,
+  resolveInstructionRole,
   stripT3PromptInstructions,
   t3UserTextRange,
+  t3AcpInstructionDelta,
   t3AcpInstructions,
   t3AcpPromptWithInstructions,
+  type T3AcpInstructionSectionDigests,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1439,6 +1443,8 @@ function acpMcpActivation(context: AcpMcpContext) {
 /** One prompt's copy of an instruction block. The latest prompt to carry a block owns its record. */
 interface AcpInstructionDelivery {
   readonly digest: string;
+  readonly sectionDigests?: T3AcpInstructionSectionDigests;
+  previousLanded?: AcpInstructionDelivery | undefined;
   landed: boolean;
 }
 
@@ -1446,6 +1452,11 @@ interface AcpDeliveredInstructions {
   readonly instructions?: AcpInstructionDelivery;
   readonly runtimeInstructions?: AcpInstructionDelivery;
 }
+
+const effectiveLandedDelivery = (
+  delivery: AcpInstructionDelivery | undefined,
+): AcpInstructionDelivery | undefined =>
+  delivery === undefined ? undefined : delivery.landed ? delivery : delivery.previousLanded;
 
 const instructionDigest = (text: string) =>
   NodeCrypto.createHash("sha256").update(text).digest("base64url");
@@ -3455,12 +3466,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           restoredInstructionSessions.add(sessionId);
           const recorded = providerThread.nativeMetadata?.deliveredInstructions;
           if (recorded?.nativeThreadId !== sessionId) return;
-          const { instructions, runtimeInstructions } = recorded;
+          const { instructions, instructionSections, runtimeInstructions } = recorded;
           yield* Ref.update(deliveredInstructions, (current) =>
             new Map(current).set(sessionId, {
               ...(instructions === undefined
                 ? {}
-                : { instructions: { digest: instructions, landed: true } }),
+                : {
+                    instructions: {
+                      digest: instructions,
+                      ...(instructionSections === undefined
+                        ? {}
+                        : { sectionDigests: instructionSections }),
+                      landed: true,
+                    },
+                  }),
               ...(runtimeInstructions === undefined
                 ? {}
                 : { runtimeInstructions: { digest: runtimeInstructions, landed: true } }),
@@ -3511,8 +3530,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         });
         /** A newer prompt's claim replaced this one's in the record, so a late reply changes nothing. */
         const confirmInstructions = (sent: AcpDeliveredInstructions | undefined) => {
-          if (sent?.instructions !== undefined) sent.instructions.landed = true;
-          if (sent?.runtimeInstructions !== undefined) sent.runtimeInstructions.landed = true;
+          if (sent?.instructions !== undefined) {
+            sent.instructions.landed = true;
+            sent.instructions.previousLanded = undefined;
+          }
+          if (sent?.runtimeInstructions !== undefined) {
+            sent.runtimeInstructions.landed = true;
+            sent.runtimeInstructions.previousLanded = undefined;
+          }
         };
         const rejectOpeningInstructions = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           const sent = context.openingInstructions;
@@ -3572,9 +3597,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             Ref.getUnsafe(runtimeRestartRequired);
           if (!lost && !restoredInstructionSessions.has(sessionId)) return providerThread;
           const delivered = lost ? undefined : Ref.getUnsafe(deliveredInstructions).get(sessionId);
-          const instructions = delivered?.instructions;
-          const runtimeInstructions = delivered?.runtimeInstructions;
-          const landed = instructions?.landed === true || runtimeInstructions?.landed === true;
+          const instructions = effectiveLandedDelivery(delivered?.instructions);
+          const runtimeInstructions = effectiveLandedDelivery(delivered?.runtimeInstructions);
+          const landed = instructions !== undefined || runtimeInstructions !== undefined;
           const { deliveredInstructions: recorded, ...nativeMetadata } =
             providerThread.nativeMetadata ?? {};
           if (!landed && recorded === undefined) return providerThread;
@@ -3586,10 +3611,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ? {
                     deliveredInstructions: {
                       nativeThreadId: sessionId,
-                      ...(instructions?.landed === true
-                        ? { instructions: instructions.digest }
+                      ...(instructions !== undefined
+                        ? {
+                            instructions: instructions.digest,
+                            ...(instructions.sectionDigests === undefined
+                              ? {}
+                              : { instructionSections: instructions.sectionDigests }),
+                          }
                         : {}),
-                      ...(runtimeInstructions?.landed === true
+                      ...(runtimeInstructions !== undefined
                         ? { runtimeInstructions: runtimeInstructions.digest }
                         : {}),
                     },
@@ -13999,12 +14029,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             mcpSession === undefined
               ? null
               : formatManagedSkillsIndexForPlan(mcpSession.tools?.managedSkills);
+          const role = resolveInstructionRole(turnInput.appThread, mcpSession);
+          const delivery = resolveInstructionDeliveryMode(turnInput.appThread);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             nativeSubagents,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
+            role,
+            delivery,
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(managedSkillsIndex === null ? {} : { managedSkillsIndex }),
           } satisfies T3AcpInstructionState;
@@ -14051,11 +14085,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           // while the prompt is prepared still resends the notes in this prompt.
           yield* restoreDeliveredInstructions(sessionId, turnInput.providerThread);
           const delivered = (yield* Ref.get(deliveredInstructions)).get(sessionId);
+          const landedInstructions = effectiveLandedDelivery(delivered?.instructions);
           const instructionsDigest = instructionStateDigest(instructionState);
-          const hasInstructions =
-            delivered?.instructions?.landed === true &&
-            delivered.instructions.digest === instructionsDigest;
           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
+          // Legacy persisted records without `instructionSections` trigger one full resend.
+          const previousSectionDigests =
+            compactionMarker === undefined ? landedInstructions?.sectionDigests : undefined;
+          const instructionDelta = t3AcpInstructionDelta({
+            state: instructionState,
+            previousSectionDigests,
+          });
           const deliveredContext = (yield* Ref.get(deliveredAppContext)).get(sessionId);
           const appContextEntries = unsentAcpAppContext(
             turnInput.appContext,
@@ -14067,15 +14106,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             : t3AcpPromptWithInstructions({
                 prompt: messageText,
                 state: instructionState,
-                ...(!hasInstructions || compactionMarker !== undefined
-                  ? {}
-                  : { previousState: instructionState }),
+                previousSectionDigests,
+                precomputedDelta: instructionDelta,
               });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = `${buildRuntimeInstructions({
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
             runtimePolicy: turnInput.runtimePolicy,
+            role,
             pullRequestLinking:
               sessionSetup === null ||
               flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
@@ -14085,12 +14124,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               : `\n\n<workspace_repositories>\n${workspaceContext(turnInput.runtimePolicy.workspace)}\n</workspace_repositories>`
           }`;
           const runtimeInstructionsDigest = runtimeInstructionDigest(runtimeInstructions);
+          const landedRuntime = effectiveLandedDelivery(delivered?.runtimeInstructions);
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
             !isNativeSlashCommand &&
-            (compactionMarker !== undefined ||
-              delivered?.runtimeInstructions?.landed !== true ||
-              delivered.runtimeInstructions.digest !== runtimeInstructionsDigest);
+            (compactionMarker !== undefined || landedRuntime?.digest !== runtimeInstructionsDigest);
           const promptText = flavor.buildAttachmentPrompt ? trimMessageText(text) : text;
           const prompt: Array<EffectAcpSchema.ContentBlock> =
             promptText.length > 0 ? [{ type: "text", text: promptText }] : [];
@@ -14115,9 +14153,26 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const sentInstructions: AcpDeliveredInstructions = {
             ...(text === messageText
               ? {}
-              : { instructions: { digest: instructionsDigest, landed: false } }),
+              : {
+                  instructions: {
+                    digest: instructionsDigest,
+                    sectionDigests: instructionDelta.sectionDigests,
+                    ...(compactionMarker === undefined && landedInstructions !== undefined
+                      ? { previousLanded: landedInstructions }
+                      : {}),
+                    landed: false,
+                  },
+                }),
             ...(sendRuntimeInstructions
-              ? { runtimeInstructions: { digest: runtimeInstructionsDigest, landed: false } }
+              ? {
+                  runtimeInstructions: {
+                    digest: runtimeInstructionsDigest,
+                    ...(compactionMarker === undefined && landedRuntime !== undefined
+                      ? { previousLanded: landedRuntime }
+                      : {}),
+                    landed: false,
+                  },
+                }
               : {}),
           };
           yield* Ref.update(deliveredInstructions, (current) =>

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { resolveBotEnvironmentSwitcherStatus } from "@t3tools/client-runtime/bot";
 import { formatBotInboxSummary } from "@t3tools/client-runtime/bot-inbox";
 import { partitionBotLedgerItems } from "@t3tools/client-runtime/bot-ledger";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -13,19 +14,15 @@ import { useNavigate } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react";
 import {
   ActivityIcon,
-  ArrowLeftIcon,
   ArrowUpRightIcon,
   BookOpenIcon,
   CalendarClockIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CornerDownLeftIcon,
-  EllipsisIcon,
   GitBranchIcon,
-  LayersIcon,
   MessageCircleIcon,
   MessageSquareIcon,
-  SettingsIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -43,11 +40,10 @@ import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
-import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
 import {
@@ -64,10 +60,12 @@ import {
   workItemsByEnvironmentIdsAtom,
 } from "./botBriefShared";
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
+import { BotEnvironmentSwitcher, type BotEnvironmentSwitcherItem } from "./BotEnvironmentSwitcher";
 import { BotHandoffImageStrip, useBotHandoffImages } from "./BotHandoffImages";
 import { useBotAmbientState } from "./botAmbientStore";
 import { BotMemoryInstructionsPanel } from "./BotMemoryInstructionsPanel";
 import { BotPetIcon } from "./BotPetIcon";
+import { BotRouterOverflowMenu, BotViewModeToggle } from "./BotRouterHeader";
 import { applyBotBriefHandoffSelection, formatBotBriefMastheadLead } from "./botSuperAgent.logic";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 import {
@@ -129,7 +127,6 @@ export function BotBriefView({
   const m = useMessages();
   const locale = useLocale();
   const navigate = useNavigate();
-  const navigateToMainApp = useNavigateToMainApp();
   const nowMs = Date.parse(useNowMinute());
 
   const visibleThreads = useQuietThreadShells();
@@ -368,222 +365,81 @@ export function BotBriefView({
   };
 
   const firstPending = filteredNeedsYou[0];
+  const switcherItems: BotEnvironmentSwitcherItem[] =
+    botData.targets.length > 1
+      ? botData.targets.map((target) => {
+          const envSummary = botData.aggregated.byEnvironment.get(target.environmentId);
+          return {
+            environmentId: target.environmentId,
+            label: target.label,
+            machineKind: target.machineKind,
+            status: resolveBotEnvironmentSwitcherStatus({
+              environmentId: target.environmentId,
+              settings: target.settings,
+              threads: visibleThreads,
+              ...(target.overview !== null && envSummary !== undefined
+                ? {
+                    overviewPendingCount: envSummary.pendingCount,
+                    overviewHasDanger: envSummary.hasDanger,
+                  }
+                : {}),
+            }),
+          };
+        })
+      : [];
 
   return (
     <div data-bot-brief-view className="flex h-full min-h-0 flex-col bg-background">
-      <header
-        className={cn(BOT_TOPBAR_ROW_CLASS, "justify-between gap-2 border-b border-border/60")}
-      >
-        <div className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]">
-          <Button type="button" size="xs" variant="ghost" onClick={() => void navigateToMainApp()}>
-            <ArrowLeftIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
-            {gt`Back`}
-          </Button>
-          <span aria-hidden className="text-border">
-            /
-          </span>
-          <span className="truncate text-sm font-semibold text-foreground">{primaryBotName}</span>
-
-          {botData.targets.length > 1 ? (
-            <div
-              role="group"
-              aria-label={gt`Filter by machine`}
-              className="hidden items-center gap-1.5 ps-1 md:flex"
-            >
-              <button
-                type="button"
-                aria-pressed={validFilterEnvId === null}
-                onClick={() => setFilterEnvironmentId(null)}
-                className={cn(
-                  "inline-flex h-6 cursor-pointer items-center rounded-md border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  validFilterEnvId === null
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border/70 bg-muted/45 text-foreground/80 hover:border-border hover:bg-muted/70 hover:text-foreground",
-                )}
-              >
-                {gt`All machines`}
-              </button>
-              {botData.targets.map((target) => {
-                const envSummary = botData.aggregated.byEnvironment.get(target.environmentId);
-                const selected = validFilterEnvId === target.environmentId;
-                return (
-                  <button
-                    key={target.environmentId}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => {
-                      setFilterEnvironmentId(target.environmentId);
-                      setHandoffEnvironmentId(target.environmentId);
-                    }}
-                    className={cn(
-                      "inline-flex h-6 max-w-36 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      selected
-                        ? "border-foreground bg-foreground text-background"
-                        : "border-border/70 bg-muted/45 text-foreground/80 hover:border-border hover:bg-muted/70 hover:text-foreground",
-                    )}
-                  >
-                    <EnvironmentMachineIcon
-                      aria-hidden
-                      kind={target.machineKind}
-                      strokeWidth={1.5}
-                      className={cn(
-                        "size-3 shrink-0",
-                        selected ? "text-background/80" : "text-muted-foreground",
-                      )}
-                    />
-                    <span data-privacy="project" className="truncate">
-                      {target.label}
-                    </span>
-                    {envSummary?.hasDanger ? (
-                      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
-                    ) : (envSummary?.pendingCount ?? 0) > 0 ? (
-                      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
-                    ) : null}
-                    {(envSummary?.pendingCount ?? 0) > 0 ? (
-                      <span className="tabular-nums opacity-80">{envSummary?.pendingCount}</span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-          <div
-            role="group"
-            aria-label={gt`Bot view mode`}
-            className="inline-flex items-center rounded-lg bg-muted/65 p-0.5"
-          >
-            <button
-              type="button"
-              aria-current="page"
-              className="inline-flex h-6 cursor-default items-center rounded-md bg-background px-2.5 text-xs font-medium text-foreground shadow-2xs"
-            >
-              {gt`Brief`}
-            </button>
-            <button
-              type="button"
-              disabled={dispatchTarget === null}
-              onClick={() => {
-                if (dispatchTarget !== null) onOpenRouter(dispatchTarget.environmentId);
-              }}
-              className="inline-flex h-6 cursor-pointer items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {gt`Chat`}
-            </button>
-          </div>
-
-          {dispatchTarget !== null ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    data-bot-brief-overflow
-                    aria-label={gt`More Bot options`}
-                  />
-                }
-              >
-                <EllipsisIcon className="size-4" aria-hidden strokeWidth={1.5} />
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <MenuItem
-                  onClick={() => {
-                    if (dispatchTarget !== null) {
-                      setMemoryEnvironmentId(dispatchTarget.environmentId);
+      <header className={cn(BOT_TOPBAR_ROW_CLASS, "relative @container/chat-header")}>
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+            <BotPetIcon
+              petStyle={dispatchTarget?.effectivePetStyle}
+              environmentId={dispatchTarget?.environmentId}
+              visualState={botData.visualState}
+            />
+            <h2 className="sr-only min-w-0 truncate text-sm font-semibold text-foreground @[480px]/chat-header:not-sr-only">
+              {primaryBotName}
+            </h2>
+            <span className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]">
+              <BotViewModeToggle
+                activeView="brief"
+                chatDisabled={dispatchTarget === null}
+                onOpenChat={() => {
+                  if (dispatchTarget !== null) onOpenRouter(dispatchTarget.environmentId);
+                }}
+              />
+              {switcherItems.length > 1 ? (
+                <BotEnvironmentSwitcher
+                  allowAll
+                  items={switcherItems}
+                  activeEnvironmentId={validFilterEnvId}
+                  onSelectEnvironment={(nextEnvironmentId) => {
+                    setFilterEnvironmentId(nextEnvironmentId);
+                    if (nextEnvironmentId !== null) {
+                      setHandoffEnvironmentId(nextEnvironmentId);
                     }
                   }}
-                >
-                  <BookOpenIcon aria-hidden strokeWidth={1.5} />
-                  {gt`Memory & instructions`}
-                </MenuItem>
-                <MenuItem onClick={() => onOpenLedger(dispatchTarget.environmentId)}>
-                  <LayersIcon aria-hidden strokeWidth={1.5} />
-                  {gt`Delivery ledger`}
-                </MenuItem>
-                <MenuItem onClick={() => void navigate({ to: "/settings/scheduled-tasks" })}>
-                  <CalendarClockIcon aria-hidden strokeWidth={1.5} />
-                  {gt`Scheduled tasks`}
-                </MenuItem>
-                <MenuItem onClick={() => void navigate({ to: "/settings/access" })}>
-                  <MessageCircleIcon aria-hidden strokeWidth={1.5} />
-                  {gt`WeChat & channels`}
-                </MenuItem>
-                <MenuItem onClick={() => onOpenWatchdog(dispatchTarget.environmentId)}>
-                  <ActivityIcon aria-hidden strokeWidth={1.5} />
-                  {gt`Watchdog diagnostics`}
-                </MenuItem>
-                <MenuSeparator />
-                <MenuItem onClick={() => void navigate({ to: "/settings/bot" })}>
-                  <SettingsIcon aria-hidden strokeWidth={1.5} />
-                  {gt`Bot settings`}
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
-          ) : null}
+                />
+              ) : null}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+            {dispatchTarget !== null ? (
+              <BotRouterOverflowMenu
+                triggerVariant="brief"
+                onOpenMemory={() => setMemoryEnvironmentId(dispatchTarget.environmentId)}
+                onOpenLedger={() => onOpenLedger(dispatchTarget.environmentId)}
+                onOpenWatchdog={() => onOpenWatchdog(dispatchTarget.environmentId)}
+              />
+            ) : null}
+          </div>
         </div>
       </header>
 
       <ScrollArea className="min-h-0 flex-1">
         <main className="mx-auto flex w-full max-w-[680px] flex-col gap-10 px-6 py-8 sm:px-8 sm:py-10">
-          {botData.targets.length > 1 ? (
-            <div
-              role="group"
-              aria-label={gt`Filter by machine`}
-              className="flex flex-wrap items-center gap-1.5 md:hidden"
-            >
-              <button
-                type="button"
-                aria-pressed={validFilterEnvId === null}
-                onClick={() => setFilterEnvironmentId(null)}
-                className={cn(
-                  "inline-flex h-6 cursor-pointer items-center rounded-md border px-2 text-2xs font-medium transition-colors",
-                  validFilterEnvId === null
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border/70 bg-muted/45 text-foreground/80 hover:border-border hover:bg-muted/70 hover:text-foreground",
-                )}
-              >
-                {gt`All machines`}
-              </button>
-              {botData.targets.map((target) => {
-                const selected = validFilterEnvId === target.environmentId;
-                return (
-                  <button
-                    key={target.environmentId}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => {
-                      setFilterEnvironmentId(target.environmentId);
-                      setHandoffEnvironmentId(target.environmentId);
-                    }}
-                    className={cn(
-                      "inline-flex h-6 max-w-36 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-2xs font-medium transition-colors",
-                      selected
-                        ? "border-foreground bg-foreground text-background"
-                        : "border-border/70 bg-muted/45 text-foreground/80 hover:border-border hover:bg-muted/70 hover:text-foreground",
-                    )}
-                  >
-                    <EnvironmentMachineIcon
-                      aria-hidden
-                      kind={target.machineKind}
-                      strokeWidth={1.5}
-                      className={cn(
-                        "size-3 shrink-0",
-                        selected ? "text-background/80" : "text-muted-foreground",
-                      )}
-                    />
-                    <span data-privacy="project" className="truncate">
-                      {target.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
           <section
             aria-label={gt`Daily brief overview`}
             className="flex items-start justify-between gap-6"

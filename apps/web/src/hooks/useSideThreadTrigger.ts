@@ -6,6 +6,7 @@ import { useGT } from "gt-react";
 import { createContext, use, type KeyboardEvent, type MouseEvent } from "react";
 
 import { contextMenuSourceOf } from "../contextMenuSource";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { isMacPlatform } from "../lib/utils";
 import { readLocalApi } from "../localApi";
 
@@ -24,7 +25,12 @@ export const SideThreadsOpenContext = createContext(true);
 export function useSideThreadTrigger() {
   const gt = useGT();
   const canOpen = use(SideThreadsOpenContext);
-  return (open: (intent: SideThreadOpenIntent) => void, options?: { readonly panel?: boolean }) => {
+  const view = useOwnerWindow();
+  const inMainWindow = view === window;
+  return (
+    open: (intent: SideThreadOpenIntent) => void,
+    options?: { readonly panel?: boolean | (() => boolean) },
+  ) => {
     if (!canOpen) return {};
     const mac = isMacPlatform(navigator.platform);
     return {
@@ -48,10 +54,12 @@ export function useSideThreadTrigger() {
         if (!api) return;
         event.preventDefault();
         event.stopPropagation();
+        const panelOption =
+          typeof options?.panel === "function" ? options.panel() : options?.panel !== false;
         const items = [
-          ...(options?.panel === false
-            ? []
-            : ([{ id: "panel", label: gt`Open in side panel` }] as const)),
+          ...(inMainWindow && panelOption
+            ? ([{ id: "panel", label: gt`Open in side panel` }] as const)
+            : []),
           { id: "main", label: gt`Open in main view` },
         ] as const;
         void api.contextMenu

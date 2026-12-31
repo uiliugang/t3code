@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  UsageLimitSourceId,
   type HttpQuotaAccount,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
@@ -8,8 +9,9 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const { mutate, ui } = vi.hoisted(() => ({
+const { mutate, openURL, ui } = vi.hoisted(() => ({
   mutate: vi.fn(),
+  openURL: vi.fn(),
   ui: { allowed: true, configs: new Map<unknown, unknown>() },
 }));
 
@@ -17,6 +19,8 @@ vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: string) => (atom === "env-configs" ? ui.configs : ui.allowed),
 }));
 vi.mock("react-native", () => ({
+  Linking: { openURL },
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Modal: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => (
     <div onClick={onPress}>{children}</div>
@@ -43,6 +47,19 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
+  AppTextInput: ({
+    value,
+    onChangeText,
+    editable,
+    secureTextEntry,
+  }: import("react-native").TextInputProps) => (
+    <input
+      type={secureTextEntry ? "password" : "text"}
+      value={value}
+      disabled={!editable}
+      onInput={(event) => onChangeText?.(event.currentTarget.value)}
+    />
+  ),
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("../../state/server", () => ({
@@ -80,6 +97,7 @@ const source = {
 
 function setup(options: { browserLogin?: boolean } = {}) {
   mutate.mockReset();
+  openURL.mockReset();
   ui.allowed = true;
   const capabilities = { usageLimitBrowserLogin: options.browserLogin ?? true };
   ui.configs = new Map([
@@ -117,6 +135,7 @@ function pendingStart() {
 function loginView(
   overrides: {
     environmentId?: EnvironmentId;
+    sourceId?: string;
     accountId?: string;
     loginUrls?: readonly string[];
     account?: Partial<HttpQuotaAccount>;
@@ -127,7 +146,11 @@ function loginView(
   return (
     <UsageQuotaLogin
       environmentId={overrides.environmentId ?? environment}
-      source={{ ...source, loginUrls: overrides.loginUrls ?? source.loginUrls }}
+      source={{
+        ...source,
+        id: UsageLimitSourceId.make(overrides.sourceId ?? source.id),
+        loginUrls: overrides.loginUrls ?? source.loginUrls,
+      }}
       account={{
         ...account,
         id: overrides.accountId ?? account.id,
@@ -252,6 +275,7 @@ it("keeps a deliberate sign-in open for a healthy account and closes it on Done"
     environmentId: environment,
     input: {
       action: "start",
+      supportsCode: true,
       sourceId: source.id,
       accountId: account.id,
       url: "https://login.test/",
@@ -304,4 +328,91 @@ it("adopts a sign-in that succeeds while its account view is current, and cancel
     input: { action: "cancel", threadId: "thread-3" },
   });
   await view.unmount();
+});
+
+const codeUrl = "https://ssosv.sankuai.com/sson/auth/oidc/v1/authorize?state=test";
+
+function enterCode(container: HTMLElement, value: string) {
+  return act(async () => {
+    const input = container.querySelector("input")!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function buttonNamed(container: HTMLElement, label: string) {
+  return [...container.querySelectorAll("button")].find((button) => button.textContent === label)!;
+}
+
+it("retries a rejected code in the original session without exposing it or cancelling on success", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const finished = vi.fn();
+  mutate
+    .mockResolvedValueOnce(AsyncResult.success({ threadId: "code-login", codeUrl }))
+    .mockResolvedValueOnce(AsyncResult.fail(new Error("rejected private-code")))
+    .mockResolvedValueOnce(AsyncResult.success(null));
+  const view = await render(loginView({ onFinished: finished }));
+  await startSignIn(view.container);
+  expect(mutate).toHaveBeenCalledWith({
+    environmentId: environment,
+    input: {
+      action: "start",
+      supportsCode: true,
+      sourceId: source.id,
+      accountId: account.id,
+      url: "https://login.test/",
+    },
+  });
+  await act(async () => buttonNamed(view.container, "Open Meituan SSO").click());
+  expect(openURL).toHaveBeenCalledWith(codeUrl);
+  const submit = buttonNamed(view.container, "Complete sign-in");
+  expect(submit.disabled).toBe(true);
+  expect(view.container.querySelector("input")?.type).toBe("password");
+  await enterCode(view.container, " private-code ");
+  await act(async () => submit.click());
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: { action: "submitCode", threadId: "code-login", code: "private-code" },
+  });
+  expect(view.container.textContent).toContain("Could not verify the code");
+  expect(view.container.textContent).not.toContain("private-code");
+  expect(view.container.querySelector("input")?.value).toBe("");
+  expect(finished).not.toHaveBeenCalled();
+
+  await enterCode(view.container, "replacement");
+  await act(async () => submit.click());
+  expect(view.container.querySelector("input")).toBeNull();
+  expect(finished).toHaveBeenCalledTimes(1);
+  await view.unmount();
+  expect(mutate).toHaveBeenCalledTimes(3);
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: { action: "submitCode", threadId: "code-login", code: "replacement" },
+  });
+});
+
+it("discards the code and cancels the old session when switching sources", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  mutate
+    .mockResolvedValueOnce(AsyncResult.success({ threadId: "old", codeUrl }))
+    .mockResolvedValueOnce(AsyncResult.success(null))
+    .mockResolvedValueOnce(AsyncResult.success({ threadId: "new", codeUrl }));
+  const view = await render(loginView());
+  await startSignIn(view.container);
+  await enterCode(view.container, "first-source-code");
+  await view.rerender(loginView({ sourceId: "other-source" }));
+  expect(view.container.querySelector("input")).toBeNull();
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: { action: "cancel", threadId: "old" },
+  });
+  await startSignIn(view.container);
+  expect(view.container.querySelector("input")?.value).toBe("");
+  await view.unmount();
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: { action: "cancel", threadId: "new" },
+  });
 });
