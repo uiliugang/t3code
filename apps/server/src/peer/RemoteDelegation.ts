@@ -137,6 +137,8 @@ export class RemoteDelegation extends Context.Service<
       {
         readonly taskId: NodeId;
         readonly initialRunStatus?: OrchestrationV2RunStatus | null;
+        /** The thread launched there, for a board member registered after recording. */
+        readonly remoteChild?: OrchestrationV2RemoteTaskChild;
       },
       OrchestratorMcpFailure
     >;
@@ -644,7 +646,7 @@ const make = Effect.gen(function* () {
         });
       }
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
-      return { taskId, initialRunStatus: launched.status };
+      return { taskId, initialRunStatus: launched.status, remoteChild };
     },
   );
 

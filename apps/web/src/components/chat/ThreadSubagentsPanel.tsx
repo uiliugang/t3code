@@ -68,6 +68,7 @@ import {
   useServerConfigs,
 } from "~/state/entities";
 import { useEnvironment, useEnvironmentProviders } from "~/state/environments";
+import { coordinationBoards } from "~/state/coordinationBoards";
 import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
@@ -86,6 +87,7 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { AgentElapsed, WorkflowMemberElapsed } from "./AgentElapsed";
+import { CoordinationBoardSection } from "./CoordinationBoardSection";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { phaseElapsed } from "./ThreadLineageWorkflowRow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
@@ -956,6 +958,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(environmentId),
   );
+  const board = useAtomValue(coordinationBoards.boardValueAtom(threadRef));
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   // Rows unmount as they scroll out of view, so what the user opened and closed is kept here.
   const [expandedWorkflows, setExpandedWorkflows] = useState<ReadonlyMap<string, boolean>>(
@@ -1021,6 +1024,22 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   };
 
   if (overview.rows.length === 0) {
+    if (board !== null) {
+      return (
+        <div data-testid="thread-subagents-panel" className="flex h-full min-h-0 flex-col">
+          <ScrollArea scrollFade className="min-h-0 flex-1">
+            <div className="flex flex-col p-1.5">
+              <CoordinationBoardSection
+                threadRef={threadRef}
+                board={board}
+                canOperate={canOperate}
+                onOpenMemberThread={openInMain}
+              />
+            </div>
+          </ScrollArea>
+        </div>
+      );
+    }
     const loadingEmpty =
       familyReadState === "pending" ||
       (familyReadState !== "failed" &&
@@ -1115,6 +1134,16 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
               }
               className="flex flex-col p-1.5"
             >
+              {board !== null ? (
+                <div className="mb-1.5">
+                  <CoordinationBoardSection
+                    threadRef={threadRef}
+                    board={board}
+                    canOperate={canOperate}
+                    onOpenMemberThread={openInMain}
+                  />
+                </div>
+              ) : null}
               {/* A long-running thread keeps every agent it ever started; only the rows in view
                 are mounted. */}
               <LegendList<ThreadSubagentOverviewRow>

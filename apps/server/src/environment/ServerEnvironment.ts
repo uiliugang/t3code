@@ -301,6 +301,7 @@ export const make = Effect.gen(function* () {
       threadPullRequests: true,
       multiRepositoryWorkspaces: true,
       repositoryTags: true,
+      coordinationBoards: true,
       botPets: true,
       botPetSpritesheet: true,
       skillSync: true,

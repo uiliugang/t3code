@@ -148,6 +148,19 @@ import {
   TagSyncResult,
   TagUpdateInput,
 } from "./tags.ts";
+import {
+  CoordinationBoard,
+  CoordinationBoardControlInput,
+  CoordinationBoardError,
+  CoordinationBoardGetForThreadInput,
+  CoordinationBoardGetForThreadResult,
+  CoordinationBoardPostMessageInput,
+  CoordinationBoardPostMessageResult,
+  CoordinationBoardRelayWakeInput,
+  CoordinationBoardRelayWakeResult,
+  CoordinationBoardStreamItem,
+  CoordinationBoardSubscribeThreadInput,
+} from "./coordinationBoard.ts";
 import { DesktopDiscoveredSshHostSchema } from "./ipc.ts";
 import {
   SharedSshEnvironmentSummary,
@@ -930,6 +943,11 @@ export const WS_METHODS = {
   skillsSyncSubscribe: "skills.syncSubscribe",
   skillsSyncSummary: "skills.syncSummary",
   skillsSyncApply: "skills.syncApply",
+  coordinationBoardsGetForThread: "coordinationBoards.getForThread",
+  coordinationBoardsSubscribeThread: "coordinationBoards.subscribeThread",
+  coordinationBoardsPostMessage: "coordinationBoards.postMessage",
+  coordinationBoardsControl: "coordinationBoards.control",
+  coordinationBoardsRelayWake: "coordinationBoards.relayWake",
   tagsSubscribe: "tags.subscribe",
   tagsCreate: "tags.create",
   tagsUpdate: "tags.update",
@@ -1445,6 +1463,39 @@ const WsSkillsSyncApplyRpc = Rpc.make(WS_METHODS.skillsSyncApply, {
   payload: SkillClientSyncApplyInput,
   success: SkillClientSyncApplyResult,
   error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const CoordinationBoardRpcError = Schema.Union([
+  CoordinationBoardError,
+  EnvironmentAuthorizationError,
+]);
+const WsCoordinationBoardsGetForThreadRpc = Rpc.make(WS_METHODS.coordinationBoardsGetForThread, {
+  payload: CoordinationBoardGetForThreadInput,
+  success: CoordinationBoardGetForThreadResult,
+  error: CoordinationBoardRpcError,
+});
+const WsCoordinationBoardsSubscribeThreadRpc = Rpc.make(
+  WS_METHODS.coordinationBoardsSubscribeThread,
+  {
+    payload: CoordinationBoardSubscribeThreadInput,
+    success: CoordinationBoardStreamItem,
+    stream: true,
+    error: CoordinationBoardRpcError,
+  },
+);
+const WsCoordinationBoardsPostMessageRpc = Rpc.make(WS_METHODS.coordinationBoardsPostMessage, {
+  payload: CoordinationBoardPostMessageInput,
+  success: CoordinationBoardPostMessageResult,
+  error: CoordinationBoardRpcError,
+});
+const WsCoordinationBoardsControlRpc = Rpc.make(WS_METHODS.coordinationBoardsControl, {
+  payload: CoordinationBoardControlInput,
+  success: CoordinationBoard,
+  error: CoordinationBoardRpcError,
+});
+const WsCoordinationBoardsRelayWakeRpc = Rpc.make(WS_METHODS.coordinationBoardsRelayWake, {
+  payload: CoordinationBoardRelayWakeInput,
+  success: CoordinationBoardRelayWakeResult,
+  error: CoordinationBoardRpcError,
 });
 const WsTagsSubscribeRpc = Rpc.make(WS_METHODS.tagsSubscribe, {
   payload: Schema.Struct({}),
@@ -4295,6 +4346,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsSshEnvironmentsMintBridgePeerPairingRpc,
   WsSshEnvironmentsListBridgePeerTokensRpc,
   WsSshEnvironmentsRevokeBridgePeerTokenRpc,
+  WsCoordinationBoardsGetForThreadRpc,
+  WsCoordinationBoardsSubscribeThreadRpc,
+  WsCoordinationBoardsPostMessageRpc,
+  WsCoordinationBoardsControlRpc,
+  WsCoordinationBoardsRelayWakeRpc,
   WsTagsSubscribeRpc,
   WsTagsCreateRpc,
   WsTagsUpdateRpc,

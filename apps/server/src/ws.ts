@@ -17,6 +17,7 @@ import * as WorkspaceCheckout from "./workspace/WorkspaceCheckout.ts";
 import * as WorkspaceAccess from "./workspace/WorkspaceAccess.ts";
 import * as BotPetService from "./botPets/BotPetService.ts";
 import * as TagService from "./tags/TagService.ts";
+import * as CoordinationBoardService from "./orchestration-v2/board/CoordinationBoardService.ts";
 import {
   AgentToolsListError,
   type AssetCreateUrlInput,
@@ -1415,6 +1416,15 @@ const SSH_ENVIRONMENTS_WS_RPC_TAGS = [
 ] as const;
 const SshEnvironmentsWsRpcGroup = pickServerWsRpcGroup(SSH_ENVIRONMENTS_WS_RPC_TAGS);
 
+const COORDINATION_BOARDS_WS_RPC_TAGS = [
+  WS_METHODS.coordinationBoardsGetForThread,
+  WS_METHODS.coordinationBoardsSubscribeThread,
+  WS_METHODS.coordinationBoardsPostMessage,
+  WS_METHODS.coordinationBoardsControl,
+  WS_METHODS.coordinationBoardsRelayWake,
+] as const;
+const CoordinationBoardsWsRpcGroup = pickServerWsRpcGroup(COORDINATION_BOARDS_WS_RPC_TAGS);
+
 const TAGS_WS_RPC_TAGS = [
   WS_METHODS.tagsSubscribe,
   WS_METHODS.tagsCreate,
@@ -1470,6 +1480,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...TERMINAL_WS_RPC_TAGS,
   ...ASSETS_CREATE_URL_WS_RPC_TAGS,
   ...SSH_ENVIRONMENTS_WS_RPC_TAGS,
+  ...COORDINATION_BOARDS_WS_RPC_TAGS,
   ...TAGS_WS_RPC_TAGS,
   ...BOT_PETS_WS_RPC_TAGS,
   ...SKILLS_WS_RPC_TAGS,
@@ -1484,6 +1495,7 @@ type ExtractedWsRpcTag =
   | (typeof TERMINAL_WS_RPC_TAGS)[number]
   | (typeof ASSETS_CREATE_URL_WS_RPC_TAGS)[number]
   | (typeof SSH_ENVIRONMENTS_WS_RPC_TAGS)[number]
+  | (typeof COORDINATION_BOARDS_WS_RPC_TAGS)[number]
   | (typeof TAGS_WS_RPC_TAGS)[number]
   | (typeof BOT_PETS_WS_RPC_TAGS)[number]
   | (typeof SKILLS_WS_RPC_TAGS)[number];
@@ -3733,6 +3745,22 @@ export const layerTagsWsRpc = TagsWsRpcGroup.toLayer(
   }),
 );
 
+const layerCoordinationBoardsWsRpc = CoordinationBoardsWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const boards = yield* CoordinationBoardService.CoordinationBoardService;
+    return {
+      [WS_METHODS.coordinationBoardsGetForThread]: (input) =>
+        boards.getBoardForThread(input.threadId),
+      [WS_METHODS.coordinationBoardsSubscribeThread]: (input) =>
+        boards.subscribeThread(input.threadId),
+      [WS_METHODS.coordinationBoardsPostMessage]: (input) =>
+        boards.postMessage(input, { type: "user" }),
+      [WS_METHODS.coordinationBoardsControl]: (input) => boards.controlBoard(input),
+      [WS_METHODS.coordinationBoardsRelayWake]: (input) => boards.relayBlockedWake(input),
+    };
+  }),
+);
+
 const layerBotPetsWsRpc = BotPetsWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const botPetService = yield* BotPetService.BotPetService;
@@ -3881,6 +3909,7 @@ const layerWsRpc = (
     layerTerminalWsRpc,
     layerAssetsCreateUrlWsRpc(currentSession),
     layerSshEnvironmentsWsRpc(currentSession),
+    layerCoordinationBoardsWsRpc,
     layerTagsWsRpc,
     layerBotPetsWsRpc,
     layerSkillsWsRpc,
@@ -5919,6 +5948,7 @@ export const layer = Layer.unwrap(
     );
     const tagService = yield* TagService.TagService;
     const botPetService = yield* BotPetService.BotPetService;
+    const coordinationBoardService = yield* CoordinationBoardService.CoordinationBoardService;
     const skillSyncService = yield* SkillSyncService.SkillSyncService;
     const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
     const skillMarketplaceService = yield* SkillMarketplaceService.SkillMarketplaceService;
@@ -5961,6 +5991,7 @@ export const layer = Layer.unwrap(
         : []),
       Layer.succeed(TagService.TagService, tagService),
       Layer.succeed(BotPetService.BotPetService, botPetService),
+      Layer.succeed(CoordinationBoardService.CoordinationBoardService, coordinationBoardService),
       Layer.succeed(SkillSyncService.SkillSyncService, skillSyncService),
       Layer.succeed(SkillBlobTransfer.SkillBlobTransfer, skillBlobTransfer),
       Layer.succeed(SkillMarketplaceService.SkillMarketplaceService, skillMarketplaceService),

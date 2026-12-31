@@ -83,6 +83,7 @@ import {
 } from "../../state/entities";
 import { useEnvironment, useEnvironmentProviders } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import { useCoordinationBoard } from "../../state/coordinationBoards";
 import {
   applyProviderInstanceSettings,
   deriveProviderInstanceEntries,
@@ -561,6 +562,7 @@ export function ThreadRelationshipsPanel(props: {
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
   const threadHasSubagents = useThreadHasSubagents(ref);
+  const coordinationBoard = useCoordinationBoard(ref);
   const childShellsComplete = useSubagentChildShellsComplete(ref);
   const hiddenKeys = useHiddenThreadKeys();
   const hidingAnywhere = useAnyEnvironmentHiding();
@@ -876,6 +878,7 @@ export function ThreadRelationshipsPanel(props: {
       filteredRemotePrevious.length > 0 ||
       hasProjectionSubagents ||
       threadHasSubagents ||
+      coordinationBoard !== null ||
       delegatedFrom !== undefined ||
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
@@ -1272,7 +1275,8 @@ export function ThreadRelationshipsPanel(props: {
     previous.length > 0 ||
     remoteActive.length > 0 ||
     remotePrevious.length > 0 ||
-    hasProjectionSubagents;
+    hasProjectionSubagents ||
+    coordinationBoard !== null;
   const panelLabel = subagentsOpen ? gt`Close right panel` : gt`Open subagents in panel`;
 
   return (

@@ -48,6 +48,7 @@ export * from "./projectClone.ts";
 export * from "./projectImport.ts";
 export * from "./pullRequest.ts";
 export * from "./communication.ts";
+export * from "./coordinationBoard.ts";
 export * from "./meituanOidc.ts";
 export * from "./pullRequestReviewGuide.ts";
 export * from "./issue.ts";

@@ -1,5 +1,6 @@
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
+import * as CoordinationBoardService from "./board/CoordinationBoardService.ts";
 import * as WorkspaceRecovery from "../workspace/WorkspaceRecovery.ts";
 import * as ManagedWorktrees from "../workspace/ManagedWorktrees.ts";
 import * as WorkspaceRestore from "../workspace/WorkspaceRestore.ts";
@@ -11,6 +12,7 @@ import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryRe
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
@@ -330,6 +332,22 @@ const layerThreadManagementProvided = ThreadManagementService.layerWithLegacyImp
     ),
   ),
 );
+// Layers memoize by reference, so board wakes and workflows share one link client.
+const layerPeerMcpClientProvided = PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer));
+// Exported so tests can verify board services resolve peer links and the peer MCP client.
+export const layerCoordinationBoardServiceBase = CoordinationBoardService.layer.pipe(
+  Layer.provide(layerPeerMcpClientProvided),
+);
+const layerCoordinationBoardServiceProvided = layerCoordinationBoardServiceBase.pipe(
+  Layer.provide(layerThreadManagementProvided),
+  // Optional service: lets board streams refresh member statuses on thread shell events.
+  Layer.provide(layerEventSink),
+);
+const layerCoordinationBoardsProvided = Layer.effectDiscard(
+  CoordinationBoardService.CoordinationBoardService.pipe(
+    Effect.flatMap((boards) => boards.start()),
+  ),
+).pipe(Layer.provideMerge(layerCoordinationBoardServiceProvided));
 export const layerProjectSetupScriptRunner = ProjectSetupScriptRunner.layer.pipe(
   Layer.provide(layerProjectService),
   // Whether a thread came from a linked environment, which skips setup.
@@ -421,8 +439,7 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
       ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
-  // Layers memoize by reference, so these are the links Settings and agents use.
-  Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
+  Layer.provide(layerPeerMcpClientProvided),
 );
 const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
   Layer.provide(
@@ -554,6 +571,7 @@ export const layerProduction = Layer.mergeAll(
   layerThreadLaunchProvided,
   layerThreadImportProvided,
   layerScheduledTaskProvided,
+  layerCoordinationBoardsProvided,
   layerWorkItemsProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,

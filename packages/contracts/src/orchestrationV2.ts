@@ -1832,6 +1832,12 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       completedRuns: Schema.optional(Schema.Array(MonitorCompletedRunStamp)),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
+    Schema.Struct({
+      kind: Schema.Literal("coordination_board"),
+      boardId: TrimmedNonEmptyString,
+      fromHandle: Schema.String,
+      seq: PositiveInt,
+    }),
     Schema.Struct({ kind: Schema.Literal("system") }),
   ],
   (kind) => Schema.Struct({ kind }),

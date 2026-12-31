@@ -136,6 +136,7 @@ describe("V2 preview upgrade", () => {
           [227, "PeerRouteDecisions"],
           [228, "SharedSessionSubagentIndexes"],
           [229, "LaunchNotices"],
+          [230, "CoordinationBoards"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -243,6 +244,7 @@ describe("V2 preview upgrade", () => {
             { name: "PeerRouteDecisions" },
             { name: "SharedSessionSubagentIndexes" },
             { name: "LaunchNotices" },
+            { name: "CoordinationBoards" },
           ],
         );
         assert.deepStrictEqual(
@@ -366,6 +368,7 @@ describe("V2 preview upgrade", () => {
                 [227, "PeerRouteDecisions"],
                 [228, "SharedSessionSubagentIndexes"],
                 [229, "LaunchNotices"],
+                [230, "CoordinationBoards"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -457,6 +460,7 @@ describe("V2 preview upgrade", () => {
                 [227, "PeerRouteDecisions"],
                 [228, "SharedSessionSubagentIndexes"],
                 [229, "LaunchNotices"],
+                [230, "CoordinationBoards"],
               ],
         );
         assert.deepStrictEqual(
@@ -552,6 +556,7 @@ describe("V2 preview upgrade", () => {
             { name: "PeerRouteDecisions" },
             { name: "SharedSessionSubagentIndexes" },
             { name: "LaunchNotices" },
+            { name: "CoordinationBoards" },
           ],
         );
         assert.deepStrictEqual(
@@ -748,6 +753,7 @@ describe("V2 preview upgrade", () => {
         [227, "PeerRouteDecisions"],
         [228, "SharedSessionSubagentIndexes"],
         [229, "LaunchNotices"],
+        [230, "CoordinationBoards"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1005,6 +1011,7 @@ describe("V2 preview upgrade", () => {
         [227, "PeerRouteDecisions"],
         [228, "SharedSessionSubagentIndexes"],
         [229, "LaunchNotices"],
+        [230, "CoordinationBoards"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

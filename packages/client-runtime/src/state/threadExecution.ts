@@ -1260,6 +1260,7 @@ export function notificationChildThreadId(
     case "command":
     case "monitor":
     case "background_task":
+    case "coordination_board":
     case "system":
       return undefined;
     default:

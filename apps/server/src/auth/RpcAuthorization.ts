@@ -95,6 +95,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.skillsMarketplaceSearch]: AuthProvidersManageScope,
   [WS_METHODS.skillsMarketplacePreview]: AuthProvidersManageScope,
   [WS_METHODS.skillsMarketplaceInstall]: AuthProvidersManageScope,
+  [WS_METHODS.coordinationBoardsGetForThread]: AuthOrchestrationReadScope,
+  [WS_METHODS.coordinationBoardsSubscribeThread]: AuthOrchestrationReadScope,
   [WS_METHODS.tagsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.botPetsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.botPetsList]: AuthOrchestrationReadScope,
