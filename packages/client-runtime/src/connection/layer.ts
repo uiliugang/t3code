@@ -173,11 +173,14 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
       Stream.runForEach(
         Effect.fnUntraced(function* (current) {
           const generation = current.relayGeneration;
-          if (!current.listed || generation === undefined) return;
+          if (generation === undefined || (!current.listed && current.environments.size === 0))
+            return;
           if (catalogLoadedRef !== undefined && !(yield* SubscriptionRef.get(catalogLoadedRef))) {
             return;
           }
-          yield* registry.dropUnlisted(current.environments, { adopt: generation });
+          // A partial listing can add machines, but cannot prove a registration is gone.
+          if (current.listed)
+            yield* registry.dropUnlisted(current.environments, { adopt: generation });
           const saved = yield* SubscriptionRef.get(registry.entries);
           for (const { environment, availability, status } of current.environments.values()) {
             const environmentId = environment.environmentId;

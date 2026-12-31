@@ -47,6 +47,8 @@ import {
   NonBlankString,
   TrimmedNonEmptyString,
   TurnItemId,
+  VerificationRunId,
+  WorkItemId,
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
@@ -208,6 +210,12 @@ export const OrchestrationV2WorkflowOrigin = Schema.Struct({
   step: TrimmedNonEmptyString,
 });
 export type OrchestrationV2WorkflowOrigin = typeof OrchestrationV2WorkflowOrigin.Type;
+
+export const VerificationThreadOrigin = Schema.Struct({
+  workItemId: WorkItemId,
+  runId: VerificationRunId,
+});
+export type VerificationThreadOrigin = typeof VerificationThreadOrigin.Type;
 
 /** A subagent branch the move sent, kept on the bundle so a retry resends it unchanged. */
 const OrchestrationV2ThreadHandoffSubagentBranch = Schema.Struct({
@@ -702,6 +710,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** The thread whose agent launched this one as a thread of its own. Not on shells. */
   launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  verificationRun: Schema.optional(VerificationThreadOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   movedFrom: Schema.optional(OrchestrationV2MovedFrom),
   /** Local branches from a previous move. The original child threads stay on the source. */
@@ -1898,6 +1907,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
+  scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
   senderThreadId: Schema.optional(ThreadId),
@@ -2397,6 +2407,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       type: Schema.Literal("user_message"),
       messageId: MessageId,
       scheduledTaskId: Schema.optional(ScheduledTaskId),
+      scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
       senderThreadId: Schema.optional(ThreadId),
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
@@ -2951,6 +2962,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  verificationRun: Schema.optional(VerificationThreadOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   movedFrom: Schema.optional(OrchestrationV2MovedFrom),
   latestRunId: Schema.NullOr(RunId),
@@ -3072,6 +3084,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   linkOrigin: OrchestrationV2ThreadShell.fields.linkOrigin,
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
+  verificationRun: OrchestrationV2ThreadShell.fields.verificationRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
   movedFrom: OrchestrationV2ThreadShell.fields.movedFrom,
   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
@@ -3828,6 +3841,7 @@ export const OrchestrationV2Command = Schema.Union([
     launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    verificationRun: Schema.optional(VerificationThreadOrigin),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
@@ -3850,6 +3864,7 @@ export const OrchestrationV2Command = Schema.Union([
         context: Schema.optional(OrchestrationMessageContext),
         titleSeed: Schema.optional(TrimmedNonEmptyString),
         scheduledTaskId: Schema.optional(ScheduledTaskId),
+        scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
         senderThreadId: Schema.optional(ThreadId),
         linkedSender: Schema.optional(OrchestrationV2LinkedSender),
         outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
@@ -4084,6 +4099,26 @@ export const OrchestrationV2Command = Schema.Union([
         repositoryWebUrl: Schema.optional(TrimmedNonEmptyString),
       }),
     ),
+    /**
+     * With `!watching`, skip the stop when the link's active watch started at a different time,
+     * so a stop based on an older read never clears a newly started watch.
+     */
+    expectedWatchStartedAt: Schema.optional(IsoDateTime),
+    /**
+     * With `!watching`, skip the stop when the active watch was requested or renewed at a
+     * different time, so a stop never clears a watch the user just extended.
+     */
+    expectedWatchRequestedAt: Schema.optional(IsoDateTime),
+    /**
+     * With `!watching`, skip the stop unless this other thread still actively watches the same
+     * pull request; checked under both thread locks so a concurrent cancel cannot be outrun.
+     */
+    requireActiveWatchOnThreadId: Schema.optional(ThreadId),
+    /**
+     * With `!watching`, skip the stop when the active watch has auto-merge armed, so a concurrent
+     * user decision is never cleared.
+     */
+    skipIfAutoMerge: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.sync"),
@@ -4141,6 +4176,7 @@ export const OrchestrationV2Command = Schema.Union([
     guestMessageId: Schema.optional(GuestMessageId),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
+    scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),

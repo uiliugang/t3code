@@ -1,4 +1,5 @@
 const readPaths = new Set([
+  "/api/bot/diagnostics",
   "/api/voice/cloud/keys",
   "/api/voice/cloud/openrouter/models",
   "/api/voice/status",

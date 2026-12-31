@@ -218,14 +218,29 @@ describe("unlinkEnvironmentFromCloud", () => {
   it.effect("removes the link from T3 Connect when the tunnel closes before it can answer", () =>
     Effect.gen(function* () {
       const requested: string[] = [];
+      let relayUrl = "https://personal.example.test";
       vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-        const { origin } = new URL(new Request(input, init).url);
+        const { origin, pathname } = new URL(new Request(input, init).url);
+        if (pathname === "/api/connect/link-state") {
+          return Response.json({
+            linked: true,
+            cloudUserId: "user-1",
+            relayUrl,
+            relayIssuer: relayUrl,
+            managedTunnelActive: true,
+            publishAgentActivity: false,
+          });
+        }
         requested.push(origin);
         return origin === TARGET.httpBaseUrl
           ? new Response("The tunnel is gone", { status: 530 })
           : Response.json({ ok: true });
       });
 
+      yield* Effect.flip(unlink({ throughTunnel: true }));
+      expect(requested).toEqual([]);
+
+      relayUrl = "https://relay.example.test";
       yield* unlink({ throughTunnel: true });
       expect(requested).toEqual([TARGET.httpBaseUrl, "https://relay.example.test"]);
 

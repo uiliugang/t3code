@@ -21,7 +21,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { resolveServerInstallation } from "../cli/invocation.ts";
 import { readAlwaysOn } from "../cloud/alwaysOn.ts";
-import { readAgentActivityPublishingActive } from "../cloud/config.ts";
+import { readAgentActivityPublishingActive } from "../relay/AgentAwarenessRelayConfig.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
@@ -316,6 +316,7 @@ export const make = Effect.gen(function* () {
       serverResolvedCommandContext: true,
       threadStop: true,
       threadTerminalCleanup: true,
+      verifiedRuns: true,
       meituanRelease: true,
       meituanIntegration: true,
       meituanOidcAuth: true,

@@ -9,6 +9,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Hash from "effect/Hash";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
+import * as TestClock from "effect/testing/TestClock";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 
 const cacheLayer = (directory: string) =>
@@ -77,6 +78,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
       }
       assert.strictEqual((yield* fs.readDirectory(directory)).length, files);
     }),
+  );
+
+  it.effect("expires cached reads after the TTL", () =>
+    Effect.gen(function* () {
+      const cache = yield* PullRequestReadCache.make;
+      let reads = 0;
+      const lookup = Effect.sync(() => `read-${++reads}`);
+      assert.strictEqual(yield* cache.get("summary", lookup, ["pr"]), "read-1");
+      yield* TestClock.adjust("61 seconds");
+      assert.strictEqual(yield* cache.get("summary", lookup, ["pr"]), "read-1");
+      yield* TestClock.adjust(PullRequestReadCache.PULL_REQUEST_READ_CACHE_TTL_MS - 61_000);
+      assert.strictEqual(yield* cache.get("summary", lookup, ["pr"]), "read-2");
+      assert.strictEqual(reads, 2);
+    }).pipe(Effect.provide(KeyValueStore.layerMemory)),
   );
 
   it.effect("does not persist failed GitHub reads", () =>

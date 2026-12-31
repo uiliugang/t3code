@@ -1,8 +1,9 @@
-import { expect, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import {
   EventId,
   ProjectId,
   ProviderInstanceId,
+  ScheduledTaskId,
   ScheduledTaskUpsertInput,
   ThreadId,
 } from "@t3tools/contracts";
@@ -22,9 +23,14 @@ import { afterEach, vi } from "vite-plus/test";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { makeThread } from "../../testkit/PersistenceFixtures.ts";
+import {
+  makeScheduledTaskServiceLayer,
+  makeStubLaunchResult,
+} from "../../testkit/ScheduledTaskHarness.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import { ScheduledTaskWebhookOrigin } from "./webhookOrigin.ts";
-import { makeScheduledTaskServiceLayer } from "../../testkit/ScheduledTaskHarness.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -414,4 +420,166 @@ it.effect("does not reschedule or fail a task edited while its gate script is ru
       expect(current?.lastRunError).toBeNull();
     }).pipe(Effect.provide(gatedLayer));
   }),
+);
+
+const silentProjectId = ProjectId.make("project:silent-noop");
+
+const silentBaseTask = {
+  title: "Quiet watch",
+  prompt: "Check the build",
+  enabled: true,
+  schedule: { type: "interval", everyMs: 60_000 } as const,
+  projectId: silentProjectId,
+  workspaceStrategy: { type: "root" } as const,
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+  runtimeMode: "full-access" as const,
+  interactionMode: "default" as const,
+};
+
+const seedSilentThread = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`seed:thread:${threadId}`),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: makeThread(threadId, now, { projectId: silentProjectId }),
+        },
+      ],
+    });
+  });
+
+it.effect("persists silentWhenNoOp and keeps it when an update omits it", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: { register: () => Effect.void },
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("task:silent-setting");
+      const created = yield* service.upsert({ ...silentBaseTask, id, silentWhenNoOp: true });
+      assert.strictEqual(created.task.silentWhenNoOp, true);
+      assert.strictEqual((yield* service.find(id))?.silentWhenNoOp, true);
+
+      // An older client or a form that does not know the field keeps the stored setting.
+      const kept = yield* service.upsert({ ...silentBaseTask, id, title: "Renamed" });
+      assert.strictEqual(kept.task.silentWhenNoOp, true);
+      assert.strictEqual((yield* service.find(id))?.silentWhenNoOp, true);
+
+      const cleared = yield* service.upsert({ ...silentBaseTask, id, silentWhenNoOp: false });
+      assert.strictEqual(cleared.task.silentWhenNoOp, undefined);
+      assert.strictEqual((yield* service.find(id))?.silentWhenNoOp, undefined);
+
+      const defaults = yield* service.upsert({
+        ...silentBaseTask,
+        id: ScheduledTaskId.make("task:default"),
+      });
+      assert.strictEqual(defaults.task.silentWhenNoOp, undefined);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("injects the [NO_OP] policy and flags new-thread launches", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launches = yield* Ref.make<
+      ReadonlyArray<{ readonly text: string | undefined; readonly silent: boolean | undefined }>
+    >([]);
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: { register: () => Effect.void },
+      decorateLaunch: (real) => ({
+        ...real,
+        launch: (input) => {
+          const captured = {
+            text: input.initialMessage?.text,
+            silent: input.initialMessage?.scheduledTaskSilentWhenNoOp,
+          };
+          return Ref.update(launches, (all) => [...all, captured]).pipe(
+            Effect.as(makeStubLaunchResult(ThreadId.make("thread:silent-launch"), input)),
+          );
+        },
+      }),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("task:silent-launch");
+      yield* service.upsert({ ...silentBaseTask, id, silentWhenNoOp: true });
+      yield* service.runNow({ id });
+
+      const withoutMarker = yield* service.upsert({
+        ...silentBaseTask,
+        id: ScheduledTaskId.make("task:already-marked"),
+        prompt: 'Reply "[NO_OP]" when nothing changed.',
+        silentWhenNoOp: true,
+      });
+      yield* service.runNow({ id: withoutMarker.task.id });
+
+      const captured = yield* Ref.get(launches);
+      assert.strictEqual(captured.length, 2);
+      assert.strictEqual(captured[0]?.silent, true);
+      assert.include(captured[0]?.text ?? "", silentBaseTask.prompt);
+      assert.include(captured[0]?.text ?? "", "Scheduled task policy: silentWhenNoOp=true");
+      assert.include(captured[0]?.text ?? "", "[NO_OP]");
+      // A prompt that already tells the agent about [NO_OP] is left alone.
+      assert.strictEqual(captured[1]?.silent, true);
+      assert.strictEqual(captured[1]?.text, 'Reply "[NO_OP]" when nothing changed.');
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("flags bound-thread sends and leaves ordinary tasks unchanged", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sends = yield* Ref.make<
+      ReadonlyArray<{ readonly text: string; readonly silent: boolean | undefined }>
+    >([]);
+    const threadId = ThreadId.make("thread:silent-bound");
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: { register: () => Effect.void },
+      decorateThreadManagement: (real) => ({
+        ...real,
+        sendToThread: (input) =>
+          Ref.update(sends, (all) => [
+            ...all,
+            { text: input.text, silent: input.scheduledTaskSilentWhenNoOp },
+          ]).pipe(Effect.andThen(real.sendToThread(input))),
+      }),
+    });
+    yield* Effect.gen(function* () {
+      yield* seedSilentThread(threadId);
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("task:silent-bound");
+      yield* service.upsert({
+        ...silentBaseTask,
+        id,
+        threadId,
+        threadMode: "continue",
+        silentWhenNoOp: true,
+      });
+      yield* service.runNow({ id });
+
+      const ordinary = yield* service.upsert({
+        ...silentBaseTask,
+        id: ScheduledTaskId.make("task:ordinary-bound"),
+        threadId,
+        threadMode: "continue",
+      });
+      yield* service.runNow({ id: ordinary.task.id });
+
+      const captured = yield* Ref.get(sends);
+      assert.strictEqual(captured.length, 2);
+      assert.strictEqual(captured[0]?.silent, true);
+      assert.include(captured[0]?.text ?? "", "Scheduled task policy: silentWhenNoOp=true");
+      assert.strictEqual(captured[1]?.silent, undefined);
+      assert.strictEqual(captured[1]?.text, silentBaseTask.prompt);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -7,6 +7,7 @@ import type {
   ServerTraceDiagnosticsSpanOccurrence,
   ServerTraceDiagnosticsSpanSummary,
 } from "@t3tools/contracts";
+import { classifyTraceRecordExitTag, isTraceRecordExit } from "@t3tools/shared/observability";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -82,6 +83,8 @@ const LIFECYCLE_SPAN_NAMES: ReadonlySet<string> = new Set([
   "OrchestratorMcpService.waitForTask",
   "RemoteDelegation.followOnce",
   "mcp.notifyWhenLaunchEnds",
+  "LaunchNotices.deliver",
+  "LaunchNotices.awaitEnd",
   "mcp.tool.t3_thread_wait",
   "tools/call t3_thread_wait",
   "workflow.agent.settle",
@@ -283,25 +286,9 @@ function unixNanoToDateTime(value: bigint | null): DateTime.Utc | null {
   return Option.getOrNull(DateTime.make(Number(value / 1_000_000n)));
 }
 
-function readExitTag(exit: unknown): string | null {
-  if (!isRecordObject(exit) || !("_tag" in exit)) return null;
-  return toStringValue(exit._tag);
-}
-
 function readExitCause(exit: unknown): string {
   if (!isRecordObject(exit) || !("cause" in exit)) return "Failure";
   return toStringValue(exit.cause)?.trim() ?? "Failure";
-}
-
-function isCauseDoneStatusMessage(message: unknown): boolean {
-  const text = toStringValue(message);
-  if (!text) return false;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return isRecordObject(parsed) && parsed._tag === "Done" && "~effect/Cause/Done" in parsed;
-  } catch {
-    return false;
-  }
 }
 
 function isTraceEvent(value: unknown): value is TraceEventLike {
@@ -486,16 +473,16 @@ export function makeTraceDiagnosticsAggregator(
     lastSpanAt =
       lastSpanAt === null || DateTime.isGreaterThan(endedAt, lastSpanAt) ? endedAt : lastSpanAt;
 
-    const exitTag = readExitTag(parsed.exit);
     const status = isRecordObject(parsed.status) ? parsed.status : {};
     const attributes = isRecordObject(parsed.attributes) ? parsed.attributes : {};
-    const isCauseDone =
-      exitTag !== "Failure" && status.code === "2" && isCauseDoneStatusMessage(status.message);
-    const isFailure = exitTag === "Failure" || (status.code === "2" && !isCauseDone);
-    const isInterrupted =
-      exitTag === "Interrupted" ||
-      attributes["effect.fiber.interrupted"] === true ||
-      (status.code === "1" && status.message === "Interrupted");
+    const hasCanonicalExit = isTraceRecordExit(parsed.exit);
+    const exitTag = classifyTraceRecordExitTag({
+      exit: parsed.exit,
+      status,
+      attributes,
+    });
+    const isFailure = exitTag === "Failure";
+    const isInterrupted = exitTag === "Interrupted";
     if (isInterrupted) interruptionCount += 1;
 
     const spanSummary = spansByName.get(name) ?? {
@@ -612,10 +599,9 @@ export function makeTraceDiagnosticsAggregator(
       // A parent that only carries its child's failure is not another occurrence of it.
       if (!isPropagatedParentFailure) {
         failureCount += 1;
-        const cause =
-          exitTag === "Failure"
-            ? readExitCause(parsed.exit)
-            : (toStringValue(status.message)?.trim() ?? "Failure");
+        const cause = hasCanonicalExit
+          ? readExitCause(parsed.exit)
+          : (toStringValue(status.message)?.trim() ?? "Failure");
         insertBounded(latestFailures, { ...spanItem, cause }, RECENT_LIMIT, latestEndedFirst);
 
         const causeSummary = summarizeFailureCause(cause);

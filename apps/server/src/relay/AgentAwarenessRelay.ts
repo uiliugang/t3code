@@ -34,6 +34,8 @@ import {
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -55,14 +57,8 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import {
-  AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
-  isAgentActivityPublishingEnabledValue,
-  PUBLISH_AGENT_ACTIVITY_SECRET,
-  RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
-  RELAY_ISSUER_SECRET,
-  RELAY_URL_SECRET,
-} from "../cloud/config.ts";
+import { AGENT_ACTIVITY_PENDING_REMOVALS_SECRET } from "../cloud/config.ts";
+import { readAgentActivityRelay, isOfficialActivityRelay } from "./AgentAwarenessRelayConfig.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -243,7 +239,12 @@ function waitIdentity(
   return agentAwarenessPublishIdentity({ ...state, projectTitle: "" }, subagentRequest);
 }
 
-const PendingRemovalsJson = Schema.fromJsonString(Schema.Array(ThreadId));
+const PendingRemovalsJson = Schema.fromJsonString(
+  Schema.Struct({
+    source: Schema.String,
+    threads: Schema.Array(ThreadId),
+  }),
+);
 const decodePendingRemovals = Schema.decodeUnknownOption(PendingRemovalsJson);
 const encodePendingRemovals = Schema.encodeEffect(PendingRemovalsJson);
 
@@ -566,13 +567,16 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
+  const publishing = yield* Semaphore.make(1);
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
-  const startedAt = (yield* DateTime.now).epochMilliseconds;
+  let startedAt = (yield* DateTime.now).epochMilliseconds;
+  let changedPublisher = false;
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const activityBootstrap = yield* Semaphore.make(1);
   const activityDetails = new Map<ThreadId, RelayAgentActivityState | null>();
-  let activityInitialized = false;
+  let activitySource: RelayConfig | undefined;
   const unconfirmedWakes = new Set<ThreadId>();
   const catchUpIdle = yield* Latch.make(true);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
@@ -594,18 +598,16 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const subagentRequests = new Map<ThreadId, SubagentRequest>();
   // Removals the relay has not confirmed. Persisted because a restart loses the hold and retry
   // timers, and nothing else re-sends a removal; the relay would show the row until its 24 h TTL.
-  const pendingRemovals = new Set<ThreadId>(
-    yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
-      Effect.map((bytes) =>
-        Option.isSome(bytes)
-          ? Option.getOrElse(decodePendingRemovals(new TextDecoder().decode(bytes.value)), () => [])
-          : [],
-      ),
-      Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []),
-    ),
+  const pendingRemovals = new Set<ThreadId>();
+  let savedRemovals = yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
+    Effect.map(Option.flatMap((bytes) => decodePendingRemovals(new TextDecoder().decode(bytes)))),
+    Effect.orElseSucceed(() => Option.none()),
   );
   const savePendingRemovals = Effect.suspend(() =>
-    encodePendingRemovals([...pendingRemovals]),
+    encodePendingRemovals({
+      source: publishedRelayConfig?.source ?? "",
+      threads: [...pendingRemovals],
+    }),
   ).pipe(
     Effect.flatMap((json) =>
       secrets.set(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET, new TextEncoder().encode(json)),
@@ -622,32 +624,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       return savePendingRemovals;
     });
 
-  const readSecretString = (name: string) =>
-    secrets
-      .get(name)
-      .pipe(
-        Effect.map((bytes) =>
-          Option.isSome(bytes) ? new TextDecoder().decode(bytes.value) : null,
-        ),
-      );
-
-  const readRelayConfig = Effect.gen(function* () {
-    const [url, issuer, environmentCredential] = yield* Effect.all(
-      [
-        readSecretString(RELAY_URL_SECRET),
-        readSecretString(RELAY_ISSUER_SECRET),
-        readSecretString(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
-      ],
-      { concurrency: "unbounded" },
-    );
-    return url && environmentCredential
-      ? { url, issuer: issuer ?? url, environmentCredential }
-      : null;
-  });
-
-  const readPublishAgentActivityEnabled = readSecretString(PUBLISH_AGENT_ACTIVITY_SECRET).pipe(
-    Effect.map(isAgentActivityPublishingEnabledValue),
-  );
+  const readRelayConfig = readAgentActivityRelay(secrets);
+  type RelayConfig = NonNullable<Effect.Success<typeof readRelayConfig>>;
+  const sameRelay = (a: RelayConfig | undefined, b: RelayConfig) =>
+    a?.url === b.url &&
+    a.issuer === b.issuer &&
+    a.environmentCredential === b.environmentCredential;
 
   const makeRelayClient = (relayConfig: {
     readonly url: string;
@@ -658,8 +640,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       httpClient: relayEnvironmentClient(relayConfig.environmentCredential)(httpClient),
     });
 
-  let cachedRelayClient: Effect.Success<ReturnType<typeof makeRelayClient>> | undefined;
-  let publishedRelayConfig: NonNullable<Effect.Success<typeof readRelayConfig>> | undefined;
+  type PublishedRelay = RelayConfig & {
+    readonly client: Effect.Success<ReturnType<typeof makeRelayClient>>;
+    readonly source: string;
+  };
+  let publishedRelayConfig: PublishedRelay | undefined;
   let unsupportedWakeBlockedUntilNanos: bigint | null = null;
   let transportBlockedUntilNanos: bigint | null = null;
   let transportFailureAttempts = 0;
@@ -715,10 +700,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   let schedulePublishRetry: (threadId: ThreadId, minDelayMs?: number) => Effect.Effect<void> = () =>
     Effect.void;
   // A not_authorized rejection is permanent for this credential; relinking stores a new one.
-  let rejectedEnvironmentCredential: string | undefined;
+  let rejectedRelay: RelayConfig | undefined;
+  const canPublish = (config: RelayConfig) =>
+    config.publishAgentActivity && !sameRelay(rejectedRelay, config);
   let enqueueTopLevelPublish: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   const clearActivityDetails = () => {
-    activityInitialized = false;
+    activitySource = undefined;
     activityDetails.clear();
   };
   // The relay limits publishes per environment, so a 429 pauses every thread. Threads that change
@@ -761,7 +748,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   });
   const resetPublishedConnection = Effect.gen(function* () {
     publishedRelayConfig = undefined;
-    cachedRelayClient = undefined;
     clearTransportCooldown();
     yield* clearUnsupportedWake;
     publishConfirmDeadlines.clear();
@@ -773,25 +759,79 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     yield* Ref.set(publishedStateByThreadRef, new Map());
   });
 
+  // Everything published or owed belongs to the link, so the next link must not replay it. This
+  // never waits on a publish: unlink has to answer within the CLI's deadline. The rate limit is
+  // the environment's, so its deadline stays.
+  const dropConnection = Effect.suspend(() => {
+    savedRemovals = Option.none();
+    changedPublisher = true;
+    pendingRemovals.clear();
+    pausedThreads.clear();
+    forcedPublishes.clear();
+    return Effect.all(
+      [
+        cancelPublishRetries,
+        resetPublishedConnection,
+        secrets
+          .remove(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("failed to clear pending agent activity removals", { error }),
+            ),
+          ),
+      ],
+      { discard: true },
+    );
+  });
+  const forgetLink = Effect.suspend(() => {
+    linkGeneration += 1;
+    return dropConnection;
+  }).pipe(Effect.uninterruptible, Effect.withSpan("AgentAwarenessRelay.forgetLink"));
+
   const selectRelayConfig = Effect.fn("AgentAwarenessRelay.selectRelayConfig", {
     attributes: routineSpan,
-  })(function* (relayConfig: NonNullable<Effect.Success<typeof readRelayConfig>>) {
+  })(function* (relayConfig: RelayConfig) {
+    if (publishedRelayConfig && sameRelay(publishedRelayConfig, relayConfig))
+      return publishedRelayConfig;
+    if (publishedRelayConfig) {
+      if (publishedRelayConfig.url !== relayConfig.url) publishPausedUntilNanos = null;
+      yield* dropConnection;
+    }
+    if (changedPublisher) startedAt = (yield* DateTime.now).epochMilliseconds;
+    // A restart can follow a switch made by another process. Never replay a removal
+    // without proving which binding owned it, or persist a second copy of the token.
+    const key = [relayConfig.url, relayConfig.issuer, relayConfig.environmentCredential].join("\n");
+    const source = Hex.encode(
+      yield* digest.digest(Digest.sha256, new TextEncoder().encode(key)).pipe(Effect.orDie),
+    );
+    if (Option.isSome(savedRemovals) && savedRemovals.value.source === source) {
+      for (const id of savedRemovals.value.threads) pendingRemovals.add(id);
+    }
+    savedRemovals = Option.none();
+    if (activitySource && !sameRelay(activitySource, relayConfig)) {
+      yield* activityBootstrap.withPermit(Effect.sync(clearActivityDetails));
+    }
+    publishedRelayConfig = { ...relayConfig, source, client: yield* makeRelayClient(relayConfig) };
+    return publishedRelayConfig;
+  });
+
+  // Recheck after signing, especially before a late 404 can trigger a plaintext legacy publish.
+  const ensureCurrent = Effect.fnUntraced(function* (relay: PublishedRelay) {
+    const current = yield* readRelayConfig;
     if (
-      publishedRelayConfig?.url !== relayConfig.url ||
-      publishedRelayConfig.issuer !== relayConfig.issuer ||
-      publishedRelayConfig.environmentCredential !== relayConfig.environmentCredential
+      publishedRelayConfig !== relay ||
+      !current?.publishAgentActivity ||
+      !sameRelay(relay, current)
     ) {
-      if (publishedRelayConfig !== undefined) yield* resetPublishedConnection;
-      publishedRelayConfig = relayConfig;
+      return yield* Effect.interrupt;
     }
   });
 
   const publishLegacyActivity = Effect.fn("AgentAwarenessRelay.publishLegacyActivity")(function* (
-    relayConfig: NonNullable<Effect.Success<typeof readRelayConfig>>,
+    relayConfig: PublishedRelay,
     environmentId: EnvironmentId,
     threadId: ThreadId,
   ) {
-    if (cachedRelayClient === undefined) cachedRelayClient = yield* makeRelayClient(relayConfig);
     const activity = activityDetails.get(threadId);
     // Keep this allowlist aligned with the compatibility disclosure, not future private fields.
     const state = activity
@@ -814,7 +854,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       state,
       jti: yield* random.uuidV4(),
     }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
-    const response = yield* cachedRelayClient.server
+    yield* ensureCurrent(relayConfig);
+    const response = yield* relayConfig.client.server
       .publishAgentActivity({
         params: { environmentId, threadId },
         payload: { state, proof },
@@ -831,23 +872,19 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   });
 
   const wakeEnvironment = Effect.fnUntraced(function* (
-    relayConfig: NonNullable<Effect.Success<typeof readRelayConfig>>,
+    relayConfig: PublishedRelay,
     environmentId: EnvironmentId,
     threadId: ThreadId,
   ) {
-    const connection = publishedRelayConfig;
-    if (cachedRelayClient === undefined) {
-      cachedRelayClient = yield* makeRelayClient(relayConfig);
-    }
-    const relayClient = cachedRelayClient;
     const proof = yield* makeWakeProof({
       relayIssuer: relayConfig.issuer,
       environmentId,
       jti: yield* random.uuidV4(),
     }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
 
+    yield* ensureCurrent(relayConfig);
     const isOfficialCompatibilityProbe = officialRelayCompatibility;
-    const wakeRequest = relayClient.server
+    const wakeRequest = relayConfig.client.server
       .wakeAgentActivity({ params: { environmentId }, payload: { proof } })
       .pipe(Effect.timeout("10 seconds"));
     const result = yield* (
@@ -855,7 +892,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         ? wakeRequest.pipe(Effect.provideService(HttpClient.TracerDisabledWhen, () => true))
         : wakeRequest
     ).pipe(Effect.result);
-    if (connection !== publishedRelayConfig) return;
+    if (relayConfig !== publishedRelayConfig) return;
     if (result._tag === "Failure") {
       const status = unsupportedWakeStatus(result.failure);
       if (status === null) return yield* result.failure;
@@ -868,15 +905,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       unsupportedWakeAttempts = nextUnsupportedAttempts;
       // Custom relays must never silently downgrade from encrypted wake delivery.
       officialRelayCompatibility =
-        status === 404 &&
-        normalizeRelayIssuer(relayConfig.url) === "https://relay.t3.codes" &&
-        normalizeRelayIssuer(relayConfig.issuer) === "https://relay.t3.codes";
+        status === 404 && isOfficialActivityRelay(relayConfig.url, relayConfig.issuer);
       unsupportedWakeBlockedUntilNanos =
         (yield* Clock.monotonicTimeNanos) + BigInt(cooldownMs) * 1_000_000n;
       unsupportedWakeTimer = yield* Effect.sleep(cooldownMs).pipe(
         Effect.andThen(
           Effect.suspend(() => {
-            if (connection !== publishedRelayConfig) return Effect.void;
+            if (relayConfig !== publishedRelayConfig) return Effect.void;
             unsupportedWakeBlockedUntilNanos = null;
             unsupportedWakeTimer = undefined;
             unsupportedWakeProbePending = true;
@@ -920,58 +955,23 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     });
   });
 
-  // Everything published or owed belongs to the link, so the next link must not replay it. This
-  // never waits on a publish: unlink has to answer within the CLI's deadline. The rate limit is
-  // the environment's, so its deadline stays.
-  const forgetLink = Effect.suspend(() => {
-    linkGeneration += 1;
-    pendingRemovals.clear();
-    pausedThreads.clear();
-    forcedPublishes.clear();
-    return Effect.all(
-      [
-        cancelPublishRetries,
-        resetPublishedConnection,
-        secrets
-          .remove(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("failed to clear pending agent activity removals", { error }),
-            ),
-          ),
-      ],
-      { discard: true },
-    );
-  }).pipe(Effect.uninterruptible, Effect.withSpan("AgentAwarenessRelay.forgetLink"));
-
   // Untraced: its sole caller wraps it in the AgentAwarenessRelay.publishThread span.
   const publishThreadUnsafe = Effect.fnUntraced(function* (threadId: ThreadId) {
-    const publishAgentActivity = yield* readPublishAgentActivityEnabled;
-    if (!publishAgentActivity) {
-      yield* cancelPublishRetries;
-      yield* resetPublishedConnection;
-      yield* Effect.logDebug("agent activity publish skipped; publication disabled", {
-        threadId,
-      });
+    const config = yield* readRelayConfig;
+    if (!config || !canPublish(config)) {
+      if (publishedRelayConfig) yield* dropConnection;
+      else yield* cancelPublishRetries;
       return false;
     }
-    const relayConfig = yield* readRelayConfig;
-    if (!relayConfig) {
-      yield* cancelPublishRetries;
-      yield* resetPublishedConnection;
-      yield* Effect.logDebug("agent activity publish skipped; relay link credentials unavailable", {
-        threadId,
-      });
-      return false;
+    const relayConfig = yield* selectRelayConfig(config);
+    if (
+      publishPausedUntilNanos !== null &&
+      (yield* Clock.monotonicTimeNanos) < publishPausedUntilNanos
+    ) {
+      pausedThreads.add(threadId);
+      yield* cancelPublishRetry(threadId);
+      return true;
     }
-    if (relayConfig.environmentCredential === rejectedEnvironmentCredential) {
-      yield* cancelPublishRetries;
-      yield* Effect.logDebug("agent activity publish skipped; relay rejected this link", {
-        threadId,
-      });
-      return false;
-    }
-    yield* selectRelayConfig(relayConfig);
     const environmentId = yield* serverEnvironment.getEnvironmentId;
 
     // Returns whether the caller must keep this thread's retry: a deferred publish has not landed,
@@ -982,7 +982,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       readonly reason: string;
     }) {
       // A phone can fetch as soon as FCM accepts the wake, before the relay returns its response.
-      if (input.state === null && activityInitialized) activityDetails.delete(threadId);
+      if (input.state === null && activitySource !== undefined) activityDetails.delete(threadId);
       else activityDetails.set(threadId, input.state);
 
       const nowNanos = yield* Clock.monotonicTimeNanos;
@@ -1068,6 +1068,16 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
+    // A timer or queued event can be the first to observe a switch. It cannot
+    // remove a row the new publisher has never created.
+    if (
+      changedPublisher &&
+      snapshot.state === null &&
+      !relayMayHoldRow &&
+      !unconfirmedWakes.has(threadId) &&
+      !heldCompletions.has(threadId)
+    )
+      return false;
     const publishIdentity = agentAwarenessPublishIdentity(
       snapshot.state,
       snapshot.subagentWait,
@@ -1317,13 +1327,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       retry.timer = undefined;
       yield* Fiber.interrupt(timer);
     }
-    if (
-      publishPausedUntilNanos !== null &&
-      (yield* Clock.monotonicTimeNanos) < publishPausedUntilNanos
-    ) {
-      pausedThreads.add(threadId);
-      return yield* cancelPublishRetry(threadId);
-    }
     yield* publishThreadUnsafe(threadId).pipe(
       Effect.tap((keepRetry) =>
         Effect.gen(function* () {
@@ -1350,14 +1353,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         if (Cause.hasInterruptsOnly(cause) || generation !== linkGeneration) return Effect.void;
         return Effect.gen(function* () {
           const error = Cause.findErrorOption(cause);
-          const rejectedCredential = publishedRelayConfig?.environmentCredential;
           if (
-            rejectedCredential !== undefined &&
+            publishedRelayConfig !== undefined &&
             Option.isSome(error) &&
             isRelayAuthInvalidError(error.value) &&
             error.value.reason === "not_authorized"
           ) {
-            rejectedEnvironmentCredential = rejectedCredential;
+            rejectedRelay = publishedRelayConfig;
             yield* Effect.logWarning(
               "T3 Connect rejected this environment's link; agent activity publishing stops until it is linked again",
             );
@@ -1386,7 +1388,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (generation !== linkGeneration) yield* forgetLink;
   });
 
-  const worker = yield* makeAgentAwarenessPublishWorker(processThreadPublish);
+  // Catch-up can replace a binding, so it must not mutate the worker's state mid-publish.
+  const worker = yield* makeAgentAwarenessPublishWorker((id) =>
+    publishing.withPermit(processThreadPublish(id)),
+  );
   // While a failed publish waits out its backoff, its timer already publishes the newest snapshot;
   // restarting the worker from a stream event would keep the first backoff step from ever landing.
   const enqueueThreadPublish = (threadId: ThreadId) =>
@@ -1471,8 +1476,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const seedActivity = Effect.fn("AgentAwarenessRelay.seedActivity")(function* (
     environmentId: EnvironmentId,
     snapshot: Effect.Success<ReturnType<typeof readActivitySnapshot>>,
+    config: RelayConfig,
   ) {
-    if (activityInitialized) return;
+    if (sameRelay(activitySource, config)) return;
+    if (activitySource) clearActivityDetails();
     const projectById = new Map(snapshot.projects.map((project) => [project.id, project]));
     const waits = new Map<ThreadId, SubagentRequestAwareness>();
     for (const child of snapshot.threads) {
@@ -1497,26 +1504,36 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         project: Option.fromUndefinedOr(projectById.get(thread.projectId)),
         pendingSubagentRequest: waits.get(thread.id) ?? null,
       });
+      if (
+        changedPublisher &&
+        (state?.phase === "completed" || state?.phase === "failed") &&
+        !terminalWorkSinceStart(thread, startedAt)
+      )
+        continue;
       if (state !== null) activityDetails.set(thread.id, state);
     }
-    activityInitialized = true;
+    activitySource = config;
   });
 
   const readActivity = Effect.fn("AgentAwarenessRelay.readActivity")(function* () {
-    if (!(yield* readPublishAgentActivityEnabled)) {
+    const config = yield* readRelayConfig;
+    if (!config || !canPublish(config)) {
       yield* activityBootstrap.withPermit(Effect.sync(clearActivityDetails));
       return [];
     }
-    if (!activityInitialized) {
+    if (!sameRelay(activitySource, config)) {
       yield* activityBootstrap.withPermit(
         Effect.gen(function* () {
-          if (activityInitialized) return;
+          if (sameRelay(activitySource, config)) return;
           yield* seedActivity(
             yield* serverEnvironment.getEnvironmentId,
             yield* readActivitySnapshot(),
+            config,
           );
         }),
       );
+      const current = yield* readRelayConfig;
+      if (!current || !canPublish(current) || !sameRelay(config, current)) return [];
     }
     const now = (yield* DateTime.now).epochMilliseconds;
     const current: RelayAgentActivityState[] = [];
@@ -1542,30 +1559,18 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   });
 
   const publishActiveThreadsUnsafe = Effect.gen(function* () {
-    const relayUrl = yield* readSecretString(RELAY_URL_SECRET).pipe(
-      Effect.orElseSucceed(() => null),
-    );
-    if (!relayUrl) {
-      yield* Effect.logDebug("agent activity snapshot skipped; relay link credentials unavailable");
-      return "unlinked" as const;
-    }
-    const publishAgentActivity = yield* readPublishAgentActivityEnabled.pipe(
-      Effect.orElseSucceed(() => false),
-    );
-    if (!publishAgentActivity) {
+    const relayConfig = yield* readRelayConfig;
+    if (!relayConfig || !canPublish(relayConfig)) {
+      yield* cancelPublishRetries;
+      if (publishedRelayConfig && (!relayConfig || !sameRelay(publishedRelayConfig, relayConfig)))
+        yield* dropConnection;
       yield* activityBootstrap.withPermit(Effect.sync(clearActivityDetails));
-      yield* Effect.logDebug("agent activity snapshot skipped; publication disabled");
-      return "disabled" as const;
-    }
-    const relayConfig = yield* readRelayConfig.pipe(Effect.orElseSucceed(() => null));
-    if (!relayConfig) {
-      yield* Effect.logDebug("agent activity snapshot skipped; relay link credentials unavailable");
-      return "unlinked" as const;
+      return relayConfig ? ("disabled" as const) : ("unlinked" as const);
     }
     const environmentId = yield* serverEnvironment.getEnvironmentId;
     yield* selectRelayConfig(relayConfig);
     const snapshot = yield* readActivitySnapshot(startedAt);
-    yield* activityBootstrap.withPermit(seedActivity(environmentId, snapshot));
+    yield* activityBootstrap.withPermit(seedActivity(environmentId, snapshot, relayConfig));
     const activeThreadIds = new Set([
       ...resolveAgentAwarenessRelayActiveThreadIds({
         environmentId,
@@ -1582,7 +1587,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       count: activeThreadIds.size,
     });
     yield* Effect.forEach(activeThreadIds, enqueueThreadPublish, { discard: true });
-    yield* worker.drain;
     return "published" as const;
   });
 
@@ -1596,7 +1600,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     let unlinkedRetryDelayMs = 5_000;
     while (true) {
       const result = yield* catchUpIdle.close.pipe(
-        Effect.andThen(publishActiveThreadsUnsafe),
+        Effect.andThen(publishing.withPermit(publishActiveThreadsUnsafe)),
+        Effect.tap(() => worker.drain),
         Effect.orElseSucceed(() => "failed" as const),
         Effect.tap((outcome) => {
           if (outcome !== "published" || !logEnabledWhenReady) return Effect.void;
@@ -1626,12 +1631,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   });
 
   schedulePublishConfirm = (threadId) => {
-    const generation = linkGeneration;
+    const connection = publishedRelayConfig;
     return Effect.forkIn(
       Effect.sleep("5 seconds").pipe(
         Effect.andThen(
           Effect.suspend(() =>
-            generation === linkGeneration ? worker.enqueue(threadId) : Effect.void,
+            connection === publishedRelayConfig ? worker.enqueue(threadId) : Effect.void,
           ),
         ),
         Effect.catchCause((cause) =>
@@ -1647,13 +1652,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 
   const start: AgentAwarenessRelay["Service"]["start"] = Effect.fn("AgentAwarenessRelay.start")(
     function* () {
-      const [relayConfig, publishEnabled] = yield* Effect.all([
-        readRelayConfig.pipe(Effect.orElseSucceed(() => null)),
-        readPublishAgentActivityEnabled.pipe(Effect.orElseSucceed(() => false)),
-      ]);
+      const relayConfig = yield* readRelayConfig.pipe(Effect.orElseSucceed(() => null));
       const startupState = resolveAgentActivityPublishingStartupState({
         relayConfigured: relayConfig !== null,
-        publishEnabled,
+        publishEnabled: relayConfig?.publishAgentActivity ?? false,
       });
       switch (startupState) {
         case "waiting-for-link":

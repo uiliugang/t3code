@@ -64,6 +64,7 @@
     "sync:repos": "node scripts/sync-reference-repos.ts"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261227.1",
     "@effect/tsgo": "0.80.0",
     "@shadcn/lint": "0.1.5",
     "@types/node": "catalog:",

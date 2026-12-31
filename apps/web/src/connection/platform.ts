@@ -57,7 +57,7 @@ import {
   requestSessionStateEffect,
 } from "../environments/primary/auth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
-import { subscribePageReturn } from "../lib/documentActivity";
+import { isPageInView, subscribePageInView, subscribePageReturn } from "../lib/documentActivity";
 import {
   readPrimaryEnvironmentTarget,
   type PrimaryEnvironmentTarget,
@@ -196,7 +196,19 @@ const layerWakeups = Layer.effect(
   ).pipe(
     // All environments and subscriptions share one Electron listener.
     Stream.share({ capacity: "unbounded" }),
-    Effect.map((changes) => ({ changes })),
+    Effect.map((changes) => ({
+      changes,
+      visibility: {
+        current: () =>
+          typeof window === "undefined" || typeof document === "undefined"
+            ? true
+            : isPageInView(window),
+        onChange: (listener: (visible: boolean) => void) =>
+          typeof window === "undefined" || typeof document === "undefined"
+            ? () => {}
+            : subscribePageInView(() => listener(isPageInView(window)), window),
+      },
+    })),
   ),
 );
 

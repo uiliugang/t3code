@@ -40,6 +40,7 @@ const MilestoneEnvelope = Schema.Struct({
   /** A subagent's thread, or a run another run invoked. Muted unless asked for. */
   isSubagentChild: Schema.Boolean,
   /** The workflow run a workflow milestone is about, or whose agent step the thread is. */
+  verificationRunId: Schema.optional(TrimmedNonEmptyString),
   workflowRunId: Schema.optional(TrimmedNonEmptyString),
 });
 

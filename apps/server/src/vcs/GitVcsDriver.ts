@@ -3448,6 +3448,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* publishLfsObjects;
         yield* publishObjects;
 
+        if (input.onVerificationSnapshot) {
+          input.onVerificationSnapshot({ commit: commitOid, tree: treeOid, captureIncomplete });
+          return null;
+        }
         yield* execute({
           operation,
           cwd: input.cwd,
@@ -3499,7 +3503,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         } satisfies VcsDriver.VcsCheckpointRange;
       }).pipe(Effect.ensuring(cleanupTempIndex));
 
-      if (preparing) return null;
+      if (preparing || input.onVerificationSnapshot) return null;
       yield* captureSubmodules;
       return range;
     }, Effect.scoped),
@@ -4139,7 +4143,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     isCheckpointUnchanged,
     // A kept index that turns out stale costs one more capture, rebuilt as before.
     captureCheckpoint: (input) =>
-      capture.once(input).pipe(
+      capture.once(input.onVerificationSnapshot ? { ...input, rebuildIndex: true } : input).pipe(
         Effect.catchTags({
           StaleCaptureIndex: () => capture.once({ ...input, rebuildIndex: true }),
         }),

@@ -410,6 +410,10 @@ export const PlanId = makeEntityId("PlanId");
 export type PlanId = typeof PlanId.Type;
 export const WorkItemId = makeEntityId("WorkItemId");
 export type WorkItemId = typeof WorkItemId.Type;
+export const VerificationRunId = makeEntityId("VerificationRunId");
+export type VerificationRunId = typeof VerificationRunId.Type;
+export const VerificationAttemptId = makeEntityId("VerificationAttemptId");
+export type VerificationAttemptId = typeof VerificationAttemptId.Type;
 
 /** Reserve appearance keywords so published themes cannot replace stock preferences. */
 export const EnvironmentThemeId = Schema.String.check(

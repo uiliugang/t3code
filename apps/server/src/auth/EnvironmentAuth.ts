@@ -776,7 +776,8 @@ const requireOrdinarySessionAudience = <S extends { readonly subject: string }>(
         }),
       ).pipe(Effect.tap(() => Effect.logWarning("Rejected an MCP client session outside /mcp.")))
     : session.subject === SessionStore.NOISE_SESSION_SUBJECT ||
-        session.subject === SessionStore.LOCAL_NOISE_DEVICE_SUBJECT
+        session.subject === SessionStore.LOCAL_NOISE_DEVICE_SUBJECT ||
+        session.subject === SessionStore.LOCAL_NOISE_BOT_DIAGNOSTICS_SUBJECT
       ? Effect.fail(
           new ServerAuthInvalidCredentialError({
             diagnostic: "This session requires the approved Noise channel.",

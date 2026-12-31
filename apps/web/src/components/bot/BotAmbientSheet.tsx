@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { formatBotInboxSummary } from "@t3tools/client-runtime/bot-inbox";
 import { partitionBotLedgerItems } from "@t3tools/client-runtime/bot-ledger";
+import { workItemBlockedByVerification } from "@t3tools/client-runtime/work-item";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -2326,7 +2327,8 @@ export function BotAmbientPanelContent({
                         !entry.item.archived &&
                         entry.item.status !== "done" &&
                         !entry.item.issue &&
-                        !entry.item.deliverySummary;
+                        !entry.item.deliverySummary &&
+                        !workItemBlockedByVerification(entry.item);
                       const busy = busyTodoKey === entry.key;
                       const timeLabel = formatRelativeTimeLabel(entry.item.updatedAt, undefined, m);
                       return (
@@ -2403,6 +2405,7 @@ export function BotAmbientPanelContent({
                           <Button
                             size="xs"
                             variant="outline"
+                            disabled={workItemBlockedByVerification(entry.item)}
                             onClick={() => handleHandOffTodo(entry)}
                           >
                             {gt`Hand off`}

@@ -28,11 +28,21 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { buildConnectAuthorizeRequestUrl } from "@t3tools/shared/connectAuth";
 
+import {
+  parsePersonalRelaySession,
+  readPersonalRelayToken,
+  type PersonalRelaySession,
+} from "@t3tools/shared/personalRelay";
+import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import { CLOUD_CLI_PERSONAL_RELAY_SECRET } from "./CliState.ts";
+import { RELAY_URL_SECRET } from "./config.ts";
+import { publicRelayOrigin } from "./linkChecks.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import {
   cloudCliOAuthConfig,
   hostedAppUrlConfig,
+  relayUrlConfig,
   type CloudCliOAuthConfig,
 } from "./publicConfig.ts";
 import { renderLoopbackAuthorizationCompleteHtml } from "./cliAuthHtml.ts";
@@ -123,6 +133,7 @@ const waitForLoopbackAuthorization = Effect.fn("cloud.cli_token.wait_for_loopbac
 );
 
 const PersistedToken = Schema.Struct({
+  relayUrl: Schema.optional(Schema.String),
   accessToken: Schema.String,
   refreshToken: Schema.String,
   expiresAtEpochMs: Schema.Number,
@@ -282,6 +293,15 @@ export class CloudCliTokenManager extends Context.Service<
       CloudCliTokenManagerError | Terminal.QuitError
     >;
     readonly getExisting: Effect.Effect<Option.Option<PersistedToken>, CloudCliTokenManagerError>;
+    readonly personalSession: Effect.Effect<PersonalRelaySession | null, CloudCliTokenManagerError>;
+    readonly relayAuthorization: Effect.Effect<
+      {
+        readonly relayUrl: string;
+        readonly accessToken: string;
+        readonly personal: boolean;
+      } | null,
+      CloudCliTokenManagerError
+    >;
     readonly hasCredential: Effect.Effect<boolean, CloudCliTokenManagerError>;
     readonly store: (token: PersistedToken) => Effect.Effect<void, CloudCliTokenManagerError>;
     readonly clear: Effect.Effect<void, CloudCliTokenManagerError>;
@@ -484,7 +504,10 @@ export const make = Effect.gen(function* () {
   const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
   const semaphore = yield* Semaphore.make(1);
   const persist = Effect.fn("cloud.cli_token.persist")(function* (token: PersistedToken) {
-    const encoded = yield* encodePersistedToken(token);
+    const relayUrl = yield* relayUrlConfig.pipe(Effect.option);
+    const encoded = yield* encodePersistedToken(
+      Option.isSome(relayUrl) ? { ...token, relayUrl: relayUrl.value } : token,
+    );
     yield* secrets.set(CLOUD_CLI_OAUTH_TOKEN_SECRET, stringToBytes(encoded));
     return token;
   });
@@ -498,7 +521,11 @@ export const make = Effect.gen(function* () {
   const read = Effect.fn("cloud.cli_token.read")(function* () {
     const encoded = yield* secrets.get(CLOUD_CLI_OAUTH_TOKEN_SECRET);
     if (Option.isNone(encoded)) return Option.none<PersistedToken>();
-    return Option.some(yield* decodePersistedToken(bytesToString(encoded.value)));
+    const token = yield* decodePersistedToken(bytesToString(encoded.value));
+    if (token.relayUrl !== undefined && token.relayUrl !== (yield* relayUrlConfig)) {
+      return Option.none<PersistedToken>();
+    }
+    return Option.some(token);
   });
 
   const refresh = Effect.fn("cloud.cli_token.refresh")(function* (token: PersistedToken) {
@@ -609,6 +636,45 @@ export const make = Effect.gen(function* () {
       Effect.provide(services),
     ),
   );
+  const personalSession = Effect.gen(function* () {
+    const encoded = yield* secrets.get(CLOUD_CLI_PERSONAL_RELAY_SECRET);
+    if (Option.isNone(encoded)) return null;
+    const session = parsePersonalRelaySession(bytesToString(encoded.value));
+    if (!session || publicRelayOrigin(session.relayUrl) !== session.relayUrl) {
+      return yield* new CloudCliCredentialReadError({ cause: "invalid-personal-relay-session" });
+    }
+    return session;
+  }).pipe(
+    Effect.catchIf(ServerSecretStore.isSecretStoreError, (cause) =>
+      Effect.fail(new CloudCliCredentialReadError({ cause })),
+    ),
+  );
+  const relayAuthorization = Effect.gen(function* () {
+    const session = yield* personalSession;
+    const relayUrl =
+      session?.relayUrl ?? (yield* relayUrlConfig.pipe(Effect.orElseSucceed(() => null)));
+    if (!relayUrl) return null;
+    const installed = yield* secrets
+      .get(RELAY_URL_SECRET)
+      .pipe(Effect.mapError((cause) => new CloudCliCredentialReadError({ cause })));
+    if (
+      Option.isSome(installed) &&
+      normalizeSecureRelayUrl(bytesToString(installed.value)) !== relayUrl
+    ) {
+      return null;
+    }
+    if (session) {
+      const accessToken = yield* Effect.tryPromise({
+        try: () => readPersonalRelayToken(session),
+        catch: (cause) => new CloudCliCredentialRefreshError({ cause }),
+      });
+      return { relayUrl, accessToken, personal: true };
+    }
+    const token = yield* getExisting;
+    return Option.isSome(token)
+      ? { relayUrl, accessToken: token.value.accessToken, personal: false }
+      : null;
+  });
   const hasCredential = semaphore.withPermits(1)(
     read().pipe(
       Effect.map(Option.isSome),
@@ -645,7 +711,15 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return CloudCliTokenManager.of({ get, getExisting, hasCredential, store, clear });
+  return CloudCliTokenManager.of({
+    get,
+    getExisting,
+    hasCredential,
+    store,
+    clear,
+    personalSession,
+    relayAuthorization,
+  });
 });
 
 export const layer = Layer.effect(CloudCliTokenManager, make);

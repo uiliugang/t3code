@@ -1,8 +1,12 @@
+import { VerificationDispatchRun } from "./managedExecutionThread.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "@effect/vitest";
 import {
   CommandId,
+  PositiveInt,
+  VerificationRunId,
+  WorkItemId,
   EnvironmentId,
   EventId,
   IsoDateTime,
@@ -227,6 +231,10 @@ it("stamps authoritative provenance on commands that create threads or messages"
       text: "Forged",
       attachments: [],
     },
+    verificationRun: {
+      runId: VerificationRunId.make("verification"),
+      workItemId: WorkItemId.make("work"),
+    },
     workflowRun: {
       environmentId: EnvironmentId.make("environment:elsewhere"),
       runId: "run-1",
@@ -249,6 +257,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+  expect(stamped).not.toHaveProperty("verificationRun");
   expect(stamped).not.toHaveProperty("scratchTags");
 });
 
@@ -359,6 +368,87 @@ it.effect(
       });
     }).pipe(Effect.provide(layer));
   },
+);
+
+it.effect("only the owning verification run can send a turn or change workspace while paused", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:verification");
+    const verificationRun = {
+      runId: VerificationRunId.make("verification"),
+      workItemId: WorkItemId.make("item"),
+    };
+    yield* sql`INSERT INTO verification_runs (id,request_key,work_item_id,project_id,repo_identities_hash,mode,spec_revision,digest_version,spec_hash,frozen_spec_json,status,deadline_at,started_at,updated_at) VALUES ('verification','request','item','project','repos','agent_loop',1,1,'spec','{}','paused','end','start','start')`;
+    yield* engine.dispatch({
+      type: "thread.create",
+      threadId,
+      commandId: CommandId.make("verification:create"),
+      verificationRun,
+      projectId: ProjectId.make("project"),
+      title: "Verification",
+      modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "agent",
+      creationSource: "server",
+    });
+    const shell = yield* engine.getThreadShell(threadId);
+    expect(shell?.verificationRun).toEqual(verificationRun);
+    expect(shell?.lineage.workflowStep).not.toBe(true);
+    const send = {
+      type: "message.dispatch",
+      commandId: CommandId.make("verification:send"),
+      threadId,
+      messageId: MessageId.make("verification:message"),
+      text: "Rework",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    } as const;
+    expect(yield* Effect.isFailure(engine.dispatch(send))).toBe(true);
+    expect(
+      yield* Effect.isFailure(
+        engine.dispatch({
+          type: "thread.delete",
+          threadId,
+          commandId: CommandId.make("verification:delete"),
+        }),
+      ),
+    ).toBe(true);
+    const change = {
+      type: "thread.metadata.update",
+      threadId,
+      commandId: CommandId.make("verification:change"),
+      branch: "new-branch",
+    } as const;
+    expect(yield* Effect.isFailure(engine.dispatch(change))).toBe(true);
+    const dispatched = yield* engine
+      .dispatch(send)
+      .pipe(Effect.provideService(VerificationDispatchRun, verificationRun.runId));
+    const parentRunId = dispatched.storedEvents.find((entry) => entry.event.runId !== null)?.event
+      .runId;
+    const wakeup = {
+      ...send,
+      commandId: CommandId.make("verification:delegated-wakeup"),
+      messageId: MessageId.make("verification:delegated-wakeup"),
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+      delegatedCompletion: {
+        parentRunId: parentRunId ?? RunId.make("run:parent"),
+        generation: PositiveInt.make(1),
+        taskIds: [NodeId.make("task")],
+      },
+    } as const;
+    const wakeupError = yield* Effect.flip(engine.dispatch(wakeup));
+    expect(String(wakeupError.cause)).toContain("Delegated completion delivery");
+    yield* sql`UPDATE verification_runs SET status='passed'`;
+    yield* engine.dispatch(change);
+  }).pipe(Effect.provide(makeLayer())),
 );
 
 const startRunningTurn = Effect.fn(function* (threadId: ThreadId) {

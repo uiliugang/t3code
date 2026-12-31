@@ -1427,6 +1427,17 @@ export default function ChatView(props: ChatViewProps) {
         },
       };
     }
+    if (activeThread?.verificationRun) {
+      const { workItemId } = activeThread.verificationRun;
+      const detailEnvironmentId = activeThread.environmentId;
+      return {
+        title: activeThread.title || workItemId,
+        relation: { label: gt`Verified run for task`, actionLabel: gt`Open task` },
+        open: () => {
+          void navigate({ to: "/requirements", search: { workItemId, detailEnvironmentId } });
+        },
+      };
+    }
     // An agent step of a workflow run leads back to the run, which is where its work is read.
     const workflowRun = activeThread?.workflowRun ?? null;
     if (workflowRun !== null) {

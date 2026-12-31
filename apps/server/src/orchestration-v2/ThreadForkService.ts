@@ -143,6 +143,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         delegatedContextSource: _delegatedContextSource,
         launchedFrom: _launchedFrom,
         workflowRun: _workflowRun,
+        verificationRun: _verificationRun,
         handoff: _handoff,
         movedFrom: _movedFrom,
         movedSubagentBranches: _movedSubagentBranches,

@@ -2092,6 +2092,12 @@ const SETTINGS_ROWS = [
     localBackendManagementOnly: true,
   },
   {
+    id: "relay-mode",
+    title: msg("Relay accounts"),
+    to: "/settings/access",
+    searchTerms: [msg("personal relay URL key sign in official T3 Connect backup failover")],
+  },
+  {
     id: "t3-connect",
     localEnvironmentOnly: true,
     title: msg("T3 Connect"),

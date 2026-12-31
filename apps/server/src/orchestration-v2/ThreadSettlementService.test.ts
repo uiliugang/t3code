@@ -1,3 +1,4 @@
+import { VerificationRunId, WorkItemId } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -1191,6 +1192,7 @@ it.effect("passes delegatedOnly on full sweeps only when automatic settlement is
         const projectId = ProjectId.make("project-1");
         const normalId = ThreadId.make("delegated-only-normal");
         const delegatedId = ThreadId.make("delegated-only-remote");
+        const managedId = ThreadId.make("verification-thread");
         const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
         const makeThread = (
           id: ThreadId,
@@ -1230,6 +1232,23 @@ it.effect("passes delegatedOnly on full sweeps only when automatic settlement is
             },
             {
               type: "thread.created",
+              id: EventId.make("created:verification"),
+              threadId: managedId,
+              occurredAt: nowUtc,
+              payload: {
+                ...makeThread(managedId, {
+                  environmentId: EnvironmentId.make("env:remote"),
+                  threadId: ThreadId.make("thread:managed"),
+                  title: "Managed",
+                }),
+                verificationRun: {
+                  runId: VerificationRunId.make("verification"),
+                  workItemId: WorkItemId.make("item"),
+                },
+              },
+            },
+            {
+              type: "thread.created",
               id: EventId.make(`created:${delegatedId}`),
               threadId: delegatedId,
               occurredAt: nowUtc,
@@ -1252,6 +1271,7 @@ it.effect("passes delegatedOnly on full sweeps only when automatic settlement is
         });
         yield* service.drain;
         assert.deepStrictEqual(dispatchedAutoSettles, [delegatedId]);
+        assert.isNull((yield* orchestrator.getThreadProjection(managedId)).thread.settledOverride);
         assert.equal(
           (yield* orchestrator.getThreadProjection(delegatedId)).thread.settledOverride,
           "settled",

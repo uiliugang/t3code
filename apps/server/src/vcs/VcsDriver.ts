@@ -15,6 +15,12 @@ import * as VcsProcess from "./VcsProcess.ts";
 export const CHECKPOINT_REFS_PREFIX = "refs/t3/orchestration-v2/checkpoints";
 
 export interface VcsCaptureCheckpointInput {
+  /** Return unpublished objects to the verification owner, which commits refs only after validation. */
+  readonly onVerificationSnapshot?: (result: {
+    readonly commit: string;
+    readonly tree: string;
+    readonly captureIncomplete: boolean;
+  }) => void;
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
   /** The checkpoint this one follows, so a turn that switched branches starts where it landed. */

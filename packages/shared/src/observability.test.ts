@@ -15,11 +15,15 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 
 import {
+  classifyTraceRecordExitTag,
   compactTraceAttributes,
+  decodeOtlpTraceRecords,
   errorTag,
   isDroppableRoutineTraceRecord,
+  isTraceRecordExit,
   makeLocalFileTracer,
   makeTraceSink,
+  normalizeOtlpTraceRecord,
   type OtlpTraceRecord,
   type TraceRecord,
   OtlpHeadersFromString,
@@ -520,5 +524,180 @@ describe("OtlpHeadersFromString", () => {
     },
   ])("$name", ({ input, expected }) => {
     expect(decode(input)).toEqual(expected);
+  });
+});
+
+describe("normalizeOtlpTraceRecord", () => {
+  const baseRecord = (overrides: Partial<OtlpTraceRecord> = {}): OtlpTraceRecord => ({
+    type: "otlp-span",
+    name: "browser.render",
+    kind: "internal",
+    traceId: "a".repeat(32),
+    spanId: "b".repeat(16),
+    sampled: true,
+    startTimeUnixNano: "1000000",
+    endTimeUnixNano: "2000000",
+    durationMs: 1,
+    attributes: {},
+    events: [],
+    links: [],
+    resourceAttributes: {},
+    scope: { attributes: {} },
+    status: { code: "0" },
+    ...overrides,
+  });
+
+  it("promotes service.name and preserves a valid existing exit without mutating input", () => {
+    const original = baseRecord({
+      resourceAttributes: { "service.name": "  t3code-web  " },
+      exit: { _tag: "Failure", cause: "boom" },
+    });
+    const snapshot = structuredClone(original);
+    const normalized = normalizeOtlpTraceRecord(original);
+
+    assert.equal(normalized["service.name"], "t3code-web");
+    assert.deepStrictEqual(normalized.exit, { _tag: "Failure", cause: "boom" });
+    assert.deepStrictEqual(original, snapshot);
+  });
+
+  it("prefers existing top-level service.name and falls back to defaultServiceName", () => {
+    const withTopLevel = baseRecord({
+      "service.name": " t3code-browser ",
+      resourceAttributes: { "service.name": "other" },
+    });
+    assert.equal(
+      normalizeOtlpTraceRecord(withTopLevel, { defaultServiceName: "t3code-web" })["service.name"],
+      "t3code-browser",
+    );
+
+    const withoutService = baseRecord({ resourceAttributes: {} });
+    assert.equal(
+      normalizeOtlpTraceRecord(withoutService, { defaultServiceName: "t3code-web" })[
+        "service.name"
+      ],
+      "t3code-web",
+    );
+    assert.isUndefined(normalizeOtlpTraceRecord(withoutService)["service.name"]);
+    assert.isUndefined(
+      normalizeOtlpTraceRecord(baseRecord({ resourceAttributes: { "service.name": "   " } }), {
+        defaultServiceName: "  ",
+      })["service.name"],
+    );
+  });
+
+  it("returns an already-normalized record without allocating a new object", () => {
+    const normalized = normalizeOtlpTraceRecord(
+      baseRecord({ "service.name": "t3code-browser", exit: { _tag: "Success" } }),
+    );
+    assert.strictEqual(
+      normalizeOtlpTraceRecord(normalized, { defaultServiceName: "t3code-web" }),
+      normalized,
+    );
+  });
+
+  it("requires a string cause for failed and interrupted exits", () => {
+    assert.isFalse(isTraceRecordExit({ _tag: "Failure" }));
+    assert.isFalse(isTraceRecordExit({ _tag: "Interrupted" }));
+    assert.isTrue(isTraceRecordExit({ _tag: "Failure", cause: "boom" }));
+    assert.equal(classifyTraceRecordExitTag({ exit: { _tag: "Failure" } }), "Failure");
+
+    const normalized = normalizeOtlpTraceRecord(
+      baseRecord({ exit: { _tag: "Failure" } as unknown as OtlpTraceRecord["exit"] }),
+    );
+    assert.deepStrictEqual(normalized.exit, { _tag: "Failure", cause: "Failure" });
+  });
+
+  it("derives a canonical exit from attributes and status", () => {
+    assert.deepStrictEqual(
+      normalizeOtlpTraceRecord(baseRecord({ attributes: { "effect.fiber.interrupted": true } }))
+        .exit,
+      { _tag: "Interrupted", cause: "Interrupted" },
+    );
+    assert.deepStrictEqual(
+      normalizeOtlpTraceRecord(baseRecord({ status: { code: "1", message: "Interrupted" } })).exit,
+      { _tag: "Interrupted", cause: "Interrupted" },
+    );
+    assert.deepStrictEqual(
+      normalizeOtlpTraceRecord(
+        baseRecord({
+          status: {
+            code: "2",
+            message: '{"~effect/Cause/Done":"~effect/Cause/Done","_tag":"Done"}',
+          },
+        }),
+      ).exit,
+      { _tag: "Success" },
+    );
+    assert.deepStrictEqual(
+      normalizeOtlpTraceRecord(baseRecord({ status: { code: "2", message: "  socket closed  " } }))
+        .exit,
+      { _tag: "Failure", cause: "socket closed" },
+    );
+    assert.deepStrictEqual(normalizeOtlpTraceRecord(baseRecord({ status: { code: "2" } })).exit, {
+      _tag: "Failure",
+      cause: "Failure",
+    });
+    assert.deepStrictEqual(normalizeOtlpTraceRecord(baseRecord({ status: { code: "0" } })).exit, {
+      _tag: "Success",
+    });
+  });
+
+  it("decodes OTLP spans with promoted service.name and canonical exit", () => {
+    const decode = (payload: unknown) =>
+      decodeOtlpTraceRecords(payload as Parameters<typeof decodeOtlpTraceRecords>[0]);
+    const makePayload = (input: {
+      readonly serviceName?: string;
+      readonly status?: { readonly code: number; readonly message?: string };
+    }) => ({
+      resourceSpans: [
+        {
+          resource: {
+            attributes:
+              input.serviceName === undefined
+                ? []
+                : [{ key: "service.name", value: { stringValue: input.serviceName } }],
+          },
+          scopeSpans: [
+            {
+              scope: { name: "test" },
+              spans: [
+                {
+                  traceId: "a".repeat(32),
+                  spanId: "b".repeat(16),
+                  name: "browser.render",
+                  kind: 1,
+                  startTimeUnixNano: "1000000",
+                  endTimeUnixNano: "2000000",
+                  attributes: [],
+                  events: [],
+                  links: [],
+                  status: input.status ?? { code: 0 },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const [okSpan] = decode(makePayload({ serviceName: "t3code-web", status: { code: 0 } }));
+    assert.equal(okSpan?.["service.name"], "t3code-web");
+    assert.deepStrictEqual(okSpan?.exit, { _tag: "Success" });
+
+    const [doneSpan] = decode(
+      makePayload({
+        status: {
+          code: 2,
+          message: '{"~effect/Cause/Done":"~effect/Cause/Done","_tag":"Done"}',
+        },
+      }),
+    );
+    assert.deepStrictEqual(doneSpan?.exit, { _tag: "Success" });
+    assert.isUndefined(doneSpan?.["service.name"]);
+
+    const [failedSpan] = decode(
+      makePayload({ serviceName: "t3code-web", status: { code: 2, message: "boom" } }),
+    );
+    assert.deepStrictEqual(failedSpan?.exit, { _tag: "Failure", cause: "boom" });
   });
 });

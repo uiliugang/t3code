@@ -161,6 +161,7 @@ export function withCreationProvenance(
         launchedFrom: _launchedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
+        verificationRun: _verificationRun,
         scratchTags: _scratchTags,
         ...rest
       } = command;
@@ -237,6 +238,7 @@ export interface ThreadManagementSendInput {
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
+  readonly scheduledTaskSilentWhenNoOp?: boolean;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
@@ -1217,6 +1219,9 @@ const make = Effect.gen(function* () {
       threadId: input.threadId,
       messageId: input.messageId,
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
+      ...(input.scheduledTaskSilentWhenNoOp === undefined
+        ? {}
+        : { scheduledTaskSilentWhenNoOp: input.scheduledTaskSilentWhenNoOp }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
       text: input.text,

@@ -7,6 +7,8 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ThreadId,
+  VerificationRunId,
+  WorkItemId,
 } from "@t3tools/contracts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
@@ -35,6 +37,10 @@ describe("makeSubagentChildThread", () => {
       branch: null,
       worktreePath: null,
       activeProviderThreadId: ProviderThreadId.make("provider-thread:warm-parent"),
+      verificationRun: {
+        workItemId: WorkItemId.make("work-item:1"),
+        runId: VerificationRunId.make("run:1"),
+      },
       delegatedContextSource: {
         mode: "fork_parent",
         sourceThreadId: ThreadId.make("thread:grandparent"),
@@ -73,6 +79,7 @@ describe("makeSubagentChildThread", () => {
       creationSource: "mcp",
     });
     assert.isUndefined(child.delegatedContextSource);
+    assert.isUndefined(child.verificationRun);
   });
 });
 

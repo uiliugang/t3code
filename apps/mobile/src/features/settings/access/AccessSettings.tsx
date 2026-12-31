@@ -13,17 +13,11 @@ import {
   tunnelProblems,
 } from "@t3tools/client-runtime/access-settings";
 import type { AccessEnvironment } from "@t3tools/client-runtime/access-matrix";
-import {
-  createCloudLinkCommands,
-  createCloudLinkStateAtom,
-  requireRelayClient,
-} from "@t3tools/client-runtime/cloud-link";
 import { environmentWriteFailure } from "@t3tools/client-runtime/environment-matrix";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
-import * as Effect from "effect/Effect";
-import { getMessages, msg, useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Linking } from "react-native";
 
@@ -31,19 +25,18 @@ import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import * as Dialog from "../../../components/ui/Dialog";
 import { ListRow } from "../../../components/ui/ListRow";
 import { ScopedSwitchRow } from "../../../components/ui/ScopedSwitchRow";
-import { connectionAtomRuntime } from "../../../connection/runtime";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { environmentPresentations } from "../../../state/presentation";
 import { relayEnvironmentDiscovery } from "../../../state/relay";
 import { serverEnvironment } from "../../../state/server";
 import { environmentSession } from "../../../state/session";
 import { refreshManagedRelayEnvironments } from "../../cloud/managedRelayState";
-import { hasCloudPublicConfig, resolveCloudPublicConfig } from "../../cloud/publicConfig";
+import { cloudLinkCommands, linkStateAtom } from "../../cloud/hostRelayCommands";
+import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { openAccount } from "../../layout/account-presentation";
 import { SettingsSection } from "../components/SettingsSection";
+import { HostRelays } from "./HostRelays";
 import { accessEnvironmentsAtom } from "./accessClients";
-
-const linkStateAtom = createCloudLinkStateAtom(connectionAtomRuntime);
 
 const settingsAtom = createAccessSettingsAtom({
   accessEnvironmentsAtom,
@@ -62,22 +55,22 @@ const {
   registry: appAtomRegistry,
   settingsAtom,
   linkStateAtom,
-  commands: createCloudLinkCommands(
-    connectionAtomRuntime,
-    "mobile",
-    Effect.map(
-      Effect.promise(() => getMessages()),
-      (m) => ({
-        relayUrl: resolveCloudPublicConfig().relay.url,
-        m,
-        prepareTunnel: requireRelayClient(m),
-      }),
-    ),
-  ),
+  commands: cloudLinkCommands,
   updateSettings: serverEnvironment.updateSettings,
   refreshRelayEnvironments: relayEnvironmentDiscovery.refresh,
   onTunnelsChanged: refreshManagedRelayEnvironments,
 });
+
+export function HostRelaySection({
+  environmentId,
+}: {
+  readonly environmentId: AccessEnvironment["environmentId"];
+}) {
+  const entry = useAtomValue(settingsAtom).find(
+    ({ environment }) => environment.environmentId === environmentId,
+  );
+  return entry ? <HostRelays entry={entry} refresh={() => refreshLink(environmentId)} /> : null;
+}
 
 const ICONS: Record<AccessSettingId, AppSymbolName> = {
   approval: "checkmark.shield",

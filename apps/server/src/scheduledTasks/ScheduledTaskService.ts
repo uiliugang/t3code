@@ -263,6 +263,7 @@ interface ScheduledTaskRow {
   readonly pending_outcome_message_id: MessageId | null;
   readonly run_count: number;
   readonly gate_script: string | null;
+  readonly silent_when_no_op: number;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
 }
@@ -505,6 +506,7 @@ const decodeRow = Effect.fnUntraced(
       ...(row.pending_outcome_message_id === null ? {} : { lastRunInProgress: true }),
       runCount: row.run_count,
       ...(row.gate_script === null ? {} : { gateScript: row.gate_script }),
+      ...(row.silent_when_no_op === 1 ? { silentWhenNoOp: true } : {}),
       ...(webhook === undefined ? {} : { webhook }),
     });
   },
@@ -679,6 +681,7 @@ export const layer = Layer.effect(
         pending_outcome_message_id,
         run_count,
         gate_script,
+        silent_when_no_op,
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
@@ -727,6 +730,7 @@ export const layer = Layer.effect(
         pending_outcome_message_id,
         run_count,
         gate_script,
+        silent_when_no_op,
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
@@ -808,6 +812,7 @@ export const layer = Layer.effect(
         readonly secret: string | null;
         readonly secretChanged: boolean;
       },
+      silentWhenNoOp: ScheduledTaskUpsertInput["silentWhenNoOp"],
     ) =>
       sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
@@ -836,6 +841,7 @@ export const layer = Layer.effect(
           last_run_error,
           run_count,
           gate_script,
+          silent_when_no_op,
           webhook_token,
           webhook_secret
         )
@@ -865,6 +871,7 @@ export const layer = Layer.effect(
           ${task.lastRunError},
           ${task.runCount},
           ${task.gateScript ?? null},
+          ${task.silentWhenNoOp === true ? 1 : 0},
           ${webhook.token},
           ${webhook.secret}
         WHERE ${requireExisting ? 0 : 1} = 1
@@ -891,6 +898,7 @@ export const layer = Layer.effect(
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
           gate_script = excluded.gate_script,
+          silent_when_no_op = COALESCE(${silentWhenNoOp === undefined ? null : silentWhenNoOp ? 1 : 0}, scheduled_tasks.silent_when_no_op),
           updated_at = excluded.updated_at,
           -- Keep a next_run_at that a finishing run moved during this save, unless
           -- another edit changed the schedule or enabled state meanwhile.
@@ -1724,7 +1732,11 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? active.prompt;
+        const basePrompt = webhook?.prompt ?? active.prompt;
+        const prompt =
+          active.silentWhenNoOp === true && !/\[NO_OP\]|SILENT_NO_OP/iu.test(basePrompt)
+            ? `${basePrompt}\n\n[Scheduled task policy: silentWhenNoOp=true. If nothing changed and no user attention is needed, reply only with "[NO_OP]" (or leave empty) to suppress notifications.]`
+            : basePrompt;
         const threadMode = scheduledTaskThreadMode(active);
 
         const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
@@ -1745,6 +1757,7 @@ export const layer = Layer.effect(
               threadId,
               messageId,
               scheduledTaskId: active.id,
+              ...(active.silentWhenNoOp === true ? { scheduledTaskSilentWhenNoOp: true } : {}),
               text: prompt,
               attachments: [],
               mode: boundMode,
@@ -1807,6 +1820,9 @@ export const layer = Layer.effect(
                       initialMessage: {
                         messageId,
                         scheduledTaskId: active.id,
+                        ...(active.silentWhenNoOp === true
+                          ? { scheduledTaskSilentWhenNoOp: true }
+                          : {}),
                         text: prompt,
                         attachments: [],
                       },
@@ -2489,6 +2505,7 @@ export const layer = Layer.effect(
               Effect.map((normalized) => (normalized.length === 0 ? undefined : normalized)),
             );
       const { createdFrom } = existingTask ?? input;
+      const silentWhenNoOp = input.silentWhenNoOp ?? existingTask?.silentWhenNoOp ?? false;
       const task: ScheduledTask = {
         id,
         title: input.title,
@@ -2520,6 +2537,7 @@ export const layer = Layer.effect(
         ...(existingTask?.lastRunInProgress === true ? { lastRunInProgress: true } : {}),
         runCount: existingTask?.runCount ?? 0,
         ...(gateScript == null ? {} : { gateScript }),
+        ...(silentWhenNoOp ? { silentWhenNoOp: true } : {}),
       };
       yield* saveTask(
         task,
@@ -2528,6 +2546,7 @@ export const layer = Layer.effect(
         scheduleUnchanged ? existingTask.schedule : null,
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
+        input.silentWhenNoOp,
       );
       yield* notifyChanged;
       return { task: (yield* findTask(id)) ?? task };

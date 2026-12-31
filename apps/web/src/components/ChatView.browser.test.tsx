@@ -1,3 +1,6 @@
+import { RegistryContext } from "@effect/atom-react";
+import { VerifiedRuns } from "./work-items/VerifiedRuns";
+import { WorkItemDetailPanel } from "./work-items/WorkItemsPage";
 import { recordServerClock } from "@t3tools/client-runtime/clock";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
@@ -29,6 +32,14 @@ import {
   ThreadId,
   WorkspaceRevisionId,
   WorkspaceRootId,
+  VerificationAttemptId,
+  type WorkItem,
+  type VerificationStartInput,
+  type VerificationApproveSpecInput,
+  type VerificationGetAttemptLogInput,
+  type VerificationReverifyInput,
+  WorkItemId,
+  VerificationRunId,
   WS_METHODS,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadLaunchInput,
@@ -65,6 +76,7 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "~/state/server";
 import { environmentThreadDetails } from "~/state/threads";
 import {
   ENVIRONMENT_ID,
@@ -1533,6 +1545,239 @@ it("leaves a deleted thread's link when the environment has no other threads", a
   });
 
   expect(await leftDeletedThread).toBe("/");
+});
+
+function verifiedTask(id: string): WorkItem {
+  const projectId = PROJECT_ID;
+  return {
+    id: WorkItemId.make(id),
+    projectId,
+    title: "Task",
+    description: "",
+    status: "todo",
+    priority: "P2",
+    constraints: [],
+    acceptanceCriteria: [],
+    specRevision: 2,
+    version: 3,
+    archived: false,
+    sources: [],
+    executions: [],
+    submission: null,
+    acceptedAt: null,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  };
+}
+
+it("keeps legacy and delivery tasks out of host command approval", async () => {
+  const item = verifiedTask("delivery");
+  using _legacy = installFakeEnvironment([]);
+  const view = (task: WorkItem) => (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <VerifiedRuns item={task} environmentId={ENVIRONMENT_ID} />
+    </RegistryContext.Provider>
+  );
+  await using screen = await render(view(item));
+  await vi.waitFor(() =>
+    expect(appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))).toBeTruthy(),
+  );
+  await expect.element(screen.getByText("Verified Runs")).not.toBeInTheDocument();
+  using _current = installFakeEnvironment([], { capabilities: { verifiedRuns: true } });
+  await screen.rerender(view({ ...item, delivery: {} as WorkItem["delivery"] }));
+  await expect.element(screen.getByText(/available only for local tasks/)).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Configure verified run" }))
+    .not.toBeInTheDocument();
+});
+
+it("starts exactly the approved host target and commands in an isolated worktree", async () => {
+  const item = verifiedTask("approval");
+  using _environment = installFakeEnvironment([], { capabilities: { verifiedRuns: true } });
+  const repository = {
+    repoKey: ".",
+    repoIdentity: { kind: "local", canonicalId: "/host/repo/.git" },
+  };
+  const approved: VerificationApproveSpecInput[] = [];
+  const started: VerificationStartInput[] = [];
+  using _inspect = answerRpc(WS_METHODS.verificationInspectProject, () =>
+    Effect.succeed({ eligible: true, repository, reason: null }),
+  );
+  using _approve = answerRpc(
+    WS_METHODS.verificationApproveSpec,
+    (input: VerificationApproveSpecInput) => {
+      approved.push(input);
+      return Effect.succeed({
+        projectId: item.projectId,
+        specHash: "digest",
+        repoIdentitiesHash: "repos",
+        digestVersion: 1,
+      });
+    },
+  );
+  using _revoke = answerRpc(WS_METHODS.verificationRevokeSpec, () =>
+    Effect.succeed({ revokedAt: item.createdAt }),
+  );
+  using _start = answerRpc(WS_METHODS.verificationStart, (input: VerificationStartInput) => {
+    started.push(input);
+    return Effect.succeed({});
+  });
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <VerifiedRuns environmentId={ENVIRONMENT_ID} item={item} />
+    </RegistryContext.Provider>,
+  );
+  await screen.getByRole("button", { name: "Configure verified run" }).click();
+  const command = screen.getByRole("textbox", { name: "Command" });
+  await command.fill("vp test run");
+  const start = screen.getByRole("button", { name: "Start verified run" });
+  await expect.element(start).toBeDisabled();
+  await screen.getByRole("button", { name: "Approve specification" }).click();
+  await expect.element(command).toBeDisabled();
+  await screen.getByRole("button", { name: "Revoke approval" }).click();
+  await expect.element(start).toBeDisabled();
+  await command.fill("vp test run src");
+  await screen.getByRole("button", { name: "Approve specification" }).click();
+  await start.click();
+  await vi.waitFor(() => expect(started).toHaveLength(1));
+  expect(started[0]?.spec).toEqual(approved[1]?.spec);
+  expect(started[0]).toMatchObject({
+    specRevision: 2,
+    spec: { repositories: [repository], checks: [{ command: "vp test run src" }] },
+    participant: { workspaceStrategy: { type: "worktree" } },
+  });
+});
+
+it("pages logs on demand and prevents accepting a changed workspace until reverified", async () => {
+  using _environment = installFakeEnvironment([], { capabilities: { verifiedRuns: true } });
+  const runId = VerificationRunId.make("run");
+  const at = "2026-01-01T00:00:00Z";
+  const item: WorkItem = {
+    ...verifiedTask("drift"),
+    status: "in_review",
+    verification: {
+      runId,
+      mode: "agent_loop",
+      parentRunId: null,
+      threadId: null,
+      specRevision: 2,
+      status: "passed",
+      attemptCount: 1,
+      maxAttempts: 5,
+      repoCount: 1,
+      latestReasonCode: null,
+      verifiedAttemptId: VerificationAttemptId.make("attempt"),
+      verifiedBundleSha: "sha",
+      stale: true,
+      staleReason: "workspace_changed",
+      updatedAt: at,
+    },
+    submission: {
+      summary: "Changes",
+      createdAt: at,
+      executionIds: [],
+      artifacts: [],
+      specRevision: 2,
+      verificationEvidence: {
+        runId,
+        attemptId: VerificationAttemptId.make("attempt"),
+        specHash: "digest",
+        verifiedAt: at,
+        manifest: {
+          schemaVersion: 1,
+          baselineBundleSha: "base",
+          candidateBundleSha: "sha",
+          repoSnapshots: [],
+        },
+      },
+    },
+  };
+  const logs: VerificationGetAttemptLogInput[] = [];
+  const retries: VerificationReverifyInput[] = [];
+  using _detail = answerRpc(WS_METHODS.workItemsSubscribe, () =>
+    Stream.make({ item, items: [], nextCursor: null }).pipe(Stream.concat(Stream.never)),
+  );
+  using _live = answerRpc(WS_METHODS.verificationSubscribeRun, () =>
+    Stream.make({
+      run: {
+        ...item.verification,
+        id: runId,
+        version: 3,
+        frozenSpec: { checks: [{ id: "check-1", name: "Tests" }] },
+      },
+    }).pipe(Stream.concat(Stream.never)),
+  );
+  using _attempts = answerRpc(WS_METHODS.verificationListAttempts, () =>
+    Effect.succeed({
+      attempts: [
+        {
+          id: "attempt",
+          sequence: 1,
+          checks: [{ checkId: "check-1", passed: true, logTail: "tail" }],
+          violatedPaths: [],
+          changedPaths: [],
+        },
+      ],
+    }),
+  );
+  using _log = answerRpc(
+    WS_METHODS.verificationGetAttemptLog,
+    (input: VerificationGetAttemptLogInput) => {
+      logs.push(input);
+      return Effect.succeed({
+        text: input.offset ? "second page" : "first page",
+        nextOffset: input.offset ? null : 73,
+      });
+    },
+  );
+  using _retry = answerRpc(WS_METHODS.verificationReverify, (input: VerificationReverifyInput) => {
+    retries.push(input);
+    return Effect.succeed({});
+  });
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <WorkItemDetailPanel environmentId={ENVIRONMENT_ID} id={item.id} />
+    </RegistryContext.Provider>,
+  );
+  await expect.element(screen.getByText("Attempt 1")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Accept and complete" })).toBeDisabled();
+  expect(logs).toEqual([]);
+  await screen.getByRole("button", { name: "Show log" }).click();
+  await expect.element(screen.getByText("first page")).toBeVisible();
+  await screen.getByRole("button", { name: "Load more" }).click();
+  await expect.element(screen.getByText("first page")).toBeVisible();
+  await expect.element(screen.getByText("second page")).toBeVisible();
+  expect(logs.at(-1)).toMatchObject({ offset: 73, checkId: "check-1" });
+  await screen.getByRole("button", { name: "Rerun verification only" }).click();
+  await vi.waitFor(() => expect(retries[0]?.parentRunId).toBe(runId));
+});
+
+it("opens the owning requirement in the verification thread's environment", async () => {
+  const workItemId = WorkItemId.make("verification-task");
+  const thread = {
+    ...threadWithHistory("verification-thread", 1),
+    verificationRun: { workItemId, runId: VerificationRunId.make("verified") },
+  };
+  using _environment = installFakeEnvironment([thread], { capabilities: { verifiedRuns: true } });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await screen.getByRole("button", { name: "Open task" }).click();
+  await vi.waitFor(() =>
+    expect(router.state.location).toMatchObject({
+      pathname: "/requirements",
+      search: { workItemId, detailEnvironmentId: ENVIRONMENT_ID },
+    }),
+  );
 });
 
 it("a delegated thread names its source by the environment's current name in both places", async () => {

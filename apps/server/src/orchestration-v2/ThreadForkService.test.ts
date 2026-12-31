@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  VerificationRunId,
+  WorkItemId,
   ContextTransferId,
   EnvironmentId,
   MessageId,
@@ -157,6 +159,10 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       pinOrderKey: "a0",
       activeOrderKey: "a1",
       autoSettleDisabledAt: snoozedAt,
+      verificationRun: {
+        runId: VerificationRunId.make("verification"),
+        workItemId: WorkItemId.make("item"),
+      },
       delegatedFrom: {
         environmentId: EnvironmentId.make("linked-environment"),
         threadId: ThreadId.make("linked-parent"),
@@ -214,6 +220,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isNull(result.targetThread.activeOrderKey);
     assert.isNull(result.targetThread.autoSettleDisabledAt);
     assert.isUndefined(result.targetThread.delegatedFrom);
+    assert.isUndefined(result.targetThread.verificationRun);
     assert.isUndefined(result.targetThread.delegatedContextSource);
     assert.isUndefined(result.targetThread.launchedFrom);
     assert.isUndefined(result.targetThread.handoff);

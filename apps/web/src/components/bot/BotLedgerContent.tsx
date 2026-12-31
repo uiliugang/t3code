@@ -5,6 +5,9 @@ import {
   DELIVERY_PROGRESS_LABELS,
   requirementTrackerLabel,
   shortCommitSha,
+  verificationBadge,
+  workItemBlockedByVerification,
+  workItemVerificationActive,
 } from "@t3tools/client-runtime/work-item";
 import {
   parseBranchIssueUrl,
@@ -232,6 +235,7 @@ function canFinish(p: Props, item: WorkItemSummary) {
   return (
     p.canComplete &&
     item.executionCount === 0 &&
+    !workItemVerificationActive(item) &&
     item.status !== "in_review" &&
     !item.archived &&
     item.status !== "done" &&
@@ -382,6 +386,10 @@ function TaskRow({
   time: string;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const verifying = workItemVerificationActive(item);
+  const blockedByVerification = workItemBlockedByVerification(item);
+  const vBadge = item.verification ? verificationBadge(item.verification) : null;
 
   const description =
     !item.issue && item.description
@@ -399,7 +407,7 @@ function TaskRow({
       <MenuItem onClick={() => p.onOpen(item)}>{gt`View details`}</MenuItem>
       {p.canCreate && !closed ? (
         <MenuItem
-          disabled={p.busyId !== null || item.activeExecutionCount > 0}
+          disabled={p.busyId !== null || item.activeExecutionCount > 0 || verifying}
           onClick={() => p.onChangeTodo(item, "archive")}
         >
           <ArchiveIcon />
@@ -500,6 +508,11 @@ function TaskRow({
                 {project}
               </span>
             ) : null}
+            {vBadge ? (
+              <Badge variant={vBadge.variant} size="sm">
+                {m(vBadge.label)}
+              </Badge>
+            ) : null}
             {canFinish(p, item) ? (
               <Button
                 size="xs"
@@ -516,7 +529,7 @@ function TaskRow({
             <Button
               size="xs"
               variant="ghost"
-              disabled={p.busyId !== null}
+              disabled={p.busyId !== null || blockedByVerification}
               title={hand}
               aria-label={hand}
               onClick={() => p.onHandOff(item)}

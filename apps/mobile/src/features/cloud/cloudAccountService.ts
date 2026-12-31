@@ -1,3 +1,11 @@
+import type { PersonalRelaySession } from "@t3tools/shared/personalRelay";
+import {
+  personalRelaySession,
+  personalRelaySessions,
+  saveNextMobileRelay,
+  personalRelayToken,
+  signOutPersonalRelay,
+} from "./mobileRelay";
 import type { getClerkInstance } from "@clerk/expo";
 import {
   createCloudAccountService,
@@ -62,10 +70,14 @@ function clerkTokenReader(clerk: ClerkInstance): () => Promise<string | null> {
     clerk.session ? await clerk.session.getToken(resolveRelayClerkTokenOptions()) : null;
 }
 
+const resetRelayCache = () =>
+  runtime.runPromiseExit(
+    ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
+  );
+
 const cleanUpCloudAccount = async (
-  clerk: ClerkInstance,
   accountId: string | null,
-  wasActive: boolean,
+  unregisterWith?: () => Promise<string | null>,
 ) => {
   const removal = await runAtomCommand(appAtomRegistry, removeCloudEnvironments, accountId, {
     reportFailure: false,
@@ -73,17 +85,11 @@ const cleanUpCloudAccount = async (
   });
   if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
   const results = await Promise.all([
-    settleAsyncResult(() =>
-      runtime.runPromiseExit(
-        ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
-      ),
-    ),
-    ...(wasActive
+    settleAsyncResult(resetRelayCache),
+    ...(unregisterWith
       ? [
           settleAsyncResult(() =>
-            runtime.runPromiseExit(
-              unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk)),
-            ),
+            runtime.runPromiseExit(unregisterAgentAwarenessDeviceForCurrentUser(unregisterWith)),
           ),
         ]
       : []),
@@ -103,11 +109,26 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
   },
   // A not-yet-presented onboarding request belongs to the account that left.
   onSignOutTransition: clearConnectOnboardingRequest,
-  cleanUp: ({ source, accountId, wasActive }) => cleanUpCloudAccount(source, accountId, wasActive),
-  prepare: async ({ source, accountId, isCurrent }) => {
+  cleanUp: async ({ source, accountId, wasActive }) => {
+    await cleanUpCloudAccount(accountId, wasActive ? clerkTokenReader(source) : undefined);
+    const sessions = personalRelaySessions();
+    // Only a confirmed sign-out should promote a personal account. A signed-out
+    // cold start also happens when the user has just opened official sign-in.
+    if (
+      wasActive &&
+      !switching &&
+      sessions[0] &&
+      cloudAccountService.getState()._tag === "SignedOut"
+    ) {
+      await saveNextMobileRelay({ primary: sessions[0].relayUrl, sessions });
+      const { reloadAppAsync } = await import("expo");
+      await reloadAppAsync();
+    }
+  },
+  prepare: async ({ accountId, isCurrent }) => {
     const storedAccount = await getComposerCloudAccountId();
     if (storedAccount !== null && storedAccount !== accountId) {
-      await cleanUpCloudAccount(source, storedAccount, false);
+      await cleanUpCloudAccount(storedAccount);
     }
     if (!isCurrent()) return;
     await restoreCloudComposerDrafts(accountId);
@@ -122,3 +143,83 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
     if (isAccountTransition) requestConnectOnboarding(accountId);
   },
 });
+
+let detachClerk: (() => void) | undefined;
+let switching = false;
+let activatingPersonal: Promise<void> | undefined;
+
+export function startMobileAccount(clerk: ClerkInstance | null) {
+  const personal = personalRelaySession();
+  if (personal) {
+    activatingPersonal = restorePersonalAccount(personal);
+    void activatingPersonal.catch(() => deactivateCloudRelayAccount());
+  } else if (clerk) {
+    detachClerk = cloudAccountService.attach(clerk);
+  } else {
+    deactivateCloudRelayAccount();
+  }
+}
+
+async function restorePersonalAccount(personal: PersonalRelaySession) {
+  const owner = JSON.stringify([personal.relayUrl, personal.accountId]);
+  const stored = await getComposerCloudAccountId();
+  if (stored !== null && stored !== owner) await cleanUpCloudAccount(stored);
+  await restoreCloudComposerDrafts(owner);
+  if (!switching) activateCloudRelayAccount(personal.accountId, () => personalRelayToken(personal));
+}
+
+export type MobileRelayChange =
+  | { readonly action: "add"; readonly session: PersonalRelaySession }
+  | { readonly action: "remove"; readonly session: PersonalRelaySession }
+  | { readonly action: "select"; readonly session: PersonalRelaySession | null }
+  | { readonly action: "clear" };
+
+export async function switchMobileRelay(clerk: ClerkInstance | null, change: MobileRelayChange) {
+  if (switching) return;
+  switching = true;
+  const previous = personalRelaySession();
+  const current = personalRelaySessions();
+  let primary = previous?.relayUrl ?? null;
+  let sessions = current;
+  switch (change.action) {
+    case "add":
+      sessions = [...current, change.session];
+      if (!previous && !clerk?.session) primary = change.session.relayUrl;
+      break;
+    case "remove":
+      sessions = current.filter((session) => session !== change.session);
+      if (previous === change.session) primary = sessions[0]?.relayUrl ?? null;
+      break;
+    case "select":
+      primary = change.session?.relayUrl ?? null;
+      break;
+    case "clear":
+      sessions = [];
+      primary = null;
+      break;
+  }
+  const accountChanged = primary !== (previous?.relayUrl ?? null);
+  try {
+    if (accountChanged) {
+      detachClerk?.();
+      deactivateCloudRelayAccount();
+      clearConnectOnboardingRequest();
+      await activatingPersonal?.catch(() => undefined);
+      await cleanUpCloudAccount(
+        await getComposerCloudAccountId(),
+        previous ? () => personalRelayToken(previous) : clerk ? clerkTokenReader(clerk) : undefined,
+      );
+    } else {
+      await resetRelayCache();
+    }
+    await saveNextMobileRelay({ primary, sessions });
+  } catch (error) {
+    switching = false;
+    if (accountChanged) startMobileAccount(clerk);
+    if (change.action === "add") await signOutPersonalRelay(change.session).catch(() => undefined);
+    throw error;
+  }
+  if (change.action === "remove") await signOutPersonalRelay(change.session).catch(() => undefined);
+  const { reloadAppAsync } = await import("expo");
+  await reloadAppAsync();
+}

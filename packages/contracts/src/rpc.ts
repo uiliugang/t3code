@@ -1,3 +1,4 @@
+import * as Verification from "./verification.ts";
 import {
   BotMemoryListInput,
   BotMemoryListResult,
@@ -1057,6 +1058,18 @@ export const WS_METHODS = {
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
+  verificationApproveSpec: "verification.approveSpec",
+  verificationRevokeSpec: "verification.revokeSpec",
+  verificationStart: "verification.start",
+  verificationReverify: "verification.reverify",
+  verificationPause: "verification.pause",
+  verificationResume: "verification.resume",
+  verificationCancel: "verification.cancel",
+  verificationInspectProject: "verification.inspectProject",
+  verificationGetRun: "verification.getRun",
+  verificationListAttempts: "verification.listAttempts",
+  verificationGetAttemptLog: "verification.getAttemptLog",
+  verificationSubscribeRun: "verification.subscribeRun",
   workItemsSubscribe: "workItems.subscribe",
   workItemsMutate: "workItems.mutate",
   workItemsGenerateDraft: "workItems.generateDraft",
@@ -3743,6 +3756,67 @@ const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecyc
   stream: true,
 });
 
+const WsVerificationApproveSpecRpc = Rpc.make(WS_METHODS.verificationApproveSpec, {
+  payload: Verification.VerificationApproveSpecInput,
+  success: Verification.VerificationApproveSpecResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationRevokeSpecRpc = Rpc.make(WS_METHODS.verificationRevokeSpec, {
+  payload: Verification.VerificationRevokeSpecInput,
+  success: Verification.VerificationRevokeSpecResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationStartRpc = Rpc.make(WS_METHODS.verificationStart, {
+  payload: Verification.VerificationStartInput,
+  success: Verification.VerificationStartResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationReverifyRpc = Rpc.make(WS_METHODS.verificationReverify, {
+  payload: Verification.VerificationReverifyInput,
+  success: Verification.VerificationReverifyResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationPauseRpc = Rpc.make(WS_METHODS.verificationPause, {
+  payload: Verification.VerificationRunActionInput,
+  success: Verification.VerificationRunActionResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationResumeRpc = Rpc.make(WS_METHODS.verificationResume, {
+  payload: Verification.VerificationRunActionInput,
+  success: Verification.VerificationRunActionResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationCancelRpc = Rpc.make(WS_METHODS.verificationCancel, {
+  payload: Verification.VerificationRunActionInput,
+  success: Verification.VerificationRunActionResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationInspectProjectRpc = Rpc.make(WS_METHODS.verificationInspectProject, {
+  payload: Verification.VerificationInspectProjectInput,
+  success: Verification.VerificationInspectProjectResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationGetRunRpc = Rpc.make(WS_METHODS.verificationGetRun, {
+  payload: Verification.VerificationGetRunInput,
+  success: Verification.VerificationGetRunResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationListAttemptsRpc = Rpc.make(WS_METHODS.verificationListAttempts, {
+  payload: Verification.VerificationListAttemptsInput,
+  success: Verification.VerificationListAttemptsResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationGetAttemptLogRpc = Rpc.make(WS_METHODS.verificationGetAttemptLog, {
+  payload: Verification.VerificationGetAttemptLogInput,
+  success: Verification.VerificationGetAttemptLogResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
+const WsVerificationSubscribeRunRpc = Rpc.make(WS_METHODS.verificationSubscribeRun, {
+  payload: Verification.VerificationGetRunInput,
+  success: Verification.VerificationGetRunResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+  stream: true,
+});
 const WsWorkItemsSubscribeRpc = Rpc.make(WS_METHODS.workItemsSubscribe, {
   payload: WorkItemListInput,
   success: WorkItemListResult,
@@ -4084,6 +4158,18 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
+  WsVerificationApproveSpecRpc,
+  WsVerificationRevokeSpecRpc,
+  WsVerificationStartRpc,
+  WsVerificationReverifyRpc,
+  WsVerificationPauseRpc,
+  WsVerificationResumeRpc,
+  WsVerificationCancelRpc,
+  WsVerificationInspectProjectRpc,
+  WsVerificationGetRunRpc,
+  WsVerificationListAttemptsRpc,
+  WsVerificationGetAttemptLogRpc,
+  WsVerificationSubscribeRunRpc,
   WsWorkItemsSubscribeRpc,
   WsWorkItemsMutateRpc,
   WsWorkItemsGenerateDraftRpc,

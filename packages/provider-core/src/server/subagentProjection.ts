@@ -101,6 +101,7 @@ export function makeSubagentChildThread(input: {
     launchedFrom: _launchedFrom,
     handoff: _handoff,
     movedFrom: _movedFrom,
+    verificationRun: _verificationRun,
     scratchTags: parentScratchTags,
     inheritedTagIds: parentInheritedTagIds,
     ...inherited

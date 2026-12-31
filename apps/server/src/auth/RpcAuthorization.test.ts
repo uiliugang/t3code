@@ -1,4 +1,5 @@
 import {
+  clientRpcRequiredScopes,
   AuthEnvironmentMaintainScope,
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
@@ -57,6 +58,29 @@ describe("RPC authorization scopes", () => {
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
+  });
+  it("reserves approvals for terminal operators and requires both scopes to run checks", () => {
+    for (const method of [
+      WS_METHODS.verificationStart,
+      WS_METHODS.verificationResume,
+      WS_METHODS.verificationReverify,
+    ])
+      expect(clientRpcRequiredScopes(method, {})).toEqual([
+        AuthOrchestrationOperateScope,
+        AuthTerminalOperateScope,
+      ]);
+    for (const method of [WS_METHODS.verificationApproveSpec, WS_METHODS.verificationRevokeSpec])
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);
+    for (const method of [WS_METHODS.verificationPause, WS_METHODS.verificationCancel])
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    for (const method of [
+      WS_METHODS.verificationInspectProject,
+      WS_METHODS.verificationGetRun,
+      WS_METHODS.verificationGetAttemptLog,
+      WS_METHODS.verificationListAttempts,
+      WS_METHODS.verificationSubscribeRun,
+    ])
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
   });
   it("protects delivery automation with source-control write access", () => {
     for (const method of [

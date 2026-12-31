@@ -31,7 +31,7 @@ import { useState } from "react";
 import { cloudLinkCommands } from "../../cloud/linkEnvironmentAtoms";
 import { cloudLinkStateAtom } from "../../cloud/cloudLinkState";
 import { refreshManagedTunnelUsage } from "../../cloud/managedRelayState";
-import { hasCloudPublicConfig } from "../../cloud/publicConfig";
+import { hasRelayConfig } from "../../cloud/publicConfig";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
@@ -68,7 +68,7 @@ const settingsAtom = createAccessSettingsAtom({
   preparedConnectionValueAtom: environmentSession.preparedConnectionValueAtom,
   linkStateAtom: cloudLinkStateAtom,
   relayDiscoveryAtom: relayEnvironmentDiscovery.stateValueAtom,
-  cloudConfigured: hasCloudPublicConfig,
+  cloudConfigured: hasRelayConfig,
 });
 
 const {
@@ -223,7 +223,7 @@ export function AccessSettingsSection() {
 }
 
 /** On its own, because a build without T3 Connect has no account provider to ask. */
-function SignInButton() {
+export function SignInButton() {
   const { openAuthPrompt } = useT3ConnectAuthPrompt();
   return (
     <Button size="sm" variant="outline" onClick={openAuthPrompt}>

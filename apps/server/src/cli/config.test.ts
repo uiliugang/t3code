@@ -35,7 +35,13 @@ import { deriveServerPaths } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
-import { resolveServerConfig } from "./config.ts";
+import * as CliError from "effect/cli/CliError";
+import {
+  resolveServerConfig,
+  resolveTracePathsEffect,
+  tracePathCollisionError,
+  tracePathsCollide,
+} from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -705,6 +711,454 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         privateNetworkOnly: undefined,
         loopbackByDefault: true,
       });
+    }),
+  );
+  it.effect(
+    "resolves clientTracePath from T3CODE_CLIENT_TRACE_FILE, T3CODE_TRACE_FILE, or logs dir",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-client-trace-" });
+        const derivedPaths = yield* deriveExplicitServerPaths(baseDir, undefined);
+        const resolveWithEnv = (env: Record<string, string>) =>
+          resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
+            Effect.provide(
+              Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+            ),
+          );
+
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/a.ndjson", path)).toBe(true);
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/a.ndjson.2", path)).toBe(true);
+        expect(tracePathsCollide("/logs/a.ndjson.2", "/logs/a.ndjson", path)).toBe(true);
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/a.ndjson.rotating", path)).toBe(true);
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/a.ndjson.rotating.json", path)).toBe(
+          true,
+        );
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/a.ndjson.rotating.json.tmp", path)).toBe(
+          true,
+        );
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/a.ndjson.rotating.oldest", path)).toBe(
+          true,
+        );
+        expect(tracePathsCollide("/logs/a.ndjson.rotating.oldest", "/logs/a.ndjson.2", path)).toBe(
+          true,
+        );
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/b.ndjson", path)).toBe(false);
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/a.ndjson.bak", path)).toBe(false);
+        // Ancestor directories of a rotation root collide with the root path itself.
+        expect(tracePathsCollide("/logs/server", "/logs/server.10/client", path)).toBe(true);
+        expect(tracePathsCollide("/logs/server.10/client", "/logs/server", path)).toBe(true);
+        expect(tracePathsCollide("/logs/server", "/logs/server.rotating/client", path)).toBe(true);
+        expect(tracePathsCollide("/logs/server", "/logs/server/sub/client", path)).toBe(true);
+        expect(tracePathsCollide("/logs/client.10/server", "/logs/client", path)).toBe(true);
+        // Sharing only a parent directory is not a collision.
+        expect(
+          tracePathsCollide("/logs/server.trace.ndjson", "/logs/client.trace.ndjson", path),
+        ).toBe(false);
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/A.NDJSON", path, true)).toBe(true);
+        expect(tracePathsCollide("/logs/a.ndjson", "/logs/A.NDJSON", path, false)).toBe(false);
+        expect(
+          tracePathsCollide("/logs/a.ndjson.rotating.json", "/logs/A.NDJSON.1", path, true),
+        ).toBe(true);
+
+        const defaults = yield* resolveWithEnv({});
+        expect(defaults.clientTracePath).toBe(derivedPaths.clientTracePath);
+
+        const customServerTrace = path.join(baseDir, "custom-logs", "server.trace.ndjson");
+        const traced = yield* resolveWithEnv({ T3CODE_TRACE_FILE: customServerTrace });
+        expect(traced.serverTracePath).toBe(customServerTrace);
+        expect(traced.clientTracePath).toBe(
+          path.join(path.dirname(customServerTrace), "client.trace.ndjson"),
+        );
+
+        const customClientTrace = path.join(baseDir, "browser-logs", "client.trace.ndjson");
+        const clientOnly = yield* resolveWithEnv({
+          T3CODE_CLIENT_TRACE_FILE: customClientTrace,
+        });
+        expect(clientOnly.clientTracePath).toBe(customClientTrace);
+        expect(clientOnly.serverTracePath).toBe(derivedPaths.serverTracePath);
+        expect(yield* fs.exists(path.dirname(customClientTrace))).toBe(true);
+
+        const both = yield* resolveWithEnv({
+          T3CODE_TRACE_FILE: customServerTrace,
+          T3CODE_CLIENT_TRACE_FILE: customClientTrace,
+        });
+        expect(both.serverTracePath).toBe(customServerTrace);
+        expect(both.clientTracePath).toBe(customClientTrace);
+
+        const blank = yield* resolveWithEnv({
+          T3CODE_TRACE_FILE: "   ",
+          T3CODE_CLIENT_TRACE_FILE: "\t ",
+        });
+        expect(blank.serverTracePath).toBe(derivedPaths.serverTracePath);
+        expect(blank.clientTracePath).toBe(derivedPaths.clientTracePath);
+
+        // A derived client file that collides with the server file moves aside automatically.
+        const collidingServer = path.join(baseDir, "collision-logs", "client.trace.ndjson");
+        const autoAvoided = yield* resolveWithEnv({ T3CODE_TRACE_FILE: collidingServer });
+        expect(autoAvoided.serverTracePath).toBe(collidingServer);
+        expect(autoAvoided.clientTracePath).toBe(
+          path.join(path.dirname(collidingServer), "browser.trace.ndjson"),
+        );
+        expect(autoAvoided.clientTracePath).not.toBe(autoAvoided.serverTracePath);
+
+        // An explicit client file colliding with the server file or a rotated backup is rejected.
+        for (const [traceFile, clientFile] of [
+          [customServerTrace, customServerTrace],
+          [customServerTrace, `${customServerTrace}.1`],
+          [`${customServerTrace}.1`, customServerTrace],
+          [customServerTrace, `${customServerTrace}.rotating.json`],
+          [customServerTrace, `${customServerTrace}.rotating.oldest`],
+          [`${customServerTrace}.rotating.json`, customServerTrace],
+          [`${customServerTrace}.rotating.oldest`, customServerTrace],
+        ] as const) {
+          const error = yield* resolveWithEnv({
+            T3CODE_TRACE_FILE: traceFile,
+            T3CODE_CLIENT_TRACE_FILE: clientFile,
+          }).pipe(Effect.flip);
+          expect(String(error)).toContain("collides");
+          expect(String(error)).toContain(traceFile);
+        }
+        if (HostProcess.Platform.defaultValue() === "darwin") {
+          const caseAliasError = yield* resolveWithEnv({
+            T3CODE_TRACE_FILE: customServerTrace,
+            T3CODE_CLIENT_TRACE_FILE: customServerTrace.toUpperCase(),
+          }).pipe(Effect.flip);
+          expect(String(caseAliasError)).toContain("collides");
+        }
+      }),
+  );
+
+  it.effect("rejects explicit and derived hard links to current and rotated server traces", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-hardlink-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      const traceFile = path.join(root, "server.trace.ndjson");
+      const clientPath = path.join(root, "client.trace.ndjson");
+      yield* fs.writeFileString(traceFile, "");
+      yield* fs.link(traceFile, clientPath);
+
+      for (const suffix of ["", ".1", ".rotating.oldest"]) {
+        if (suffix === ".1") {
+          yield* fs.rename(traceFile, `${traceFile}.1`);
+          yield* fs.writeFileString(traceFile, "");
+        } else if (suffix === ".rotating.oldest") {
+          yield* fs.rename(`${traceFile}.1`, `${traceFile}${suffix}`);
+        }
+        for (const clientTraceFile of [clientPath, undefined]) {
+          const resolved = yield* resolveTracePathsEffect({
+            traceFile,
+            clientTraceFile,
+            derivedPaths,
+          });
+          expect(resolved.physicalAliasCollision).toBe(true);
+          expect(resolved.clientTracePath).toBe(clientPath);
+          const error = tracePathCollisionError(resolved);
+          expect(error).toBeInstanceOf(CliError.UserError);
+          expect(String(error)).toContain("hard link");
+          expect(String(error)).toContain("T3CODE_CLIENT_TRACE_FILE");
+        }
+      }
+    }),
+  );
+
+  it.effect("rejects client backups and rotation sidecars linked to server traces", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-backup-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      const traceFile = path.join(root, "server.trace.ndjson");
+      const clientPath = path.join(root, "client.trace.ndjson");
+      yield* fs.writeFileString(traceFile, "");
+      yield* fs.writeFileString(`${traceFile}.1`, "");
+      for (const suffix of [".1", ".rotating", ".rotating.oldest"]) {
+        for (const server of [traceFile, `${traceFile}.1`]) {
+          const backup = `${clientPath}${suffix}`;
+          yield* fs.link(server, backup);
+          const resolved = yield* resolveTracePathsEffect({
+            traceFile,
+            clientTraceFile: undefined,
+            derivedPaths,
+          });
+          expect(resolved.physicalAliasCollision).toBe(true);
+          expect(resolved.clientTracePath).toBe(clientPath);
+          yield* fs.remove(backup);
+        }
+      }
+    }),
+  );
+
+  it.effect("keeps the derived path stable when the server uses the default client name", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-name-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      const traceFile = path.join(root, "client.trace.ndjson");
+      yield* fs.writeFileString(traceFile, "");
+      const resolve = resolveTracePathsEffect({
+        traceFile,
+        clientTraceFile: undefined,
+        derivedPaths,
+      });
+      const before = yield* resolve;
+      expect(tracePathCollisionError(before)).toBeNull();
+      expect(before.clientTracePath).toBe(path.join(root, "browser.trace.ndjson"));
+      yield* fs.link(traceFile, before.clientTracePath);
+      const collision = { ...before, physicalAliasCollision: true };
+      expect(yield* resolve).toEqual(collision);
+      yield* fs.rename(traceFile, `${traceFile}.1`);
+      yield* fs.writeFileString(traceFile, "");
+      expect(yield* resolve).toEqual(collision);
+      yield* fs.remove(before.clientTracePath);
+      expect(yield* resolve).toEqual(before);
+    }),
+  );
+
+  it.effect("ignores zero inodes reported for distinct trace files", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-inode-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      const traceFile = path.join(root, "server.trace.ndjson");
+      const clientTraceFile = path.join(root, "client.trace.ndjson");
+      yield* fs.writeFileString(traceFile, "");
+      yield* fs.writeFileString(clientTraceFile, "");
+      const resolved = yield* resolveTracePathsEffect({
+        traceFile,
+        clientTraceFile,
+        derivedPaths,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stat: (file) =>
+            fs.stat(file).pipe(Effect.map((stat) => ({ ...stat, ino: Option.some(0n) }))),
+        }),
+      );
+      expect(tracePathCollisionError(resolved)).toBeNull();
+    }),
+  );
+
+  it.effect("canonicalizes symlinked trace directories before collision checks", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-symlink-" });
+      const realDir = path.join(root, "real");
+      const aliasDir = path.join(root, "alias");
+      yield* fs.makeDirectory(realDir, { recursive: true });
+      NodeFS.symlinkSync(realDir, aliasDir, "dir");
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+
+      const explicitSame = yield* resolveTracePathsEffect({
+        traceFile: path.join(aliasDir, "t3.trace"),
+        clientTraceFile: path.join(realDir, "t3.trace"),
+        derivedPaths,
+      });
+      expect(explicitSame.explicitClientCollision).toBe(true);
+
+      const explicitBackup = yield* resolveTracePathsEffect({
+        traceFile: path.join(aliasDir, "t3.trace"),
+        clientTraceFile: path.join(realDir, "t3.trace.1"),
+        derivedPaths,
+      });
+      expect(explicitBackup.explicitClientCollision).toBe(true);
+
+      const derivedCollision = yield* resolveTracePathsEffect({
+        traceFile: undefined,
+        clientTraceFile: undefined,
+        derivedPaths: {
+          serverTracePath: path.join(aliasDir, "client.trace.ndjson"),
+          clientTracePath: path.join(realDir, "client.trace.ndjson.1"),
+        },
+      });
+      expect(derivedCollision.explicitClientCollision).toBe(false);
+      expect(derivedCollision.clientTracePath).toBe(path.join(aliasDir, "browser.trace.ndjson"));
+
+      const distinct = yield* resolveTracePathsEffect({
+        traceFile: path.join(aliasDir, "server.trace"),
+        clientTraceFile: path.join(realDir, "client.trace"),
+        derivedPaths,
+      });
+      expect(distinct.explicitClientCollision).toBe(false);
+    }),
+  );
+
+  it.effect(
+    "follows dangling symlinks and missing subdirectories under symlinked directories",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-dangling-" });
+        const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+
+        const logsDir = path.join(root, "logs");
+        yield* fs.makeDirectory(logsDir, { recursive: true });
+        const serverTrace = path.join(logsDir, "server.trace.ndjson");
+        const clientTrace = path.join(logsDir, "client.trace.ndjson");
+        NodeFS.symlinkSync("server.trace.ndjson", clientTrace, "file");
+
+        const explicitCollision = yield* resolveTracePathsEffect({
+          traceFile: serverTrace,
+          clientTraceFile: clientTrace,
+          derivedPaths,
+        });
+        expect(explicitCollision.explicitClientCollision).toBe(true);
+
+        const derived = yield* resolveTracePathsEffect({
+          traceFile: serverTrace,
+          clientTraceFile: undefined,
+          derivedPaths,
+        });
+        expect(derived.clientTracePath).toBe(path.join(logsDir, "browser.trace.ndjson"));
+        expect(derived.clientTracePath).not.toBe(derived.serverTracePath);
+
+        const realDir = path.join(root, "real");
+        const aliasDir = path.join(root, "alias");
+        yield* fs.makeDirectory(realDir, { recursive: true });
+        NodeFS.symlinkSync(realDir, aliasDir, "dir");
+        const nestedCollision = yield* resolveTracePathsEffect({
+          traceFile: path.join(aliasDir, "nested", "new", "t3.trace"),
+          clientTraceFile: path.join(realDir, "nested", "new", "t3.trace"),
+          derivedPaths,
+        });
+        expect(nestedCollision.explicitClientCollision).toBe(true);
+      }),
+  );
+
+  it.effect("rejects explicit trace names that collide with a symlink's rotation namespace", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-rotation-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      yield* fs.writeFileString(path.join(root, "actual.trace"), "");
+      const serverTrace = path.join(root, "server.trace");
+      NodeFS.symlinkSync("actual.trace", serverTrace, "file");
+
+      const explicitBackup = yield* resolveTracePathsEffect({
+        traceFile: serverTrace,
+        clientTraceFile: path.join(root, "server.trace.1"),
+        derivedPaths,
+      });
+      expect(explicitBackup.explicitClientCollision).toBe(true);
+    }),
+  );
+
+  it.effect("derives a non-colliding client path when the default candidates collide", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-fallback-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      yield* fs.writeFileString(path.join(root, "actual.trace"), "");
+      const serverTrace = path.join(root, "server.trace");
+      NodeFS.symlinkSync("actual.trace", serverTrace, "file");
+      for (const name of [
+        "client.trace.ndjson",
+        "browser.trace.ndjson",
+        "client-browser.trace.ndjson",
+        "server.trace.client.ndjson",
+      ]) {
+        NodeFS.symlinkSync("server.trace", path.join(root, name), "file");
+      }
+
+      const derived = yield* resolveTracePathsEffect({
+        traceFile: serverTrace,
+        clientTraceFile: undefined,
+        derivedPaths,
+      });
+      expect(derived.explicitClientCollision).toBe(false);
+      expect(derived.clientTracePath).toBe(path.join(root, "server.trace.client.2.ndjson"));
+      expect(tracePathsCollide(derived.clientTracePath, derived.serverTracePath, path)).toBe(false);
+    }),
+  );
+
+  it.effect("resolves relative dangling symlinks against the real parent directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-relative-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      const realDir = path.join(root, "real");
+      const subDir = path.join(realDir, "sub");
+      const aliasDir = path.join(root, "alias");
+      yield* fs.makeDirectory(subDir, { recursive: true });
+      NodeFS.symlinkSync(subDir, aliasDir, "dir");
+      NodeFS.symlinkSync("../server.trace", path.join(subDir, "client.trace"), "file");
+
+      const collision = yield* resolveTracePathsEffect({
+        traceFile: path.join(aliasDir, "client.trace"),
+        clientTraceFile: path.join(realDir, "server.trace"),
+        derivedPaths,
+      });
+      expect(collision.explicitClientCollision).toBe(true);
+    }),
+  );
+
+  it.effect("detects collisions across combined directory and file symlinks", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-combined-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      const realDir = path.join(root, "real");
+      const aliasDir = path.join(root, "alias");
+      yield* fs.makeDirectory(realDir, { recursive: true });
+      NodeFS.symlinkSync(realDir, aliasDir, "dir");
+      yield* fs.writeFileString(path.join(realDir, "actual.trace"), "");
+      NodeFS.symlinkSync("actual.trace", path.join(realDir, "server.trace"), "file");
+
+      const explicit = yield* resolveTracePathsEffect({
+        traceFile: path.join(aliasDir, "server.trace"),
+        clientTraceFile: path.join(realDir, "server.trace.1"),
+        derivedPaths,
+      });
+      expect(explicit.explicitClientCollision).toBe(true);
+    }),
+  );
+
+  it.effect("reports exhausted derived candidates instead of reusing a colliding path", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-exhausted-" });
+      const derivedPaths = yield* deriveExplicitServerPaths(root, undefined);
+      yield* fs.writeFileString(path.join(root, "actual.trace"), "");
+      const serverTrace = path.join(root, "server.trace");
+      NodeFS.symlinkSync("actual.trace", serverTrace, "file");
+      for (const name of [
+        "client.trace.ndjson",
+        "browser.trace.ndjson",
+        "client-browser.trace.ndjson",
+        "server.trace.client.ndjson",
+        ...Array.from(
+          { length: 7 },
+          (_, index) => `server.trace.client.${String(index + 2)}.ndjson`,
+        ),
+      ]) {
+        NodeFS.symlinkSync("server.trace", path.join(root, name), "file");
+      }
+
+      const derived = yield* resolveTracePathsEffect({
+        traceFile: serverTrace,
+        clientTraceFile: undefined,
+        derivedPaths,
+      });
+      expect(derived.explicitClientCollision).toBe(false);
+      expect(derived.clientCollisionExhausted).toBe(true);
+
+      const collisionError = tracePathCollisionError(derived);
+      expect(collisionError).toBeInstanceOf(CliError.UserError);
+      expect(collisionError?.message ?? String(collisionError)).toContain(
+        "T3CODE_CLIENT_TRACE_FILE",
+      );
     }),
   );
 });

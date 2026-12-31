@@ -26,6 +26,7 @@ import { detachStackFrame } from "../git/detachStackFrame.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const CONCURRENT_READS = 512;
+export const PULL_REQUEST_READ_CACHE_TTL_MS = 90_000;
 // Entry filenames are the URI-encoded `<storeId>:<key>`; the scope revisions file has
 // no store id. Effect before 4.1 wrote `<storeId><key>`, still pruned here.
 const STORE_ID = "pr-v2";
@@ -153,7 +154,7 @@ export const make = Effect.gen(function* () {
       request.lookup.pipe(
         Effect.map((payload) => ({
           payload,
-          expiresAt: clock.currentTimeMillisUnsafe() + 60_000,
+          expiresAt: clock.currentTimeMillisUnsafe() + PULL_REQUEST_READ_CACHE_TTL_MS,
           revision: request.revision,
         })),
       ),
@@ -183,7 +184,10 @@ export const make = Effect.gen(function* () {
         Object.entries(current).filter(([, value]) => value.expiresAt > now),
       );
       for (const scope of uniqueScopes) {
-        next[scope] = { revision: yield* random.uuidV4(), expiresAt: now + 60_000 };
+        next[scope] = {
+          revision: yield* random.uuidV4(),
+          expiresAt: now + PULL_REQUEST_READ_CACHE_TTL_MS,
+        };
       }
       const encoded = yield* Schema.encodeEffect(revisionCodec)(next);
       yield* backing.set("revisions", encoded);

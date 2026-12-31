@@ -8,7 +8,6 @@ import { Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { AccountView } from "../cloud/AccountView";
-import { hasCloudPublicConfig } from "../cloud/publicConfig";
 
 // iOS shows the account in a sheet of its own: the iPhone Duo's side rail never takes the bars
 // of Clerk's navigation stack inside a native-stack screen.
@@ -44,7 +43,7 @@ export function AccountSheetHost() {
     appAtomRegistry.set(accountSheetAtom, "closed");
   }
   const containerStyle = useResolveClassNames("bg-sheet");
-  if (!ownsSheet || presentation === "closed" || !hasCloudPublicConfig()) return null;
+  if (!ownsSheet || presentation === "closed") return null;
   return (
     <FormSheet
       isOpen={presentation === "open"}

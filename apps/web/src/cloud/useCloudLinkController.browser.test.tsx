@@ -6,12 +6,17 @@ import {
   EnvironmentId,
   type EnvironmentCloudLinkStateResult,
 } from "@t3tools/contracts";
-import { ManagedRelay } from "@t3tools/client-runtime/relay";
+import {
+  managedRelaySessionAtom,
+  ManagedRelay,
+  ManagedRelaySessionError,
+} from "@t3tools/client-runtime/relay";
 import {
   RelayEnvironmentLinkLimitExceededError,
   type RelayManagedEndpointProviderKind,
 } from "@t3tools/contracts/relay";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useLayoutEffect } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -34,22 +39,28 @@ const testState = vi.hoisted(() => ({
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
-  useAtomValue: (() => ({
-    environments: new Map(
-      testState.relayProviderKind === null
-        ? []
-        : [
-            [
-              "service",
-              { environment: { endpoint: { providerKind: testState.relayProviderKind } } },
-            ],
-          ],
-    ),
-  })) as never,
-}));
-vi.mock(import("@clerk/react"), async (original) => ({
-  ...(await original()),
-  useAuth: (() => ({ getToken: testState.getToken, isSignedIn: true })) as never,
+  useAtomValue: ((atom: unknown) =>
+    atom === managedRelaySessionAtom
+      ? {
+          readClerkToken: () =>
+            Effect.tryPromise({
+              try: testState.getToken,
+              catch: (cause) =>
+                new ManagedRelaySessionError({ message: "Cloud sign-in unavailable", cause }),
+            }),
+        }
+      : {
+          environments: new Map(
+            testState.relayProviderKind === null
+              ? []
+              : [
+                  [
+                    "service",
+                    { environment: { endpoint: { providerKind: testState.relayProviderKind } } },
+                  ],
+                ],
+          ),
+        }) as never,
 }));
 vi.mock(import("../components/ui/toast"), async (original) => {
   const actual = await original();
@@ -91,11 +102,6 @@ vi.mock(import("./cloudLinkState"), async (original) => ({
     refresh: testState.refreshLink,
   })) as never,
 }));
-vi.mock(import("./publicConfig"), async (original) => ({
-  ...(await original()),
-  resolveRelayClerkTokenOptions: () => ({}) as never,
-}));
-
 import {
   CloudEnvironmentLinkError,
   type CloudLinkDesiredState,

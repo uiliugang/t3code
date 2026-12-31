@@ -15,7 +15,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
-import { hasCloudPublicConfig } from "./publicConfig";
+import { hasRelayConfig } from "./publicConfig";
 
 export const cloudLinkStateAtom = createCloudLinkStateAtom(connectionAtomRuntime);
 
@@ -41,7 +41,7 @@ export function useCloudLinkState(environmentId: EnvironmentId | null) {
   const canReadRelay = useEnvironmentScope(environmentId, AuthRelayReadScope);
   const target: CloudLinkTarget | null = environmentId === null ? null : { environmentId };
   const atom: Atom.Atom<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult | null, unknown>> =
-    environmentId !== null && hasCloudPublicConfig() && canReadRelay
+    environmentId !== null && hasRelayConfig() && canReadRelay
       ? cloudLinkStateAtom(environmentId)
       : EMPTY_CLOUD_LINK_STATE_ATOM;
   const result = useAtomValue(atom);

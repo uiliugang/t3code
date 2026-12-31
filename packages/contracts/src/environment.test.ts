@@ -17,6 +17,13 @@ describe("ExecutionEnvironmentDescriptor", () => {
   it("decodes old, recognized and future manual installation descriptors", () => {
     expect(decodeDescriptor(descriptor).capabilities.serverInstallation).toBeUndefined();
     expect(decodeDescriptor(descriptor).capabilities.threadTerminalCleanup).toBeUndefined();
+    expect(decodeDescriptor(descriptor).capabilities.verifiedRuns).toBeUndefined();
+    expect(
+      decodeDescriptor({
+        ...descriptor,
+        capabilities: { ...descriptor.capabilities, verifiedRuns: true },
+      }).capabilities.verifiedRuns,
+    ).toBe(true);
     expect(decodeDescriptor(descriptor).capabilities.assetsBatchCreateUrls).toBeUndefined();
     expect(decodeDescriptor(descriptor).capabilities.meituanIntegration).toBeUndefined();
     expect(decodeDescriptor(descriptor).capabilities.skillSync).toBeUndefined();

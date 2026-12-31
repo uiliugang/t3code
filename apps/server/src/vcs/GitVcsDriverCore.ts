@@ -10907,6 +10907,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ? setListRefsGeneration(gitCommonDir, ++listRefsGenerationSequence)
       : setListRefsGeneration(gitCommonDir, current);
   };
+  // Remembers each worktree's last observed branch so an outside checkout can invalidate a ref
+  // snapshot that is still loading instead of waiting for it.
+  const lastObservedCheckoutBranchByWorktree = new Map<string, string | null>();
+  const observeCheckoutBranch = (worktreeRoot: string, branch: string | null) => {
+    const previous = lastObservedCheckoutBranchByWorktree.get(worktreeRoot);
+    lastObservedCheckoutBranchByWorktree.delete(worktreeRoot);
+    lastObservedCheckoutBranchByWorktree.set(worktreeRoot, branch);
+    if (lastObservedCheckoutBranchByWorktree.size > REPOSITORY_PATHS_CACHE_CAPACITY) {
+      const oldestKey = lastObservedCheckoutBranchByWorktree.keys().next().value;
+      if (oldestKey !== undefined) {
+        lastObservedCheckoutBranchByWorktree.delete(oldestKey);
+      }
+    }
+    return previous;
+  };
   const bumpListRefsGeneration = (gitCommonDir: string): number =>
     setListRefsGeneration(gitCommonDir, ++listRefsGenerationSequence);
   const listRefsSnapshotCache = yield* Cache.makeWith(
@@ -11023,8 +11038,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const generation = currentListRefsGeneration(gitCommonDir);
       const currentEpoch = listRefsEpochByCommonDir.get(gitCommonDir);
       if (!refresh && currentEpoch !== undefined) {
-        // Reuse a warm full snapshot when available so local queries avoid a redundant git read.
-        const fullSnapshot = yield* Cache.getOption(
+        // Reuse a resolved full snapshot when available so local queries avoid a redundant git read.
+        const fullSnapshot = yield* Cache.getSuccess(
           listRefsSnapshotCache,
           new GitRefsSnapshotCacheKey({ gitCommonDir, epoch: currentEpoch }),
         );
@@ -11079,19 +11094,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     repositoryPaths: Pick<GitRepositoryPaths, "gitCommonDir" | "worktreeRoot"> | null,
     branch: string | null,
   ) {
-    if (repositoryPaths === null) return;
+    if (repositoryPaths === null || repositoryPaths.worktreeRoot === null) return;
     const { gitCommonDir, worktreeRoot } = repositoryPaths;
+    const previousBranch = observeCheckoutBranch(worktreeRoot, branch);
     const epoch = listRefsEpochByCommonDir.get(gitCommonDir);
-    if (worktreeRoot === null || epoch === undefined) return;
+    if (epoch === undefined) return;
     const cacheKey = new GitRefsSnapshotCacheKey({ gitCommonDir, epoch });
-    const fullSnapshot = yield* Cache.getOption(listRefsSnapshotCache, cacheKey);
+    const fullSnapshot = yield* Cache.getSuccess(listRefsSnapshotCache, cacheKey);
     const snapshot = Option.isSome(fullSnapshot)
       ? fullSnapshot
-      : yield* Cache.getOption(listLocalRefsSnapshotCache, cacheKey);
-    if (Option.isNone(snapshot)) return;
-    const cachedBranch =
-      snapshot.value.localBranches.find((ref) => ref.worktreePath === worktreeRoot)?.name ?? null;
-    if (cachedBranch !== branch) yield* invalidateListRefsSnapshot(cwd);
+      : yield* Cache.getSuccess(listLocalRefsSnapshotCache, cacheKey);
+    if (Option.isSome(snapshot)) {
+      const cachedBranch =
+        snapshot.value.localBranches.find((ref) => ref.worktreePath === worktreeRoot)?.name ?? null;
+      if (cachedBranch !== branch) yield* invalidateListRefsSnapshot(cwd, gitCommonDir);
+      return;
+    }
+    if (previousBranch === undefined || previousBranch === branch) return;
+    const hasPendingSnapshot =
+      (yield* Cache.has(listRefsSnapshotCache, cacheKey)) ||
+      (yield* Cache.has(listLocalRefsSnapshotCache, cacheKey));
+    if (hasPendingSnapshot) yield* invalidateListRefsSnapshot(cwd, gitCommonDir);
   });
   // Single-flight only: concurrent ref lists share one read, and none outlives a checkout.
   const listRefsCurrentBranchCache = yield* Cache.makeWith(

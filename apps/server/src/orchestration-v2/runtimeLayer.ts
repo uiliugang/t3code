@@ -1,3 +1,7 @@
+import * as VerificationService from "../verification/VerificationService.ts";
+import * as VerificationWorkspaceMaterializer from "../verification/VerificationWorkspaceMaterializer.ts";
+import * as VerificationCommandApprovals from "../verification/VerificationCommandApprovals.ts";
+import * as VerificationStore from "../verification/VerificationStore.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import * as CoordinationBoardService from "./board/CoordinationBoardService.ts";
@@ -408,6 +412,7 @@ const layerTextGenerationProvided = TextGeneration.layer.pipe(
   Layer.provide(ProviderInstallationGate.layer),
 );
 const layerWorkItemsProvided = WorkItems.layer.pipe(
+  Layer.provide(layerCheckpointServiceProvided),
   Layer.provide(ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided))),
   Layer.provide(
     Layer.mergeAll(layerThreadLaunchProvided, layerThreadManagementProvided, ProjectStore.layer),
@@ -573,6 +578,23 @@ export const layerProduction = Layer.mergeAll(
   layerScheduledTaskProvided,
   layerCoordinationBoardsProvided,
   layerWorkItemsProvided,
+  VerificationService.layer.pipe(
+    Layer.provide(VerificationWorkspaceMaterializer.layer),
+    Layer.provide(
+      Layer.mergeAll(
+        VerificationCommandApprovals.layer,
+        VerificationStore.layer,
+        layerWorkItemsProvided,
+        layerCheckpointServiceProvided,
+        layerOrchestratorProvided,
+        layerThreadLaunchProvided,
+        layerThreadManagementProvided,
+        layerWorkspaceResolver,
+        ProjectStore.layer,
+        ProcessRunner.layer,
+      ),
+    ),
+  ),
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,

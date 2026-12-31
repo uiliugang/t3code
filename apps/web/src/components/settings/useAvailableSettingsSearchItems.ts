@@ -3,7 +3,7 @@ import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
 
 import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
-import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { hasRelayConfig } from "~/cloud/publicConfig";
 import { isLocalEnvironmentDisabled } from "~/localEnvironment";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { usePeerLinkHosts } from "~/state/peerLinks";
@@ -101,7 +101,7 @@ export function useAvailableSettingsSearchItems() {
     (cloudLinkState?.managedTunnelActive ?? cloudLinkState?.linked ?? false) === true;
   const localEnvironmentDisabled = isLocalEnvironmentDisabled() === true;
   const canManageLocalBackend = !localEnvironmentDisabled && canMaintain;
-  const cloudPublicConfig = hasCloudPublicConfig() === true;
+  const cloudPublicConfig = hasRelayConfig() === true;
 
   return filterAvailableSettingsSearchItems({
     localEnvironmentDisabled,

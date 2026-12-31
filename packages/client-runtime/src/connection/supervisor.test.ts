@@ -1,10 +1,13 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
@@ -13,7 +16,11 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
-import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
+import {
+  BearerConnectionTarget,
+  RelayConnectionTarget,
+  type SupervisorConnectionState,
+} from "./model.ts";
 import { connectionRouteId } from "./routes.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
@@ -46,6 +53,101 @@ const LEARNED_THEN_RELAY_ENTRY: ConnectionCatalogEntry = {
   alternateRoutes: [{ target: RELAY, profile: Option.none() }],
   enabled: true,
 };
+
+function makeRelayLease(): ConnectionDriver.EnvironmentConnectionLease {
+  return {
+    prepared: {
+      environmentId,
+      label: "Host",
+      httpBaseUrl: "https://host.example.test",
+      socketUrl: "wss://host.example.test/ws",
+      httpAuthorization: null,
+      target: RELAY,
+    },
+    session: {
+      client: {} as WsRpcProtocolClient,
+      initialConfig: Effect.never,
+      subscribeServerConfig: () => Stream.never,
+      ready: Effect.void,
+      probe: Effect.never,
+      inboundFrames: Effect.succeed(0),
+      awaitingReply: Effect.succeed(false),
+      closed: Effect.never,
+    },
+    refusedRouteIds: [],
+  };
+}
+
+function makeVisibility(initiallyVisible: boolean, onListenerCount?: (count: number) => void) {
+  let visible = initiallyVisible;
+  const listeners = new Set<(visible: boolean) => void>();
+  return {
+    source: {
+      current: () => visible,
+      onChange: (listener: (visible: boolean) => void) => {
+        listeners.add(listener);
+        onListenerCount?.(listeners.size);
+        return () => {
+          listeners.delete(listener);
+          onListenerCount?.(listeners.size);
+        };
+      },
+    } satisfies ConnectionWakeups.ClientVisibilitySource,
+    set(next: boolean) {
+      visible = next;
+      for (const listener of listeners) listener(next);
+    },
+    listenerCount: () => listeners.size,
+  };
+}
+
+function makeSupervisorLayer(
+  visibility: ConnectionWakeups.ClientVisibilitySource,
+  preflight: () => Effect.Effect<ConnectionDriver.RoutePreflight>,
+) {
+  return Layer.mergeAll(
+    Layer.succeed(
+      Connectivity.Connectivity,
+      Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+    ),
+    Layer.succeed(
+      ConnectionWakeups.ConnectionWakeups,
+      ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never, visibility }),
+    ),
+    Layer.succeed(
+      ConnectionDriver.ConnectionDriver,
+      ConnectionDriver.ConnectionDriver.of({
+        connect: () => Effect.succeed(makeRelayLease()),
+        preflight,
+        checkHost: () => Effect.succeed("unchecked"),
+      }),
+    ),
+  );
+}
+
+const awaitConnectedState = (
+  state: SubscriptionRef.SubscriptionRef<SupervisorConnectionState>,
+  generation: number,
+) =>
+  SubscriptionRef.changes(state).pipe(
+    Stream.filter((current) => current.phase === "connected" && current.generation === generation),
+    Stream.runHead,
+  );
+
+const awaitAvailableState = (state: SubscriptionRef.SubscriptionRef<SupervisorConnectionState>) =>
+  SubscriptionRef.changes(state).pipe(
+    Stream.filter((current) => current.phase === "available"),
+    Stream.runHead,
+  );
+
+const settle = Effect.gen(function* () {
+  yield* Effect.yieldNow;
+  yield* Effect.yieldNow;
+  yield* Effect.yieldNow;
+  yield* Effect.yieldNow;
+  yield* Effect.yieldNow;
+  yield* Effect.yieldNow;
+});
 
 it.effect("a resume does not adopt a route withdrawn while its replacement connected", () =>
   Effect.gen(function* () {
@@ -127,4 +229,190 @@ it.effect("a resume does not adopt a route withdrawn while its replacement conne
     const active = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared));
     expect(connectionRouteId(active.target)).toBe(connectionRouteId(RELAY));
   }),
+);
+
+it.effect("pauses better-route checks while the page is hidden and catches up on return", () =>
+  Effect.gen(function* () {
+    const listeners = yield* Queue.unbounded<number>();
+    const checks = yield* Queue.unbounded<{
+      readonly call: number;
+      readonly visible: boolean;
+      readonly at: number;
+    }>();
+    let calls = 0;
+    const visibility = makeVisibility(true, (count) => Queue.offerUnsafe(listeners, count));
+    const supervisor = yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, {
+      initiallyDesired: true,
+    }).pipe(
+      Effect.provide(
+        makeSupervisorLayer(visibility.source, () =>
+          Effect.gen(function* () {
+            calls += 1;
+            yield* Queue.offer(checks, {
+              call: calls,
+              visible: visibility.source.current(),
+              at: yield* Clock.currentTimeMillis,
+            });
+            return "unprepared" as const;
+          }),
+        ),
+      ),
+    );
+    yield* awaitConnectedState(supervisor.state, 1);
+    expect(yield* Queue.take(listeners)).toBe(1);
+    yield* settle;
+
+    yield* TestClock.adjust("60 seconds");
+    yield* settle;
+    expect(yield* Queue.take(checks)).toEqual({ call: 1, visible: true, at: 60_000 });
+
+    visibility.set(false);
+    yield* settle;
+    yield* TestClock.adjust("31 minutes");
+    yield* settle;
+    expect(calls).toBe(1);
+
+    visibility.set(true);
+    yield* settle;
+    expect(yield* Queue.take(checks)).toEqual({ call: 2, visible: true, at: 1_920_000 });
+    yield* TestClock.adjust("60 seconds");
+    yield* settle;
+    expect(yield* Queue.take(checks)).toEqual({ call: 3, visible: true, at: 1_980_000 });
+  }),
+);
+
+it.effect(
+  "keeps silent-route backoff across a short hide and rechecks an expired route on return",
+  () =>
+    Effect.gen(function* () {
+      const listeners = yield* Queue.unbounded<number>();
+      const checks = yield* Queue.unbounded<{
+        readonly call: number;
+        readonly visible: boolean;
+        readonly at: number;
+      }>();
+      let calls = 0;
+      const visibility = makeVisibility(true, (count) => Queue.offerUnsafe(listeners, count));
+      const supervisor = yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(
+        Effect.provide(
+          makeSupervisorLayer(visibility.source, () =>
+            Effect.gen(function* () {
+              calls += 1;
+              yield* Queue.offer(checks, {
+                call: calls,
+                visible: visibility.source.current(),
+                at: yield* Clock.currentTimeMillis,
+              });
+              return "silent" as const;
+            }),
+          ),
+        ),
+      );
+      yield* awaitConnectedState(supervisor.state, 1);
+      expect(yield* Queue.take(listeners)).toBe(1);
+      yield* settle;
+
+      yield* TestClock.adjust("60 seconds");
+      yield* settle;
+      expect(yield* Queue.take(checks)).toEqual({ call: 1, visible: true, at: 60_000 });
+
+      // Hidden and back within the 120s silent-route backoff: no new probe.
+      visibility.set(false);
+      yield* settle;
+      yield* TestClock.adjust("30 seconds");
+      yield* settle;
+      visibility.set(true);
+      yield* settle;
+      yield* TestClock.adjust("60 seconds");
+      yield* settle;
+      yield* TestClock.adjust("60 seconds");
+      yield* settle;
+      expect(yield* Queue.take(checks)).toEqual({ call: 2, visible: true, at: 210_000 });
+
+      // Hidden past the backoff: the route is checked as soon as the page returns.
+      visibility.set(false);
+      yield* settle;
+      yield* TestClock.adjust("31 minutes");
+      yield* settle;
+      visibility.set(true);
+      yield* settle;
+      expect(yield* Queue.take(checks)).toEqual({ call: 3, visible: true, at: 2_070_000 });
+    }),
+);
+
+it.effect("starts better-route checks at the first show when a connection opens hidden", () =>
+  Effect.gen(function* () {
+    const listeners = yield* Queue.unbounded<number>();
+    const checks = yield* Queue.unbounded<{
+      readonly call: number;
+      readonly visible: boolean;
+      readonly at: number;
+    }>();
+    let calls = 0;
+    const visibility = makeVisibility(false, (count) => Queue.offerUnsafe(listeners, count));
+    const supervisor = yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, {
+      initiallyDesired: true,
+    }).pipe(
+      Effect.provide(
+        makeSupervisorLayer(visibility.source, () =>
+          Effect.gen(function* () {
+            calls += 1;
+            yield* Queue.offer(checks, {
+              call: calls,
+              visible: visibility.source.current(),
+              at: yield* Clock.currentTimeMillis,
+            });
+            return "unprepared" as const;
+          }),
+        ),
+      ),
+    );
+    yield* awaitConnectedState(supervisor.state, 1);
+    expect(yield* Queue.take(listeners)).toBe(1);
+    yield* settle;
+
+    yield* TestClock.adjust("5 minutes");
+    yield* settle;
+    expect(calls).toBe(0);
+
+    visibility.set(true);
+    yield* settle;
+    expect(yield* Queue.take(checks)).toEqual({ call: 1, visible: true, at: 300_000 });
+    yield* TestClock.adjust("60 seconds");
+    yield* settle;
+    expect(yield* Queue.take(checks)).toEqual({ call: 2, visible: true, at: 360_000 });
+  }),
+);
+
+it.effect(
+  "unsubscribes visibility listeners when the lease ends and when the supervisor scope closes",
+  () =>
+    Effect.gen(function* () {
+      const counts = yield* Queue.unbounded<number>();
+      const visibility = makeVisibility(true, (count) => Queue.offerUnsafe(counts, count));
+      const scope = yield* Scope.make();
+      const supervisor = yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(
+        Effect.provide(makeSupervisorLayer(visibility.source, () => Effect.succeed("unprepared"))),
+        Effect.provideService(Scope.Scope, scope),
+      );
+      yield* awaitConnectedState(supervisor.state, 1);
+      expect(yield* Queue.take(counts)).toBe(1);
+
+      yield* supervisor.disconnect;
+      yield* awaitAvailableState(supervisor.state);
+      expect(yield* Queue.take(counts)).toBe(0);
+      expect(visibility.listenerCount()).toBe(0);
+
+      yield* supervisor.connect;
+      yield* awaitConnectedState(supervisor.state, 2);
+      expect(yield* Queue.take(counts)).toBe(1);
+
+      yield* Scope.close(scope, Exit.void);
+      expect(yield* Queue.take(counts)).toBe(0);
+      expect(visibility.listenerCount()).toBe(0);
+    }),
 );

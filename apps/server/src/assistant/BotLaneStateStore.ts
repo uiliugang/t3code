@@ -182,6 +182,9 @@ export class BotLaneStateStore extends Context.Service<
       reason: BotCompactionFlushReason,
     ) => Effect.Effect<BotLaneReadResult | null>;
     readonly buildRecoveryAnchor: (threadId: ThreadId) => Effect.Effect<string | null>;
+    readonly setWatchdogStateReader: (
+      reader: ((threadId: ThreadId) => Effect.Effect<BotLaneWatchdogState | null>) | null,
+    ) => Effect.Effect<void>;
   }
 >()("t3/assistant/BotLaneStateStore") {}
 
@@ -193,6 +196,14 @@ const make = Effect.gen(function* () {
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const random = yield* SecureRandom.SecureRandom;
   const mutex = yield* Semaphore.make(1);
+  let watchdogStateReader:
+    | ((threadId: ThreadId) => Effect.Effect<BotLaneWatchdogState | null>)
+    | null = null;
+
+  const setWatchdogStateReader: BotLaneStateStore["Service"]["setWatchdogStateReader"] = (reader) =>
+    Effect.sync(() => {
+      watchdogStateReader = reader;
+    });
 
   const resolveLanesDir = Effect.fnUntraced(function* () {
     const scratchRoot = yield* managedFolders.scratchRoot;
@@ -431,12 +442,20 @@ const make = Effect.gen(function* () {
             const progress = yield* collectProgress(input.threadId);
             const now = yield* DateTime.now;
             const updatedAt = DateTime.formatIso(now);
+            const watchdog =
+              input.watchdog !== undefined
+                ? input.watchdog
+                : watchdogStateReader !== null
+                  ? ((yield* watchdogStateReader(input.threadId).pipe(
+                      Effect.orElseSucceed(() => null),
+                    )) ?? undefined)
+                  : undefined;
             const content = renderLane({
               threadId: input.threadId,
               shell,
               existing,
               progress,
-              watchdog: input.watchdog,
+              watchdog,
               laneThreadId: input.laneThreadId,
               flushReason: input.flushReason,
               updatedAt,
@@ -563,6 +582,7 @@ const make = Effect.gen(function* () {
     syncLane,
     flushBeforeCompaction,
     buildRecoveryAnchor,
+    setWatchdogStateReader,
   });
 });
 

@@ -1,4 +1,6 @@
 import {
+  VerificationAttemptId,
+  VerificationRunId,
   CommandId,
   ProjectId,
   WorkItemExecutionId,
@@ -9,6 +11,13 @@ import {
 import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 import {
+  buildVerificationSpec,
+  verificationDefaults,
+  verificationDraftFromSpec,
+  verificationProgress,
+  verificationReview,
+  workItemBlockedByVerification,
+  workItemVerificationActive,
   buildWorkItemContinuePrompt,
   canManageMeituanRelease,
   defaultMeituanDevEndDate,
@@ -232,6 +241,201 @@ const task = (patch: Partial<WorkItem> = {}): WorkItem => ({
   createdAt: "2026-11-09T00:00:00.000Z",
   updatedAt: "2026-11-09T00:00:00.000Z",
   ...patch,
+});
+
+it("binds checks and protection to the inspected repository and rejects unsafe check paths", () => {
+  const target = {
+    repoKey: ".",
+    repoIdentity: { kind: "remote" as const, canonicalId: "example.org/org/repo" },
+  };
+  const draft = verificationDefaults("Tests");
+  const check = { ...draft.checks[0]!, command: "test --all", mustContain: " ok\npassed" };
+  const spec = buildVerificationSpec(target, { ...draft, checks: [check] });
+  expect(spec?.checks[0]).toMatchObject({
+    repoKey: ".",
+    outputGuards: { mustContain: [" ok", "passed"] },
+  });
+  expect(spec?.protectedPaths).toContainEqual({ repoKey: ".", pattern: "**/package.json" });
+  expect(buildVerificationSpec(target, { ...draft, checks: [check, check] })).toBeNull();
+  for (const patch of [
+    { cwd: "../other" },
+    { cwd: "/tmp" },
+    { id: "../test" },
+    { timeoutSeconds: 4 },
+    { mustContain: "1\n2\n3\n4\n5" },
+  ])
+    expect(
+      buildVerificationSpec(target, { ...draft, checks: [{ ...check, ...patch }] }),
+    ).toBeNull();
+});
+
+it("rechecks the original evidence after a failed retry but never accepts stale, paused or superseded work", () => {
+  const runId = VerificationRunId.make("passed");
+  const attemptId = VerificationAttemptId.make("verified");
+  const verifiedAt = task().createdAt;
+  const verification = {
+    runId,
+    status: "passed",
+    mode: "agent_loop",
+    specRevision: 1,
+    attemptCount: 1,
+    maxAttempts: 5,
+    stale: false,
+    staleReason: null,
+    latestReasonCode: null,
+    repoCount: 1,
+    parentRunId: null,
+    verifiedAttemptId: attemptId,
+    verifiedBundleSha: "candidate",
+    updatedAt: verifiedAt,
+    threadId: null,
+  } as const;
+  const item = task({
+    status: "in_review",
+    verification,
+    submission: {
+      summary: "review",
+      executionIds: [],
+      artifacts: [],
+      createdAt: verifiedAt,
+      specRevision: 1,
+      verificationEvidence: {
+        runId,
+        attemptId,
+        specHash: "spec",
+        verifiedAt,
+        manifest: {
+          schemaVersion: 1,
+          baselineBundleSha: "base",
+          candidateBundleSha: "candidate",
+          repoSnapshots: [],
+        },
+      },
+    },
+  });
+  expect(verificationReview(item).canAccept).toBe(true);
+  const retry = {
+    ...verification,
+    status: "failed",
+    mode: "verify_only",
+    runId: VerificationRunId.make("retry"),
+    parentRunId: runId,
+    stale: true,
+    staleReason: "workspace_changed",
+  } as const;
+  expect(verificationReview({ ...item, verification: retry })).toMatchObject({
+    canAccept: false,
+    reverifyParent: runId,
+  });
+  expect(
+    verificationReview({
+      ...item,
+      verification: { ...retry, status: "cancelled", stale: false, staleReason: null },
+    }),
+  ).toMatchObject({
+    canAccept: false,
+    reverifyParent: runId,
+  });
+  expect(
+    verificationProgress(
+      { ...verification, status: "paused", attemptCount: 2, latestReasonCode: "no_changes" },
+      undefined,
+    ).attemptCount,
+  ).toBe(2);
+  expect(
+    verificationProgress(
+      {
+        ...verification,
+        status: "paused",
+        attemptCount: 0,
+        latestReasonCode: "protected_path_changed",
+      },
+      undefined,
+    ).attemptCount,
+  ).toBe(1);
+  for (const patch of [
+    { status: "paused" },
+    { status: "stopping" },
+    { staleReason: "spec_changed" },
+    { specRevision: 2 },
+  ] as const)
+    expect(verificationReview({ ...item, verification: { ...retry, ...patch } })).toMatchObject({
+      canAccept: false,
+      reverifyParent: undefined,
+    });
+  expect(workItemVerificationActive({ verification: { ...verification, status: "paused" } })).toBe(
+    true,
+  );
+  expect(workItemVerificationActive({ verification: { ...verification, status: "passed" } })).toBe(
+    false,
+  );
+  expect(
+    workItemBlockedByVerification({
+      status: "in_review",
+      hasVerificationEvidence: true,
+      verification: { ...retry, status: "cancelled" },
+    }),
+  ).toBe(true);
+  expect(
+    workItemBlockedByVerification({
+      status: "in_review",
+      hasVerificationEvidence: true,
+      verification: { ...retry, status: "failed" },
+    }),
+  ).toBe(true);
+  expect(
+    workItemBlockedByVerification({
+      status: "in_review",
+      verification,
+    }),
+  ).toBe(false);
+  expect(
+    workItemBlockedByVerification({
+      status: "in_review",
+      verification: { ...retry, status: "passed" },
+    }),
+  ).toBe(false);
+  expect(
+    workItemBlockedByVerification({
+      status: "todo",
+      verification: { ...verification, status: "failed" },
+    }),
+  ).toBe(false);
+  const spec = buildVerificationSpec(
+    { repoKey: ".", repoIdentity: { kind: "local", canonicalId: "/repo/.git" } },
+    {
+      ...verificationDefaults("Tests"),
+      checks: [
+        {
+          id: "unit.test_1",
+          name: "Tests",
+          command: "npm test",
+          cwd: "pkg",
+          timeoutSeconds: 60,
+          mustContain: "PASS",
+          mustNotContain: "SKIP",
+        },
+        {
+          id: "workspace-check",
+          name: "Workspace",
+          repoKey: null,
+          command: "echo ok",
+          cwd: "",
+          timeoutSeconds: 30,
+          mustContain: "",
+          mustNotContain: "",
+        },
+      ],
+    },
+  );
+  expect(spec).not.toBeNull();
+  expect(spec?.checks[1]?.repoKey).toBeNull();
+  expect(
+    buildVerificationSpec(
+      { repoKey: ".", repoIdentity: { kind: "local", canonicalId: "/repo/.git" } },
+      verificationDraftFromSpec(spec!),
+    ),
+  ).toEqual(spec);
 });
 
 it("submits only selected successful results for the current specification", () => {

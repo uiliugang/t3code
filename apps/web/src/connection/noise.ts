@@ -1,3 +1,4 @@
+import { relayStorageKey } from "../cloud/personalRelay";
 import {
   makeEncryptedRelay,
   openLocalMediaOrigins,
@@ -12,7 +13,7 @@ import * as Stream from "effect/Stream";
 
 import { makeBrowserMediaTransport } from "./noiseMedia";
 
-const storagePrefix = "t3code:noise:";
+const storagePrefix = relayStorageKey("t3code:noise:");
 const hostKeyError = () =>
   new NoiseApproval.NoiseApprovalError({ message: "Host key storage unavailable" });
 const encryptedRelay = makeEncryptedRelay({

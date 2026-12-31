@@ -41,15 +41,36 @@ import * as ServerConfig from "../config.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import {
   AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
+  CLOUD_LINK_REVOKED,
   PUBLISH_AGENT_ACTIVITY_SECRET,
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_ISSUER_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
+import {
+  beginRelaySwitch,
+  commitRelaySwitch,
+  installRelay,
+  type StandbyRelay,
+  writeStandbyRelays,
+} from "../cloud/standbyRelays.ts";
+import { readAgentActivityPublishingActive } from "./AgentAwarenessRelayConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
+
+const official: StandbyRelay = {
+  status: "standby",
+  publishAgentActivity: true,
+  config: {
+    relayUrl: "https://relay.t3.codes",
+    cloudUserId: "user",
+    environmentCredential: "official-credential",
+    cloudMintPublicKey: "official-key",
+    endpointRuntime: null,
+  },
+};
 
 const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
@@ -244,6 +265,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const publications: Array<{
     readonly url: string;
     readonly authorization: string | null;
+    readonly audience: string;
     readonly state: RelayAgentActivityState | null;
     readonly protocol: "wake" | "legacy";
   }> = [];
@@ -313,6 +335,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
       publications.push({
         url: request.url,
         authorization: request.headers.authorization ?? null,
+        audience: decodedClaims.aud,
         state: legacy
           ? payload.state
           : (states.find((state) => state.threadId === THREAD_ID) ?? null),
@@ -1503,6 +1526,137 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect(
+    "keeps a single official publisher across a tunnel switch, including the credential gap",
+    () =>
+      Effect.gen(function* () {
+        const { relay, secrets, publications, currentShell } = yield* makeTestRelay({
+          catchUpThreads: [shell()],
+        });
+        const custom: StandbyRelay = {
+          ...official,
+          config: {
+            ...official.config,
+            relayUrl: "https://relay.example.test",
+            environmentCredential: "credential-1",
+          },
+        };
+        yield* installRelay(secrets, official, null);
+        yield* writeStandbyRelays(secrets, [custom]);
+        yield* relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        yield* beginRelaySwitch(secrets, official, [custom]);
+        yield* secrets.remove(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
+        yield* Ref.set(currentShell, shell({ title: "During switch" }));
+        yield* relay.publishThread(THREAD_ID);
+        yield* installRelay(secrets, custom, null);
+        yield* writeStandbyRelays(secrets, [{ ...official, status: "retrying" }]);
+        yield* commitRelaySwitch(secrets);
+        yield* relay.requestCatchUp();
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        yield* Ref.set(currentShell, shell({ title: "After switch" }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(
+          publications.map((p) => p.state?.threadTitle),
+          ["Thread", "During switch", "After switch"],
+        );
+        for (const publication of publications) {
+          assert.equal(new URL(publication.url).origin, official.config.relayUrl);
+          assert.equal(publication.audience, official.config.relayUrl);
+          assert.equal(publication.authorization, "Bearer official-credential");
+        }
+      }),
+  );
+
+  it.effect(
+    "honors each relay's publishing preference and excludes paused, revoked and removed bindings",
+    () =>
+      Effect.gen(function* () {
+        const { relay, secrets, publications, currentShell } = yield* makeTestRelay();
+        yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
+        yield* writeStandbyRelays(secrets, [official]);
+        assert.isTrue(yield* readAgentActivityPublishingActive(secrets));
+        yield* relay.publishThread(THREAD_ID);
+        assert.lengthOf(yield* relay.readActivity(), 1);
+        yield* Ref.set(currentShell, shell({ title: "Changed" }));
+        for (const bindings of [
+          [{ ...official, publishAgentActivity: false }],
+          [{ ...official, status: "paused" }],
+          [{ ...official, status: "revoked" }],
+          [
+            {
+              ...official,
+              config: {
+                ...official.config,
+                relayUrl: "https://custom.example.test",
+                relayIssuer: official.config.relayUrl,
+              },
+            },
+          ],
+          [
+            {
+              ...official,
+              config: { ...official.config, relayIssuer: "https://custom.example.test" },
+            },
+          ],
+          [],
+        ] as const) {
+          yield* writeStandbyRelays(secrets, bindings);
+          assert.isFalse(yield* readAgentActivityPublishingActive(secrets));
+          yield* relay.publishThread(THREAD_ID);
+          assert.deepEqual(yield* relay.readActivity(), []);
+        }
+        yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
+        yield* relay.publishThread(THREAD_ID);
+        yield* secrets.set(CLOUD_LINK_REVOKED, new TextEncoder().encode("true"));
+        assert.isFalse(yield* readAgentActivityPublishingActive(secrets));
+        yield* Ref.set(currentShell, shell());
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(
+          publications.map((p) => [new URL(p.url).origin, p.authorization]),
+          [
+            [official.config.relayUrl, "Bearer official-credential"],
+            ["https://relay.example.test", "Bearer credential-1"],
+          ],
+        );
+      }),
+  );
+
+  it.effect(
+    "does not downgrade a late official wake to plaintext after the binding is removed",
+    () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const { relay, secrets, publications } = yield* makeTestRelay({
+          onAttempt: (attempt) =>
+            attempt === 1
+              ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          respond: (attempt) =>
+            attempt === 1
+              ? new Response(null, { status: 404 })
+              : Response.json({ ok: true, deliveries: [] }),
+        });
+        yield* writeStandbyRelays(secrets, [official]);
+        const publish = yield* relay.publishThread(THREAD_ID).pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* writeStandbyRelays(secrets, []);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(publish);
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(
+          publications.map((p) => [p.protocol, new URL(p.url).origin, p.authorization]),
+          [
+            ["wake", official.config.relayUrl, "Bearer official-credential"],
+            ["wake", "https://relay.example.test", "Bearer credential-1"],
+          ],
+        );
+      }),
+  );
+
   it.effect("keeps custom relays wake-only after using official relay compatibility", () =>
     Effect.gen(function* () {
       const { relay, secrets, currentShell, publications } = yield* makeTestRelay({
@@ -2136,6 +2290,32 @@ it.effect("sends a deleted thread's failed removal after a restart", () =>
     yield* TestClock.adjust("6 seconds");
     yield* again.relay.drain;
     assert.equal(again.publications.length, 0);
+  }),
+);
+
+it.effect("does not replay the former publisher's pending removal on a timer or restart", () =>
+  Effect.gen(function* () {
+    const { secrets, relay, currentShell, publications } = yield* makeTestRelay();
+    yield* writeStandbyRelays(secrets, [official]);
+    yield* relay.publishThread(THREAD_ID);
+    yield* Ref.set(currentShell, null);
+    yield* relay.publishThread(THREAD_ID);
+    assert.isTrue(Option.isSome(yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)));
+    yield* writeStandbyRelays(secrets, []);
+    const next = yield* makeTestRelay({
+      sharedSecrets: secrets,
+      readShell: () => Effect.succeed(null),
+    });
+    yield* next.relay.start();
+    yield* TestClock.adjust("1 second");
+    yield* next.relay.drain;
+    yield* TestClock.adjust("6 seconds");
+    yield* next.relay.drain;
+    assert.deepEqual(next.publications, []);
+    yield* relay.drain;
+    yield* TestClock.adjust("5 seconds");
+    yield* relay.drain;
+    assert.equal(publications.length, 1);
   }),
 );
 

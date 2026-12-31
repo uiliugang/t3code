@@ -1553,13 +1553,47 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         next._tag === "RetryRequested" ? Ref.set(pendingRetryOrigin, null) : Effect.void,
       ),
     );
-    // Ticks always run: the check skips the preferred route itself, and the
-    // route list can grow while connected (learned routes).
-    yield* Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(
-      Stream.drop(1),
-      Stream.runForEach(() => requestBetterRouteCheck(lease)),
-      Effect.forkScoped,
-    );
+    const visibility = wakeups.visibility;
+    if (visibility === undefined) {
+      // Ticks always run on mobile, where `visibility` is absent: the check skips the
+      // preferred route itself, and the route list can grow while connected (learned routes).
+      yield* Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(
+        Stream.drop(1),
+        Stream.runForEach(() => requestBetterRouteCheck(lease)),
+        Effect.forkScoped,
+      );
+    } else {
+      // Hidden windows (minimized desktop window, background tab) stop the periodic check:
+      // Chromium throttles timers there, so a probe started in the background hangs for a
+      // minute. Returning to view checks once immediately, then resumes the interval.
+      let wasHidden = false;
+      yield* Stream.callback<boolean>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const unsubscribe = visibility.onChange((visible) => Queue.offerUnsafe(queue, visible));
+            Queue.offerUnsafe(queue, visibility.current());
+            return unsubscribe;
+          }),
+          (unsubscribe) => Effect.sync(() => unsubscribe()),
+        ).pipe(Effect.asVoid),
+      ).pipe(
+        Stream.changes,
+        Stream.switchMap((visible) => {
+          if (!visible) {
+            wasHidden = true;
+            return Stream.empty;
+          }
+          const ticks = Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS));
+          if (wasHidden) {
+            wasHidden = false;
+            return ticks;
+          }
+          return ticks.pipe(Stream.drop(1));
+        }),
+        Stream.runForEach(() => requestBetterRouteCheck(lease)),
+        Effect.forkScoped,
+      );
+    }
     const routeKind = yield* leaseRouteKind(lease);
     // Skip idle ticks. Keep the same sampling times so a request must still
     // span two checks without an inbound frame before we probe.

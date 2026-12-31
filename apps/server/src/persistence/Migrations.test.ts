@@ -867,7 +867,7 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "upgrades from 227 to 230 with shared-session subagent indexes, launch_notices and coordination boards",
+    "upgrades from 227 to 232 with shared-session indexes, launch notices, verification runs, silent_when_no_op and coordination boards",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -875,7 +875,9 @@ describe("runMigrations", () => {
         assert.deepStrictEqual(yield* runMigrations(), [
           [228, "SharedSessionSubagentIndexes"],
           [229, "LaunchNotices"],
-          [230, "CoordinationBoards"],
+          [230, "VerificationRuns"],
+          [231, "ScheduledTaskSilentWhenNoOp"],
+          [232, "CoordinationBoards"],
         ]);
         const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql
@@ -911,14 +913,24 @@ describe("runMigrations", () => {
             "expires_at",
           ],
         );
+
+        const scheduledTaskColumns = yield* sql<{
+          readonly name: string;
+          readonly dflt_value: string | null;
+        }>`PRAGMA table_info(scheduled_tasks)`;
+        const silentColumn = scheduledTaskColumns.find(
+          (column) => column.name === "silent_when_no_op",
+        );
+        assert.isDefined(silentColumn);
+        assert.strictEqual(silentColumn!.dflt_value, "0");
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("upgrades from 229 to 230 with coordination board tables and indexes", () =>
+  it.effect("upgrades from 231 to 232 with coordination board tables and indexes", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 229 });
-      assert.deepStrictEqual(yield* runMigrations(), [[230, "CoordinationBoards"]]);
+      yield* runMigrations({ toMigrationInclusive: 231 });
+      assert.deepStrictEqual(yield* runMigrations(), [[232, "CoordinationBoards"]]);
 
       const tables = yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master

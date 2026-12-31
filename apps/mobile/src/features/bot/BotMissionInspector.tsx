@@ -18,6 +18,10 @@ import {
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  workItemBlockedByVerification,
+  workItemVerificationActive,
+} from "@t3tools/client-runtime/work-item";
+import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -1203,7 +1207,7 @@ export function BotMissionInspector(props: {
                     size="inline"
                     tone="secondary"
                     loading={rowBusyKey === startKey}
-                    disabled={rowBusyKey !== null}
+                    disabled={rowBusyKey !== null || workItemBlockedByVerification(item)}
                     onPress={() => void startTodo(environmentId, item)}
                   />
                   {canArchiveTodo ? (
@@ -1212,7 +1216,7 @@ export function BotMissionInspector(props: {
                       size="inline"
                       tone="text"
                       loading={rowBusyKey === archiveKey}
-                      disabled={rowBusyKey !== null}
+                      disabled={rowBusyKey !== null || workItemVerificationActive(item)}
                       onPress={() => void archiveTodo(environmentId, item)}
                     />
                   ) : null}

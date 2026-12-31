@@ -457,6 +457,9 @@ importers:
 
   .:
     devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 5.20261227.1
+        version: 5.20261227.1
       '@effect/tsgo':
         specifier: 0.80.0
         version: 0.80.0
@@ -3295,6 +3298,9 @@ packages:
         optional: true
       react-dom:
         optional: true
+
+  '@cloudflare/workers-types@5.20261227.1':
+    resolution: {integrity: sha512-IOfKM+ZSuVV98MrvvPOaHxArNLGr253KD8hLmrYJhBiiWKYydffJpN18qr78mxt16g0nEQ2djrYM27gRppFDBA==}
 
   '@csstools/color-helpers@6.1.1':
     resolution: {integrity: sha512-gLNsunvwf3mCi5u5o46/Z/JcJMnhbHSaZ69rkgPzNM3J4s8hWwpPUQB6/tt0EDFyCiWzxANlx+2LJwpYj4zS1w==}
@@ -14281,6 +14287,8 @@ snapshots:
       '@types/react-dom': 19.3.0(@types/react@19.3.0)
       react: 19.3.0
       react-dom: 19.3.0(@types/react@19.3.0)(react@19.3.0)
+
+  '@cloudflare/workers-types@5.20261227.1': {}
 
   '@csstools/color-helpers@6.1.1': {}
 

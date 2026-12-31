@@ -1,3 +1,4 @@
+import { personalRelays, relayStorageKey } from "../cloud/personalRelay";
 import {
   ConnectionCatalogDocument,
   type ConnectionCatalogDocument as ConnectionCatalogDocumentType,
@@ -56,7 +57,7 @@ import * as Stream from "effect/Stream";
 import { projectFaviconCache } from "../assets/projectFaviconCache";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 
-const DATABASE_NAME = "t3code:connection-runtime";
+const DATABASE_NAME = relayStorageKey("t3code:connection-runtime");
 const DATABASE_VERSION = 6;
 const CATALOG_STORE_NAME = "catalog";
 const SHELL_STORE_NAME = "shell";
@@ -680,6 +681,21 @@ export interface CatalogBackend {
 }
 
 function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
+  // Keep the tab's personal routes and bearer credentials out of the shared desktop catalog.
+  if (personalRelays.length) {
+    const key = relayStorageKey("catalog");
+    return {
+      read: Effect.try({
+        try: () => window.sessionStorage.getItem(key),
+        catch: (cause) => catalogError("load", cause),
+      }),
+      write: (raw) =>
+        Effect.try({
+          try: () => window.sessionStorage.setItem(key, raw),
+          catch: (cause) => catalogError("save", cause),
+        }),
+    };
+  }
   const bridge = window.desktopBridge;
   if (bridge !== undefined) {
     const save = async (raw: string, sshTunnelClaim?: string) => {
@@ -820,7 +836,7 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
 
 // The stored names predate the rename and stay, so a tab still on an older version and an
 // updated one read and revoke the same grants.
-const PULL_REQUEST_ROUTING_KEY_PREFIX = "t3code:github-routing:";
+const PULL_REQUEST_ROUTING_KEY_PREFIX = relayStorageKey("t3code:github-routing:");
 const PULL_REQUEST_ROUTING_CHANGED = "t3code:github-routing-changed";
 const isStoredPullRequestRoutingPermission = Schema.is(StoredPullRequestRoutingPermission);
 const encodeStoredPullRequestRoutingPermission = Schema.encodeSync(

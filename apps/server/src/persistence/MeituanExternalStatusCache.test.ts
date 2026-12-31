@@ -538,6 +538,92 @@ describe("MeituanExternalStatusCache", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("invalidates non-terminal entries only by kind and key prefix", () => {
+    const { layer } = makeTestLayer({ meituanIntegrationEnabled: true });
+    return Effect.gen(function* () {
+      const cache = yield* MeituanCache.MeituanExternalStatusCache;
+      const put = (
+        kind: MeituanCache.MeituanExternalStatusKind,
+        canonicalKey: string,
+        isTerminal: boolean,
+      ) =>
+        cache.put({
+          service: "sourceControl",
+          kind,
+          canonicalKey,
+          state: isTerminal ? "merged" : "open",
+          isTerminal,
+          payloadJson: "{}",
+        });
+      const has = (kind: MeituanCache.MeituanExternalStatusKind, canonicalKey: string) =>
+        cache
+          .get({
+            service: "sourceControl",
+            kind,
+            canonicalKey,
+            ttlMs: MeituanCache.MEITUAN_PR_OPEN_TTL_MS,
+          })
+          .pipe(Effect.map(Option.isSome));
+
+      yield* put("pr", "git.sankuai.com/acme/web-a#7", false);
+      yield* put("pr", "git.sankuai.com/acme/web-a#8", true);
+      yield* put("pr", "git.sankuai.com/acme/web-b#8", false);
+      yield* put("pr_branch", "git.sankuai.com/acme/web-a\0feature\0abc", false);
+      yield* put("pr_branch", "git.sankuai.com/acme/web-b\0feature\0abc", false);
+      yield* cache.invalidateNonTerminalByPrefixes([
+        { kind: "pr", keyPrefix: "git.sankuai.com/acme/web-a#" },
+        { kind: "pr_branch", keyPrefix: "git.sankuai.com/acme/web-a\0" },
+      ]);
+
+      assert.isFalse(yield* has("pr", "git.sankuai.com/acme/web-a#7"));
+      assert.isTrue(yield* has("pr", "git.sankuai.com/acme/web-a#8"));
+      assert.isTrue(yield* has("pr", "git.sankuai.com/acme/web-b#8"));
+      assert.isFalse(yield* has("pr_branch", "git.sankuai.com/acme/web-a\0feature\0abc"));
+      assert.isTrue(yield* has("pr_branch", "git.sankuai.com/acme/web-b\0feature\0abc"));
+      yield* cache.invalidateNonTerminalByPrefixes([]);
+      assert.isTrue(yield* has("pr", "git.sankuai.com/acme/web-b#8"));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("isolates same-prefix repository names including NUL-delimited pr_branch keys", () => {
+    const { layer } = makeTestLayer({ meituanIntegrationEnabled: true });
+    return Effect.gen(function* () {
+      const cache = yield* MeituanCache.MeituanExternalStatusCache;
+      const put = (kind: MeituanCache.MeituanExternalStatusKind, canonicalKey: string) =>
+        cache.put({
+          service: "sourceControl",
+          kind,
+          canonicalKey,
+          state: "open",
+          isTerminal: false,
+          payloadJson: "{}",
+        });
+      const has = (kind: MeituanCache.MeituanExternalStatusKind, canonicalKey: string) =>
+        cache
+          .get({
+            service: "sourceControl",
+            kind,
+            canonicalKey,
+            ttlMs: MeituanCache.MEITUAN_PR_OPEN_TTL_MS,
+          })
+          .pipe(Effect.map(Option.isSome));
+
+      yield* put("pr_branch", "git.sankuai.com/acme/web\0feature\0abc");
+      yield* put("pr_branch", "git.sankuai.com/acme/web-2\0feature\0abc");
+      yield* put("pr", "git.sankuai.com/acme/web#1");
+      yield* put("pr", "git.sankuai.com/acme/web-2#1");
+      yield* cache.invalidateNonTerminalByPrefixes([
+        { kind: "pr", keyPrefix: "git.sankuai.com/acme/web#" },
+        { kind: "pr_branch", keyPrefix: "git.sankuai.com/acme/web\0" },
+      ]);
+
+      assert.isFalse(yield* has("pr", "git.sankuai.com/acme/web#1"));
+      assert.isFalse(yield* has("pr_branch", "git.sankuai.com/acme/web\0feature\0abc"));
+      assert.isTrue(yield* has("pr", "git.sankuai.com/acme/web-2#1"));
+      assert.isTrue(yield* has("pr_branch", "git.sankuai.com/acme/web-2\0feature\0abc"));
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("invalidates exact entries and non-terminal entries by kind", () => {
     const { layer } = makeTestLayer({ meituanIntegrationEnabled: true });
     return Effect.gen(function* () {

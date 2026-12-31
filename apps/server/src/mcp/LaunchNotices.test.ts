@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
@@ -27,6 +27,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as LaunchNotices from "./LaunchNotices.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 
@@ -36,8 +37,9 @@ const runId = RunId.make("run:launched");
 
 it.effect(
   "a restart delivers a linked launch's notice after failed reads and an unreachable environment",
-  () =>
-    Effect.gen(function* () {
+  () => {
+    const { ended, tracer } = makeSpanCollector();
+    return Effect.gen(function* () {
       // Its own database: the base layer's service would follow, and drop, a notice it finds.
       const database = yield* Layer.build(
         SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer), Layer.fresh),
@@ -164,7 +166,18 @@ it.effect(
           ),
         ),
       );
+      const marks = (name: string) =>
+        ended
+          .filter((span) => span.name === name)
+          .map((span) => span.attributes.get("t3.trace.long_lived"));
+      assert.isTrue(marks("LaunchNotices.deliver").length > 0);
+      assert.isTrue(marks("LaunchNotices.deliver").every((marked) => marked === true));
+      assert.isTrue(marks("LaunchNotices.awaitEnd").length > 0);
+      assert.isTrue(marks("LaunchNotices.awaitEnd").every((marked) => marked === true));
+      assert.isTrue(marks("LaunchNotices.watch").length > 0);
+      assert.isTrue(marks("LaunchNotices.watch").every((marked) => marked === undefined));
     }).pipe(
+      Effect.withTracer(tracer),
       Effect.provide(
         McpToolkitSupport.makeMcpTestBaseLayer({
           name: "launch-notices",
@@ -180,5 +193,6 @@ it.effect(
           ),
         }),
       ),
-    ),
+    );
+  },
 );

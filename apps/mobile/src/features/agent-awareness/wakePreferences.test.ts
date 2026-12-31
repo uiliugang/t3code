@@ -43,7 +43,7 @@ function read(devices: RelayClientDeviceRecord[], environments: RelayClientEnvir
       Layer.mock(ManagedRelay.ManagedRelayClient)({
         relayUrl: "https://relay.example.test",
         listDevices: () => Effect.succeed(devices),
-        listEnvironments: () => Effect.succeed(environments),
+        listEnvironments: ({ primaryOnly }) => Effect.succeed(primaryOnly ? environments : []),
       }),
     ),
   );

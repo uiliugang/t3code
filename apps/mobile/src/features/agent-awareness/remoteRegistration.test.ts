@@ -17,6 +17,8 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import { verifyDpopProof } from "@t3tools/shared/dpop";
 import * as Dpop from "../cloud/dpop";
+import * as MobileRelay from "../cloud/mobileRelay";
+import { androidFirebaseProjectId } from "./androidNotifications";
 import * as ManagedRelayLayer from "../cloud/managedRelayLayer";
 import {
   clearAgentAwarenessRegistrationRecord,
@@ -47,8 +49,13 @@ import {
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+vi.mock("expo/fetch", () => ({
+  fetch: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+}));
+
 vi.mock("./androidNotifications", () => ({
   supportsAndroidAgentNotifications: vi.fn(() => true),
+  androidFirebaseProjectId: vi.fn(),
   configureAndroidAgentNotifications: vi.fn(),
   clearAndroidAgentNotifications: vi.fn(),
 }));
@@ -619,6 +626,39 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test" } };
     return registrations;
   };
+
+  it.effect.each([
+    { local: "t3-code", remote: "t3-code", registered: false },
+    { local: "private", remote: null, registered: false },
+    { local: "private", remote: "other", registered: false },
+    { local: "private", remote: "private", registered: true },
+  ])(
+    "restricts personal relay FCM registration for local=$local and remote=$remote",
+    ({ local, remote, registered }) => {
+      const registrations = stubAndroidDeviceRelay();
+      vi.mocked(androidFirebaseProjectId).mockReturnValue(local);
+      vi.spyOn(MobileRelay, "personalRelaySession").mockReturnValue({
+        accountId: "personal",
+        refreshToken: "unused",
+        relayUrl: "https://relay.example.test",
+        fcmProjectId: remote,
+      });
+      vi.mocked(Notifications.getDevicePushTokenAsync).mockResolvedValue({
+        type: "android",
+        data: "device-token",
+      });
+      setAgentAwarenessRelayTokenProvider(async () => "personal-token", "personal");
+      return Effect.gen(function* () {
+        yield* runBackgroundOperations();
+        yield* refreshAgentAwarenessRegistration();
+        if (registered) expect(registrations).toMatchObject([{ pushToken: "device-token" }]);
+        else expect(registrations).toEqual([]);
+      }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+        Effect.provide(layerRelayTest),
+      );
+    },
+  );
 
   it.effect("keeps notifications enabled when a refresh cannot read the push token", () => {
     const registrations = stubAndroidDeviceRelay();

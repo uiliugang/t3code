@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -41,6 +42,7 @@ import {
   subscribe,
 } from "../rpc/client.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as ConnectionWakeups from "../connection/wakeups.ts";
 import type * as RpcSession from "../rpc/session.ts";
 
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
@@ -634,22 +636,112 @@ const refreshOnSignalWhileRead =
     );
   };
 
+const visibilityAtomsByRuntime = new WeakMap<object, Atom.Atom<boolean>>();
+
+function queryVisibilityAtom<R, ER>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+): Atom.Atom<boolean> {
+  const existing = visibilityAtomsByRuntime.get(runtime);
+  if (existing !== undefined) return existing;
+  const stream = Stream.unwrap(
+    Effect.serviceOption(ConnectionWakeups.ConnectionWakeups).pipe(
+      Effect.map((service) => {
+        const wakeups = Option.getOrUndefined(service);
+        const appState = wakeups?.appState;
+        const visibility: ConnectionWakeups.ClientVisibilitySource | undefined =
+          wakeups?.visibility ??
+          (appState === undefined
+            ? undefined
+            : {
+                current: () => appState.current() !== "background",
+                onChange: (listener) =>
+                  appState.onChange((state) => listener(state !== "background")),
+              });
+        if (visibility === undefined) return Stream.make(true);
+        return Stream.callback<boolean>((queue) =>
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              const unsubscribe = visibility.onChange((visible) =>
+                Queue.offerUnsafe(queue, visible),
+              );
+              Queue.offerUnsafe(queue, visibility.current());
+              return unsubscribe;
+            }),
+            (unsubscribe) => Effect.sync(() => unsubscribe()),
+          ).pipe(Effect.asVoid),
+        ).pipe(Stream.changes);
+      }),
+    ),
+  );
+  const raw = runtime.atom(stream, { initialValue: true });
+  const atom = Atom.make((get) => AsyncResult.getOrElse(get(raw), () => true));
+  visibilityAtomsByRuntime.set(runtime, atom);
+  return atom;
+}
+
 const refreshEveryUntilFinal =
-  <V>(intervalMs: number, isFinal: (value: V) => boolean) =>
-  <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> =>
-    Atom.transform(
+  <V extends AsyncResult.AsyncResult<unknown, unknown>>(
+    intervalMs: number,
+    isFinal: (value: V) => boolean,
+    visibleAtom?: Atom.Atom<boolean>,
+  ) =>
+  <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> => {
+    const states = new WeakMap<
+      AtomRegistry.AtomRegistry,
+      {
+        wasHidden: boolean;
+        lastValue: A | undefined;
+        lastSettledAt: number | undefined;
+      }
+    >();
+    return Atom.transform(
       self,
       (get) => {
-        const value = get(self);
-        if (!isFinal(value)) {
-          // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
-          const handle = setTimeout(() => get.refresh(self), intervalMs);
-          get.addFinalizer(() => clearTimeout(handle));
+        let state = states.get(get.registry);
+        if (state === undefined) {
+          state = { wasHidden: false, lastValue: undefined, lastSettledAt: undefined };
+          states.set(get.registry, state);
         }
+        const value = get(self);
+        if (value !== state.lastValue) {
+          state.lastValue = value;
+          if (!value.waiting) {
+            // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
+            state.lastSettledAt = value._tag === "Success" ? value.timestamp : Date.now();
+          }
+        }
+        if (Option.isNone(get.self())) {
+          // A remount revalidates on its own; firing the catch-up timer too would read twice.
+          state.wasHidden = false;
+        }
+        if (isFinal(value)) {
+          state.wasHidden = false;
+          return value;
+        }
+        const visible = visibleAtom === undefined ? true : get(visibleAtom);
+        if (!visible) {
+          state.wasHidden = true;
+          return value;
+        }
+        let delayMs = intervalMs;
+        if (state.wasHidden) {
+          state.wasHidden = false;
+          if (!value.waiting && state.lastSettledAt !== undefined) {
+            // Only the time still short of a full interval, so a quick app switch does not poll
+            // again at once, while a long hide catches up on return.
+            // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
+            const elapsedMs = Math.max(0, Date.now() - state.lastSettledAt);
+            delayMs = Math.max(0, intervalMs - elapsedMs);
+          }
+        }
+        // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
+        const handle = setTimeout(() => get.refresh(self), delayMs);
+        get.addFinalizer(() => clearTimeout(handle));
         return value;
       },
       { initialValueTarget: self },
     );
+  };
 
 const isStale = (
   result: AsyncResult.AsyncResult<unknown, unknown>,
@@ -1044,7 +1136,13 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
       const intervalQuery =
         options.refreshIntervalMs === undefined
           ? cache
-          : cache.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, stopIntervalRefresh));
+          : cache.pipe(
+              refreshEveryUntilFinal(
+                options.refreshIntervalMs,
+                stopIntervalRefresh,
+                queryVisibilityAtom(runtime),
+              ),
+            );
       const refreshTrigger = options.refreshTrigger?.(target, cache);
       const active =
         refreshTrigger === undefined

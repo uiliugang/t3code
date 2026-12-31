@@ -48,8 +48,9 @@ vi.mock("../features/cloud/managedRelayLayer", async () => {
   const Layer = await import("effect/Layer");
   return { layer: () => Layer.empty };
 });
+vi.mock("../features/cloud/mobileRelay", () => ({ restoreMobileRelay: async () => {} }));
 vi.mock("../features/cloud/publicConfig", () => ({
-  resolveCloudPublicConfig: () => ({ relay: { url: null } }),
+  activeRelayConfig: () => ({ relayUrl: null }),
 }));
 vi.mock("@t3tools/client-runtime/rpc", async () => {
   const Layer = await import("effect/Layer");

@@ -792,6 +792,7 @@ const make = Effect.gen(function* () {
     readonly busyThreadIds: ReadonlySet<string>;
     readonly pendingRestoreThreadIds: ReadonlySet<string>;
     readonly pendingBackgroundTaskThreadIds: ReadonlySet<string>;
+    readonly verificationProtectedThreadIds: ReadonlySet<string>;
   }
   // One read-only snapshot per listing pass: `inspect` runs for every group, so the live queries
   // below must not be repeated per group. Removal and recovery re-check with `assertIdle` instead.
@@ -840,6 +841,27 @@ const make = Effect.gen(function* () {
     }>`SELECT DISTINCT thread_id FROM workspace_restores WHERE stage != 'complete'`.pipe(
       NodeSqliteClient.readOnly,
     );
+    const verificationProtected = yield* sql<{
+      thread_id: string;
+    }>`
+      SELECT DISTINCT executor_thread_id AS thread_id FROM verification_runs
+      WHERE executor_thread_id IS NOT NULL
+        AND (
+          status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
+          OR (
+            status = 'passed'
+            AND EXISTS (
+              SELECT 1 FROM work_items w
+              WHERE w.id = verification_runs.work_item_id
+                AND CASE WHEN json_valid(w.item_json)
+                  THEN json_extract(w.item_json, '$.status') = 'in_review'
+                    AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
+                    AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
+                  ELSE 0 END
+            )
+          )
+        )
+    `.pipe(NodeSqliteClient.readOnly);
     const busyThreadIds = new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id));
     const pendingBackgroundTaskThreadIds = new Set<string>();
     for (const thread of threads) {
@@ -906,6 +928,7 @@ const make = Effect.gen(function* () {
       busyThreadIds,
       pendingRestoreThreadIds: new Set(restoring.map((row) => row.thread_id)),
       pendingBackgroundTaskThreadIds,
+      verificationProtectedThreadIds: new Set(verificationProtected.map((row) => row.thread_id)),
     };
   });
   const owedDelegatedTaskIds = (
@@ -1029,6 +1052,28 @@ const make = Effect.gen(function* () {
       const pending =
         yield* sql`SELECT 1 FROM workspace_restores WHERE thread_id = ${thread.id} AND stage != 'complete' LIMIT 1`;
       if (pending.length > 0) return "Finish group recovery before cleaning these worktrees.";
+      const protectedVerification = yield* sql`
+        SELECT 1 FROM verification_runs
+        WHERE executor_thread_id = ${thread.id}
+          AND (
+            status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
+            OR (
+              status = 'passed'
+              AND EXISTS (
+                SELECT 1 FROM work_items w
+                WHERE w.id = verification_runs.work_item_id
+                  AND CASE WHEN json_valid(w.item_json)
+                    THEN json_extract(w.item_json, '$.status') = 'in_review'
+                      AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
+                      AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
+                    ELSE 0 END
+              )
+            )
+          )
+        LIMIT 1
+      `.pipe(NodeSqliteClient.readOnly);
+      if (protectedVerification.length > 0)
+        return "This worktree is protected by an active or unreviewed verification run.";
     }
     return null;
   });
@@ -1066,6 +1111,8 @@ const make = Effect.gen(function* () {
       return "A provider session is still using this worktree.";
     if (group.threads.some((thread) => snapshot.pendingRestoreThreadIds.has(thread.id)))
       return "Finish group recovery before cleaning these worktrees.";
+    if (group.threads.some((thread) => snapshot.verificationProtectedThreadIds.has(thread.id)))
+      return "This worktree is protected by an active or unreviewed verification run.";
     return null;
   };
   const loadCommitRefs = Effect.fn("ManagedWorktrees.loadCommitRefs")(function* (

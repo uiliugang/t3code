@@ -2190,6 +2190,26 @@ export function createServerEnvironmentAtoms<R, E>(
         ? bumpBotMemoryRefresh(registry, environmentId)
         : Effect.void,
   });
+  const verificationReverify = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:verification:reverify",
+    tag: WS_METHODS.verificationReverify,
+  });
+  const verificationPause = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:verification:pause",
+    tag: WS_METHODS.verificationPause,
+  });
+  const verificationResume = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:verification:resume",
+    tag: WS_METHODS.verificationResume,
+  });
+  const verificationCancel = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:verification:cancel",
+    tag: WS_METHODS.verificationCancel,
+  });
+  const verificationRun = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:verification:run",
+    tag: WS_METHODS.verificationSubscribeRun,
+  });
   const workItemsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:work-items:live",
     tag: WS_METHODS.workItemsSubscribe,
@@ -2769,6 +2789,50 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
+    verificationRun,
+    verificationAttempts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:verification:attempts",
+      tag: WS_METHODS.verificationListAttempts,
+      refreshTrigger: (target) =>
+        Atom.map(
+          verificationRun(target),
+          (result) => AsyncResult.getOrElse(result, () => null)?.run.version,
+        ),
+      idleTtlMs: 0,
+    }),
+    verificationLog: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:verification:log",
+      tag: WS_METHODS.verificationGetAttemptLog,
+      idleTtlMs: 0,
+    }),
+    verificationInspectProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:inspect-project",
+      tag: WS_METHODS.verificationInspectProject,
+    }),
+    verificationApproveSpec: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:approve-spec",
+      tag: WS_METHODS.verificationApproveSpec,
+    }),
+    verificationRevokeSpec: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:revoke-spec",
+      tag: WS_METHODS.verificationRevokeSpec,
+    }),
+    verificationStart: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:start",
+      tag: WS_METHODS.verificationStart,
+    }),
+    verificationReverify,
+    verificationPause,
+    verificationResume,
+    verificationCancel,
+    verificationPermissions: Atom.family((environmentId: EnvironmentId) =>
+      Atom.make((get) => ({
+        pause: get(verificationPause.permissionAtom(environmentId)),
+        resume: get(verificationResume.permissionAtom(environmentId)),
+        stop: get(verificationCancel.permissionAtom(environmentId)),
+        reverify: get(verificationReverify.permissionAtom(environmentId)),
+      })),
+    ),
     workItemsLive,
     workflowsLive,
     workflowsLiveAcross,

@@ -44,7 +44,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SynchronizedRef from "effect/SynchronizedRef";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpMethod from "effect/http/HttpMethod";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
@@ -408,17 +411,51 @@ export type ManagedRelayDpopSubjectAuth<E = never> =
       readonly clerkToken?: undefined;
     };
 
+interface AdditionalRelay {
+  readonly relayUrl: string;
+  readonly accountId: string;
+  readonly resolveClerkToken: Effect.Effect<string, Error>;
+}
+
+type EnvironmentId = RelayClientEnvironmentRecord["environmentId"];
+
+export interface ManagedRelayListing {
+  readonly environments: ReadonlyArray<RelayClientEnvironmentRecord>;
+  readonly complete: boolean;
+  readonly status: (
+    environment: RelayClientEnvironmentRecord,
+    scopes: ReadonlyArray<RelayDpopAccessTokenScope>,
+  ) => Effect.Effect<
+    {
+      readonly environment: RelayClientEnvironmentRecord;
+      readonly status: RelayEnvironmentStatusResponse;
+    },
+    ManagedRelayClientError
+  >;
+}
+
 export interface ManagedRelayClientLayerOptions {
   readonly relayUrl: string;
   readonly clientId: RelayPublicClientId;
   readonly accessTokenStore?: ManagedRelayAccessTokenStore;
+  readonly additionalRelays?: () => ReadonlyArray<AdditionalRelay>;
 }
 
 export class ManagedRelayClient extends Context.Service<
   ManagedRelayClient,
   {
     readonly relayUrl: string;
+    readonly canReuseEnvironmentToken?: (
+      accountId: string,
+      environmentId: EnvironmentId,
+      relaySource: string,
+    ) => boolean;
+    readonly discoverEnvironments?: (input: {
+      readonly accountId: string;
+      readonly clerkToken: string | null;
+    }) => Effect.Effect<ManagedRelayListing, ManagedRelayClientError>;
     readonly listEnvironments: (input: {
+      readonly primaryOnly?: boolean;
       readonly clerkToken: string;
     }) => Effect.Effect<ReadonlyArray<RelayClientEnvironmentRecord>, ManagedRelayClientError>;
     readonly listDevices: (input: {
@@ -472,7 +509,10 @@ export class ManagedRelayClient extends Context.Service<
         readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
         readonly deviceId?: string;
       },
-    ) => Effect.Effect<RelayEnvironmentConnectResponse, ManagedRelayClientError | E>;
+    ) => Effect.Effect<
+      RelayEnvironmentConnectResponse & { readonly relaySource?: string },
+      ManagedRelayClientError | E
+    >;
     readonly registerDevice: (input: {
       readonly clerkToken: string;
       readonly payload: RelayDeviceRegistrationRequest;
@@ -638,8 +678,7 @@ function disabledManagedRelayClient(relayUrl: string): ManagedRelayClient["Servi
   });
 }
 
-/** @public */
-export const make = Effect.fn("ManagedRelayClient.make")(function* (
+const makeSingle = Effect.fn("ManagedRelayClient.makeSingle")(function* (
   options: ManagedRelayClientLayerOptions,
 ) {
   const relayUrl = normalizeSecureRelayUrl(options.relayUrl);
@@ -647,11 +686,26 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     return disabledManagedRelayClient(options.relayUrl);
   }
   const signer = yield* ManagedRelayDpopSigner;
-  const client = yield* HttpApiClient.make(RelayApi, { baseUrl: relayUrl });
+  const client = yield* HttpApiClient.make(RelayApi, {
+    baseUrl: relayUrl,
+    transformClient: (http) =>
+      HttpClient.transform(
+        http,
+        Effect.provideService(FetchHttpClient.RequestInit, {
+          redirect: "error",
+          credentials: "omit",
+          cache: "no-store",
+        }),
+      ),
+  });
   const initialTokens = options.accessTokenStore ? yield* options.accessTokenStore.load : [];
   const cachedTokens = yield* SynchronizedRef.make<
     ReadonlyArray<ManagedRelayAccessTokenCacheEntry>
-  >(initialTokens.filter((token) => token.clientId === options.clientId));
+  >(
+    initialTokens.filter(
+      (token) => token.clientId === options.clientId && token.relayUrl === relayUrl,
+    ),
+  );
   const urlBuilder = HttpApiClient.urlBuilder(RelayApi, { baseUrl: relayUrl });
 
   type DpopProofTarget = Pick<ManagedRelayDpopProofInput, "method" | "url">;
@@ -1198,6 +1252,240 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       Effect.andThen(options.accessTokenStore ? options.accessTokenStore.clear : Effect.void),
       Effect.withSpan("clientRuntime.managedRelay.resetTokenCache"),
     ),
+  });
+});
+
+interface RelaySource {
+  readonly client: ManagedRelayClient["Service"];
+  readonly auth?: {
+    readonly accountId: string;
+    readonly resolveClerkToken: Effect.Effect<string, ManagedRelayClientError>;
+  };
+}
+
+type RelayDirectory = Map<RelaySource, Map<EnvironmentId, RelayClientEnvironmentRecord>>;
+
+function unavailable(action: ManagedRelayRequestAction) {
+  return new ManagedRelayRequestFailedError({ action, cause: "Relay source unavailable" });
+}
+
+/** @public */
+export const make = Effect.fn("ManagedRelayClient.make")(function* (
+  options: ManagedRelayClientLayerOptions,
+) {
+  const primary = yield* makeSingle(options);
+  const sources: RelaySource[] = [{ client: primary }];
+  // Like the primary URL, personal sessions belong to this runtime. Each issuer gets
+  // its own in-memory DPoP cache. Only the primary owns the platform token store.
+  for (const session of options.additionalRelays?.() ?? []) {
+    const relayUrl = normalizeSecureRelayUrl(session.relayUrl);
+    if (!relayUrl || !session.accountId || sources.some((s) => s.client.relayUrl === relayUrl))
+      continue;
+    const client = yield* makeSingle({ relayUrl, clientId: options.clientId });
+    const resolveClerkToken = Effect.gen(function* () {
+      const token = yield* session.resolveClerkToken;
+      const claims = yield* decodeRelayJwt(token);
+      if (
+        claims.sub !== session.accountId ||
+        (claims.iss !== undefined && claims.iss !== relayUrl)
+      ) {
+        return yield* unavailable("exchange relay DPoP access token");
+      }
+      return token;
+    }).pipe(Effect.mapError(() => unavailable("exchange relay DPoP access token")));
+    sources.push({ client, auth: { accountId: session.accountId, resolveClerkToken } });
+  }
+  if (sources.length === 1) return primary;
+
+  let generation = 0;
+  const directories = new Map<string, RelayDirectory>();
+  const preferred = new Map<string, RelaySource>();
+  const locks = new Map<EnvironmentId, Semaphore.Semaphore>();
+  const sourceKey = (source: RelaySource, accountId: string) =>
+    JSON.stringify([source.client.relayUrl, source.auth?.accountId ?? accountId]);
+  const routeKey = (accountId: string, id: EnvironmentId) => JSON.stringify([accountId, id]);
+  const candidates = (
+    accountId: string,
+    id: EnvironmentId,
+    directory = directories.get(accountId),
+  ) => {
+    const selected = preferred.get(routeKey(accountId, id));
+    return sources
+      .filter((source) => directory?.get(source)?.has(id) !== false)
+      .sort(
+        (a, b) =>
+          Number(b === selected) - Number(a === selected) ||
+          Number(directory?.has(b)) - Number(directory?.has(a)),
+      );
+  };
+
+  const sourceToken = (source: RelaySource, clerkToken: string | null) =>
+    source.auth?.resolveClerkToken ??
+    (clerkToken === null
+      ? Effect.fail(unavailable("exchange relay DPoP access token"))
+      : Effect.succeed(clerkToken));
+
+  const readStatus = Effect.fn("ManagedRelayClient.readStatus")(function* (
+    accountId: string,
+    clerkToken: string | null,
+    environmentId: EnvironmentId,
+    scopes: ReadonlyArray<RelayDpopAccessTokenScope>,
+    directory = directories.get(accountId),
+  ) {
+    const started = generation;
+    const key = routeKey(accountId, environmentId);
+    const previous = preferred.get(key);
+    let offline;
+    let failure: ManagedRelayClientError | undefined;
+    for (const source of candidates(accountId, environmentId, directory)) {
+      const environment = directory?.get(source)?.get(environmentId);
+      if (directory && !environment) continue;
+      const result = yield* sourceToken(source, clerkToken).pipe(
+        Effect.flatMap((token) =>
+          source.client.getEnvironmentStatus({ clerkToken: token, environmentId, scopes }),
+        ),
+        Effect.result,
+      );
+      if (result._tag === "Failure") {
+        failure ??= result.failure;
+        continue;
+      }
+      const status = result.success;
+      if (
+        status.environmentId !== environmentId ||
+        (status.descriptor && status.descriptor.environmentId !== environmentId) ||
+        (environment &&
+          (environment.endpoint.httpBaseUrl !== status.endpoint.httpBaseUrl ||
+            environment.endpoint.wsBaseUrl !== status.endpoint.wsBaseUrl ||
+            environment.endpoint.providerKind !== status.endpoint.providerKind))
+      ) {
+        failure ??= unavailable("get relay environment status");
+        continue;
+      }
+      if (status.status === "online") {
+        // A slower status check must not override a successful mint or a sign-out.
+        if (generation === started && preferred.get(key) === previous) preferred.set(key, source);
+        return { environment, status };
+      }
+      offline ??= { environment, status };
+    }
+    if (offline) return offline;
+    if (failure) return yield* failure;
+    return yield* unavailable("get relay environment status");
+  });
+
+  const discoverEnvironments = Effect.fn("ManagedRelayClient.discoverEnvironments")(function* ({
+    accountId,
+    clerkToken,
+  }: {
+    accountId: string;
+    clerkToken: string | null;
+  }): Effect.fn.Return<ManagedRelayListing, ManagedRelayClientError> {
+    const started = generation;
+    const results = yield* Effect.forEach(
+      sources,
+      (source) =>
+        sourceToken(source, clerkToken).pipe(
+          Effect.flatMap((token) => source.client.listEnvironments({ clerkToken: token })),
+          Effect.map((records) => ({ source, records })),
+          Effect.result,
+        ),
+      { concurrency: "unbounded" },
+    );
+    const directory: RelayDirectory = new Map();
+    const merged = new Map<EnvironmentId, RelayClientEnvironmentRecord>();
+    let failure: ManagedRelayClientError | undefined;
+    for (const result of results) {
+      if (result._tag === "Failure") {
+        failure ??= result.failure;
+        continue;
+      }
+      const { source, records } = result.success;
+      directory.set(source, new Map(records.map((record) => [record.environmentId, record])));
+      for (const record of records) {
+        const id = record.environmentId;
+        if (!merged.has(id) || preferred.get(routeKey(accountId, id)) === source)
+          merged.set(id, record);
+      }
+    }
+    if (!directory.size && failure) return yield* failure;
+    if (started !== generation) return yield* unavailable("list relay-managed environments");
+    directories.set(accountId, directory);
+    return {
+      environments: Array.from(merged.values()),
+      complete: !failure,
+      status: (record, scopes) =>
+        readStatus(accountId, clerkToken, record.environmentId, scopes, directory).pipe(
+          Effect.map(({ environment, status }) => ({ environment: environment ?? record, status })),
+        ),
+    };
+  });
+
+  return ManagedRelayClient.of({
+    ...primary,
+    discoverEnvironments,
+    canReuseEnvironmentToken: (accountId, environmentId, relaySource) =>
+      sources.some(
+        (source) =>
+          sourceKey(source, accountId) === relaySource &&
+          directories.get(accountId)?.get(source)?.has(environmentId) !== false,
+      ),
+    listEnvironments: Effect.fnUntraced(function* (input) {
+      if (input.primaryOnly) return yield* primary.listEnvironments(input);
+      const accountId = Option.getOrElse(yield* relayAccountId(input.clerkToken), () => "");
+      return (yield* discoverEnvironments({ accountId, clerkToken: input.clerkToken }))
+        .environments;
+    }),
+    getEnvironmentStatus: Effect.fnUntraced(function* (input) {
+      const accountId = Option.getOrElse(yield* relayAccountId(input.clerkToken), () => "");
+      return (yield* readStatus(accountId, input.clerkToken, input.environmentId, input.scopes))
+        .status;
+    }),
+    connectEnvironment: Effect.fnUntraced(function* <E>(
+      input: ManagedRelayDpopSubjectAuth<E> & {
+        readonly environmentId: EnvironmentId;
+        readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
+        readonly deviceId?: string;
+      },
+    ) {
+      const started = generation;
+      const id = input.environmentId;
+      const accountId =
+        input.accountId ?? Option.getOrElse(yield* relayAccountId(input.clerkToken), () => "");
+      const lock = locks.get(id) ?? Semaphore.makeUnsafe(1);
+      locks.set(id, lock);
+      return yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          let failure: ManagedRelayClientError | E | undefined;
+          for (const source of candidates(accountId, id)) {
+            if (started !== generation) return yield* unavailable("connect relay environment");
+            const result = yield* Effect.result(
+              source.client.connectEnvironment<E | ManagedRelayClientError>(
+                source.auth ? { ...source.auth, environmentId: id, scopes: input.scopes } : input,
+              ),
+            );
+            if (result._tag === "Failure") {
+              failure ??= result.failure;
+              continue;
+            }
+            if (started !== generation) return yield* unavailable("connect relay environment");
+            if (result.success.environmentId !== id) {
+              failure ??= unavailable("connect relay environment");
+              continue;
+            }
+            preferred.set(routeKey(accountId, id), source);
+            return { ...result.success, relaySource: sourceKey(source, accountId) };
+          }
+          return yield* Effect.fail(failure ?? unavailable("connect relay environment"));
+        }),
+      );
+    }),
+    resetTokenCache: Effect.gen(function* () {
+      generation++;
+      directories.clear();
+      preferred.clear();
+      yield* Effect.forEach(sources, (source) => source.client.resetTokenCache, { discard: true });
+    }),
   });
 });
 

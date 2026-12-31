@@ -1,12 +1,19 @@
 import {
   type AuthEnvironmentScope,
   AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
+  BotDiagnosticsSummary,
   EnvironmentHttpApi,
+  LocalBotDiagnosticsNoiseReply,
+  LocalBotDiagnosticsNoiseRequest,
   type LocalDeviceDecision,
   LocalDeviceNoiseRequest,
   LocalDeviceNoiseReply,
 } from "@t3tools/contracts";
-import { LOCAL_NOISE_DEVICE_SUBJECT } from "../auth/SessionStore.ts";
+import {
+  LOCAL_NOISE_BOT_DIAGNOSTICS_SUBJECT,
+  LOCAL_NOISE_DEVICE_SUBJECT,
+} from "../auth/SessionStore.ts";
 import { noiseHostIdentity } from "../auth/noiseHostIdentity.ts";
 import { openPinnedNoiseClient } from "../auth/pinnedNoiseClient.ts";
 import * as Cause from "effect/Cause";
@@ -65,6 +72,15 @@ const cliSession = Effect.fn("RunningServer.cliSession")(function* (
 });
 const encodeDecision = Schema.encodeEffect(Schema.fromJsonString(LocalDeviceNoiseRequest));
 const decodeDecision = Schema.decodeEffect(Schema.fromJsonString(LocalDeviceNoiseReply));
+const encodeBotDiagnosticsRequest = Schema.encodeEffect(
+  Schema.fromJsonString(LocalBotDiagnosticsNoiseRequest),
+);
+const decodeBotDiagnosticsReply = Schema.decodeEffect(
+  Schema.fromJsonString(LocalBotDiagnosticsNoiseReply),
+);
+const decodeBotDiagnosticsSummary = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(BotDiagnosticsSummary),
+);
 export const decideNoiseDevice = Effect.fn("RunningServer.decideNoiseDevice")(function* (
   origin: string,
   decision: LocalDeviceDecision,
@@ -87,6 +103,39 @@ export const decideNoiseDevice = Effect.fn("RunningServer.decideNoiseDevice")(fu
     });
   return reply.changed;
 });
+/** Reads redacted Bot diagnostics over the pinned Noise channel of a Noise-only server. */
+export const readNoiseBotDiagnostics = Effect.fn("RunningServer.readNoiseBotDiagnostics")(
+  function* (origin: string) {
+    const { env, pin } = yield* noiseHostIdentity;
+    const { exchange, socket } = yield* openPinnedNoiseClient(origin, env, pin);
+    const session = yield* cliSession(
+      [AuthOrchestrationReadScope],
+      LOCAL_NOISE_BOT_DIAGNOSTICS_SUBJECT,
+    );
+    const request = yield* encodeBotDiagnosticsRequest({
+      mode: "local-bot-diagnostics",
+      token: session.token,
+    });
+    const reply = yield* decodeBotDiagnosticsReply(
+      new TextDecoder().decode(yield* exchange(new TextEncoder().encode(request))),
+    );
+    if (reply.status !== "ready")
+      return yield* new RunningServerUnreachableError({
+        origin,
+        cause: "Local bot diagnostics rejected",
+      });
+    // Trigger the diagnostics frame only after the ready reply, so both never arrive together.
+    yield* (yield* socket.writer).write(new Uint8Array(0));
+    const reader = yield* socket.reader;
+    for (;;) {
+      const batch = yield* reader.pull;
+      for (const frame of batch) {
+        if (!(frame instanceof Uint8Array) || frame.length === 0) continue;
+        return yield* decodeBotDiagnosticsSummary(new TextDecoder().decode(frame));
+      }
+    }
+  },
+);
 /** A client of the server at `origin`, signed in as a short-lived session for the scope. */
 export const serverClient = Effect.fn("RunningServer.serverClient")(function* (
   origin: string,

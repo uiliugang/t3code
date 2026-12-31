@@ -9,7 +9,7 @@ export const readWakePreferences = Effect.fn("MobileWake.readPreferences")(funct
 ) {
   const relay = yield* ManagedRelay.ManagedRelayClient;
   const [devices, environments] = yield* Effect.all(
-    [relay.listDevices({ clerkToken }), relay.listEnvironments({ clerkToken })],
+    [relay.listDevices({ clerkToken }), relay.listEnvironments({ clerkToken, primaryOnly: true })],
     { concurrency: "unbounded" },
   );
   const device = devices.find((item) => item.deviceId === deviceId && item.platform === "android");

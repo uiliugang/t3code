@@ -402,6 +402,7 @@ export const SessionCredentialError = Schema.Union([
 export type SessionCredentialError = typeof SessionCredentialError.Type;
 
 export const LOCAL_NOISE_DEVICE_SUBJECT = "local-cli-noise-device";
+export const LOCAL_NOISE_BOT_DIAGNOSTICS_SUBJECT = "local-noise-bot-diagnostics";
 export const NOISE_SESSION_SUBJECT = "connect-noise-v1";
 
 export const canApproveNoiseDevices = (subject: string | undefined) =>

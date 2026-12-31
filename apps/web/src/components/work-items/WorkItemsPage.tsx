@@ -12,7 +12,6 @@ import { useRef, useState } from "react";
 import {
   CommandId,
   type EnvironmentId,
-  type ModelSelection,
   type ProjectId,
   type ScopedThreadRef,
   type WorkItem,
@@ -24,6 +23,7 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
+  verificationReview,
   buildWorkItemContinuePrompt,
   selectWorkItemResultIds,
   prepareWorkItemCommandRetry,
@@ -58,7 +58,8 @@ import {
   DialogPanel,
   DialogFooter,
 } from "../ui/dialog";
-import { Select, SelectTrigger, SelectValue, SelectPopup, SelectItem } from "../ui/select";
+import { AgentPermissions, useWorkItemModels, WorkItemSelect } from "./WorkItemAgent";
+import { VerifiedRuns } from "./VerifiedRuns";
 import { Menu, MenuTrigger, MenuPopup, MenuItem } from "../ui/menu";
 
 const commandId = () => CommandId.make(randomUUID());
@@ -67,36 +68,6 @@ const textLines = (text: string) =>
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-
-function WorkItemSelect(props: {
-  label: string;
-  value: string;
-  options: ReadonlyArray<{ value: string; label: string }>;
-  onChange: (value: string) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <Select
-      value={props.value}
-      items={props.options}
-      disabled={props.disabled}
-      onValueChange={(value) => {
-        if (value !== null) props.onChange(value);
-      }}
-    >
-      <SelectTrigger size="sm" aria-label={props.label}>
-        <SelectValue placeholder={props.label} />
-      </SelectTrigger>
-      <SelectPopup>
-        {props.options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
-  );
-}
 
 export function WorkItemDetailPanel({
   environmentId,
@@ -134,6 +105,7 @@ export function WorkItemDetailPanel({
       setBusy(false);
     });
     if (result._tag !== "Success") {
+      if (input.type === "review" && input.decision === "accept") query.refresh();
       if (!isAtomCommandInterrupted(result))
         toastManager.add({
           type: "error",
@@ -455,6 +427,7 @@ function WorkItemDetails({
   const [summary, setSummary] = useState("");
   const [artifacts, setArtifacts] = useState("");
   const [reviewNote, setReviewNote] = useState("");
+  const review = verificationReview(item);
   const active = item.executions.some(workItemExecutionIsActive);
   const project = useProjects().find(
     (entry) => entry.environmentId === environmentId && entry.id === item.projectId,
@@ -494,7 +467,14 @@ function WorkItemDetails({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"
-          disabled={!canOperate || busy || item.archived || item.status === "done"}
+          disabled={
+            !canOperate ||
+            busy ||
+            review.active ||
+            item.archived ||
+            item.status === "done" ||
+            (item.status === "in_review" && !!item.submission?.verificationEvidence)
+          }
           onClick={() => setAssigning(true)}
         >
           <PlusIcon />
@@ -532,7 +512,7 @@ function WorkItemDetails({
               </MenuItem>
             ) : null}
             <MenuItem
-              disabled={!canOperate || busy || active}
+              disabled={!canOperate || busy || active || review.active}
               onClick={() =>
                 void run({
                   type: "archive",
@@ -563,7 +543,9 @@ function WorkItemDetails({
             ) : null}
             {(item.status === "todo" || item.status === "in_progress") && !item.archived ? (
               <MenuItem
-                disabled={!canOperate || busy || (item.status === "in_progress" && active)}
+                disabled={
+                  !canOperate || busy || review.active || (item.status === "in_progress" && active)
+                }
                 onClick={() =>
                   void run({
                     type: "move",
@@ -648,15 +630,15 @@ function WorkItemDetails({
             <p className="text-xs text-muted-foreground">{execution.modelSelection.instanceId}</p>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
               <dt className="text-muted-foreground">{t("Workspace path")}</dt>
-              <dd className="min-w-0 break-all">
+              <dd data-privacy="title" className="min-w-0 break-all">
                 <code>{execution.resolvedWorkspacePath ?? t("Not available")}</code>
               </dd>
               <dt className="text-muted-foreground">{t("Branch")}</dt>
-              <dd className="min-w-0 break-all">
+              <dd data-privacy="title" className="min-w-0 break-all">
                 <code>{execution.branch ?? t("Not available")}</code>
               </dd>
               <dt className="text-muted-foreground">{t("Checkpoint reference")}</dt>
-              <dd className="min-w-0 break-all">
+              <dd data-privacy="title" className="min-w-0 break-all">
                 <code>
                   {execution.checkpointRef ?? execution.checkpointId ?? t("Not available")}
                 </code>
@@ -724,7 +706,14 @@ function WorkItemDetails({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!canOperate || busy || item.archived || item.status === "done"}
+                    disabled={
+                      !canOperate ||
+                      busy ||
+                      review.active ||
+                      item.archived ||
+                      item.status === "done" ||
+                      (item.status === "in_review" && !!item.submission?.verificationEvidence)
+                    }
                     onClick={() =>
                       void run({
                         type: "start",
@@ -770,7 +759,12 @@ function WorkItemDetails({
           </article>
         ))}
       </section>
-      {item.status !== "done" && !item.archived && !item.delivery ? (
+      <VerifiedRuns environmentId={environmentId} item={item} />
+      {!review.active &&
+      !(item.status === "in_review" && item.submission?.verificationEvidence) &&
+      item.status !== "done" &&
+      !item.archived &&
+      !item.delivery ? (
         <section className="space-y-3 rounded-lg border border-border p-3">
           <h3 className="text-sm font-medium">{t("Submit for acceptance")}</h3>
           <p className="text-xs text-muted-foreground">
@@ -832,15 +826,15 @@ function WorkItemDetails({
                   </p>
                   <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
                     <dt className="text-muted-foreground">{t("Workspace path")}</dt>
-                    <dd className="min-w-0 break-all">
+                    <dd data-privacy="title" className="min-w-0 break-all">
                       <code>{evidence.workspacePath ?? t("Not available")}</code>
                     </dd>
                     <dt className="text-muted-foreground">{t("Branch")}</dt>
-                    <dd className="min-w-0 break-all">
+                    <dd data-privacy="title" className="min-w-0 break-all">
                       <code>{evidence.branch ?? t("Not available")}</code>
                     </dd>
                     <dt className="text-muted-foreground">{t("Checkpoint reference")}</dt>
-                    <dd className="min-w-0 break-all">
+                    <dd data-privacy="title" className="min-w-0 break-all">
                       <code>
                         {evidence.checkpointRef ?? evidence.checkpointId ?? t("Not available")}
                       </code>
@@ -880,12 +874,7 @@ function WorkItemDetails({
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
-                  disabled={
-                    !canOperate ||
-                    busy ||
-                    active ||
-                    item.submission.specRevision !== item.specRevision
-                  }
+                  disabled={!canOperate || busy || !review.canAccept}
                   onClick={() =>
                     void run({
                       type: "review",
@@ -902,7 +891,7 @@ function WorkItemDetails({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!canOperate || busy}
+                  disabled={!canOperate || busy || review.active}
                   onClick={() =>
                     void run({
                       type: "review",
@@ -948,19 +937,7 @@ function AssignAgentsDialog({
   close: () => void;
 }) {
   const t = useUiTranslation();
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
-  const options = providers
-    .filter(
-      (provider) =>
-        provider.enabled && provider.installed && provider.availability !== "unavailable",
-    )
-    .flatMap((provider) =>
-      provider.models.map((model) => ({
-        value: `${provider.instanceId}\n${model.slug}`,
-        label: `${provider.displayName ?? provider.driver} · ${model.name}`,
-        selection: { instanceId: provider.instanceId, model: model.slug } satisfies ModelSelection,
-      })),
-    );
+  const options = useWorkItemModels(environmentId);
   const [rows, setRows] = useState<
     ReadonlyArray<{ key: string; modelKey: string; assignment: string }>
   >([{ key: randomUUID(), modelKey: options[0]?.value ?? "", assignment: "" }]);
@@ -1087,17 +1064,7 @@ function AssignAgentsDialog({
                 onChange={(event) => setBaseRef(event.target.value)}
               />
             ) : null}
-            <WorkItemSelect
-              label={t("Permissions")}
-              value={runtimeMode}
-              options={[
-                { value: "approval-required", label: t("Ask for approval") },
-                { value: "full-access", label: t("Full access") },
-              ]}
-              onChange={(value) => {
-                if (value === "approval-required" || value === "full-access") setRuntimeMode(value);
-              }}
-            />
+            <AgentPermissions runtimeMode={runtimeMode} setRuntimeMode={setRuntimeMode} />
             {options.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {t("Configure an available provider before assigning agents.")}

@@ -7,6 +7,7 @@ import {
   reduceCommandPaletteUiState,
 } from "./components/CommandPalette.logic";
 import { getWorkspaceFocusRequestVersion } from "./lib/workspaceFocus";
+import { recordUiAction } from "./observability/uiTelemetry";
 
 const INITIAL_STATE: CommandPaletteUiState = {
   open: false,
@@ -31,6 +32,19 @@ export function dispatchCommandPalette(action: CommandPaletteUiAction): void {
     };
   }
   useCommandPaletteStore.setState(next, true);
+  if (state.open !== next.open) {
+    recordUiAction({
+      category: "command_palette",
+      action: next.open ? "open" : "close",
+      landmark: "command_palette",
+    });
+  } else if (next.open && next.mode !== state.mode) {
+    recordUiAction({
+      category: "command_palette",
+      action: `mode.${next.mode}`,
+      landmark: "command_palette",
+    });
+  }
 }
 
 /**

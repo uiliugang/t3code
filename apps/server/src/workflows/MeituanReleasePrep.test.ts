@@ -17,6 +17,7 @@ import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as BranchIssues from "../sourceControl/BranchIssueService.ts";
 import * as Providers from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import { McmReleaseService } from "../work-items/McmReleaseService.ts";
 import { makeMcmDraft } from "./MeituanMcmDraft.ts";
@@ -145,7 +146,10 @@ function setup() {
       Git.GitVcsDriver.of({ ...driver, remoteBranchExists: () => Effect.succeed(true) }),
     ),
   );
-  const layer = Layer.merge(WorkItems.layer, Layer.fresh(BranchIssues.layer)).pipe(
+  const layer = Layer.merge(
+    WorkItems.layer.pipe(Layer.provide(verificationCheckpoints)),
+    Layer.fresh(BranchIssues.layer),
+  ).pipe(
     Layer.provideMerge(Layer.mergeAll(providers, git, ThreadIssues.layer)),
     Layer.provideMerge(makeMcpTestBaseLayer({ prefix: "release-prep-" })),
   );

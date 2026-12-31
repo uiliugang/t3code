@@ -1104,6 +1104,11 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   ),
   freshSession: Schema.optional(Schema.Boolean),
   sendMode: Schema.optional(Schema.Literals(["queue", "auto"])),
+  silentWhenNoOp: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Stay silent when no change.",
+    }),
+  ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -1129,6 +1134,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
   sendMode: ScheduledTask.fields.sendMode,
+  silentWhenNoOp: Schema.optional(Schema.Boolean),
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
@@ -1171,6 +1177,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
   sendMode: OrchestratorMcpScheduleTaskInput.fields.sendMode,
+  silentWhenNoOp: OrchestratorMcpScheduleTaskInput.fields.silentWhenNoOp,
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;

@@ -12,6 +12,10 @@ import {
 } from "@t3tools/client-runtime/bot";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  workItemBlockedByVerification,
+  workItemVerificationActive,
+} from "@t3tools/client-runtime/work-item";
+import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -777,13 +781,19 @@ export function BotWatchingPanel({
                     >
                       {todo.title}
                     </button>
-                    <ThreadDetailsControl part="meta" onClick={() => handOffTodoToBot(todo)}>
+                    <ThreadDetailsControl
+                      part="meta"
+                      disabled={workItemBlockedByVerification(todo)}
+                      onClick={() => handOffTodoToBot(todo)}
+                    >
                       {gt`Hand off`}
                     </ThreadDetailsControl>
                     <ThreadDetailsControl
                       part="icon"
                       aria-label={gt`Archive`}
-                      disabled={!canMutateWorkItem || busyKey !== null}
+                      disabled={
+                        !canMutateWorkItem || busyKey !== null || workItemVerificationActive(todo)
+                      }
                       onClick={() => void archiveTodo(todo)}
                     >
                       {busyKey === `${todo.id}:archive` ? (

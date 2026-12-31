@@ -298,6 +298,9 @@ function reportedTarget(
           // Keeping activity on means a new link, which can't be finished through the old tunnel.
           off:
             relay ??
+            ((link.relays?.length ?? 0) > 1
+              ? msg("Remove standby relays before turning off T3 Connect.")
+              : null) ??
             (publish && denied !== null
               ? denied
               : publish &&

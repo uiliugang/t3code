@@ -3,6 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -39,6 +41,7 @@ import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_LINK_REVOKED,
   CLOUD_LINKED_USER_ID,
+  CLOUD_MINT_PUBLIC_KEY,
   decodeRuntimeConfig,
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_ISSUER_SECRET,
@@ -132,6 +135,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
     readonly respond?: () => Response;
     readonly address?: HttpServer.HttpServer["Service"]["address"];
     readonly respondEffect?: Effect.Effect<Response>;
+    readonly check?: ConnectReachability.ConnectReachability["Service"]["check"];
     readonly latestReachability?: ConnectReachability.ConnectReachability["Service"]["latest"];
     readonly connector?: ManagedEndpointRuntime.ConnectorFacts;
     readonly forgetAwarenessLink?: Effect.Effect<void>;
@@ -241,6 +245,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
               Effect.map(ConnectReachability.ConnectReachability, (real) =>
                 ConnectReachability.ConnectReachability.of({
                   ...real,
+                  check: harness.check ?? real.check,
                   latest: harness.latestReachability!,
                 }),
               ),
@@ -418,6 +423,228 @@ describe("releaseManagedTunnelOnShutdown", () => {
       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(true);
     }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
   });
+
+  const primaryUrl = "https://relay.example.test";
+  const backupUrl = "https://backup.example.test";
+  const cloudKey =
+    "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ2u2LjMoAyG2QTHXmITJ9w6RzZtVUAv394XCcPV0zE=\n-----END PUBLIC KEY-----";
+  const primaryRuntime = {
+    providerKind: "cloudflare_tunnel" as const,
+    connectorToken: "first-token",
+    tunnelId: "first",
+  };
+  const backup = {
+    relayUrl: backupUrl,
+    personalRelayUrl: backupUrl,
+    relayIssuer: backupUrl,
+    cloudUserId: "personal",
+    cloudMintPublicKey: cloudKey,
+    environmentCredential: "backup-credential",
+    endpointRuntime: {
+      providerKind: "cloudflare_tunnel" as const,
+      connectorToken: "backup-token",
+      tunnelId: "second",
+    },
+  };
+  const makePrimary = () =>
+    makeMemorySecretStore([
+      [CLOUD_ENDPOINT_RUNTIME_CONFIG, JSON.stringify(primaryRuntime)],
+      [CLOUD_MINT_PUBLIC_KEY, cloudKey],
+      [CLOUD_LINKED_USER_ID, "user-123"],
+      [RELAY_URL_SECRET, primaryUrl],
+      [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, "primary-credential"],
+    ]);
+
+  it.effect(
+    "keeps a standby cold until sustained failure, then repairs the former relay without switching back",
+    () => {
+      const { store } = makePrimary();
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+      const applyConfigCalls: unknown[] = [];
+      let healthy = true;
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        yield* link.applyRelayConfig(backup);
+        yield* link.checkRelayFailover;
+        expect(requests).toEqual([]);
+        expect(applyConfigCalls).toEqual([]);
+        expect((yield* link.linkState()).relays).toEqual([
+          { relayUrl: primaryUrl, status: "active" },
+          { relayUrl: backupUrl, status: "standby" },
+        ]);
+        healthy = false;
+        yield* link.checkRelayFailover;
+        expect(applyConfigCalls).toEqual([]);
+        yield* link.checkRelayFailover;
+        expect(applyConfigCalls).toEqual([null, backup.endpointRuntime]);
+        expect(requests[0]?.url).toBe(backupUrl + "/v1/environments/env_123/tunnel/recovery");
+        expect(requests[0]?.headers.authorization).toBe("Bearer backup-credential");
+        expect((yield* link.linkState()).relays).toEqual([
+          { relayUrl: backupUrl, status: "active" },
+          { relayUrl: primaryUrl, status: "retrying" },
+        ]);
+        healthy = true;
+        yield* TestClock.adjust("30 seconds");
+        yield* link.checkRelayFailover;
+        expect(requests[1]?.url).toBe(primaryUrl + "/v1/environments/env_123/tunnel/recovery");
+        expect(requests[1]?.headers.authorization).toBe("Bearer primary-credential");
+        expect((yield* link.linkState()).relays).toEqual([
+          { relayUrl: backupUrl, status: "active" },
+          { relayUrl: primaryUrl, status: "standby" },
+        ]);
+        expect(applyConfigCalls).toEqual([null, backup.endpointRuntime]);
+        yield* link.manageRelay({ action: "activate", relayUrl: primaryUrl });
+        expect(applyConfigCalls).toEqual([null, backup.endpointRuntime, null, primaryRuntime]);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          requests,
+          applyConfigCalls,
+          respond: () => Response.json({ status: "ready" }),
+          check: Effect.sync(() =>
+            applyConfigCalls.length
+              ? {
+                  status: "reachable" as const,
+                  checkedAt: "now",
+                  readyConnections: 1,
+                  protocol: "quic",
+                }
+              : {
+                  status: "unreachable" as const,
+                  checkedAt: "now",
+                  cause: "no_connector" as const,
+                  reason: "down",
+                  hint: null,
+                  fix: "retry",
+                },
+          ),
+          latestReachability: () =>
+            Effect.sync(() =>
+              healthy
+                ? Option.some({
+                    status: "reachable" as const,
+                    checkedAt: "now",
+                    readyConnections: 1,
+                    protocol: "quic",
+                  })
+                : Option.none(),
+            ),
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "keeps the active tunnel on standby rejection and ignores late replies after pause",
+    () => {
+      const { store } = makePrimary();
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+      const applyConfigCalls: unknown[] = [];
+      let pause = Effect.void;
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        yield* link.applyRelayConfig(backup);
+        const target = { relayUrl: backupUrl };
+        yield* Effect.flip(link.unlink());
+        pause = link.manageRelay({ ...target, action: "pause" }).pipe(Effect.orDie, Effect.asVoid);
+        expect((yield* Effect.flip(link.manageRelay({ ...target, action: "activate" })))._tag).toBe(
+          "CloudLinkTunnelSupersededError",
+        );
+        yield* link.checkRelayFailover;
+        expect(requests).toHaveLength(1);
+        pause = Effect.void;
+        yield* link.manageRelay({ ...target, action: "resume" });
+        yield* Effect.flip(link.manageRelay({ ...target, action: "activate" }));
+        expect((yield* link.linkState()).relays).toEqual([
+          { relayUrl: primaryUrl, status: "active" },
+          { relayUrl: backupUrl, status: "revoked" },
+        ]);
+        yield* link.manageRelay({ ...target, action: "remove" });
+        expect((yield* link.linkState()).relays).toEqual([
+          { relayUrl: primaryUrl, status: "active" },
+        ]);
+        expect(applyConfigCalls).toEqual([]);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          requests,
+          applyConfigCalls,
+          onRequest: () => Effect.suspend(() => pause),
+          respond: () =>
+            requests.length === 1
+              ? Response.json({ status: "ready" })
+              : new Response(null, { status: 401 }),
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "tries the next standby after a failed handoff even if only the primary API is down",
+    () => {
+      const { store } = makePrimary();
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+      const applyConfigCalls: unknown[] = [];
+      const checking = Deferred.makeUnsafe<void>();
+      const nextUrl = "https://next.example.test";
+      const nextRuntime = {
+        ...backup.endpointRuntime,
+        connectorToken: "third-token",
+        tunnelId: "third",
+      };
+      const up = {
+        status: "reachable" as const,
+        checkedAt: "now",
+        readyConnections: 1,
+        protocol: "quic",
+      };
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        yield* link.applyRelayConfig(backup);
+        yield* link.applyRelayConfig({
+          ...backup,
+          relayUrl: nextUrl,
+          relayIssuer: nextUrl,
+          personalRelayUrl: nextUrl,
+          endpointRuntime: nextRuntime,
+          environmentCredential: "third-credential",
+        });
+        yield* link.checkRelayFailover;
+        yield* TestClock.adjust("1 minute");
+        yield* link.checkRelayFailover;
+        expect(applyConfigCalls).toEqual([]);
+        yield* TestClock.adjust("15 seconds");
+        const transfer = yield* link.checkRelayFailover.pipe(Effect.forkChild);
+        yield* Deferred.await(checking);
+        yield* TestClock.adjust("26 seconds");
+        yield* Fiber.join(transfer);
+        expect(applyConfigCalls).toEqual([null, backup.endpointRuntime, null, null, nextRuntime]);
+        expect((yield* link.linkState()).relayUrl).toBe(nextUrl);
+        expect(requests.map((request) => new URL(request.url).origin)).toEqual([
+          primaryUrl,
+          primaryUrl,
+          backupUrl,
+          nextUrl,
+        ]);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          requests,
+          applyConfigCalls,
+          latestReachability: () => Effect.succeedSome(up),
+          check: Effect.suspend(() =>
+            applyConfigCalls.length === 2
+              ? Deferred.succeed(checking, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.succeed(up),
+          ),
+          respond: () =>
+            requests.at(-1)?.url.startsWith(primaryUrl)
+              ? new Response(null, { status: 503 })
+              : Response.json({ status: "ready" }),
+        }),
+      );
+    },
+  );
 
   it.effect("registers an existing tunnel and starts the confirmed connector", () => {
     const { store, values } = makeMemorySecretStore([

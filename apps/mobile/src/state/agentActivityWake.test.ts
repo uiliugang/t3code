@@ -1,6 +1,8 @@
 import { EMPTY_CONNECTION_CATALOG_DOCUMENT } from "@t3tools/client-runtime/platform";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import * as Effect from "effect/Effect";
+import { FetchHttpClient } from "effect/http";
+import { RelayMobileClientId } from "@t3tools/contracts/relay";
 import * as Layer from "effect/Layer";
 import * as Socket from "effect/socket/Socket";
 import { expect, it } from "@effect/vitest";
@@ -10,6 +12,8 @@ import { readNoiseAgentActivity } from "./agentActivityWake";
 
 const mocks = vi.hoisted(() => ({
   storage: vi.fn(),
+  personal: vi.fn(),
+  personalToken: vi.fn(),
   pin: vi.fn(),
   open: vi.fn(),
   fetch: vi.fn(),
@@ -21,6 +25,12 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("../features/agent-awareness/capabilities", () => ({ supportsRelayPush: () => true }));
+vi.mock("../features/cloud/mobileRelay", () => ({
+  personalRelaySession: mocks.personal,
+  personalRelayToken: mocks.personalToken,
+  relayStorageUnavailable: () => false,
+}));
 vi.mock("expo-secure-store", () => ({ getItemAsync: mocks.storage }));
 vi.mock("../connection/catalog-store", () => ({ CONNECTION_CATALOG_KEY: "catalog" }));
 vi.mock("../features/cloud/clerkInstance", () => ({ cloudClerk: mocks.clerk }));
@@ -43,8 +53,15 @@ vi.mock("../features/connection/noiseApproval", async () => {
 
 const services = Layer.mergeAll(
   Storage.layer,
-  Layer.mock(ManagedRelay.ManagedRelayClient)({ relayUrl: "https://relay.test" }),
-  Layer.mock(ManagedRelay.ManagedRelayDpopSigner)({}),
+  ManagedRelay.layer({ relayUrl: "https://relay.test", clientId: RelayMobileClientId }).pipe(
+    Layer.provideMerge(
+      Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, {
+        thumbprint: Effect.succeed("client-proof-key-thumbprint"),
+        createProof: ({ method, url }) => Effect.succeed(`dpop:${method}:${url}`),
+      }),
+    ),
+    Layer.provide(FetchHttpClient.layer),
+  ),
   Layer.succeed(Socket.WebSocketConstructor, () => {
     throw new Error("Unexpected network connection");
   }),
@@ -126,4 +143,17 @@ it.effect(
       );
       expect(yield* Effect.isFailure(read())).toBe(true);
     }).pipe(Effect.provide(services)),
+);
+
+it.effect("uses only the selected relay credential for headless Android wakes", () =>
+  Effect.gen(function* () {
+    const { host, user, device, session } = setup();
+    mocks.personal.mockReturnValue({ accountId: "personal", relayUrl: "https://relay.test" });
+    mocks.personalToken.mockResolvedValue("personal-token");
+    expect(yield* Effect.isFailure(readNoiseAgentActivity(host, user, device))).toBe(true);
+    yield* readNoiseAgentActivity(host, "personal", device);
+    expect(mocks.preferences).toHaveBeenCalledWith(host, device, "personal-token");
+    expect(mocks.clerk.load).not.toHaveBeenCalled();
+    expect(session.getToken).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(services)),
 );

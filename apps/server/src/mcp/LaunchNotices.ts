@@ -97,6 +97,7 @@ const make = Effect.gen(function* () {
       untilDelegatedWorkSettled: true,
     };
     if (notice.environmentId === null) {
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
       const result = yield* threads.waitForThread({
         ...wait,
         projectId: notice.projectId,
@@ -107,6 +108,7 @@ const make = Effect.gen(function* () {
     }
     const caller = yield* readCaller(notice.callerId);
     if (caller === undefined) return undefined;
+    yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
     const result = yield* forwarding
       .waitForThread(
         {
@@ -144,6 +146,7 @@ const make = Effect.gen(function* () {
   });
 
   const deliver = Effect.fn("LaunchNotices.deliver")(function* (notice: StoredNotice) {
+    yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
     const status = yield* awaitEnd(notice);
     if (status === undefined || (yield* readCaller(notice.callerId)) === undefined) return;
     const { environmentId, threadId } = notice;

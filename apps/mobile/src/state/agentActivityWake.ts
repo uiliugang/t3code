@@ -1,3 +1,9 @@
+import {
+  personalRelaySession,
+  personalRelayToken,
+  relayStorageUnavailable,
+} from "../features/cloud/mobileRelay";
+import { supportsRelayPush } from "../features/agent-awareness/capabilities";
 import { ConnectionBlockedError } from "@t3tools/client-runtime/connection";
 import { ClientCapabilities, ConnectionCatalogDocument } from "@t3tools/client-runtime/platform";
 import { EnvironmentId } from "@t3tools/contracts";
@@ -23,8 +29,11 @@ export const readNoiseAgentActivity = Effect.fn("MobileWake.readNoiseAgentActivi
   deviceId: string,
 ) {
   const environmentId = EnvironmentId.make(environment);
-  const clerk = cloudClerk;
-  if (!clerk) return yield* denied();
+  const personal = personalRelaySession();
+  const clerk = personal ? null : cloudClerk;
+  if (relayStorageUnavailable() || !supportsRelayPush()) return yield* denied();
+  if (personal ? personal.accountId !== userId : !clerk) return yield* denied();
+  const currentUser = () => personal?.accountId ?? clerk?.session?.user.id;
   return yield* Effect.gen(function* () {
     const storage = yield* MobileSecureStorage;
     const noise = yield* ClientCapabilities.NoiseConnections;
@@ -48,7 +57,7 @@ export const readNoiseAgentActivity = Effect.fn("MobileWake.readNoiseAgentActivi
       return pin;
     });
     const pin = yield* savedPin;
-    if (!clerk.loaded) {
+    if (clerk && !clerk.loaded) {
       loadingClerk ??= clerk
         .load({ standardBrowser: false, experimental: { runtimeEnvironment: "headless" } })
         .finally(() => {
@@ -57,8 +66,8 @@ export const readNoiseAgentActivity = Effect.fn("MobileWake.readNoiseAgentActivi
       const ready = loadingClerk;
       yield* Effect.tryPromise({ try: () => ready, catch: denied });
     }
-    const session = clerk.session;
-    if (!session || session.user.id !== userId) return yield* denied();
+    const session = clerk?.session;
+    if (currentUser() !== userId) return yield* denied();
     const cloud = yield* ClientCapabilities.CloudSession;
     const preferences = yield* readWakePreferences(
       environmentId,
@@ -71,9 +80,9 @@ export const readNoiseAgentActivity = Effect.fn("MobileWake.readNoiseAgentActivi
         : [];
     const current = yield* savedPin;
     if (
-      clerk.session?.id !== session.id ||
+      clerk?.session?.id !== session?.id ||
       !pin.every((byte, i) => byte === current[i]) ||
-      clerk.session.user.id !== userId ||
+      currentUser() !== userId ||
       states.some((row) => row.environmentId !== environmentId)
     )
       return yield* denied();
@@ -83,10 +92,12 @@ export const readNoiseAgentActivity = Effect.fn("MobileWake.readNoiseAgentActivi
     Effect.provide(layerNoiseConnections),
     Effect.provideService(ClientCapabilities.CloudSession, {
       identity: Effect.sync(() =>
-        clerk.session?.user.id === userId ? Option.some({ accountId: userId }) : Option.none(),
+        currentUser() === userId ? Option.some({ accountId: userId }) : Option.none(),
       ),
       clerkToken: Effect.tryPromise({
         try: async () => {
+          if (personal) return personalRelayToken(personal);
+          if (!clerk) throw denied();
           const session = clerk.session;
           if (session?.user.id !== userId) throw denied();
           const token = await session.getToken(resolveRelayClerkTokenOptions());

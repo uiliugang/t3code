@@ -3140,7 +3140,6 @@ it.effect("an uncached summary reaches the host despite a cached read in another
       host: "gitlab.com",
       repository: "team/project",
       number: 42,
-      allowStale: false,
     };
     yield* service.summary(reference, { recoverTransientFailure: false });
     missing = true;
@@ -4342,7 +4341,7 @@ it.effect("reads the fresh diff when detail or summary discovers a changed revis
     assert.strictEqual((yield* service.diff(reference)).patch, "old patch");
     revision = "2026-07-02T00:01:00Z";
     patch = "new patch";
-    yield* TestClock.adjust("61 seconds");
+    yield* TestClock.adjust("91 seconds");
     yield* service.detail(reference);
     yield* Effect.yieldNow;
     assert.strictEqual((yield* service.detail(reference)).updatedAt, revision);
@@ -4354,11 +4353,335 @@ it.effect("reads the fresh diff when detail or summary discovers a changed revis
 
     revision = "2026-07-02T00:02:00Z";
     patch = "summary-discovered patch";
-    yield* TestClock.adjust("61 seconds");
+    yield* TestClock.adjust("91 seconds");
     yield* service.summary(reference, { recoverTransientFailure: false });
     assert.strictEqual((yield* service.diff(reference)).patch, patch);
     assert.strictEqual(diffCalls, 3);
   }),
+);
+
+it.effect("reuses a detail summary for 90 seconds when sync skips transient recovery", () =>
+  Effect.gen(function* () {
+    let detailCalls = 0;
+    let summaryCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.sync(() => {
+              detailCalls += 1;
+              return hostedChangeRequest("body");
+            }),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return changeRequest(1, "2026-07-02T00:00:00Z");
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    assert.strictEqual(detailCalls, 1);
+    assert.strictEqual(summaryCalls, 0);
+
+    // Within the 90s window a sync summary reuses the detail reading without asking the host.
+    yield* TestClock.adjust("89 seconds");
+    const reused = yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 0);
+    assert.strictEqual(reused.title, "Change request 1");
+    assert.strictEqual(reused.projectId, reference.projectId);
+
+    // An invalidation drops the fresh summary, so the next read reaches the host.
+    yield* service.invalidate({ reference });
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 1);
+
+    // After the 90s window a detail reading is no longer reused either.
+    yield* service.detail(reference);
+    assert.strictEqual(detailCalls, 2);
+    yield* TestClock.adjust("91 seconds");
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 2);
+  }),
+);
+
+it.effect("does not extend a detail-seeded fresh summary when the detail cache is re-read", () =>
+  Effect.gen(function* () {
+    let detailCalls = 0;
+    let summaryCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.sync(() => {
+              detailCalls += 1;
+              return hostedChangeRequest("body");
+            }),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return changeRequest(1, "2026-07-02T00:00:00Z");
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    assert.strictEqual(detailCalls, 1);
+
+    // A detail cache hit at t=55s must not push the t=0 reading's 90s window forward.
+    yield* TestClock.adjust("55 seconds");
+    yield* service.detail(reference);
+    assert.strictEqual(detailCalls, 1);
+
+    // At t=91s the reading is expired, so a sync summary asks the host again.
+    yield* TestClock.adjust("36 seconds");
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 1);
+  }),
+);
+
+it.effect("drops fresh summaries when a turn refreshes another project's state", () =>
+  Effect.gen(function* () {
+    let summaryCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        project({ id: "p2", title: "notes", workspaceRoot: "/notes" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () => Effect.succeed(hostedChangeRequest("body")),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return changeRequest(1, "2026-07-02T00:00:00Z");
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    // A turn in p2 can still edit a pull request p1's fresh summary would otherwise reuse.
+    yield* service.refreshAfterTurn("p2" as ProjectId);
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 1);
+  }),
+);
+
+it.effect("derives checksState from a detail seed even when the head changes", () =>
+  Effect.gen(function* () {
+    let headSha = "aaaaaaaaaa";
+    let checkStatus: "success" | "failure" = "success";
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest("body"),
+              headSha,
+              checks: [{ name: "ci", status: checkStatus, description: null, url: null }],
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    assert.strictEqual(
+      (yield* service.summary(reference, { recoverTransientFailure: false })).checksState,
+      "passing",
+    );
+
+    headSha = "bbbbbbbbbb";
+    checkStatus = "failure";
+    yield* TestClock.adjust("61 seconds");
+    yield* service.detail(reference);
+    assert.strictEqual(
+      (yield* service.summary(reference, { recoverTransientFailure: false })).checksState,
+      "failing",
+    );
+  }),
+);
+
+it.effect("derives passing checksState from detail checks with skipped or neutral results", () =>
+  Effect.gen(function* () {
+    const headSha = "aaaaaaaaaa";
+    let checks: ReadonlyArray<{
+      readonly name: string;
+      readonly status: "success" | "failure" | "skipped";
+      readonly description: null;
+      readonly url: null;
+    }> = [{ name: "ci", status: "failure", description: null, url: null }];
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest("body"),
+              headSha,
+              checks,
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    assert.strictEqual(
+      (yield* service.summary(reference, { recoverTransientFailure: false })).checksState,
+      "failing",
+    );
+
+    // The same head rerunning to passing alongside skipped checks must not keep the old failing state.
+    checks = [
+      { name: "ci", status: "success", description: null, url: null },
+      { name: "optional", status: "skipped", description: null, url: null },
+    ];
+    yield* TestClock.adjust("61 seconds");
+    yield* service.detail(reference);
+    assert.strictEqual(
+      (yield* service.summary(reference, { recoverTransientFailure: false })).checksState,
+      "passing",
+    );
+  }),
+);
+
+it.effect("replaces a fresh summary after a forced summary read", () =>
+  Effect.gen(function* () {
+    let summaryCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () => Effect.succeed(hostedChangeRequest("body")),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return {
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                title: "Fresh title",
+              };
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    const forced = yield* service.summary({ ...reference, allowStale: false });
+    assert.strictEqual(forced.title, "Fresh title");
+    assert.strictEqual(summaryCalls, 1);
+
+    // A nearby sync read reuses the forced reading instead of the older detail-seeded one.
+    const reused = yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(reused.title, "Fresh title");
+    assert.strictEqual(summaryCalls, 1);
+  }),
+);
+
+it.effect("does not write an invalidated in-flight detail summary back into fresh summaries", () =>
+  Effect.gen(function* () {
+    const detailStarted = yield* Deferred.make<void>();
+    const releaseDetail = yield* Deferred.make<void>();
+    let summaryCalls = 0;
+    const reference = {
+      projectId: "p1" as ProjectId,
+      host: "github.com",
+      repository: "acme/web",
+      number: 1,
+    };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Deferred.succeed(detailStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseDetail)),
+              Effect.as(hostedChangeRequest("body")),
+            ),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return changeRequest(1, "2026-07-02T00:00:00Z");
+            }),
+        }),
+      ],
+    });
+
+    const inFlight = yield* Effect.forkChild(service.detail(reference));
+    yield* Deferred.await(detailStarted);
+    yield* service.invalidate({ reference });
+    yield* Deferred.succeed(releaseDetail, undefined);
+    yield* Fiber.join(inFlight);
+
+    // The detail read began before the invalidation, so its summary must not be reused.
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 1);
+  }),
+);
+
+it.effect(
+  "does not let a strict summary fall back to a persisted reading or regress a newer detail",
+  () =>
+    Effect.gen(function* () {
+      let summaryCalls = 0;
+      const reference = {
+        projectId: "p1" as ProjectId,
+        host: "github.com",
+        repository: "acme/web",
+        number: 1,
+      };
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequest: () =>
+              Effect.succeed({
+                ...hostedChangeRequest("body"),
+                title: "Detail title",
+                updatedAt: "2026-07-02T00:00:00Z",
+              }),
+            getChangeRequestSummary: () =>
+              Effect.sync(() => {
+                summaryCalls += 1;
+                return {
+                  ...changeRequest(1, "2026-07-01T00:00:00Z"),
+                  title: "Stale summary",
+                };
+              }),
+          }),
+        ],
+      });
+
+      // t=0: persist an older summary.
+      assert.strictEqual((yield* service.summary(reference)).title, "Stale summary");
+      assert.strictEqual(summaryCalls, 1);
+
+      // t=30: detail reads a newer state.
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual((yield* service.detail(reference)).title, "Detail title");
+
+      // t=40: allowStale:false must reach the host instead of reusing t=0's persisted answer,
+      // and its older answer must not replace the detail-seeded fresh summary.
+      yield* TestClock.adjust("10 seconds");
+      yield* service.summary({ ...reference, allowStale: false });
+      assert.strictEqual(summaryCalls, 2);
+
+      const reused = yield* service.summary(reference, { recoverTransientFailure: false });
+      assert.strictEqual(reused.title, "Detail title");
+      assert.strictEqual(summaryCalls, 2);
+    }),
 );
 
 it.effect("keeps routed reads separate when the GitHub account changes", () =>
@@ -4859,8 +5182,8 @@ it.effect(
       expect(after.headSha).toBe("sha-new");
       expect(after.mergeCommitSha).toBe("merge-new");
       expect(after.reviewDecision).toBe("review-required");
-      // A new headSha must not inherit the old head's check summary.
-      expect(after.checksState).toBeUndefined();
+      // A new headSha derives its checks summary from the detail's authoritative checks.
+      expect(after.checksState).toBe("passing");
 
       expect(yield* service.checks(reference)).toEqual({
         state: "open",
@@ -7525,6 +7848,112 @@ it.effect.skipIf(!azureSourceControlBundled)(
 );
 
 it.effect(
+  "invalidates old read caches before bumping epochs when a summary races turn discovery",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      let remoteTitle = "Stale v1";
+      let remoteUpdatedAt = "2026-07-01T00:00:00Z";
+      let summaryCalls = 0;
+      const discoveryStarted = yield* Deferred.make<void>();
+      const releaseDiscovery = yield* Deferred.make<void>();
+      let pauseDiscovery = false;
+      let discoveryPaused = false;
+      let cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"] | undefined;
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/repo",
+            repository: "acme/web",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: () => Effect.succeed("julius"),
+            getChangeRequest: () =>
+              Effect.sync(() => ({
+                ...hostedChangeRequest("Body"),
+                title: remoteTitle,
+                updatedAt: remoteUpdatedAt,
+              })),
+            getChangeRequestSummary: () =>
+              Effect.sync(() => {
+                summaryCalls += 1;
+                return {
+                  ...changeRequest(1, remoteUpdatedAt),
+                  title: remoteTitle,
+                };
+              }),
+          }),
+        ],
+        settings: { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true },
+        meituanCache: true,
+        onMeituanCache: (value) => {
+          cache = value;
+        },
+        sourceControlProvider: {
+          ...fakeSourceControlProvider("meituan"),
+          resolveRemoteWebHost: () =>
+            Effect.gen(function* () {
+              if (pauseDiscovery && !discoveryPaused) {
+                discoveryPaused = true;
+                yield* Deferred.succeed(discoveryStarted, undefined);
+                yield* Deferred.await(releaseDiscovery);
+              }
+              return null;
+            }),
+        },
+      });
+      const ref = {
+        projectId: "p1" as ProjectId,
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      };
+      const canonicalKey = MeituanExternalStatusCache.meituanPrCacheKey({
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      });
+      const readMeituanCache = () =>
+        cache!.get({
+          service: "sourceControl",
+          kind: "pr",
+          canonicalKey,
+          ttlMs: MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+        });
+
+      // Warm both the persisted read cache and Meituan SQLite cache with v1.
+      assert.strictEqual((yield* service.summary(ref)).title, "Stale v1");
+      assert.strictEqual(summaryCalls, 1);
+      assert.isTrue(Option.isSome(yield* readMeituanCache()));
+
+      remoteTitle = "Fresh v2";
+      remoteUpdatedAt = "2026-07-03T00:00:00Z";
+      pauseDiscovery = true;
+      const refresh = yield* Effect.forkChild(service.refreshAfterTurn("p1" as ProjectId));
+      yield* Deferred.await(discoveryStarted);
+
+      // A sync reader during project discovery must not keep serving or persisting v1.
+      const during = yield* service.summary(ref, { recoverTransientFailure: false });
+      assert.strictEqual(during.title, "Stale v1");
+
+      yield* Deferred.succeed(releaseDiscovery, undefined);
+      yield* Fiber.join(refresh);
+
+      assert.isTrue(Option.isNone(yield* readMeituanCache()));
+      const readsBefore = summaryCalls;
+      const after = yield* service.summary(ref, { recoverTransientFailure: false });
+      assert.strictEqual(after.title, "Fresh v2");
+      assert.strictEqual(summaryCalls, readsBefore + 1);
+    }),
+);
+
+it.effect(
   "preserves newer project and repository epochs when overlapping refreshAfterTurn calls finish out of order",
   () =>
     Effect.gen(function* () {
@@ -7625,6 +8054,267 @@ it.effect(
       // Epoch for p2 stays at the newer refresh, hitting the cached v3 summary without regressing.
       assert.strictEqual((yield* service.summary(refP2)).title, "Fresh v3");
       assert.strictEqual(summaryReads, readsBeforeV3 + 1);
+    }),
+);
+
+it.effect(
+  "clears a slow overlapping project refresh's stale caches without wiping a newer project's fresh summary",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      let p1Title = "Stale v1";
+      let p1UpdatedAt = "2026-07-02T00:00:00Z";
+      let p2Title = "Stale B";
+      let p2UpdatedAt = "2026-07-02T00:00:00Z";
+      let p1Reads = 0;
+      let p2Reads = 0;
+      const discoveryStarted = yield* Deferred.make<void>();
+      const releaseDiscovery = yield* Deferred.make<void>();
+      let pauseP1Discovery = false;
+      let p1DiscoveryPaused = false;
+      let cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"] | undefined;
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web-a",
+            workspaceRoot: "/a",
+            repository: "acme/web-a",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+          project({
+            id: "p2",
+            title: "web-b",
+            workspaceRoot: "/b",
+            repository: "acme/web-b",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: () => Effect.succeed("julius"),
+            getChangeRequest: ({ cwd, number }) => {
+              if (cwd === "/a") {
+                p1Reads += 1;
+                return Effect.succeed({
+                  ...hostedChangeRequest("Body"),
+                  number,
+                  title: p1Title,
+                  updatedAt: p1UpdatedAt,
+                });
+              }
+              p2Reads += 1;
+              return Effect.succeed({
+                ...hostedChangeRequest("Body"),
+                number,
+                title: p2Title,
+                updatedAt: p2UpdatedAt,
+              });
+            },
+          }),
+        ],
+        settings: { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true },
+        meituanCache: true,
+        onMeituanCache: (value) => {
+          cache = value;
+        },
+        sourceControlProvider: {
+          ...fakeSourceControlProvider("meituan"),
+          resolveRemoteWebHost: ({ cwd }) =>
+            Effect.gen(function* () {
+              if (cwd === "/a" && pauseP1Discovery && !p1DiscoveryPaused) {
+                p1DiscoveryPaused = true;
+                yield* Deferred.succeed(discoveryStarted, undefined);
+                yield* Deferred.await(releaseDiscovery);
+              }
+              return null;
+            }),
+        },
+      });
+      const refA = {
+        projectId: "p1" as ProjectId,
+        host: "git.sankuai.com",
+        repository: "acme/web-a",
+        number: 7,
+      };
+      const refB = {
+        projectId: "p2" as ProjectId,
+        host: "git.sankuai.com",
+        repository: "acme/web-b",
+        number: 8,
+      };
+
+      // Warm both projects so the persisted read and Meituan SQLite caches hold v1.
+      assert.strictEqual((yield* service.summary(refA)).title, "Stale v1");
+      assert.strictEqual((yield* service.summary(refB)).title, "Stale B");
+      assert.isDefined(cache);
+
+      p1Title = "Fresh v2";
+      p1UpdatedAt = "2026-07-05T00:00:00Z";
+      p2Title = "Fresh B";
+      p2UpdatedAt = "2026-07-05T00:00:00Z";
+      pauseP1Discovery = true;
+      const refreshA = yield* Effect.forkChild(service.refreshAfterTurn("p1" as ProjectId));
+      yield* Deferred.await(discoveryStarted);
+
+      // Project B finishes its newer refresh while Project A is still paused in discovery.
+      yield* service.refreshAfterTurn("p2" as ProjectId);
+
+      // A concurrent read for Project A during discovery still hits its untouched read cache and
+      // writes the stale v1 back into freshSummaries and the Meituan SQLite cache.
+      const p1ReadsBefore = p1Reads;
+      assert.strictEqual(
+        (yield* service.summary(refA, { recoverTransientFailure: false })).title,
+        "Stale v1",
+      );
+      assert.strictEqual(p1Reads, p1ReadsBefore);
+
+      // Project B's fresh summary recorded after its newer refresh.
+      assert.strictEqual(
+        (yield* service.summary(refB, { recoverTransientFailure: false })).title,
+        "Fresh B",
+      );
+      const p2ReadsAfterRefresh = p2Reads;
+
+      yield* Deferred.succeed(releaseDiscovery, undefined);
+      yield* Fiber.join(refreshA);
+
+      // Project A's stale v1 is cleared from freshSummaries and Meituan SQLite, so the next read
+      // reaches the host and returns v2.
+      const cacheValue = cache!;
+      const readPrCache = (repository: string, number: number) =>
+        cacheValue.get({
+          service: "sourceControl",
+          kind: "pr",
+          canonicalKey: MeituanExternalStatusCache.meituanPrCacheKey({
+            host: "git.sankuai.com",
+            repository,
+            number,
+          }),
+          ttlMs: MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+        });
+      expect(Option.isNone(yield* readPrCache("acme/web-a", 7))).toBe(true);
+      const cachedB = yield* readPrCache("acme/web-b", 8);
+      expect(Option.isSome(cachedB)).toBe(true);
+      if (Option.isSome(cachedB)) {
+        expect((yield* decodePullRequestSummary(cachedB.value.payloadJson)).title).toBe("Fresh B");
+      }
+
+      const p1ReadsBeforeFinal = p1Reads;
+      assert.strictEqual(
+        (yield* service.summary(refA, { recoverTransientFailure: false })).title,
+        "Fresh v2",
+      );
+      assert.strictEqual(p1Reads, p1ReadsBeforeFinal + 1);
+
+      // Project B's fresh summary is not wiped by the older overlapping refresh.
+      assert.strictEqual(
+        (yield* service.summary(refB, { recoverTransientFailure: false })).title,
+        "Fresh B",
+      );
+      assert.strictEqual(p2Reads, p2ReadsAfterRefresh);
+    }),
+);
+
+it.effect(
+  "keeps a newer project's fresh Meituan SQLite summary when an older refresh discovers no repositories",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      let p2Title = "Stale B";
+      let p2UpdatedAt = "2026-07-02T00:00:00Z";
+      const discoveryStarted = yield* Deferred.make<void>();
+      const releaseDiscovery = yield* Deferred.make<void>();
+      let pauseP1Discovery = false;
+      let p1DiscoveryPaused = false;
+      let cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"] | undefined;
+      const service = yield* makeService({
+        projects: [
+          // Project A has no remote, so its refresh discovers no repositories.
+          project({ id: "p1", title: "notes", workspaceRoot: "/a" }),
+          project({
+            id: "p2",
+            title: "web-b",
+            workspaceRoot: "/b",
+            repository: "acme/web-b",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        resolveRepositoryIdentity: (cwd) =>
+          Effect.gen(function* () {
+            if (cwd === "/a" && pauseP1Discovery && !p1DiscoveryPaused) {
+              p1DiscoveryPaused = true;
+              yield* Deferred.succeed(discoveryStarted, undefined);
+              yield* Deferred.await(releaseDiscovery);
+            }
+            return null;
+          }),
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: () => Effect.succeed("julius"),
+            getChangeRequest: ({ cwd, number }) =>
+              Effect.succeed({
+                ...hostedChangeRequest("Body"),
+                number,
+                title: cwd === "/b" ? p2Title : "Stale A",
+                updatedAt: p2UpdatedAt,
+              }),
+          }),
+        ],
+        settings: { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true },
+        meituanCache: true,
+        onMeituanCache: (value) => {
+          cache = value;
+        },
+      });
+      const refB = {
+        projectId: "p2" as ProjectId,
+        host: "git.sankuai.com",
+        repository: "acme/web-b",
+        number: 8,
+      };
+
+      // Warm Project B so its Meituan SQLite row holds the stale v1.
+      assert.strictEqual((yield* service.summary(refB)).title, "Stale B");
+      assert.isDefined(cache);
+
+      p2Title = "Fresh B";
+      p2UpdatedAt = "2026-07-05T00:00:00Z";
+      pauseP1Discovery = true;
+      const refreshA = yield* Effect.forkChild(service.refreshAfterTurn("p1" as ProjectId));
+      yield* Deferred.await(discoveryStarted);
+
+      // Project B finishes its newer refresh and writes the fresh summary to Meituan SQLite.
+      yield* service.refreshAfterTurn("p2" as ProjectId);
+      assert.strictEqual(
+        (yield* service.summary(refB, { recoverTransientFailure: false })).title,
+        "Fresh B",
+      );
+
+      yield* Deferred.succeed(releaseDiscovery, undefined);
+      yield* Fiber.join(refreshA);
+
+      // Project A's older refresh owns no Meituan repositories, so it must leave B's fresh row.
+      const cachedB = yield* cache!.get({
+        service: "sourceControl",
+        kind: "pr",
+        canonicalKey: MeituanExternalStatusCache.meituanPrCacheKey({
+          host: "git.sankuai.com",
+          repository: "acme/web-b",
+          number: 8,
+        }),
+        ttlMs: MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+      });
+      assert.isTrue(Option.isSome(cachedB));
+      if (Option.isSome(cachedB)) {
+        assert.strictEqual(
+          (yield* decodePullRequestSummary(cachedB.value.payloadJson)).title,
+          "Fresh B",
+        );
+      }
     }),
 );
 
@@ -7805,6 +8495,8 @@ it.effect("keeps a newer held summary when a stale Meituan SQLite cache entry is
     const fresh = yield* service.summary(ref, { bypassCache: true });
     expect(fresh.title).toBe("Fresh");
     expect(providerReads).toBe(1);
+    // Let the fresh summary from the forced read expire so the SQLite entry can answer a sync read.
+    yield* TestClock.adjust("91 seconds");
     const canonicalKey = MeituanExternalStatusCache.meituanPrCacheKey({
       host: "git.sankuai.com",
       repository: "acme/web",
@@ -8057,6 +8749,469 @@ it.effect("does not overwrite a merged SQLite terminal state with an older detai
       expect(after.value.fetchedAt).toBe(before.value.fetchedAt);
       const decoded = yield* decodePullRequestSummary(after.value.payloadJson);
       expect(decoded.state).toBe("merged");
+    }
+  }),
+);
+
+it.effect("does not write an invalidated in-flight Meituan detail into the SQLite cache", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("meituan");
+    const detailStarted = yield* Deferred.make<void>();
+    const releaseDetail = yield* Deferred.make<void>();
+    let summaryReads = 0;
+    let summaryTitle = "Old summary";
+    const provider = fakePullRequestProvider(kind, {
+      getViewer: () => Effect.succeed("julius"),
+      getChangeRequest: () =>
+        Deferred.succeed(detailStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseDetail)),
+          Effect.as({
+            ...hostedChangeRequest("Body"),
+            title: "Old detail",
+            updatedAt: "2026-07-02T00:00:00.000Z",
+          }),
+        ),
+      getChangeRequestSummary: () =>
+        Effect.sync(() => {
+          summaryReads += 1;
+          return {
+            ...changeRequest(1, "2026-07-03T00:00:00.000Z"),
+            title: summaryTitle,
+          };
+        }),
+    });
+    let cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"] | undefined;
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "p1",
+          title: "web",
+          workspaceRoot: "/a",
+          repository: "acme/web",
+          provider: kind,
+          host: "git.sankuai.com",
+        }),
+      ],
+      providers: [provider],
+      settings: { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true },
+      meituanCache: true,
+      onMeituanCache: (value) => {
+        cache = value;
+      },
+    });
+    const ref = {
+      projectId: "p1" as ProjectId,
+      host: "git.sankuai.com",
+      repository: "acme/web",
+      number: 1,
+    };
+    const readCache = () =>
+      cache!.get({
+        service: "sourceControl",
+        kind: "pr",
+        canonicalKey: MeituanExternalStatusCache.meituanPrCacheKey({
+          host: "git.sankuai.com",
+          repository: "acme/web",
+          number: 1,
+        }),
+        ttlMs: MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+      });
+
+    const inFlight = yield* Effect.forkChild(service.detail(ref));
+    yield* Deferred.await(detailStarted);
+    yield* service.invalidate({ reference: ref });
+    summaryTitle = "New summary";
+    yield* Deferred.succeed(releaseDetail, undefined);
+    yield* Fiber.join(inFlight);
+
+    // The detail read began before the invalidation, so its summary must not be persisted.
+    expect(Option.isNone(yield* readCache())).toBe(true);
+    const after = yield* service.summary(ref, { recoverTransientFailure: false });
+    expect(after.title).toBe("New summary");
+    expect(summaryReads).toBe(1);
+  }),
+);
+
+it.effect("does not regress a newer Meituan SQLite detail with a delayed older summary", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("meituan");
+    const summaryStarted = yield* Deferred.make<void>();
+    const releaseSummary = yield* Deferred.make<void>();
+    let summaryReads = 0;
+    const provider = fakePullRequestProvider(kind, {
+      getViewer: () => Effect.succeed("julius"),
+      getChangeRequest: () =>
+        Effect.succeed({
+          ...hostedChangeRequest("Body"),
+          title: "New detail",
+          updatedAt: "2026-07-05T00:00:00.000Z",
+        }),
+      getChangeRequestSummary: () =>
+        Effect.gen(function* () {
+          summaryReads += 1;
+          yield* Deferred.succeed(summaryStarted, undefined).pipe(Effect.ignore);
+          yield* Deferred.await(releaseSummary);
+          return {
+            ...changeRequest(1, "2026-07-01T00:00:00.000Z"),
+            title: "Old summary",
+          };
+        }),
+    });
+    let cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"] | undefined;
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "p1",
+          title: "web",
+          workspaceRoot: "/a",
+          repository: "acme/web",
+          provider: kind,
+          host: "git.sankuai.com",
+        }),
+      ],
+      providers: [provider],
+      settings: { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true },
+      meituanCache: true,
+      onMeituanCache: (value) => {
+        cache = value;
+      },
+    });
+    const ref = {
+      projectId: "p1" as ProjectId,
+      host: "git.sankuai.com",
+      repository: "acme/web",
+      number: 1,
+    };
+    const readCache = () =>
+      cache!.get({
+        service: "sourceControl",
+        kind: "pr",
+        canonicalKey: MeituanExternalStatusCache.meituanPrCacheKey({
+          host: "git.sankuai.com",
+          repository: "acme/web",
+          number: 1,
+        }),
+        ttlMs: MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+      });
+
+    const detail = yield* service.detail(ref);
+    expect(detail.title).toBe("New detail");
+
+    const forced = yield* Effect.forkChild(
+      service.summary(ref, { bypassCache: true, recoverTransientFailure: false }),
+    );
+    yield* Deferred.await(summaryStarted);
+    yield* Deferred.succeed(releaseSummary, undefined);
+    const stale = yield* Fiber.join(forced);
+    expect(stale.title).toBe("Old summary");
+    expect(summaryReads).toBe(1);
+
+    const cached = yield* readCache();
+    expect(Option.isSome(cached)).toBe(true);
+    if (Option.isSome(cached)) {
+      const decoded = yield* decodePullRequestSummary(cached.value.payloadJson);
+      expect(decoded.title).toBe("New detail");
+      expect(decoded.updatedAt).toBe("2026-07-05T00:00:00.000Z");
+    }
+    const held = yield* service.summary(ref, { recoverTransientFailure: false });
+    expect(held.title).toBe("New detail");
+    expect(summaryReads).toBe(1);
+  }),
+);
+
+it.effect(
+  "keeps freshSummaries and Meituan SQLite clear when a global invalidate races an in-flight summary",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      let providerReads = 0;
+      let currentTitle = "Old summary";
+      let currentUpdatedAt = "2026-07-02T00:00:00.000Z";
+      const provider = fakePullRequestProvider(kind, {
+        getViewer: () => Effect.succeed("julius"),
+        getChangeRequest: () =>
+          Effect.sync(() => {
+            providerReads++;
+            return {
+              ...hostedChangeRequest("Body"),
+              title: currentTitle,
+              updatedAt: currentUpdatedAt,
+            };
+          }),
+      });
+      let cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"] | undefined;
+      let invalidateReachedReadCache: Deferred.Deferred<void> | undefined;
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/a",
+            repository: "acme/web",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [provider],
+        settings: { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true },
+        meituanCache: true,
+        onMeituanCache: (value) => {
+          cache = value;
+        },
+        onReadCacheInvalidate: () =>
+          Deferred.succeed(invalidateReachedReadCache!, undefined).pipe(Effect.asVoid),
+      });
+      const rawCache = cache!;
+      const ref = {
+        projectId: "p1" as ProjectId,
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      };
+      const canonicalKey = MeituanExternalStatusCache.meituanPrCacheKey({
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      });
+      const readCache = () =>
+        rawCache.get({
+          service: "sourceControl",
+          kind: "pr",
+          canonicalKey,
+          ttlMs: MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+        });
+
+      const warm = yield* service.summary(ref);
+      expect(warm.title).toBe("Old summary");
+      expect(providerReads).toBe(1);
+
+      // Expire the in-memory fresh summary, then seed a fresh SQLite row so the next summary reads
+      // it under meituanSummaryWriteLock.
+      yield* TestClock.adjust("91 seconds");
+      yield* rawCache.put({
+        service: "sourceControl",
+        kind: "pr",
+        canonicalKey,
+        state: "open",
+        isTerminal: false,
+        payloadJson: yield* encodePullRequestSummary(warm),
+      });
+
+      const getStarted = yield* Deferred.make<void>();
+      const releaseGet = yield* Deferred.make<void>();
+      invalidateReachedReadCache = yield* Deferred.make<void>();
+      const originalGet = rawCache.get.bind(rawCache);
+      let pauseGet = true;
+      (rawCache as { get: typeof rawCache.get }).get = (options) => {
+        if (pauseGet && options.kind === "pr") {
+          pauseGet = false;
+          return Deferred.succeed(getStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseGet)),
+            Effect.andThen(originalGet(options)),
+          );
+        }
+        return originalGet(options);
+      };
+
+      const oldSummary = yield* Effect.forkChild(
+        service.summary(ref, { recoverTransientFailure: false }),
+      );
+      yield* Deferred.await(getStarted);
+
+      currentTitle = "Fresh v2";
+      currentUpdatedAt = "2026-07-05T00:00:00.000Z";
+      const invalidateFiber = yield* Effect.forkChild(service.invalidate({}));
+      yield* Deferred.await(invalidateReachedReadCache);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(releaseGet, undefined);
+      yield* Fiber.join(oldSummary);
+      yield* Fiber.join(invalidateFiber);
+
+      expect(Option.isNone(yield* readCache())).toBe(true);
+      const fresh = yield* service.summary(ref);
+      expect(fresh.title).toBe("Fresh v2");
+      expect(providerReads).toBe(2);
+      const stored = yield* readCache();
+      expect(Option.isSome(stored)).toBe(true);
+      if (Option.isSome(stored)) {
+        const decoded = yield* decodePullRequestSummary(stored.value.payloadJson);
+        expect(decoded.title).toBe("Fresh v2");
+      }
+    }),
+);
+
+it.effect(
+  "does not backfill lastGoodSummary from stale Meituan SQLite while a reference invalidation deletes it",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      let providerReads = 0;
+      let currentTitle = "Old summary";
+      let currentUpdatedAt = "2026-07-02T00:00:00.000Z";
+      const provider = fakePullRequestProvider(kind, {
+        getViewer: () => Effect.succeed("julius"),
+        getChangeRequest: () =>
+          Effect.sync(() => {
+            providerReads++;
+            return {
+              ...hostedChangeRequest("Body"),
+              title: currentTitle,
+              updatedAt: currentUpdatedAt,
+            };
+          }),
+      });
+      let cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"] | undefined;
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/a",
+            repository: "acme/web",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [provider],
+        settings: { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true },
+        meituanCache: true,
+        onMeituanCache: (value) => {
+          cache = value;
+        },
+      });
+      const rawCache = cache!;
+      const ref = {
+        projectId: "p1" as ProjectId,
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      };
+      const canonicalKey = MeituanExternalStatusCache.meituanPrCacheKey({
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      });
+      const readCache = () =>
+        rawCache.get({
+          service: "sourceControl",
+          kind: "pr",
+          canonicalKey,
+          ttlMs: MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+        });
+
+      const warm = yield* service.summary(ref);
+      expect(warm.title).toBe("Old summary");
+      expect(providerReads).toBe(1);
+
+      const deleteStarted = yield* Deferred.make<void>();
+      const releaseDelete = yield* Deferred.make<void>();
+      const originalInvalidate = rawCache.invalidate.bind(rawCache);
+      let pauseInvalidate = true;
+      (rawCache as { invalidate: typeof rawCache.invalidate }).invalidate = (entries) => {
+        if (pauseInvalidate) {
+          pauseInvalidate = false;
+          return Deferred.succeed(deleteStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseDelete)),
+            Effect.andThen(originalInvalidate(entries)),
+          );
+        }
+        return originalInvalidate(entries);
+      };
+
+      currentTitle = "Fresh v2";
+      currentUpdatedAt = "2026-07-05T00:00:00.000Z";
+      const invalidateFiber = yield* Effect.forkChild(service.invalidate({ reference: ref }));
+      yield* Deferred.await(deleteStarted);
+      const summaryFiber = yield* Effect.forkChild(
+        service.summary(ref, { recoverTransientFailure: false }),
+      );
+      for (let index = 0; index < 20; index++) yield* Effect.yieldNow;
+      yield* Deferred.succeed(releaseDelete, undefined);
+      yield* Fiber.join(invalidateFiber);
+      const concurrent = yield* Fiber.join(summaryFiber);
+      expect(concurrent.title).toBe("Fresh v2");
+
+      expect(providerReads).toBe(2);
+      const fresh = yield* service.summary(ref, { recoverTransientFailure: false });
+      expect(fresh.title).toBe("Fresh v2");
+      const stored = yield* readCache();
+      expect(Option.isSome(stored)).toBe(true);
+      if (Option.isSome(stored)) {
+        const decoded = yield* decodePullRequestSummary(stored.value.payloadJson);
+        expect(decoded.title).toBe("Fresh v2");
+      }
+    }),
+);
+
+it.effect("refetches the host after refreshAfterTurn instead of serving stale Meituan SQLite", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("meituan");
+    let providerReads = 0;
+    let currentTitle = "Old summary";
+    let currentUpdatedAt = "2026-07-02T00:00:00.000Z";
+    const provider = fakePullRequestProvider(kind, {
+      getViewer: () => Effect.succeed("julius"),
+      getChangeRequest: () =>
+        Effect.sync(() => {
+          providerReads++;
+          return {
+            ...hostedChangeRequest("Body"),
+            title: currentTitle,
+            updatedAt: currentUpdatedAt,
+          };
+        }),
+    });
+    let cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"] | undefined;
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "p1",
+          title: "web",
+          workspaceRoot: "/a",
+          repository: "acme/web",
+          provider: kind,
+          host: "git.sankuai.com",
+        }),
+      ],
+      providers: [provider],
+      settings: { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true },
+      meituanCache: true,
+      onMeituanCache: (value) => {
+        cache = value;
+      },
+    });
+    const ref = {
+      projectId: "p1" as ProjectId,
+      host: "git.sankuai.com",
+      repository: "acme/web",
+      number: 1,
+    };
+    const warm = yield* service.summary(ref);
+    expect(warm.title).toBe("Old summary");
+    expect(providerReads).toBe(1);
+
+    currentTitle = "Fresh v2";
+    currentUpdatedAt = "2026-07-05T00:00:00.000Z";
+    yield* service.refreshAfterTurn("p1" as ProjectId);
+
+    const fresh = yield* service.summary(ref);
+    expect(fresh.title).toBe("Fresh v2");
+    expect(providerReads).toBe(2);
+    const stored = yield* cache!.get({
+      service: "sourceControl",
+      kind: "pr",
+      canonicalKey: MeituanExternalStatusCache.meituanPrCacheKey({
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      }),
+      ttlMs: MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+    });
+    expect(Option.isSome(stored)).toBe(true);
+    if (Option.isSome(stored)) {
+      const decoded = yield* decodePullRequestSummary(stored.value.payloadJson);
+      expect(decoded.title).toBe("Fresh v2");
     }
   }),
 );

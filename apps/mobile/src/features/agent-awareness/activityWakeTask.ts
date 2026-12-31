@@ -24,6 +24,8 @@ if (Platform.OS === "android") {
           ): void;
         }>("T3AgentNotifications");
         try {
+          const { runtime, prepareMobileRelay } = await import("../../lib/runtime");
+          await prepareMobileRelay();
           const [
             { readNoiseAgentActivity },
             { noiseActivityNotification },
@@ -37,7 +39,6 @@ if (Platform.OS === "android") {
             import("../../i18n/locales"),
             import("../../persistence/imperative"),
           ]);
-          const { runtime } = await import("../../lib/runtime");
           const [{ states, preferences }, resolve] = await Promise.all([
             runtime.runPromise(readNoiseAgentActivity(environmentId, userId, deviceId)),
             loadPreferences().then((stored) =>

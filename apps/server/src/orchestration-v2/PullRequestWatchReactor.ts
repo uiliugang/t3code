@@ -127,6 +127,21 @@ interface WatchTarget {
   readonly watch: ThreadPullRequestWatch;
 }
 
+function isSnoozed(
+  thread: Pick<ProjectionStore.ProjectionThreadPullRequests, "snoozedUntil">,
+  nowMs: number,
+): boolean {
+  const snoozedUntil: unknown = thread.snoozedUntil;
+  if (snoozedUntil == null) return false;
+  const epochMs =
+    typeof snoozedUntil === "string"
+      ? Date.parse(snoozedUntil)
+      : DateTime.isDateTime(snoozedUntil)
+        ? DateTime.toEpochMillis(snoozedUntil)
+        : Number.NaN;
+  return Number.isFinite(epochMs) && epochMs > nowMs;
+}
+
 interface WatchGroup {
   readonly key: string;
   readonly targets: ReadonlyArray<WatchTarget>;
@@ -1189,6 +1204,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const pass = Effect.fnUntraced(
     function* (changed: string | undefined, options?: { readonly onlyIfUnread?: boolean }) {
       held.clear();
+      const now = yield* Clock.currentTimeMillis;
       const threads = yield* projections.getThreadsWithPullRequests(undefined, {
         watchedOnly: true,
       });
@@ -1222,6 +1238,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         }
         // The watch must survive a failed handoff, but it cannot wake the source during the move.
         if (target.thread.handoff?.state === "departing") continue;
+        // Pause independent watch polling while the thread is snoozed; keep the watch so it resumes
+        // when the snooze expires, but never pause an auto-merge the user armed.
+        if (target.watch.autoMerge === undefined && isSnoozed(target.thread, now)) continue;
         // Group by project because checkout access differs; one failure must not end another project's watches.
         const key = `${target.thread.projectId} ${threadPullRequestKeyOf(target.link)}`;
         byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), target]);

@@ -1,3 +1,4 @@
+import { isManagedExecutionThread, isVerificationThread } from "./managedExecutionThread.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -501,7 +502,7 @@ export const make = Effect.gen(function* () {
       // The CLI and agents launch threads for the user too. A delegated task or a workflow step
       // reports its cancelled run to whoever waits for it instead.
       const launchedForUser =
-        !isDelegatedAppThread(projection.thread) && projection.thread.workflowRun == null;
+        !isDelegatedAppThread(projection.thread) && !isManagedExecutionThread(projection.thread);
       const preparingMessageIds = new Set(
         unstartedRuns.flatMap((run) => (run.status === "preparing" ? [run.userMessageId] : [])),
       );
@@ -1348,6 +1349,7 @@ export const make = Effect.gen(function* () {
               ),
             );
             const enabled =
+              !isVerificationThread(projection.thread) &&
               continueAfterRestart !== null &&
               resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
                 .continueThreadsAfterServerUpdate;
@@ -1448,6 +1450,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
           if (
+            isVerificationThread(projection.thread) ||
             !resolveProjectSettings(enabled, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate
           )

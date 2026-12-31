@@ -1,3 +1,15 @@
+import {
+  VerificationCandidateManifest,
+  VerificationError,
+  type VerificationRepoTarget,
+  type VerificationRunId,
+  type WorkspaceCheckoutIdentity,
+} from "@t3tools/contracts";
+import { canonicalRepositoryCloneKey } from "@t3tools/shared/git";
+import type * as VcsProcess from "../vcs/VcsProcess.ts";
+import { hasVerificationGitlink, verificationGit } from "../verification/git.ts";
+import { computeRepoKeyHash, computeCandidateBundleSha } from "../verification/hash.ts";
+import { residualNestedRepositories } from "../workspace/residualDirectories.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import { withWorkspaceLeases } from "../workspace/workspaceLease.ts";
 import {
@@ -191,7 +203,60 @@ export const nestedScopePaths = Effect.fn("CheckpointService.nestedScopePaths")(
   return nested as NestedScopePaths;
 });
 
+type VerificationWorkspace = VerificationRepoTarget & {
+  readonly cwd: string;
+  readonly identity: WorkspaceCheckoutIdentity;
+  readonly conversationOnly?: boolean;
+};
+type VerificationTreeDiff = {
+  path: string;
+  status: "added" | "modified" | "deleted" | "mode_changed";
+  isSymlink: boolean;
+};
+type VerificationOperation<A> = Effect.Effect<A, VerificationError, VcsProcess.VcsProcess>;
+const isManifest = Schema.is(VerificationCandidateManifest);
+const verificationRef = /^refs\/t3\/verification\/[a-zA-Z0-9_-]+\/[a-f0-9]{16}\/attempt-\d+$/;
+const unavailable = (cause?: unknown) =>
+  new VerificationError({
+    code: "execution",
+    reasonCode: "checkpoint_unavailable",
+    message: "The verification checkpoint is unavailable.",
+    cause,
+  });
+const incomplete = (cause?: unknown) =>
+  new VerificationError({
+    code: "execution",
+    reasonCode: "candidate_incomplete",
+    message: "The candidate could not be captured completely.",
+    cause,
+  });
+const sameRepo = (left: VerificationRepoTarget, right: VerificationRepoTarget) =>
+  left.repoIdentity.kind === right.repoIdentity.kind &&
+  left.repoIdentity.canonicalId === right.repoIdentity.canonicalId;
+
 export interface CheckpointServiceV2Shape {
+  readonly captureVerificationManifest: (input: {
+    repositories: ReadonlyArray<VerificationWorkspace>;
+    runId: VerificationRunId;
+    sequence: number;
+    baseline?: VerificationCandidateManifest;
+  }) => VerificationOperation<VerificationCandidateManifest>;
+  readonly verifyVerificationManifest: (input: {
+    repositories: ReadonlyArray<VerificationWorkspace>;
+    manifest: VerificationCandidateManifest;
+  }) => VerificationOperation<
+    { unchanged: true } | { unchanged: false; driftedRepoKeys: ReadonlyArray<string> }
+  >;
+  readonly diffTreesRaw: (input: {
+    cwd: string;
+    fromTreeSha: string;
+    toTreeSha: string;
+  }) => VerificationOperation<ReadonlyArray<VerificationTreeDiff>>;
+  readonly deleteVerificationRefs: (input: {
+    cwd: string;
+    refs: ReadonlyArray<string>;
+  }) => VerificationOperation<void>;
+
   readonly prepareRootRunScope: (input: {
     readonly threadId: ThreadId;
     readonly runId: RunId;
@@ -1786,7 +1851,242 @@ export const layer: Layer.Layer<
     const deleteStaleRefs: CheckpointServiceV2Shape["deleteStaleRefs"] = (input) =>
       input.scope.workspace === undefined ? deleteStaleRefsSingle(input) : Effect.void;
 
+    const lockVerification = <A, E, R>(
+      repos: ReadonlyArray<VerificationWorkspace>,
+      effect: Effect.Effect<A, E, R>,
+    ) => {
+      const cwds = [...new Set(repos.map((repo) => repo.cwd))].sort();
+      return withWorkspaceLeases(
+        cwds.map((cwd) => "checkout:" + cwd),
+        cwds.reduceRight((next, cwd) => withWorkspaceLock(cwd, next), effect),
+      );
+    };
+
+    const identityMatches = Effect.fn("CheckpointService.identityMatches")(function* (
+      repo: VerificationWorkspace,
+    ) {
+      const { cwd, repoIdentity, identity } = repo;
+      if (
+        Option.isNone(repositoryResolver) ||
+        identity.checkoutRoot !== cwd ||
+        !(yield* repositoryResolver.value.verify(identity).pipe(Effect.isSuccess))
+      )
+        return false;
+      if (repoIdentity.kind === "local") return identity.commonDir === repoIdentity.canonicalId;
+      const origin = yield* verificationGit(cwd, ["remote", "get-url", "origin"]).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      return (
+        origin !== null && canonicalRepositoryCloneKey(origin.trim()) === repoIdentity.canonicalId
+      );
+    });
+
+    const strictSnapshot = Effect.fn("CheckpointService.strictSnapshot")(function* (
+      repo: VerificationWorkspace,
+      checkpointRef: CheckpointRef,
+    ) {
+      const { cwd } = repo;
+      const snapshot: { commit: string; tree: string; captureIncomplete: boolean }[] = [];
+      if (repo.conversationOnly || !(yield* identityMatches(repo))) return yield* unavailable();
+      const head = (yield* verificationGit(cwd, ["rev-parse", "--verify", "HEAD"])).trim();
+      yield* checkpointStore
+        .captureCheckpoint({
+          cwd,
+          checkpointRef,
+          onVerificationSnapshot: (value) => snapshot.push(value),
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            cause._tag === "VcsCheckpointSizeLimitError" ? incomplete(cause) : unavailable(cause),
+          ),
+        );
+      const result = snapshot[0];
+      if (!result || result.captureIncomplete) return yield* incomplete();
+      const nested = yield* residualNestedRepositories(cwd).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(unavailable),
+      );
+      if (
+        nested.length > 0 ||
+        (yield* hasVerificationGitlink(cwd, ["ls-tree", "-r", "-z", result.tree]))
+      )
+        return yield* incomplete();
+      if (
+        !(yield* identityMatches(repo)) ||
+        (yield* verificationGit(cwd, ["rev-parse", "--verify", "HEAD"])).trim() !== head
+      )
+        return yield* unavailable();
+      return { ...result, head };
+    });
+
+    const captureVerificationManifest: CheckpointServiceV2Shape["captureVerificationManifest"] =
+      Effect.fn("CheckpointService.captureVerificationManifest")(function* ({
+        repositories,
+        runId,
+        sequence,
+        baseline,
+      }) {
+        if (
+          !repositories.length ||
+          repositories.length > 32 ||
+          new Set(repositories.map((repo) => repo.repoKey)).size !== repositories.length ||
+          !Number.isSafeInteger(sequence) ||
+          sequence < 0 ||
+          (baseline && baseline.repoSnapshots.length !== repositories.length)
+        )
+          return yield* incomplete();
+        const created: Array<{ cwd: string; ref: string; commit: string }> = [];
+        return yield* lockVerification(
+          repositories,
+          Effect.gen(function* () {
+            const snapshots = yield* Effect.forEach(repositories, (repo) =>
+              Effect.gen(function* () {
+                const { cwd, repoKey, repoIdentity } = repo;
+                const prior = baseline?.repoSnapshots.find((row) => row.repoKey === repoKey);
+                if (baseline && (!prior || !sameRepo(repo, prior))) return yield* unavailable();
+                const checkpointRef = CheckpointRef.make(
+                  `refs/t3/verification/${runId}/${computeRepoKeyHash(repoKey)}/attempt-${sequence}`,
+                );
+                if (!verificationRef.test(checkpointRef)) return yield* unavailable();
+                const { head, tree, commit } = yield* strictSnapshot(repo, checkpointRef);
+                yield* verificationGit(cwd, [
+                  "update-ref",
+                  "--no-deref",
+                  checkpointRef,
+                  commit,
+                  "",
+                ]).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => created.push({ cwd, ref: checkpointRef, commit })),
+                  ),
+                  Effect.uninterruptible,
+                );
+                return Object.freeze({
+                  repoKey,
+                  repoIdentity: Object.freeze({ ...repoIdentity }),
+                  baseCommitSha: prior?.baseCommitSha ?? head,
+                  baselineTreeSha: prior?.baselineTreeSha ?? tree,
+                  candidateCommitSha: commit,
+                  candidateTreeSha: tree,
+                  checkpointRef,
+                });
+              }),
+            );
+            const candidateBundleSha = computeCandidateBundleSha(snapshots);
+            const manifest = Object.freeze({
+              schemaVersion: 1 as const,
+              repoSnapshots: Object.freeze(snapshots),
+              baselineBundleSha: baseline?.baselineBundleSha ?? candidateBundleSha,
+              candidateBundleSha,
+            });
+            if (!isManifest(manifest)) return yield* incomplete();
+            return manifest;
+          }).pipe(
+            Effect.onError(() =>
+              Effect.forEach(
+                created,
+                ({ cwd, ref, commit }) =>
+                  verificationGit(cwd, ["update-ref", "--no-deref", "-d", ref, commit]).pipe(
+                    Effect.catch(() =>
+                      Effect.logWarning("Verification ref rollback failed", { ref }),
+                    ),
+                  ),
+                { discard: true },
+              ),
+            ),
+          ),
+        );
+      });
+
+    const verifyVerificationManifest: CheckpointServiceV2Shape["verifyVerificationManifest"] =
+      Effect.fn("CheckpointService.verifyVerificationManifest")(function* ({
+        repositories,
+        manifest,
+      }) {
+        return yield* lockVerification(
+          repositories,
+          Effect.gen(function* () {
+            const missing = new Map(manifest.repoSnapshots.map((repo) => [repo.repoKey, repo]));
+            const drifted = new Set<string>();
+            for (const repo of repositories) {
+              const expected = missing.get(repo.repoKey);
+              missing.delete(repo.repoKey);
+              if (
+                !expected ||
+                !sameRepo(repo, expected) ||
+                !(yield* strictSnapshot(repo, expected.checkpointRef).pipe(
+                  Effect.map((current) => current.tree === expected.candidateTreeSha),
+                  Effect.orElseSucceed(() => false),
+                ))
+              )
+                drifted.add(repo.repoKey);
+            }
+            for (const key of missing.keys()) drifted.add(key);
+            return drifted.size === 0
+              ? { unchanged: true as const }
+              : { unchanged: false as const, driftedRepoKeys: [...drifted].sort() };
+          }),
+        );
+      });
+
+    const diffTreesRaw: CheckpointServiceV2Shape["diffTreesRaw"] = Effect.fn(
+      "CheckpointService.diffTreesRaw",
+    )(function* ({ cwd, fromTreeSha, toTreeSha }) {
+      if (![fromTreeSha, toTreeSha].every((sha) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)))
+        return yield* unavailable();
+      const fields = (yield* verificationGit(cwd, [
+        "diff-tree",
+        "--raw",
+        "--no-commit-id",
+        "-r",
+        "--no-renames",
+        "-z",
+        fromTreeSha,
+        toTreeSha,
+        "--",
+      ])).split("\0");
+      const changes: VerificationTreeDiff[] = [];
+      for (let index = 0; index < fields.length - 1; index += 2) {
+        const header = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([ADMT])$/.exec(fields[index]!);
+        const path = fields[index + 1];
+        if (!header || !path) return yield* incomplete();
+        const [, before, after, change] = header;
+        changes.push({
+          path,
+          status:
+            change === "A"
+              ? "added"
+              : change === "D"
+                ? "deleted"
+                : before !== after
+                  ? "mode_changed"
+                  : "modified",
+          isSymlink: before === "120000" || after === "120000",
+        });
+      }
+      return changes;
+    });
+
+    const deleteVerificationRefs: CheckpointServiceV2Shape["deleteVerificationRefs"] = Effect.fn(
+      "CheckpointService.deleteVerificationRefs",
+    )(function* ({ cwd, refs }) {
+      if (refs.some((ref) => !verificationRef.test(ref))) return yield* unavailable();
+      yield* withWorkspaceLock(
+        cwd,
+        Effect.forEach(
+          refs,
+          (ref) => verificationGit(cwd, ["update-ref", "--no-deref", "-d", ref]),
+          { discard: true },
+        ),
+      );
+    });
+
     return CheckpointServiceV2.of({
+      captureVerificationManifest,
+      verifyVerificationManifest,
+      diffTreesRaw,
+      deleteVerificationRefs,
       prepareRootRunScope: (input) =>
         makeRootRunScope({ ...input, idAllocator }).pipe(
           Effect.mapError(

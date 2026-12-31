@@ -1,6 +1,7 @@
 import {
   OrchestratorMcpFailure,
   WorkItem,
+  WorkItemVerificationSummary,
   WorkItemCommandInput,
   WorkItemListInput,
   WorkItemListResult,
@@ -89,13 +90,23 @@ export const WorkItemToolkit = Toolkit.make(
   }).annotate(Tool.Destructive, true),
   Tool.make("work_item_list", {
     ...shared,
-    description: "List project tasks and executions (defaults to caller's).",
+    description: "List project tasks and runs (yours by default).",
     parameters: WorkItemListInput.mapFields(Struct.omit(["issueUrls"])),
     success: WorkItemListResult,
   }).annotate(Tool.Readonly, true),
+  Tool.make("work_item_verification_status", {
+    ...shared,
+    description: "Last verification status or null.",
+    parameters: Schema.Struct({ id: WorkItem.fields.id }),
+    success: Schema.NullOr(
+      WorkItemVerificationSummary.mapFields(
+        Struct.pick(["status", "attemptCount", "latestReasonCode", "stale"]),
+      ),
+    ),
+  }).annotate(Tool.Readonly, true),
   Tool.make("work_item_get", {
     ...shared,
-    description: "Read a task's revision, criteria, sources and agent results.",
+    description: "Read revision, criteria, sources and results.",
     parameters: Schema.Struct({
       id: WorkItem.fields.id,
       projectId: Schema.optional(WorkItem.fields.projectId),
@@ -104,22 +115,20 @@ export const WorkItemToolkit = Toolkit.make(
   }).annotate(Tool.Readonly, true),
   Tool.make("work_item_create", {
     ...shared,
-    description:
-      "Create task (goal, constraints, criteria) without starting agents. Reuse commandId after lost reply.",
+    description: "Create task without starting agents. Retry with same commandId.",
     parameters: create.mapFields(Struct.omit(["type", "images"])),
     success: WorkItemMutationResult,
   }).annotate(Tool.Destructive, true),
   Tool.make("work_item_update", {
     ...shared,
-    description:
-      "Edit future executions with expectedVersion; running agents keep their snapshot. Preserve scope.",
+    description: "Edit future runs only. Keep scope and use expectedVersion.",
     parameters: update.mapFields(Struct.omit(["type"])),
     success: WorkItemMutationResult,
   }).annotate(Tool.Destructive, true),
   Tool.make("work_item_start", {
     ...shared,
     description:
-      "Start requested participants with current specRevision (own thread/checkout; concurrent). Retry with same commandId.",
+      "Start participants with current specRevision (own thread/checkout; concurrent). Retry with same commandId.",
     parameters: start.mapFields(({ type: _type, participants: _participants, ...fields }) => ({
       ...fields,
       participants: Schema.Array(
@@ -132,14 +141,14 @@ export const WorkItemToolkit = Toolkit.make(
     .annotate(Tool.OpenWorld, true),
   Tool.make("work_item_stop", {
     ...shared,
-    description: "Stop executionId, or all task executions if omitted; keep others running.",
+    description: "Stop executionId or task executions (not verified).",
     parameters: stop.mapFields(Struct.omit(["type"])),
     success: WorkItemMutationResult,
   }).annotate(Tool.Destructive, true),
   Tool.make("work_item_report", {
     ...shared,
     description:
-      "Report progress, evidence and open issues for your execution and specRevision. Does not accept the task.",
+      "Report progress, evidence and issues for your current specRevision. No acceptance.",
     parameters: report.mapFields(Struct.omit(["type"])),
     success: WorkItemMutationResult,
   })
@@ -147,8 +156,7 @@ export const WorkItemToolkit = Toolkit.make(
     .annotate(Tool.Destructive, false),
   Tool.make("work_item_submit", {
     ...shared,
-    description:
-      "Submit your execution for user review while peers continue. Finished runs/tests don't imply acceptance.",
+    description: "Submit for user review. Peers continue. Passing tests never imply acceptance.",
     parameters: report.mapFields(Struct.omit(["type", "submitted"])),
     success: WorkItemMutationResult,
   })

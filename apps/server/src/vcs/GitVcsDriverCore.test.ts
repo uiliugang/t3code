@@ -834,6 +834,94 @@ it.effect.each(["an existing"] as const)(
     ).pipe(Effect.provide(layerTest)),
 );
 
+// Holds one completed full ref read until released, like a slow remote scan.
+const makeGatedFullRefsSpawner = () =>
+  Effect.gen(function* () {
+    const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const captured = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>();
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.gen(function* () {
+        const handle = yield* delegate.spawn(command);
+        if (!ChildProcess.isStandardCommand(command)) return handle;
+        const args = command.args.map(String);
+        if (!args.includes("for-each-ref") || !args.includes("refs/remotes")) return handle;
+        yield* Deferred.done(exit, yield* Effect.exit(handle.exitCode));
+        yield* Deferred.succeed(captured, undefined);
+        yield* Deferred.await(release);
+        return ChildProcessSpawner.makeHandle({
+          ...handle,
+          exitCode: Deferred.await(exit),
+        });
+      }),
+    );
+    return { spawner, captured, release };
+  });
+
+it.effect(
+  "keeps status and local ref queries responsive while a full ref snapshot is loading",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { spawner, captured, release } = yield* makeGatedFullRefsSpawner();
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+
+        const fullRefs = yield* driver
+          .listRefs({ cwd })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(captured);
+
+        const status = yield* driver.statusDetailsLocal(cwd);
+        assert.equal(status.branch, initialBranch);
+        const localRefs = yield* driver.listRefs({ cwd, refKind: "local" });
+        assert.isTrue(localRefs.refs.find((ref) => ref.name === initialBranch)?.current);
+
+        yield* Deferred.succeed(release, undefined);
+        const complete = yield* Fiber.join(fullRefs);
+        assert.isTrue(complete.refs.find((ref) => ref.name === initialBranch)?.current);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("invalidates a loading ref snapshot after an outside checkout switches the branch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { spawner, captured, release } = yield* makeGatedFullRefsSpawner();
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const cwd = yield* makeTmpDir();
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+
+      assert.equal((yield* driver.statusDetailsLocal(cwd)).branch, initialBranch);
+
+      const pendingRefs = yield* driver
+        .listRefs({ cwd })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(captured);
+
+      yield* git(cwd, ["branch", "made-while-loading"]);
+      yield* git(cwd, ["switch", "-c", "feature/outside"]);
+      assert.equal((yield* driver.statusDetailsLocal(cwd)).branch, "feature/outside");
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pendingRefs);
+
+      const refs = (yield* driver.listRefs({ cwd })).refs;
+      assert.isTrue(refs.find((ref) => ref.name === "feature/outside")?.current);
+      assert.isFalse(refs.find((ref) => ref.name === initialBranch)?.current);
+      assert.isDefined(refs.find((ref) => ref.name === "made-while-loading"));
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(["on a branch", "detached", "unborn"] as const)(
   "reuses the cached repository layout for review requests when %s",
   (state) =>

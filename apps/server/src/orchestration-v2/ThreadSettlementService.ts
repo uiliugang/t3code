@@ -1,3 +1,4 @@
+import { makeVerificationGuard } from "./managedExecutionThread.ts";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -408,6 +409,7 @@ function autoSettlementSettingsKey(settings: import("@t3tools/contracts").Server
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const verificationActive = yield* makeVerificationGuard;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const git = yield* GitManager.GitManager;
@@ -450,7 +452,7 @@ export const make = Effect.gen(function* () {
   ): Effect.fn.Return<"cleaned" | "changed" | "failed"> {
     const thread = yield* readThread(threadId);
     // The thread vanished before its runtime was retired, so nothing is left to clean.
-    if (thread === null) return "changed";
+    if (thread === null || (yield* verificationActive(thread))) return "changed";
     const result = yield* Effect.result(
       resourceCleanup.cleanupRuntime({
         threadId,
@@ -569,6 +571,7 @@ export const make = Effect.gen(function* () {
       // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
       const settleThread = Effect.fnUntraced(
         function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
+          if (thread.verificationRun && (yield* verificationActive(thread))) return null;
           if (settlesWithoutTimer(thread)) {
             if (isSnoozed(thread, nowMs)) return null;
             if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
@@ -1110,6 +1113,7 @@ export const make = Effect.gen(function* () {
       if (!pendingSettleScripts.isQueued(threadId, queuedAt)) return;
       // Read the thread once the slot is held: it may have re-engaged, moved or gone while queued.
       const settled = yield* readThread(threadId);
+      if (settled && (yield* verificationActive(settled))) return;
       if (settled === null || settled.deletedAt !== null || settled.settledOverride !== "settled")
         return yield* dequeue;
       const settledAt = settled.settledAt;

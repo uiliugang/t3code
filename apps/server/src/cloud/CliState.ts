@@ -16,6 +16,7 @@ import {
   RELAY_URL_SECRET,
 } from "./config.ts";
 
+export const CLOUD_CLI_PERSONAL_RELAY_SECRET = "cloud-cli-personal-relay";
 export const CLOUD_CLI_DESIRED_LINK_SECRET = "cloud-cli-desired-link";
 
 /**
@@ -87,6 +88,7 @@ export const clearPersistedCloudLink = Effect.gen(function* () {
   yield* Effect.all(
     [
       secrets.remove(CLOUD_CLI_DESIRED_LINK_SECRET),
+      secrets.remove(CLOUD_CLI_PERSONAL_RELAY_SECRET),
       secrets.remove(CLOUD_LINKED_USER_ID),
       secrets.remove(RELAY_URL_SECRET),
       secrets.remove(RELAY_ISSUER_SECRET),

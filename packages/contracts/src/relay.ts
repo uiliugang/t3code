@@ -205,6 +205,7 @@ export const RelayManagedEndpointRecoveryResponse = Schema.Struct({
 export type RelayManagedEndpointRecoveryResponse = typeof RelayManagedEndpointRecoveryResponse.Type;
 
 export const RelayLinkProofRequest = Schema.Struct({
+  personalRelayUrl: Schema.optional(Schema.String),
   challenge: Schema.String,
   relayIssuer: Schema.String,
   endpoint: RelayManagedEndpoint,
@@ -213,6 +214,7 @@ export const RelayLinkProofRequest = Schema.Struct({
 export type RelayLinkProofRequest = typeof RelayLinkProofRequest.Type;
 
 export const RelayEnvironmentConfigRequest = Schema.Struct({
+  personalRelayUrl: Schema.optional(Schema.String),
   relayUrl: Schema.String,
   relayIssuer: Schema.optional(Schema.String),
   cloudUserId: Schema.String,

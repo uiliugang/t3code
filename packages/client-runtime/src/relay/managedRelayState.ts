@@ -664,7 +664,7 @@ export function createManagedRelayQueryManager(
           const relay = yield* ManagedRelay.ManagedRelayClient;
           return yield* observe(
             { ...base, stage: "relay-request" },
-            relay.listEnvironments({ clerkToken }),
+            relay.listEnvironments({ clerkToken, primaryOnly: true }),
           );
         }).pipe(logListingFailure("environment")),
       )

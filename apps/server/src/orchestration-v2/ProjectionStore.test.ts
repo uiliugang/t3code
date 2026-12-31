@@ -29,8 +29,11 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
+  VerificationRunId,
+  WorkItemId,
   WorkspaceRevisionId,
   isLiveSubagentShell,
   isListedThreadLineage,
@@ -5373,6 +5376,426 @@ it.effect(
           "malformed JSON",
         );
       }
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "getWatchdogThreadSnapshot returns every watchdog field without full shell item, fork, or event work",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make("project:watchdog-snapshot");
+      const id = (name: string) => ThreadId.make(`thread:watchdog-snapshot:${name}`);
+      const failedId = id("failed");
+      const runningId = id("running");
+      const backgroundId = id("background");
+      const botId = id("archived-bot");
+      const archivedWorkerId = id("archived-worker");
+      const settledWorkerId = id("settled-worker");
+      const failedRunId = RunId.make("run:watchdog-snapshot:failed");
+      const runningRunId = RunId.make("run:watchdog-snapshot:running");
+      const backgroundRunId = RunId.make("run:watchdog-snapshot:background");
+      const failedNodeId = NodeId.make("node:watchdog-snapshot:failed");
+      const runningNodeId = NodeId.make("node:watchdog-snapshot:running");
+      const snoozedUntil = DateTime.add(now, { minutes: 10 });
+      const workflowRun = {
+        environmentId: EnvironmentId.make("environment:watchdog-snapshot"),
+        runId: "workflow-run-1",
+        workflow: "review",
+        step: "inspect",
+      };
+      const verificationRun = {
+        workItemId: WorkItemId.make("item:watchdog-snapshot"),
+        runId: VerificationRunId.make("verification:watchdog-snapshot"),
+      };
+
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:failed",
+          makeThread(failedId, now, {
+            projectId,
+            title: "Failed thread",
+            snoozedUntil,
+            workflowRun,
+          }),
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:watchdog-snapshot:run:failed",
+          "run.created",
+          makeRun(failedId, failedRunId, now, {
+            status: "failed",
+            rootNodeId: failedNodeId,
+            completedAt: now,
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:watchdog-snapshot:error:failed",
+          {
+            id: TurnItemId.make("item:watchdog-snapshot:failed-error"),
+            threadId: failedId,
+            runId: failedRunId,
+            nodeId: failedNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: "Provider failed",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "error",
+            failure: {
+              class: "provider_error",
+              message: "Provider exploded.",
+              resetAt: null,
+              code: "E_WATCHDOG",
+              retryable: true,
+            },
+          },
+          now,
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:watchdog-snapshot:interrupt:failed",
+          {
+            id: TurnItemId.make("item:watchdog-snapshot:failed-interrupt"),
+            threadId: failedId,
+            runId: failedRunId,
+            nodeId: failedNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: "Stopping",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "run_interrupt_request",
+            message: "Stopping",
+          },
+          now,
+        ),
+      );
+
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:running",
+          makeThread(runningId, now, { projectId, title: "Running thread", verificationRun }),
+        ),
+      );
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:watchdog-snapshot:provider:running",
+          makeProviderThread(runningId, ProviderThreadId.make("provider:watchdog-snapshot"), now, {
+            pendingBackgroundTasks: [{ taskId: "watch", kind: "monitor", awaited: true }],
+          }),
+          now,
+          runningId,
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:watchdog-snapshot:run:running",
+          "run.created",
+          makeRun(runningId, runningRunId, now, {
+            status: "running",
+            rootNodeId: runningNodeId,
+            completedAt: null,
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:watchdog-snapshot:wait:running",
+          makeDynamicToolItem(runningId, TurnItemId.make("item:watchdog-snapshot:wait"), now, {
+            runId: runningRunId,
+            nodeId: runningNodeId,
+            status: "waiting",
+            toolName: "t3_thread_wait",
+            input: {},
+            completedAt: null,
+          }),
+          now,
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:watchdog-snapshot:secret:running",
+          {
+            id: TurnItemId.make("item:watchdog-snapshot:secret"),
+            threadId: runningId,
+            runId: runningRunId,
+            nodeId: runningNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 4,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "secret_request",
+            label: "Test credential",
+            reason: "Test pending input",
+            secretStatus: "pending",
+          },
+          now,
+        ),
+      );
+      yield* store.apply({
+        id: EventId.make("event:watchdog-snapshot:message:running"),
+        type: "message.updated",
+        threadId: runningId,
+        occurredAt: now,
+        payload: makeMessage(
+          runningId,
+          MessageId.make("message:watchdog-snapshot:running-user"),
+          now,
+          {
+            role: "user",
+            createdBy: "user",
+            creationSource: "web",
+            text: "Please keep going",
+          },
+        ),
+      });
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:background",
+          makeThread(backgroundId, now, { projectId, title: "Background thread" }),
+        ),
+      );
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:watchdog-snapshot:provider:background",
+          makeProviderThread(
+            backgroundId,
+            ProviderThreadId.make("provider:watchdog-snapshot:background"),
+            now,
+            { pendingBackgroundTasks: [{ taskId: "bg-task", kind: "command", awaited: true }] },
+          ),
+          now,
+          backgroundId,
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:watchdog-snapshot:run:background",
+          "run.created",
+          makeRun(backgroundId, backgroundRunId, now, { completedAt: now }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:bot",
+          makeThread(botId, now, {
+            projectId,
+            title: "Bot",
+            archivedAt: now,
+            settledOverride: "settled",
+            settledAt: now,
+          }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:archived-worker",
+          makeThread(archivedWorkerId, now, {
+            projectId,
+            title: "Archived worker",
+            archivedAt: now,
+          }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:settled-worker",
+          makeThread(settledWorkerId, now, {
+            projectId,
+            title: "Settled worker",
+            settledOverride: "settled",
+            settledAt: now,
+          }),
+        ),
+      );
+
+      const traced = traceSqlStatements();
+      const snapshot = yield* store
+        .getWatchdogThreadSnapshot({
+          location: "active",
+          listedOnly: true,
+          unsettledOnly: true,
+          includeThreadIds: [botId],
+        })
+        .pipe(Effect.withTracer(traced.tracer));
+      assert.isTrue(
+        !traced.statements.some((statement) =>
+          statement.includes("orchestration_v2_projection_thread_item_counts"),
+        ),
+      );
+      assert.isTrue(!traced.statements.some((statement) => /WITH\s+RECURSIVE/i.test(statement)));
+      assert.isTrue(
+        !traced.statements.some((statement) =>
+          statement.includes("orchestration_v2_projection_plans"),
+        ),
+      );
+      assert.isTrue(
+        !traced.statements.some((statement) => /FROM\s+orchestration_events/i.test(statement)),
+      );
+      assert.isTrue(
+        !traced.statements.some((statement) => statement.includes("SELECT MAX(sequence)")),
+      );
+
+      assert.sameMembers(
+        snapshot.threads.map((thread) => thread.id),
+        [failedId, runningId, backgroundId],
+      );
+      assert.sameMembers(
+        snapshot.archivedThreads.map((thread) => thread.id),
+        [botId],
+      );
+
+      const sql = yield* SqlClient.SqlClient;
+      const watchdogQuery = traced.statements.find(
+        (statement) =>
+          statement.includes("latest_run_stop_requested") &&
+          statement.includes("FROM orchestration_v2_projection_threads t"),
+      );
+      assert.isDefined(watchdogQuery);
+      const watchdogPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${watchdogQuery}`,
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.include(watchdogPlan, "orchestration_v2_projection_threads_active_shell_idx");
+      assert.notMatch(watchdogPlan, /(?:^|\n)SCAN t2?(?=\n|$)/);
+      assert.match(
+        watchdogPlan,
+        /SCAN t2 USING (COVERING )?INDEX orchestration_v2_projection_threads_active_shell_idx/,
+      );
+      assert.match(watchdogPlan, /SEARCH t USING (INDEX|COVERING INDEX) /);
+
+      const fullShell = yield* store.getShellSnapshot();
+      const fullById = new Map(
+        [...fullShell.threads, ...fullShell.archivedThreads].map((thread) => [thread.id, thread]),
+      );
+      const watchdogView = (thread: ProjectionStore.WatchdogThreadShell) => ({
+        id: thread.id,
+        title: thread.title,
+        status: thread.status,
+        activeRunId: thread.activeRunId,
+        latestRunId: thread.latestRunId,
+        activityRunStatus: thread.activityRunStatus ?? null,
+        activityRunStartedAt: thread.activityRunStartedAt ?? null,
+        latestRunStartedAt: thread.latestRunStartedAt ?? null,
+        latestRunStopRequested: thread.latestRunStopRequested ?? false,
+        latestUserMessageAt: thread.latestUserMessageAt,
+        updatedAt: thread.updatedAt,
+        deletedAt: thread.deletedAt,
+        archivedAt: thread.archivedAt,
+        settledAt: thread.settledAt,
+        settledOverride: thread.settledOverride,
+        snoozedUntil: thread.snoozedUntil ?? null,
+        lineage: thread.lineage,
+        workflowRun: thread.workflowRun ?? null,
+        verificationRun: thread.verificationRun ?? null,
+        pendingRuntimeRequest: thread.pendingRuntimeRequest,
+        pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
+        blockedOnThreadWait: thread.blockedOnThreadWait ?? false,
+        lastError: thread.lastError ?? null,
+        lastErrorClass: thread.lastErrorClass ?? null,
+        lastErrorCode: thread.lastErrorCode ?? null,
+      });
+      for (const thread of [...snapshot.threads, ...snapshot.archivedThreads]) {
+        const full = fullById.get(thread.id);
+        assert.isDefined(full);
+        assert.deepEqual(watchdogView(thread), watchdogView(full!));
+      }
+
+      const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+      const failed = byId.get(failedId)!;
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.latestRunId, failedRunId);
+      assert.equal(failed.latestRunStopRequested, true);
+      assert.equal(failed.lastError, "Provider exploded.");
+      assert.equal(failed.lastErrorClass, "provider_error");
+      assert.equal(failed.lastErrorCode, "E_WATCHDOG");
+      assert.deepEqual(failed.snoozedUntil, snoozedUntil);
+      assert.deepEqual(failed.workflowRun, workflowRun);
+
+      const running = byId.get(runningId)!;
+      assert.deepEqual(running.verificationRun, verificationRun);
+      assert.equal(running.status, "running");
+      assert.equal(running.activeRunId, runningRunId);
+      assert.equal(running.activityRunStatus, "running");
+      assert.isNotNull(running.activityRunStartedAt);
+      assert.isNotNull(running.latestRunStartedAt);
+      assert.isNotNull(running.latestUserMessageAt);
+      assert.isNotNull(running.pendingRuntimeRequest);
+      assert.equal(running.blockedOnThreadWait, true);
+
+      const background = byId.get(backgroundId)!;
+      assert.deepEqual(
+        background.pendingBackgroundTasks?.map((task) => [task.taskId, task.kind]),
+        [["bg-task", "command"]],
+      );
+
+      const targeted = yield* store.getWatchdogThreadSnapshot({
+        threadIds: [runningId],
+        includeThreadIds: [botId],
+      });
+      assert.sameMembers(
+        targeted.threads.map((thread) => thread.id),
+        [runningId],
+      );
+      assert.sameMembers(
+        targeted.archivedThreads.map((thread) => thread.id),
+        [botId],
+      );
+
+      // Thread ids stay subject to the active/listed/unsettled filters while include ids bypass them.
+      const restrictedTrace = traceSqlStatements();
+      const restricted = yield* store
+        .getWatchdogThreadSnapshot({
+          location: "active",
+          listedOnly: true,
+          unsettledOnly: true,
+          threadIds: [failedId, archivedWorkerId, settledWorkerId],
+          includeThreadIds: [botId],
+        })
+        .pipe(Effect.withTracer(restrictedTrace.tracer));
+      assert.sameMembers(
+        restricted.threads.map((thread) => thread.id),
+        [failedId],
+      );
+      assert.sameMembers(
+        restricted.archivedThreads.map((thread) => thread.id),
+        [botId],
+      );
+      const restrictedQuery = restrictedTrace.statements.find(
+        (statement) =>
+          statement.includes("latest_run_stop_requested") &&
+          statement.includes("FROM orchestration_v2_projection_threads t"),
+      );
+      assert.isDefined(restrictedQuery);
+      const restrictedPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${restrictedQuery}`,
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.notMatch(restrictedPlan, /(?:^|\n)SCAN t2?(?=\n|$)/);
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -20784,5 +21207,226 @@ it.effect(
       yield* dispatchAndFinish({ threadId: botThreadId, ordinal: 13, status: "completed" });
       yield* assertParity(botThreadId, { silent: true, quiet: false });
       yield* assertShellIndexCoversShells();
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "treats silentWhenNoOp scheduled runs that reply [NO_OP] as quiet in memory and SQL",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const projectId = ProjectId.make("project:silent-noop-quiet");
+      const threadId = ThreadId.make("thread:silent-noop-quiet");
+      const baseTime = DateTime.makeUnsafe("2026-12-30T00:00:00.000Z");
+      let seq = 0;
+      const nextEventId = (tag: string) => EventId.make(`event:silent-noop:${tag}:${++seq}`);
+      yield* store.apply(
+        threadCreatedEvent(nextEventId("create"), makeThread(threadId, baseTime, { projectId })),
+      );
+
+      let ordinal = 0;
+      const fileAttachment = {
+        type: "file",
+        id: "att-silent-noop",
+        name: "report.md",
+        mimeType: "text/markdown",
+        sizeBytes: 10,
+      } as const;
+      const assertQuiet = (input: {
+        readonly silent?: boolean;
+        readonly reply: string;
+        readonly extraReplies?: ReadonlyArray<string>;
+        readonly replyAttachments?: ReadonlyArray<typeof fileAttachment>;
+        readonly replyTools?: ReadonlyArray<"send_to_user" | "html_render">;
+        readonly expected: boolean;
+      }) =>
+        Effect.gen(function* () {
+          ordinal += 1;
+          const runId = RunId.make(`run:silent-noop:${ordinal}`);
+          const userId = MessageId.make(`msg:silent-noop:user:${ordinal}`);
+          const replyId = MessageId.make(`msg:silent-noop:reply:${ordinal}`);
+          const when = DateTime.add(baseTime, { seconds: ordinal * 10 });
+          const completedAt = DateTime.add(when, { seconds: 2 });
+          yield* store.apply({
+            id: nextEventId("user"),
+            type: "message.updated",
+            threadId,
+            runId,
+            occurredAt: when,
+            payload: {
+              id: userId,
+              threadId,
+              runId,
+              nodeId: null,
+              role: "user",
+              text: `scheduled prompt ${ordinal}`,
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              scheduledTaskId: ScheduledTaskId.make("task:silent-noop"),
+              ...(input.silent === undefined ? {} : { scheduledTaskSilentWhenNoOp: input.silent }),
+              createdAt: when,
+              updatedAt: when,
+            },
+          });
+          const writeReply = (
+            id: MessageId,
+            text: string,
+            attachments: ReadonlyArray<typeof fileAttachment>,
+          ) =>
+            store.apply({
+              id: nextEventId(`reply:${String(id)}`),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: DateTime.add(when, { seconds: 1 }),
+              payload: {
+                id,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "assistant",
+                text,
+                attachments: [...attachments],
+                streaming: false,
+                createdBy: "agent",
+                creationSource: "server",
+                createdAt: DateTime.add(when, { seconds: 1 }),
+                updatedAt: DateTime.add(when, { seconds: 1 }),
+              },
+            });
+          yield* writeReply(replyId, input.reply, input.replyAttachments ?? []);
+          for (const [index, text] of (input.extraReplies ?? []).entries()) {
+            yield* writeReply(
+              MessageId.make(`msg:silent-noop:reply:${ordinal}:extra:${index}`),
+              text,
+              [],
+            );
+          }
+          for (const [index, tool] of (input.replyTools ?? []).entries()) {
+            yield* store.apply({
+              id: nextEventId(`tool:${index}`),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              occurredAt: DateTime.add(when, { seconds: 1 }),
+              payload: {
+                id: TurnItemId.make(`item:silent-noop:${ordinal}:tool:${index}`),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1_000 + ordinal * 10 + index,
+                status: "completed",
+                title: tool,
+                startedAt: DateTime.add(when, { seconds: 1 }),
+                completedAt: DateTime.add(when, { seconds: 1 }),
+                updatedAt: DateTime.add(when, { seconds: 1 }),
+                type: "dynamic_tool",
+                toolName: `mcp__t3-code__${tool}`,
+                input: {},
+                output:
+                  tool === "send_to_user"
+                    ? { sentMessage: "Report ready" }
+                    : { htmlRender: { attachmentId: "att-page", title: "Page", height: 200 } },
+              },
+            });
+          }
+          yield* store.apply(
+            runEvent(
+              nextEventId("run"),
+              "run.created",
+              makeRun(threadId, runId, when, {
+                ordinal,
+                userMessageId: userId,
+                status: "completed",
+                completedAt,
+              }),
+            ),
+          );
+          const [sqlShell, projection, snapshot] = yield* Effect.all([
+            store.getThreadShell(threadId),
+            store.getThreadProjection(threadId),
+            store.getShellSnapshot(),
+          ]);
+          const memoryShell = ProjectionStore.threadShellFromProjection(projection);
+          const listed = snapshot.threads.find((shell) => shell.id === threadId);
+          assert.isNotNull(sqlShell);
+          assert.strictEqual(memoryShell.latestRunQuiet, input.expected);
+          assert.strictEqual(sqlShell!.latestRunQuiet, input.expected);
+          assert.strictEqual(listed?.latestRunQuiet, input.expected);
+        });
+
+      const longReport = "Found 2 failing tasks:\n" + "- details ".repeat(40);
+      const longNoOp = "[NO_OP] No changes detected. " + "Checked every repository. ".repeat(20);
+      yield* assertQuiet({ silent: true, reply: "[NO_OP]", expected: true });
+      yield* assertQuiet({ silent: true, reply: "[NO_OP] 无变化", expected: true });
+      yield* assertQuiet({ silent: true, reply: "", expected: true });
+      yield* assertQuiet({ silent: true, reply: "发现 2 个失败任务", expected: false });
+      yield* assertQuiet({ silent: false, reply: "[NO_OP]", expected: false });
+      yield* assertQuiet({ reply: "[NO_OP]", expected: false });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[NO_OP]",
+        extraReplies: ["Found issue"],
+        expected: false,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[NO_OP]",
+        replyAttachments: [fileAttachment],
+        expected: false,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[NO_OP]",
+        replyTools: ["send_to_user"],
+        expected: false,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[NO_OP]",
+        replyTools: ["html_render"],
+        expected: false,
+      });
+      yield* assertQuiet({ silent: true, reply: longReport, expected: false });
+      yield* assertQuiet({ silent: true, reply: longNoOp, expected: true });
+      // SQL and in-memory no-op detection stay identical across backtick wrapping and length limits.
+      yield* assertQuiet({
+        silent: true,
+        reply: `\`${" ".repeat(58)}NO_OP\``,
+        expected: true,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: `\`${" ".repeat(120)}[NO_OP]X\``,
+        expected: false,
+      });
+      yield* assertQuiet({ silent: true, reply: "```", expected: false });
+      yield* assertQuiet({
+        silent: true,
+        reply: `[NO_OP]${"`".repeat(25)}x`,
+        expected: false,
+      });
+      // NUL bytes and ASCII-only uppercasing stay identical in both paths.
+      yield* assertQuiet({ silent: true, reply: "NO_OP\u0000 important", expected: false });
+      yield* assertQuiet({ silent: true, reply: "  \u0000  ", expected: false });
+      yield* assertQuiet({ silent: true, reply: "[NO_OP] \\u0000 literal", expected: true });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[ſILENT_NO_OP] no changes detected, 123456",
+        expected: false,
+      });
+
+      assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("  `NO_OP`  "));
+      assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("SILENT_NO_OP"));
+      assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("HEARTBEAT_OK."));
+      assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("```\n[NO_OP]\n```"));
+      assert.isFalse(ProjectionStore.isSilentNoOpAssistantText("NO_OP because the build failed"));
+      assert.isFalse(ProjectionStore.isSilentNoOpAssistantText("发现 2 个失败任务"));
     }).pipe(Effect.provide(layerTest)),
 );

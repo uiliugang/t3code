@@ -4,12 +4,21 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import com.google.firebase.FirebaseApp
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class T3AgentNotificationsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("T3AgentNotifications")
+
+    Function("firebaseProjectId") {
+      try {
+        FirebaseApp.getInstance().options.projectId
+      } catch (_: IllegalStateException) {
+        null
+      }
+    }
 
     Function("configure") {
         deviceId: String,

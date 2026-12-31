@@ -1,5 +1,5 @@
 import {
-  type CommandId,
+  CommandId,
   type ProviderUserInputAnswers,
   type RuntimeRequestId,
   MessageId,
@@ -35,6 +35,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import { verificationBlock } from "../../../work-items/decide.ts";
 import * as WorkItems from "../../../work-items/WorkItemService.ts";
 import * as BotMemoryEvolutionService from "../../../assistant/BotMemoryEvolutionService.ts";
 import * as BotMemoryService from "../../../assistant/BotMemoryService.ts";
@@ -1013,6 +1014,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 code: "invalid_request",
                 message: "Start a conversation from an open Todo.",
               });
+            const blocked = verificationBlock(item, "bot_todo");
+            if (blocked) return yield* workItemFailure(blocked);
             const projectId = input.projectId ?? item.projectId;
             const botThreadId = context.scope.botThreadId ?? null;
             const botShell =
@@ -1032,25 +1035,70 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             const text =
               input.prompt ??
               [`Work on this Todo: ${item.title}`, item.description].filter(Boolean).join("\n\n");
-            const launched = yield* launches.value
-              .launch({
-                commandId,
-                projectId,
-                title: item.title,
-                modelSelection: context.caller.modelSelection,
-                runtimeMode: modes.runtimeMode,
-                interactionMode: modes.interactionMode,
-                workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
-                initialMessage: {
-                  messageId: MessageId.make(`mcp:todo:${commandId}`),
-                  senderThreadId: context.caller.id,
-                  text,
-                  attachments: [],
-                },
-                createdBy: "agent",
-                creationSource: "mcp",
-              })
-              .pipe(Effect.mapError(unavailable));
+            const rollbackLaunch = (launchedThreadId: ThreadId) =>
+              Effect.uninterruptible(
+                Effect.gen(function* () {
+                  const stopCommandId = CommandId.make(`mcp:todo:rollback:${commandId}`);
+                  yield* context.threads
+                    .interruptThread({
+                      projectId,
+                      threadId: launchedThreadId,
+                      commandId: stopCommandId,
+                    })
+                    .pipe(Effect.ignoreCause);
+                  yield* context.threads
+                    .stopDelegatedTasks({
+                      threadId: launchedThreadId,
+                      commandId: stopCommandId,
+                    })
+                    .pipe(Effect.ignoreCause);
+                  yield* context.threads
+                    .forceStopThread({ threadId: launchedThreadId })
+                    .pipe(Effect.ignoreCause);
+                  yield* context.threads
+                    .closeThread({
+                      action: "archive",
+                      threadId: launchedThreadId,
+                      commandId: CommandId.make(`mcp:todo:rollback:archive:${commandId}`),
+                      byOwnAgent: false,
+                    })
+                    .pipe(Effect.ignoreCause);
+                }),
+              );
+            const { launched, updated } = yield* Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                const launched = yield* launches.value
+                  .launch({
+                    commandId,
+                    projectId,
+                    title: item.title,
+                    modelSelection: context.caller!.modelSelection,
+                    runtimeMode: modes.runtimeMode,
+                    interactionMode: modes.interactionMode,
+                    workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
+                    initialMessage: {
+                      messageId: MessageId.make(`mcp:todo:${commandId}`),
+                      senderThreadId: context.caller!.id,
+                      text,
+                      attachments: [],
+                    },
+                    createdBy: "agent",
+                    creationSource: "mcp",
+                  })
+                  .pipe(Effect.mapError(unavailable));
+                const updated = yield* restore(
+                  service
+                    .attachTodoThread({
+                      id: item.id,
+                      projectId,
+                      threadId: launched.threadId,
+                      title: item.title,
+                    })
+                    .pipe(Effect.mapError(workItemFailure)),
+                ).pipe(Effect.onError(() => rollbackLaunch(launched.threadId)));
+                return { launched, updated };
+              }),
+            );
             const settingsServiceOption = yield* Effect.serviceOption(
               ServerSettings.ServerSettingsService,
             );
@@ -1068,14 +1116,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 .recordBotLaunchedThread({ threadId: launched.threadId })
                 .pipe(Effect.ignore);
             }
-            const updated = yield* service
-              .attachTodoThread({
-                id: item.id,
-                projectId,
-                threadId: launched.threadId,
-                title: item.title,
-              })
-              .pipe(Effect.mapError(workItemFailure));
             return {
               item: updated,
               threadId: launched.threadId,

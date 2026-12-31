@@ -275,6 +275,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "latestRunCompletedAt"
   | "updatedAt"
   | "limitRecovery"
+  | "verificationRun"
   | "snoozedUntil"
 >;
 
@@ -282,11 +283,19 @@ type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunM
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
-  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt" | "pullRequests" | "handoff"
+  | "id"
+  | "projectId"
+  | "lineage"
+  | "settledOverride"
+  | "settledAt"
+  | "snoozedUntil"
+  | "pullRequests"
+  | "handoff"
 >;
 
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
+  | "verificationRun"
   | "id"
   | "projectId"
   | "branch"
@@ -831,6 +840,45 @@ export interface ShellSnapshotOptions {
   readonly archivedScope?: "all" | "worktree-backed";
 }
 
+/** The shell fields the Bot watchdog reads, without item counts or fork history. */
+export type WatchdogThreadShell = Pick<
+  OrchestrationV2ThreadShell,
+  | "id"
+  | "title"
+  | "status"
+  | "activeRunId"
+  | "latestRunId"
+  | "activityRunStatus"
+  | "activityRunStartedAt"
+  | "latestRunStartedAt"
+  | "latestRunStopRequested"
+  | "latestUserMessageAt"
+  | "updatedAt"
+  | "deletedAt"
+  | "archivedAt"
+  | "settledAt"
+  | "settledOverride"
+  | "snoozedUntil"
+  | "lineage"
+  | "workflowRun"
+  | "verificationRun"
+  | "pendingRuntimeRequest"
+  | "pendingBackgroundTasks"
+  | "blockedOnThreadWait"
+  | "lastError"
+  | "lastErrorClass"
+  | "lastErrorCode"
+>;
+
+export interface WatchdogThreadSnapshotOptions {
+  readonly location?: "active" | "archive" | undefined;
+  readonly listedOnly?: boolean | undefined;
+  readonly unsettledOnly?: boolean | undefined;
+  readonly threadIds?: ReadonlyArray<ThreadId> | undefined;
+  /** Threads returned regardless of the other filters, so one query also fetches the Bot shell. */
+  readonly includeThreadIds?: ReadonlyArray<ThreadId> | undefined;
+}
+
 /** What a shell subscriber's trims read from an active thread, without building its shell. */
 export interface ActiveShellIndexEntry extends Pick<
   OrchestrationV2ThreadShell,
@@ -1008,6 +1056,13 @@ export interface ProjectionStoreV2Shape {
   readonly getShellSnapshot: (
     options?: ShellSnapshotOptions,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, ProjectionStoreV2Error>;
+  readonly getWatchdogThreadSnapshot: (options?: WatchdogThreadSnapshotOptions) => Effect.Effect<
+    {
+      readonly threads: ReadonlyArray<WatchdogThreadShell>;
+      readonly archivedThreads: ReadonlyArray<WatchdogThreadShell>;
+    },
+    ProjectionStoreV2Error
+  >;
   readonly getCleanupThreadSnapshot: () => Effect.Effect<
     { readonly threads: ReadonlyArray<CleanupThreadShell> },
     ProjectionStoreV2Error
@@ -2147,6 +2202,7 @@ const decodeSubagentThreadIds = Schema.decodeUnknownEffect(
 
 const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   ...PullRequestThread.fields,
+  verificationRun: fields.verificationRun,
   handoff: fields.handoff,
   activeProviderThreadId: fields.activeProviderThreadId,
   delegatedFrom: fields.delegatedFrom,
@@ -2764,6 +2820,9 @@ export function threadShellFromProjection(
     ...(projection.thread.workflowRun === undefined
       ? {}
       : { workflowRun: projection.thread.workflowRun }),
+    ...(projection.thread.verificationRun === undefined
+      ? {}
+      : { verificationRun: projection.thread.verificationRun }),
     ...(projection.thread.handoff === undefined ? {} : { handoff: projection.thread.handoff }),
     ...(projection.thread.movedFrom === undefined
       ? {}
@@ -2971,25 +3030,49 @@ function isCompletionSilentRunForShell(
   return true;
 }
 
+const SILENT_NO_OP_EXACT_PATTERN = /^(?:\[?(?:SILENT_)?NO[_-]?OP\]?|HEARTBEAT_OK)\.?$/u;
+const SILENT_NO_OP_PREFIX_PATTERN = /^\[(?:SILENT_)?NO[_-]?OP\](?:[\s:：-]|$)/u;
+const toAsciiUpper = (value: string): string =>
+  value.replace(/[a-z]/gu, (char) => char.toUpperCase());
+
+/** A reply (or its first line) that says the run changed nothing worth notifying about. */
+function isUnwrappedSilentNoOpText(unwrapped: string): boolean {
+  if (unwrapped.includes("\0")) return false;
+  const normalized = toAsciiUpper(unwrapped);
+  if (SILENT_NO_OP_EXACT_PATTERN.test(normalized)) return true;
+  const firstLine = normalized.split(/\r?\n/u, 1)[0]?.trim() ?? "";
+  return SILENT_NO_OP_PREFIX_PATTERN.test(firstLine);
+}
+
+export function isSilentNoOpAssistantText(text: string): boolean {
+  if (text.includes("\0")) return false;
+  const trimmed = text.trim();
+  if (trimmed === "") return true;
+  return isUnwrappedSilentNoOpText(trimmed.replace(/^`+|`+$/gu, "").trim());
+}
+
 /**
  * A scheduled task run that completed and said nothing: no text, attachment, steer, output,
- * sent message or rendered page.
+ * sent message or rendered page. A task with `silentWhenNoOp` may also report `[NO_OP]`.
  */
 export function isQuietRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
 ): boolean {
+  const prompt = projection.messages.find(
+    (message) => message.id === run.userMessageId && message.scheduledTaskId !== undefined,
+  );
+  const silentWhenNoOp = prompt?.scheduledTaskSilentWhenNoOp === true;
   return (
     run.status === "completed" &&
     run.output === undefined &&
-    projection.messages.some(
-      (message) => message.id === run.userMessageId && message.scheduledTaskId !== undefined,
-    ) &&
+    prompt !== undefined &&
     !projection.messages.some(
       (message) =>
         message.runId === run.id &&
         message.id !== run.userMessageId &&
-        (message.text.trim() !== "" || message.attachments.length > 0),
+        (message.attachments.length > 0 ||
+          (silentWhenNoOp ? !isSilentNoOpAssistantText(message.text) : message.text.trim() !== "")),
     ) &&
     !projection.turnItems.some(
       (item) =>
@@ -3006,22 +3089,39 @@ function isToolReply(item: { readonly toolName: string | null; readonly output?:
   return sentMessageFromToolItem(item) !== undefined || htmlRenderFromToolItem(item) !== undefined;
 }
 
-const decodeQuietRunTools = Schema.decodeEffect(
+const QuietRunTool = Schema.Struct({
+  toolName: Schema.NullOr(Schema.String),
+  output: Schema.Unknown,
+});
+const decodeQuietRunTools = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(QuietRunTool)));
+const decodeQuietRunReport = Schema.decodeEffect(
   Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ toolName: Schema.NullOr(Schema.String), output: Schema.Unknown })),
+    Schema.Struct({
+      tools: Schema.Array(QuietRunTool),
+      texts: Schema.Array(Schema.String),
+    }),
   ),
 );
 
-/** Finishes the SQL quiet check: a candidate run stays quiet unless a tool replied. */
+/** Finishes the SQL quiet check: a candidate run stays quiet unless a tool or text replied. */
 const quietRunFromToolsJson = (json: string | null) =>
   json === null
     ? Effect.succeed(false)
     : json === "[]"
       ? Effect.succeed(true)
-      : decodeQuietRunTools(json).pipe(
-          Effect.map((tools) => !tools.some(isToolReply)),
-          Effect.orElseSucceed(() => false),
-        );
+      : json.startsWith("{")
+        ? decodeQuietRunReport(json).pipe(
+            Effect.map(
+              (report) =>
+                !report.tools.some(isToolReply) &&
+                report.texts.every((text) => isUnwrappedSilentNoOpText(text)),
+            ),
+            Effect.orElseSucceed(() => false),
+          )
+        : decodeQuietRunTools(json).pipe(
+            Effect.map((tools) => !tools.some(isToolReply)),
+            Effect.orElseSucceed(() => false),
+          );
 
 function isInterruptibleRunForShell(run: OrchestrationV2ThreadProjection["runs"][number]): boolean {
   return run.status === "preparing" || run.status === "starting" || run.status === "running";
@@ -3144,6 +3244,9 @@ function shellFromState(input: {
     ...(input.state.thread.workflowRun === undefined
       ? {}
       : { workflowRun: input.state.thread.workflowRun }),
+    ...(input.state.thread.verificationRun === undefined
+      ? {}
+      : { verificationRun: input.state.thread.verificationRun }),
     ...(input.state.thread.handoff === undefined ? {} : { handoff: input.state.thread.handoff }),
     ...(input.state.thread.movedFrom === undefined
       ? {}
@@ -7913,6 +8016,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             archivedAt: thread.archivedAt,
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
+            ...(thread.verificationRun === undefined
+              ? {}
+              : { verificationRun: thread.verificationRun }),
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
           });
@@ -13100,12 +13206,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
+    const jsTrimChars = sql`char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195,
+          8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)`;
     // A message's text trimmed of JavaScript trim whitespace.
     const trimmedMessageText = (alias: string) =>
-      sql`trim(json_extract(${sql.literal(`${alias}.payload_json`)}, '$.text'),
-        char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195,
-          8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)
-      )`;
+      sql`trim(json_extract(${sql.literal(`${alias}.payload_json`)}, '$.text'), ${jsTrimChars})`;
+    // Mirrors isSilentNoOpAssistantText's trimmed, de-backticked, trimmed text.
+    const unwrappedSilentText = (alias: string) =>
+      sql`trim(trim(${trimmedMessageText(alias)}, char(96)), ${jsTrimChars})`;
 
     // Mirror idleCompactionOf, sharing its SQL with migration 225's partial indexes.
     const isIdleCompactionMessage = (alias: string) => sql`(
@@ -13249,40 +13357,92 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       END`;
     };
 
-    // Mirrors isQuietRunForShell up to the tool check, which quietRunFromToolsJson finishes.
+    // Mirrors isUnwrappedSilentNoOpText's uppercased no-op prefix.
+    const hasSilentNoOpPrefix = (alias: string) => {
+      const prefix = sql`upper(${unwrappedSilentText(alias)})`;
+      return sql`(
+        substr(${prefix}, 1, 7) IN ('[NO_OP]', '[NO-OP]')
+        OR substr(${prefix}, 1, 6) = '[NOOP]'
+        OR substr(${prefix}, 1, 14) IN ('[SILENT_NO_OP]', '[SILENT_NO-OP]')
+        OR substr(${prefix}, 1, 13) = '[SILENT_NOOP]'
+      )`;
+    };
+
+    // Mirrors isQuietRunForShell up to the tool and text checks, which quietRunFromToolsJson finishes.
     const quietShellRunTools = (alias: string) => {
       const run = sql.literal(alias);
+      const userMessageId = sql`json_extract(${run}.payload_json, '$.userMessageId')`;
+      const toolsJson = sql`(
+        SELECT json_group_array(json_object(
+          'toolName', json_extract(shown.payload_json, '$.toolName'),
+          'output', json(shown.payload_json -> '$.output')
+        ))
+        FROM orchestration_v2_projection_turn_items shown
+        WHERE shown.run_id = ${run}.run_id
+          AND shown.inline_work_output = 1
+          AND shown.type = 'dynamic_tool'
+          AND shown.status = 'completed'
+          AND (shown.payload_json LIKE '%sentMessage%' OR shown.payload_json LIKE '%htmlRender%')
+      )`;
       return sql`CASE
         WHEN NOT (
           ${run}.status IS 'completed'
           AND json_extract(${run}.payload_json, '$.output') IS NULL
           AND EXISTS (
             SELECT 1 FROM orchestration_v2_projection_messages prompt
-            WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
+            WHERE prompt.message_id = ${userMessageId}
               AND json_extract(prompt.payload_json, '$.scheduledTaskId') IS NOT NULL
           )
         ) THEN NULL
         WHEN EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages prompt
+          WHERE prompt.message_id = ${userMessageId}
+            AND json_extract(prompt.payload_json, '$.scheduledTaskId') IS NOT NULL
+            AND json_extract(prompt.payload_json, '$.scheduledTaskSilentWhenNoOp') = 1
+        ) THEN CASE
+          WHEN EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages said
+            WHERE said.run_id = ${run}.run_id
+              AND said.message_id <> ${userMessageId}
+              AND coalesce(json_array_length(said.payload_json, '$.attachments'), 0) > 0
+          ) THEN NULL
+          WHEN EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages said
+            WHERE said.run_id = ${run}.run_id
+              AND said.message_id <> ${userMessageId}
+              AND (
+                instr(lower(replace(coalesce(said.payload_json -> '$.text', ''), '\\\\', '')), '\\u0000') > 0
+                OR instr(CAST(coalesce(json_extract(said.payload_json, '$.text'), '') AS BLOB), X'00') > 0
+              )
+          ) THEN NULL
+          WHEN EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages said
+            WHERE said.run_id = ${run}.run_id
+              AND said.message_id <> ${userMessageId}
+              AND length(${unwrappedSilentText("said")}) > 32
+              AND NOT ${hasSilentNoOpPrefix("said")}
+          ) THEN NULL
+          ELSE json_object(
+            'tools', json(${toolsJson}),
+            'texts', json((
+              SELECT json_group_array(substr(${unwrappedSilentText("said")}, 1, 32))
+              FROM orchestration_v2_projection_messages said
+              WHERE said.run_id = ${run}.run_id
+                AND said.message_id <> ${userMessageId}
+                AND ${trimmedMessageText("said")} <> ''
+            ))
+          )
+        END
+        WHEN EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages said
           WHERE said.run_id = ${run}.run_id
-            AND said.message_id <> json_extract(${run}.payload_json, '$.userMessageId')
+            AND said.message_id <> ${userMessageId}
             AND (
               ${trimmedMessageText("said")} <> ''
               OR coalesce(json_array_length(said.payload_json, '$.attachments'), 0) > 0
             )
         ) THEN NULL
-        ELSE (
-          SELECT json_group_array(json_object(
-            'toolName', json_extract(shown.payload_json, '$.toolName'),
-            'output', json(shown.payload_json -> '$.output')
-          ))
-          FROM orchestration_v2_projection_turn_items shown
-          WHERE shown.run_id = ${run}.run_id
-            AND shown.inline_work_output = 1
-            AND shown.type = 'dynamic_tool'
-            AND shown.status = 'completed'
-            AND (shown.payload_json LIKE '%sentMessage%' OR shown.payload_json LIKE '%htmlRender%')
-        )
+        ELSE ${toolsJson}
       END`;
     };
 
@@ -14329,6 +14489,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       lineage: decoded.lineage,
                       settledOverride: decoded.settledOverride,
                       settledAt: decoded.settledAt,
+                      snoozedUntil: decoded.snoozedUntil,
                       ...(decoded.handoff === undefined ? {} : { handoff: decoded.handoff }),
                       pullRequests: decoded.pullRequests ?? [],
                     })),
@@ -14802,6 +14963,294 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `;
       return { rows, snapshotSequence: sequenceRows[0]?.snapshot_sequence ?? 0 };
     });
+
+    // Independent of the full shell read: skips fork ancestry, item counts, event sequence, plans,
+    // and the quiet/wake/actionable-plan subqueries the watchdog never reads; keeps the link-reply
+    // timestamp and stop-request checks.
+    const selectWatchdogThreadRows = (options: WatchdogThreadSnapshotOptions | undefined) => {
+      const {
+        location,
+        listedOnly = false,
+        unsettledOnly = false,
+        threadIds,
+        includeThreadIds,
+      } = options ?? {};
+      const matchesOn = (alias: "t" | "t2") => {
+        const column = (name: string) => sql.literal(`${alias}.${name}`);
+        const field = (path: string) =>
+          alias === "t"
+            ? indexedField(path)
+            : sql.literal(
+                `CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '${path}') END`,
+              );
+        return sql`1 = 1${
+          listedOnly
+            ? sql` AND ${field("$.lineage.relationshipToParent")} IS NOT 'subagent'
+                AND ${field("$.lineage.sideChat")} IS NOT 1
+                AND ${field("$.lineage.workflowStep")} IS NOT 1`
+            : sql``
+        }${
+          location === "active"
+            ? sql` AND ${column("archived_at")} IS NULL`
+            : location === "archive"
+              ? sql` AND ${column("archived_at")} IS NOT NULL`
+              : sql``
+        }${
+          unsettledOnly
+            ? sql` AND ${field("$.settledOverride")} IS NOT 'settled' AND (${field("$.settledAt")} IS NULL OR ${field("$.settledOverride")} = 'active')`
+            : sql``
+        }`;
+      };
+      const includeIds =
+        includeThreadIds === undefined || includeThreadIds.length === 0 ? [] : includeThreadIds;
+      const matches = (() => {
+        if (includeIds.length === 0) {
+          return threadIds === undefined
+            ? matchesOn("t")
+            : sql`${matchesOn("t")} AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`;
+        }
+        if (threadIds !== undefined) {
+          return sql`t.thread_id IN (
+            SELECT t2.thread_id
+            FROM orchestration_v2_projection_threads t2
+            WHERE t2.deleted_at IS NULL
+              AND t2.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+              AND ${matchesOn("t2")}
+            UNION
+            SELECT value FROM json_each(${encodeIdList(includeIds)})
+          )`;
+        }
+        // Never pair include ids with OR at the top level: SQLite then abandons the partial
+        // active shell index and scans every thread. A UNION keeps both candidate sets indexable.
+        return sql`t.thread_id IN (
+          SELECT t2.thread_id
+          FROM orchestration_v2_projection_threads t2
+          ${
+            location === "active"
+              ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
+              : sql``
+          }
+          WHERE t2.deleted_at IS NULL AND ${matchesOn("t2")}
+          UNION
+          SELECT value FROM json_each(${encodeIdList(includeIds)})
+        )`;
+      })();
+      return sql<ShellThreadRow>`
+        SELECT
+          t.thread_id,
+          t.payload_json,
+          t.updated_at,
+          0 AS inherits_history,
+          json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
+          presented.run_id AS latest_run_id,
+          presented.status AS latest_run_status,
+          presented.requested_at AS latest_run_requested_at,
+          json_extract(presented.payload_json, '$.startedAt') AS latest_run_started_at,
+          presented.completed_at AS latest_run_completed_at,
+          CASE WHEN presented.run_id IS NOT NULL THEN EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items stop_request
+              INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+            WHERE stop_request.thread_id = t.thread_id AND stop_request.run_id = presented.run_id
+              AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
+          ) ELSE 0 END AS latest_run_stop_requested,
+          0 AS latest_run_background_wake,
+          NULL AS latest_run_quiet_tools_json,
+          0 AS latest_run_completion_silent,
+          0 AS latest_run_permission_denied,
+          active.run_id AS active_run_id,
+          active.status AS active_run_status,
+          activity.status AS activity_run_status,
+          -- Mirrors orchestrationV2RunWorkStartedAt.
+          COALESCE(
+            json_extract(activity.payload_json, '$.workStartedAt'),
+            json_extract(activity.payload_json, '$.startedAt'),
+            activity.requested_at
+          ) AS activity_run_started_at,
+          runless_work.status AS runless_work_status,
+          runless_work.started_at AS runless_work_started_at,
+          ${lastSessionError} AS last_error,
+          CASE WHEN presented.status = 'failed' THEN (
+            SELECT item.payload_json
+            FROM orchestration_v2_projection_turn_items item
+            WHERE item.thread_id = t.thread_id
+              AND item.run_id = presented.run_id
+              AND item.type = 'error' AND item.status = 'failed'
+              AND item.node_id IS json_extract(presented.payload_json, '$.rootNodeId')
+            ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
+            LIMIT 1
+          ) END AS terminal_failure_payload_json,
+          blocked.run_id AS blocking_run_id,
+          blocked.requested_at AS blocking_run_requested_at,
+          json_extract(blocked.payload_json, '$.startedAt') AS blocking_run_started_at,
+          blocked.completed_at AS blocking_run_completed_at,
+          CASE WHEN blocked.run_id IS NOT NULL THEN EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items stop_request
+              INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+            WHERE stop_request.thread_id = t.thread_id AND stop_request.run_id = blocked.run_id
+              AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
+          ) ELSE 0 END AS blocking_run_stop_requested,
+          0 AS blocking_run_background_wake,
+          CASE WHEN blocked.run_id IS NOT NULL THEN (
+            SELECT item.payload_json
+            FROM orchestration_v2_projection_turn_items item
+            WHERE item.thread_id = t.thread_id
+              AND item.run_id = blocked.run_id
+              AND item.type = 'error' AND item.status = 'failed'
+              AND item.node_id IS json_extract(blocked.payload_json, '$.rootNodeId')
+            ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
+            LIMIT 1
+          ) END AS blocking_failure_payload_json,
+          (
+            SELECT request.payload_json
+            FROM orchestration_v2_projection_runtime_requests request
+            WHERE request.thread_id = t.thread_id
+              AND request.status = 'pending'
+            ORDER BY (request.kind = 'user_input') ASC,
+              request.created_at DESC, request.runtime_request_id DESC
+            LIMIT 1
+          ) AS pending_request_payload_json,
+          (
+            SELECT secret.payload_json
+            FROM orchestration_v2_projection_runs r
+              INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+            CROSS JOIN orchestration_v2_projection_turn_items secret
+              INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+            WHERE r.thread_id = t.thread_id
+              AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+              AND secret.thread_id = t.thread_id AND secret.run_id = r.run_id
+              AND secret.status IN ('pending', 'running', 'waiting')
+              AND secret.type = 'secret_request' AND secret.status = 'waiting'
+            ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
+            LIMIT 1
+          ) AS pending_secret_request_payload_json,
+          (
+            SELECT link.payload_json
+            FROM orchestration_v2_projection_turn_items link
+              INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
+            WHERE link.thread_id = t.thread_id
+              AND link.type = 'link_request' AND link.status = 'waiting'
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs later
+                WHERE later.thread_id = t.thread_id AND later.status = 'completed'
+                  AND later.requested_at > COALESCE(
+                    json_extract(link.payload_json, '$.startedAt'), link.updated_at
+                  )
+                  AND NOT ${isSilentShellRun("later")}
+              )
+            ORDER BY link.updated_at DESC, link.turn_item_id DESC
+            LIMIT 1
+          ) AS pending_link_request_payload_json,
+          ${latestUserMessageAt} AS latest_user_message_at,
+          ${linkReplyAt} AS latest_user_authored_message_at,
+          0 AS has_actionable_proposed_plan
+        FROM orchestration_v2_projection_threads t
+        LEFT JOIN orchestration_v2_projection_runs activity ON activity.run_id = (
+          SELECT r.run_id
+          FROM orchestration_v2_projection_runs r
+            INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+          WHERE r.thread_id = t.thread_id
+            AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+            AND NOT ${isSilentShellRun("r")}
+          ORDER BY r.ordinal DESC, r.run_id DESC
+          LIMIT 1
+        )
+        LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = CASE
+          WHEN activity.status IN ('preparing', 'starting', 'running') THEN activity.run_id
+          WHEN activity.status = 'waiting' THEN (
+            SELECT r.run_id
+            FROM orchestration_v2_projection_runs r
+              INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+            WHERE r.thread_id = t.thread_id
+              AND r.status IN ('preparing', 'starting', 'running')
+              AND NOT ${isSilentShellRun("r")}
+            ORDER BY r.ordinal DESC, r.run_id DESC
+            LIMIT 1
+          )
+        END
+        LEFT JOIN orchestration_v2_projection_nodes runless_work
+          ON runless_work.node_id = ${runlessWorkNodeId}
+        LEFT JOIN orchestration_v2_projection_runs presented
+          ON presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
+        LEFT JOIN orchestration_v2_projection_runs blocked ON blocked.run_id = ${lastExecutedShellRunId}
+          AND blocked.status = 'failed'
+        WHERE t.deleted_at IS NULL AND (${matches})
+        ORDER BY t.updated_at ASC, t.thread_id ASC
+      `;
+    };
+
+    const getWatchdogThreadSnapshot: ProjectionStoreV2Shape["getWatchdogThreadSnapshot"] =
+      Effect.fn("ProjectionStore.getWatchdogThreadSnapshot", { attributes: routineSpan })(
+        function* (options) {
+          const { threadRows, providerThreadRows, pendingTurnItemRows } =
+            yield* sql.withTransaction(
+              Effect.gen(function* () {
+                const threadRows = yield* selectWatchdogThreadRows(options);
+                if (threadRows.length === 0) {
+                  return { threadRows, providerThreadRows: [], pendingTurnItemRows: [] };
+                }
+                const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
+                return {
+                  threadRows,
+                  providerThreadRows: yield* selectShellProviderThreadRows(ids, {
+                    backgroundWorkOnly: true,
+                  }),
+                  pendingTurnItemRows: yield* selectShellPendingTurnItemRows(
+                    ids,
+                    threadRows.flatMap((row) =>
+                      row.active_run_id !== null && row.active_run_status === "running"
+                        ? [row.active_run_id]
+                        : [],
+                    ),
+                  ),
+                };
+              }),
+            );
+          const background = yield* pendingBackgroundDataByThreadId({
+            providerThreadRows,
+            pendingTurnItemRows,
+          });
+          const shells = yield* Effect.forEach(threadRows, (row) =>
+            shellThreadStateFromRow({ row, itemCount: 0, ...background }).pipe(
+              Effect.map((state): WatchdogThreadShell => ({
+                id: state.thread.id,
+                title: state.thread.title,
+                status: state.latestRunStatus,
+                activeRunId: state.activeRunId,
+                latestRunId: state.latestRunId,
+                activityRunStatus: state.activityRunStatus,
+                activityRunStartedAt: state.activityRunStartedAt,
+                latestRunStartedAt: state.latestRunStartedAt,
+                latestRunStopRequested: state.latestRunStopRequested,
+                latestUserMessageAt: state.latestUserMessageAt,
+                updatedAt: state.updatedAt,
+                deletedAt: state.thread.deletedAt,
+                archivedAt: state.thread.archivedAt,
+                settledAt: state.thread.settledAt,
+                settledOverride: state.thread.settledOverride,
+                snoozedUntil: state.thread.snoozedUntil ?? null,
+                lineage: state.thread.lineage,
+                ...(state.thread.workflowRun === undefined
+                  ? {}
+                  : { workflowRun: state.thread.workflowRun }),
+                ...(state.thread.verificationRun === undefined
+                  ? {}
+                  : { verificationRun: state.thread.verificationRun }),
+                pendingRuntimeRequest: state.pendingRuntimeRequest,
+                pendingBackgroundTasks: state.pendingBackgroundTasks,
+                blockedOnThreadWait: state.blockedOnThreadWait,
+                lastError: state.lastError,
+                lastErrorClass: state.lastErrorClass,
+                lastErrorCode: state.lastErrorCode,
+              })),
+            ),
+          );
+          return {
+            threads: shells.filter((thread) => thread.archivedAt === null),
+            archivedThreads: shells.filter((thread) => thread.archivedAt !== null),
+          };
+        },
+        Effect.mapError(shellSnapshotReadError),
+      );
 
     const decodeShellSnapshot = Effect.fn("ProjectionStore.decodeShellSnapshot")(function* ({
       rows,
@@ -16265,6 +16714,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getAgentAwarenessSnapshot: readOnReader(getAgentAwarenessSnapshot),
       getCleanupThreadSnapshot: readOnReader(getCleanupThreadSnapshot),
       getShellSnapshot: readOnReader(getShellSnapshot),
+      getWatchdogThreadSnapshot: readOnReader(getWatchdogThreadSnapshot),
       getLiveSessionCwds: readOnReader(getLiveSessionCwds),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       getPendingHandoffSnapshot: readOnReader(getPendingHandoffSnapshot),
