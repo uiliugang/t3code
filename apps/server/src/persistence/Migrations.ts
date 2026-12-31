@@ -251,6 +251,7 @@ import Migration0231 from "./Migrations/231_ScheduledTaskSilentWhenNoOp.ts";
 import Migration0232 from "./Migrations/232_CoordinationBoards.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
+const verificationRunsMigration = [230, "VerificationRuns", Migration0230] as const;
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -483,7 +484,7 @@ const migrationEntries = [
   [227, "PeerRouteDecisions", Migration0227],
   [228, "SharedSessionSubagentIndexes", Migration0228],
   [229, "LaunchNotices", Migration0229],
-  [230, "VerificationRuns", Migration0230],
+  verificationRunsMigration,
   [231, "ScheduledTaskSilentWhenNoOp", Migration0231],
   [232, "CoordinationBoards", Migration0232],
 ] as const;
@@ -540,13 +541,22 @@ export function checkMigrationHistory(
   const outboxConflict =
     throughId >= outboxId &&
     previewHistory.some((row) => row.id === outboxId && row.name === "WorkflowOpenedRunReceipts");
-  const history = outboxConflict
-    ? previewHistory.map((row) =>
-        row.id === outboxId && row.name === "WorkflowOpenedRunReceipts"
-          ? { id: outboxId, name: outboxName }
-          : row,
-      )
-    : previewHistory;
+  // The board preview ended at 230. Migration 232 reuses its tables and indexes.
+  const [verificationId, verificationName] = verificationRunsMigration;
+  const last = previewHistory.at(-1);
+  const boardConflict =
+    throughId >= verificationId &&
+    last?.id === verificationId &&
+    last.name === "CoordinationBoards";
+  const history =
+    outboxConflict || boardConflict
+      ? previewHistory.map((row) => {
+          if (outboxConflict && row.id === outboxId) return { id: outboxId, name: outboxName };
+          if (boardConflict && row.id === verificationId)
+            return { id: verificationId, name: verificationName };
+          return row;
+        })
+      : previewHistory;
   const latest = history.at(-1)?.id ?? 0;
   const names = new Map(history.map(({ id, name }) => [id, name]));
   for (const [id, name] of migrationManifest) {
@@ -558,7 +568,7 @@ export function checkMigrationHistory(
       };
     }
   }
-  return { history, latest, preview: previewHistory !== recorded, outboxConflict };
+  return { history, latest, preview: previewHistory !== recorded, outboxConflict, boardConflict };
 }
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
@@ -566,7 +576,8 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false, outboxConflict: false };
+  if (tables.length === 0)
+    return { latest: 0, preview: false, outboxConflict: false, boardConflict: false };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
@@ -587,22 +598,25 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
     latest: result.latest,
     preview: result.preview,
     outboxConflict: result.outboxConflict,
+    boardConflict: result.boardConflict,
   };
 });
 
-const reconcileV2OutboxConflict = Effect.fn("reconcileV2OutboxConflict")(function* () {
+const reconcileMigrationConflict = Effect.fn("reconcileMigrationConflict")(function* (
+  [id, name, install]: typeof outboxPruneMigration | typeof verificationRunsMigration,
+  previousName: string,
+) {
   const sql = yield* SqlClient.SqlClient;
-  const [outboxId, outboxName, installOutboxIndex] = outboxPruneMigration;
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       const changed = yield* sql`
-        UPDATE effect_sql_migrations SET name = ${outboxName}
-        WHERE migration_id = ${outboxId} AND name = 'WorkflowOpenedRunReceipts'
+        UPDATE effect_sql_migrations SET name = ${name}
+        WHERE migration_id = ${id} AND name = ${previousName}
         RETURNING migration_id
       `;
       if (changed.length === 0) return [];
-      yield* installOutboxIndex;
-      return [[outboxId, outboxName]] as const;
+      yield* install;
+      return [[id, name]] as const;
     }),
   );
 });
@@ -644,17 +658,24 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     latest: latestRecordedId,
     preview,
     outboxConflict,
+    boardConflict,
   } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   if (
     preview ||
     outboxConflict ||
+    boardConflict ||
     latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)
   ) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   }
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
-  const reconciled = outboxConflict ? yield* reconcileV2OutboxConflict() : [];
+  const reconciledOutbox = outboxConflict
+    ? yield* reconcileMigrationConflict(outboxPruneMigration, "WorkflowOpenedRunReceipts")
+    : [];
+  const reconciledBoards = boardConflict
+    ? yield* reconcileMigrationConflict(verificationRunsMigration, "CoordinationBoards")
+    : [];
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
@@ -663,7 +684,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [
     ...previewMigrations,
-    ...reconciled,
+    ...reconciledOutbox,
+    ...reconciledBoards,
   ];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {

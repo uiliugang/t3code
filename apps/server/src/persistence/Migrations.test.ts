@@ -22,6 +22,7 @@ import {
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import CoordinationBoards from "./Migrations/232_CoordinationBoards.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { workspaceFixture, workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 
@@ -924,6 +925,32 @@ describe("runMigrations", () => {
         assert.isDefined(silentColumn);
         assert.strictEqual(silentColumn!.dflt_value, "0");
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("preserves boards from the preview that used migration 230", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 229 });
+      yield* CoordinationBoards;
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (230, 'CoordinationBoards')`;
+      yield* sql`
+        INSERT INTO coordination_boards (
+          board_id, host_environment_id, owner_thread_id, project_id, title, status,
+          mode_ceiling_json, guardrails_json, circuit_state_json, created_at, updated_at
+        ) VALUES ('preview', 'host', 'owner', 'project', 'handoff', 'active', '{}', '{}', '{}', 't', 't')
+      `;
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 230),
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(yield* sql`SELECT title FROM coordination_boards`, [
+        { title: "handoff" },
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT id FROM verification_runs`, []);
+      assert.deepStrictEqual(yield* sql`SELECT silent_when_no_op FROM scheduled_tasks`, []);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("upgrades from 231 to 232 with coordination board tables and indexes", () =>
