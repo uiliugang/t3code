@@ -13,6 +13,8 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAuth } from "@clerk/expo";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { personalRelaySession } from "../cloud/mobileRelay";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Notifications from "expo-notifications";
 import * as Cause from "effect/Cause";
@@ -57,7 +59,7 @@ import {
   updateLinkedEnvironmentLiveActivityPreference,
 } from "../cloud/linkEnvironment";
 import { refreshManagedRelayEnvironments } from "../cloud/managedRelayState";
-import { hasCloudPublicConfig, resolveRelayClerkTokenOptions } from "../cloud/publicConfig";
+import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { runtime } from "../../lib/runtime";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -195,7 +197,9 @@ function useNotificationsReady(): boolean {
 
 export function SettingsNotificationsRouteScreen() {
   const t = useUiTranslation();
-  if (!hasCloudPublicConfig()) {
+  const gt = useGT();
+  const pushUnavailable = personalRelaySession() && !supportsAgentAwarenessPush();
+  if (!hasCloudPublicConfig() || pushUnavailable) {
     return (
       <SettingsScreen title={t("Notifications")}>
         <ScrollView
@@ -203,17 +207,28 @@ export function SettingsNotificationsRouteScreen() {
           contentContainerClassName="px-5 pt-4"
         >
           <Text className="text-base text-foreground-muted">
-            {t("Notifications require T3 Connect in this app build.")}
+            {pushUnavailable
+              ? gt`Personal relay notifications require an Android build with a matching Firebase project.`
+              : t("Notifications require T3 Connect in this app build.")}
           </Text>
         </ScrollView>
       </SettingsScreen>
     );
   }
 
-  return <ConfiguredSettingsNotificationsRouteScreen />;
+  return personalRelaySession() ? (
+    <ConfiguredSettingsNotificationsRouteScreen isLoaded />
+  ) : (
+    <OfficialSettingsNotifications />
+  );
 }
 
-function ConfiguredSettingsNotificationsRouteScreen() {
+function OfficialSettingsNotifications() {
+  const { isLoaded } = useAuth({ treatPendingAsSignedOut: false });
+  return <ConfiguredSettingsNotificationsRouteScreen isLoaded={isLoaded} />;
+}
+
+function ConfiguredSettingsNotificationsRouteScreen({ isLoaded }: { readonly isLoaded: boolean }) {
   const resolveMessage = useMessages();
   const t = useUiTranslation();
   const gt = useGT();
@@ -226,7 +241,9 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       ? gt`Install a newer app build to enable notifications`
       : agentAwarenessPlatform.subtitle;
   const insets = useSafeAreaInsets();
-  const { getToken, isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const session = useAtomValue(managedRelaySessionAtom);
+  const isSignedIn = session !== null;
+  const getToken = async () => (session ? runtime.runPromise(session.readClerkToken()) : null);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const notificationStatus = useAtomValue(notificationStatusAtom);
   const setNotificationStatus = useAtomSet(notificationStatusAtom);
@@ -389,7 +406,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       }
       setNotificationStatus("enabled");
     }
-    const tokenResult = await settlePromise(() => getToken(resolveRelayClerkTokenOptions()));
+    const tokenResult = await settlePromise(getToken);
     if (tokenResult._tag === "Failure") {
       setLiveActivityStatus("disabled");
       const error = squashAtomCommandFailure(tokenResult);
@@ -491,7 +508,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   async function disableLiveActivities() {
     let token: string | null = null;
     if (isSignedIn) {
-      const tokenResult = await settlePromise(() => getToken(resolveRelayClerkTokenOptions()));
+      const tokenResult = await settlePromise(getToken);
       if (tokenResult._tag === "Failure") {
         setLiveActivityStatus("enabled");
         reportAtomCommandResult(tokenResult, {

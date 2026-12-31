@@ -1161,14 +1161,8 @@ function readInstanceBinaryPaths(file: unknown): unknown {
   return { ...file, providerInstances };
 }
 
-/**
- * A settings file as the server reads it: its settings, or the defaults when the file or its
- * legacy fields are rejected, with the cause.
- */
-function decodeSettingsFile(
-  raw: string,
-  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
-) {
+/** Parses a persisted settings file and applies lenient JSON + legacy field migrations. */
+function preparePersistedSettingsRaw(raw: string) {
   const parsed = decodeSettingsFileJsonExit(raw);
   const parsedObject =
     Exit.isSuccess(parsed) && typeof parsed.value === "object" && parsed.value !== null
@@ -1207,6 +1201,18 @@ function decodeSettingsFile(
   const sanitized = Exit.isFailure(parsed)
     ? parsed
     : Exit.succeed(skipInvalidProviderInstances(withLegacyIdleCompaction));
+  return { parsed, parsedObject, sanitized, migrateMeituan, legacyMeituanOffered };
+}
+
+/**
+ * A settings file as the server reads it: its settings, or the defaults when the file or its
+ * legacy fields are rejected, with the cause.
+ */
+function decodeSettingsFile(
+  raw: string,
+  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
+) {
+  const { sanitized, migrateMeituan, legacyMeituanOffered } = preparePersistedSettingsRaw(raw);
   const decoded = Exit.isFailure(sanitized)
     ? sanitized
     : decodePersistedServerSettingsExit(
@@ -1269,6 +1275,44 @@ function decodeSettingsFile(
       failure === undefined && Exit.isSuccess(sanitized)
         ? sanitized.value.skipped
         : EMPTY_SKIPPED_PROVIDER_INSTANCES,
+  };
+}
+
+export type PersistedServerSettingsBotFields = Pick<
+  ServerSettings,
+  | "botEnabled"
+  | "botThreadId"
+  | "botGlobalSupervision"
+  | "botAutoRemediate"
+  | "botWatchedThreadIds"
+  | "botExcludedThreadIds"
+>;
+
+/**
+ * Pure offline decode of `settings.json` for read-only diagnostics. It mirrors the live server's
+ * lenient parsing, legacy migrations, provider-instance filtering and fail-closed behaviour
+ * without touching SQLite or managed policy state. Returns null when the file is rejected.
+ */
+export function decodePersistedServerSettingsForDiagnostics(
+  raw: string,
+): PersistedServerSettingsBotFields | null {
+  const prepared = preparePersistedSettingsRaw(raw);
+  const parsedObject = prepared.parsedObject;
+  if (parsedObject === null || Array.isArray(parsedObject)) return null;
+  if (Exit.isFailure(prepared.sanitized)) return null;
+  const decoded = decodePersistedServerSettingsExit(
+    readInstanceBinaryPaths(readMcpServerSnippets(prepared.sanitized.value.file)),
+  );
+  const legacy = decodeLegacyProviderSettingsJsonExit(raw);
+  if (Exit.isFailure(decoded) || Exit.isFailure(legacy)) return null;
+  const settings = decoded.value;
+  return {
+    botEnabled: settings.botEnabled,
+    botThreadId: settings.botThreadId,
+    botGlobalSupervision: settings.botGlobalSupervision,
+    botAutoRemediate: settings.botAutoRemediate,
+    botWatchedThreadIds: settings.botWatchedThreadIds,
+    botExcludedThreadIds: settings.botExcludedThreadIds,
   };
 }
 

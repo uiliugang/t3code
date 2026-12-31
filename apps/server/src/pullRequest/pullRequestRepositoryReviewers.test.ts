@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as SourceControlRepositoryReviewers from "../persistence/SourceControlRepositoryReviewers.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import type * as ServerSettingsService from "../serverSettings.ts";
@@ -982,6 +983,306 @@ describe("pullRequestRepositoryReviewers", () => {
           repository: "team/service",
         });
         assert.deepEqual(refreshed?.autoReviewers, ["bob"]);
+      }).pipe(Effect.provide(layerStore)),
+  );
+
+  it.effect(
+    "negatively caches repositories without default reviewers and invalidates on headSha change or reviewer updates",
+    () =>
+      Effect.gen(function* () {
+        const store =
+          yield* SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository;
+        let getCalls = 0;
+        let autoAssignmentCalls = 0;
+        const countingStore: SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository["Service"] =
+          {
+            ...store,
+            get: (key) =>
+              Effect.sync(() => {
+                getCalls += 1;
+              }).pipe(Effect.andThen(store.get(key))),
+            getAutoAssignment: (key) =>
+              Effect.sync(() => {
+                autoAssignmentCalls += 1;
+              }).pipe(Effect.andThen(store.getAutoAssignment(key))),
+          };
+        const project = makeProject();
+        const ref: PullRequestRef = {
+          projectId,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          number: 42,
+        };
+        const assigned: Array<ReadonlyArray<string>> = [];
+        const service = yield* RepoReviewers.make({
+          store: Option.some(countingStore),
+          serverSettings: makeServerSettings({ autoAssignOnChecksPass: true }),
+          listImportedProjects: () => Effect.succeed([project]),
+          requireProject: () => Effect.succeed(project),
+          readDetail: () => Effect.succeed(makeDetail()),
+          viewerOf: () => Effect.succeed("alice"),
+          requestReviewers: ({ reviewers }) =>
+            Effect.sync(() => {
+              assigned.push(reviewers);
+            }),
+          notifyReaders: () => Effect.void,
+          runFork: () => {},
+        });
+
+        // The first call checks storage and caches the empty result.
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail(),
+          }),
+        );
+        assert.equal(getCalls, 1);
+        assert.equal(autoAssignmentCalls, 1);
+
+        // The same headSha hits the in-memory negative cache with zero store queries.
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail(),
+          }),
+        );
+        assert.equal(getCalls, 1);
+        assert.equal(autoAssignmentCalls, 1);
+
+        // A new headSha misses the cache and rechecks.
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail({ headSha: "sha-2222222" }),
+          }),
+        );
+        assert.equal(getCalls, 2);
+        assert.equal(autoAssignmentCalls, 2);
+
+        // Updating reviewers invalidates the cache and picks up the new configuration.
+        yield* service.updateRepositoryReviewers({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          manualReviewers: ["bob"],
+        });
+        assert.isTrue(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail({ headSha: "sha-2222222" }),
+          }),
+        );
+        assert.deepEqual(assigned, [["bob"]]);
+        assert.equal(getCalls, 3);
+        assert.equal(autoAssignmentCalls, 3);
+      }).pipe(Effect.provide(layerStore)),
+  );
+
+  it.effect(
+    "does not write a stale negative cache entry when reviewers are updated during resolution",
+    () =>
+      Effect.gen(function* () {
+        const store =
+          yield* SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository;
+        const getStarted = yield* Deferred.make<void>();
+        const releaseGet = yield* Deferred.make<void>();
+        let pauseNextGet = true;
+        const gatedStore: SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository["Service"] =
+          {
+            ...store,
+            get: (key) =>
+              Effect.suspend(() => {
+                if (!pauseNextGet) return store.get(key);
+                pauseNextGet = false;
+                return Effect.gen(function* () {
+                  const record = yield* store.get(key);
+                  yield* Deferred.succeed(getStarted, undefined);
+                  yield* Deferred.await(releaseGet);
+                  return record;
+                });
+              }),
+          };
+        const project = makeProject();
+        const ref: PullRequestRef = {
+          projectId,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          number: 42,
+        };
+        const assigned: Array<ReadonlyArray<string>> = [];
+        const service = yield* RepoReviewers.make({
+          store: Option.some(gatedStore),
+          serverSettings: makeServerSettings({ autoAssignOnChecksPass: true }),
+          listImportedProjects: () => Effect.succeed([project]),
+          requireProject: () => Effect.succeed(project),
+          readDetail: () => Effect.succeed(makeDetail()),
+          viewerOf: () => Effect.succeed("alice"),
+          requestReviewers: ({ reviewers }) =>
+            Effect.sync(() => {
+              assigned.push(reviewers);
+            }),
+          notifyReaders: () => Effect.void,
+          runFork: () => {},
+        });
+
+        const first = yield* Effect.forkChild(
+          service.maybeAutoAssignDefaultReviewers({ reference: ref, detail: makeDetail() }),
+        );
+        yield* Deferred.await(getStarted);
+        // A config change lands while the empty default-reviewer read is in flight.
+        yield* service.updateRepositoryReviewers({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          manualReviewers: ["bob"],
+        });
+        yield* Deferred.succeed(releaseGet, undefined);
+        assert.isFalse(yield* Fiber.join(first));
+
+        // The stale empty read must not mask the new manual config via the negative cache.
+        assert.isTrue(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail(),
+          }),
+        );
+        assert.deepEqual(assigned, [["bob"]]);
+      }).pipe(Effect.provide(layerStore)),
+  );
+
+  it.effect(
+    "does not write a negative cache entry when the first reviewer store read fails transiently",
+    () =>
+      Effect.gen(function* () {
+        const store =
+          yield* SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository;
+        yield* store.upsertManualConfig({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          manualReviewers: ["bob"],
+          ignoredChecks: [],
+          updatedAt: IsoDateTime.make("2026-12-20T09:00:00.000Z"),
+        });
+        let getCalls = 0;
+        const flakyStore: SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository["Service"] =
+          {
+            ...store,
+            get: (key) =>
+              Effect.suspend(() => {
+                getCalls += 1;
+                return getCalls === 1
+                  ? Effect.fail(
+                      new PersistenceSqlError({
+                        operation: "getSourceControlRepositoryReviewers",
+                        detail: "transient store read failure",
+                      }),
+                    )
+                  : store.get(key);
+              }),
+          };
+        const project = makeProject();
+        const ref: PullRequestRef = {
+          projectId,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          number: 42,
+        };
+        const assigned: Array<ReadonlyArray<string>> = [];
+        const service = yield* RepoReviewers.make({
+          store: Option.some(flakyStore),
+          serverSettings: makeServerSettings({ autoAssignOnChecksPass: true }),
+          listImportedProjects: () => Effect.succeed([project]),
+          requireProject: () => Effect.succeed(project),
+          readDetail: () => Effect.succeed(makeDetail()),
+          viewerOf: () => Effect.succeed("alice"),
+          requestReviewers: ({ reviewers }) =>
+            Effect.sync(() => {
+              assigned.push(reviewers);
+            }),
+          notifyReaders: () => Effect.void,
+          runFork: () => {},
+        });
+
+        // The first read fails transiently, so nothing can be negatively cached.
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail(),
+          }),
+        );
+
+        // The retry reads the configured manual reviewers and assigns them.
+        assert.isTrue(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail(),
+          }),
+        );
+        assert.deepEqual(assigned, [["bob"]]);
+      }).pipe(Effect.provide(layerStore)),
+  );
+
+  it.effect(
+    "does not negatively cache a repository whose default reviewers are excluded only because they match the author",
+    () =>
+      Effect.gen(function* () {
+        const store =
+          yield* SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository;
+        yield* store.upsertSyncSuccess({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          autoReviewers: ["alice"],
+          sourceKind: "repo_default",
+          syncedAt: IsoDateTime.make("2026-12-20T09:00:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-20T09:00:00.000Z"),
+        });
+        const project = makeProject();
+        const ref: PullRequestRef = {
+          projectId,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          number: 42,
+        };
+        const assigned: Array<ReadonlyArray<string>> = [];
+        const service = yield* RepoReviewers.make({
+          store: Option.some(store),
+          serverSettings: makeServerSettings({ autoAssignOnChecksPass: true }),
+          listImportedProjects: () => Effect.succeed([project]),
+          requireProject: () => Effect.succeed(project),
+          readDetail: () => Effect.succeed(makeDetail()),
+          viewerOf: () => Effect.succeed("alice"),
+          requestReviewers: ({ reviewers }) =>
+            Effect.sync(() => {
+              assigned.push(reviewers);
+            }),
+          notifyReaders: () => Effect.void,
+          runFork: () => {},
+        });
+
+        // The author matches the only default reviewer, so nothing is assigned.
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail(),
+          }),
+        );
+
+        // Another author's PR still gets the configured reviewer.
+        const otherAuthorDetail = makeDetail({
+          number: 43,
+          headSha: "sha-other-author",
+          author: { login: "bob", name: null, avatarUrl: null },
+          viewer: "bob",
+        });
+        assert.isTrue(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: { ...ref, number: 43 },
+            detail: otherAuthorDetail,
+          }),
+        );
+        assert.deepEqual(assigned, [["alice"]]);
       }).pipe(Effect.provide(layerStore)),
   );
 });

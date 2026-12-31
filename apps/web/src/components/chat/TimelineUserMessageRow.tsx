@@ -13,6 +13,7 @@ import {
   type ServerProviderSkill,
   ThreadId,
 } from "@t3tools/contracts";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import {
   resolveUserMessageDelivery,
@@ -20,7 +21,9 @@ import {
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
-import { SideThreadsOpenContext } from "../../hooks/useSideThreadTrigger";
+import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { canOpenRelatedThreadInPanel } from "../../lib/relatedThreadPanel";
+import { openRelatedThreadWithIntent } from "../../lib/sideChatPane";
 import { useThreadTitle } from "../../state/threadTitles";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -594,9 +597,12 @@ export function FoldedMessageHeader(props: {
   expanded: boolean;
   onToggle: () => void;
   /** Opens what `label` names, which then is a link beside the toggle instead of part of it. */
-  onOpenLabel?: (() => void) | undefined;
+  onOpenLabel?: ((intent: SideThreadOpenIntent) => void) | undefined;
+  /** Whether the right-click menu on `label` should offer opening beside this thread. */
+  canOpenLabelInPanel?: (() => boolean) | undefined;
 }) {
   const gt = useGT();
+  const trigger = useSideThreadTrigger();
   const Icon = props.icon;
   const icon = <Icon className="size-4 shrink-0 stroke-2 text-muted-foreground" />;
   const labelClassName = cn(
@@ -638,6 +644,7 @@ export function FoldedMessageHeader(props: {
     </button>
   );
   if (!props.onOpenLabel) return toggle;
+  const labelHandlers = trigger(props.onOpenLabel);
   return (
     <div className="relative flex w-full min-w-0 items-center gap-1.5 pl-3 text-sm">
       {icon}
@@ -645,7 +652,14 @@ export function FoldedMessageHeader(props: {
         render={
           <button
             type="button"
-            onClick={props.onOpenLabel}
+            onClick={labelHandlers.onClick}
+            onMouseDown={labelHandlers.onMouseDown}
+            onAuxClick={labelHandlers.onAuxClick}
+            onKeyDown={labelHandlers.onKeyDown}
+            onContextMenu={(event) => {
+              if (!props.canOpenLabelInPanel?.()) return;
+              labelHandlers.onContextMenu?.(event);
+            }}
             className={cn(
               labelClassName,
               "relative z-1 cursor-pointer rounded-sm underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring",
@@ -1080,6 +1094,12 @@ function UserTimelineRow({
       </div>
     ) : null;
 
+  const trigger = useSideThreadTrigger();
+  const senderTrigger =
+    senderRef && canOpenSender
+      ? trigger((intent) => openRelatedThreadWithIntent(ctx.onOpenThread, senderRef, intent))
+      : null;
+
   // Touch shows actions all the time, and narrow lanes have no room beside the
   // bubble, so both keep the actions on their own line.
   const floatActions = row.groupedWithNext === true && !coarsePointer;
@@ -1090,9 +1110,16 @@ function UserTimelineRow({
         floatActions ? "flex-wrap" : "shrink-0",
       )}
     >
-      {folded && senderRef && canOpenSender ? (
+      {folded && senderRef && canOpenSender && senderTrigger ? (
         <InlineButton
-          onClick={() => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)}
+          onClick={senderTrigger.onClick}
+          onMouseDown={senderTrigger.onMouseDown}
+          onAuxClick={senderTrigger.onAuxClick}
+          onKeyDown={senderTrigger.onKeyDown}
+          onContextMenu={(event) => {
+            if (!canOpenRelatedThreadInPanel(senderRef, ctx.threadRef)) return;
+            senderTrigger.onContextMenu?.(event);
+          }}
           tone="muted"
         >
           {t("Open thread")}
@@ -1232,7 +1259,12 @@ function UserTimelineRow({
             onToggle={() => setExpanded((value) => !value)}
             onOpenLabel={
               canOpenSender
-                ? () => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)
+                ? (intent) => openRelatedThreadWithIntent(ctx.onOpenThread, senderRef, intent)
+                : undefined
+            }
+            canOpenLabelInPanel={
+              canOpenSender
+                ? () => canOpenRelatedThreadInPanel(senderRef, ctx.threadRef)
                 : undefined
             }
           />

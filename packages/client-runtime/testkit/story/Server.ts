@@ -11,6 +11,7 @@ import {
   UsageReadError,
   UsageSummary,
   UsageSummaryInput,
+  WorkItemListResult,
   WS_METHODS,
   type EnvironmentId,
   type ExecutionEnvironmentDescriptor,
@@ -21,6 +22,7 @@ import {
   type ServerSelfUpdateOutcome,
   type ServerSelfUpdateResult,
   type UsageSource,
+  type WorkItemListResult as WorkItemListResultType,
 } from "@t3tools/contracts";
 import { expect } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -67,6 +69,7 @@ const encodeLifecycleEvent = Schema.encodeSync(ServerLifecycleStreamEvent);
 const encodeUpdateProgress = Schema.encodeSync(ServerSelfUpdateProgressEvent);
 const encodeUpdateError = Schema.encodeSync(ServerSelfUpdateError);
 const encodeUsageSummary = Schema.encodeSync(UsageSummary);
+const encodeWorkItemListResult = Schema.encodeSync(WorkItemListResult);
 const decodeUsageSummaryInput = Schema.decodeUnknownSync(UsageSummaryInput);
 const sameServerSettings = Schema.toEquivalence(ServerSettings);
 
@@ -157,6 +160,7 @@ interface ServerHostContext {
     welcomeSnapshot: number;
   };
   botRefreshes?: RpcStreamRecorder<number>;
+  workItems?: RpcStreamRecorder<WorkItemListResultType>;
   usage?: {
     readonly requests: Array<UsageSummaryInput>;
     readonly queryAtom: ReturnType<ServerAtoms["usageSummary"]>;
@@ -1049,6 +1053,45 @@ export const Server = {
         const stream = hostCtx(state, host).botRefreshes!;
         const sub = stream.all.at(-1) ?? (yield* stream.take());
         sub.send(revision);
+      }),
+    );
+  },
+
+  recordWorkItems(host: HostRef): StoryStep {
+    return doStep(`record workItemsSubscribe on ${host.environmentId}`, (state) =>
+      Effect.gen(function* () {
+        hostCtx(state, host).workItems = yield* recordRpcStream<WorkItemListResultType>(
+          state.host(host),
+          WS_METHODS.workItemsSubscribe,
+          { encode: encodeWorkItemListResult },
+        );
+      }),
+    );
+  },
+
+  mountLiveConfig(host: HostRef): StoryStep {
+    return doStep(`mount live config on ${host.environmentId}`, (state) => {
+      const { atoms, registry } = booted(state);
+      return mountLiveConfigImpl(registry, atoms, host.environmentId, true);
+    });
+  },
+
+  pushWorkItems(
+    host: HostRef,
+    result: WorkItemListResultType,
+    predicate?: (value: WorkItemListResultType) => boolean,
+  ): StoryStep {
+    return doStep(`push workItemsSubscribe snapshot on ${host.environmentId}`, (state) =>
+      Effect.gen(function* () {
+        const { atoms, registry } = booted(state);
+        const stream = hostCtx(state, host).workItems!;
+        const sub = stream.all.at(-1) ?? (yield* stream.take());
+        sub.send(result);
+        yield* awaitStreamValue(
+          registry,
+          atoms.workItemsLive({ environmentId: host.environmentId, input: { limit: 50 } }),
+          predicate ?? ((value) => value.items.length === result.items.length),
+        );
       }),
     );
   },

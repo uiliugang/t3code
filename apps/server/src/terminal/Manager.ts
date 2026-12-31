@@ -46,6 +46,7 @@ import {
 } from "@t3tools/contracts";
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -1045,7 +1046,9 @@ const resolvePosixPsCommand = Effect.fn("terminal.resolvePosixPsCommand")(functi
   return "ps";
 });
 
-const posixProcessTableSnapshot = Effect.fn("terminal.posixProcessTableSnapshot")(function* (
+const posixProcessTableSnapshot = Effect.fn("terminal.posixProcessTableSnapshot", {
+  attributes: routineSpan,
+})(function* (
   psCommand: string,
   timeout: Duration.Input,
 ): Effect.fn.Return<
@@ -1062,6 +1065,7 @@ const posixProcessTableSnapshot = Effect.fn("terminal.posixProcessTableSnapshot"
       maxOutputBytes: 524_288,
       outputMode: "truncate",
       timeoutBehavior: "timedOutResult",
+      routine: true,
     })
     .pipe(
       Effect.mapError(
@@ -2248,6 +2252,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               args: ["-o", "tpgid=", "-p", String(terminalPid)],
               timeout: CLOSE_IDLE_QUERY_TIMEOUT,
               timeoutBehavior: "timedOutResult",
+              routine: true,
             })
             .pipe(
               Effect.map((result) => {
@@ -3744,7 +3749,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       : STEADY_SUBPROCESS_SNAPSHOT_EVERY_TICKS;
   };
 
-  const pollSubprocessActivity = Effect.fn("terminal.pollSubprocessActivity")(function* () {
+  const pollSubprocessActivity = Effect.fn("terminal.pollSubprocessActivity", {
+    attributes: routineSpan,
+  })(function* () {
     const state = yield* readManagerState;
     const runningSessions = [...state.sessions.values()]
       .filter(
@@ -3780,9 +3787,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
 
     const subprocessInspector = inspector.success;
-    const checkSubprocessActivity = Effect.fn("terminal.checkSubprocessActivity")(function* (
-      candidate: (typeof runningSessions)[number],
-    ) {
+    const checkSubprocessActivity = Effect.fn("terminal.checkSubprocessActivity", {
+      attributes: routineSpan,
+    })(function* (candidate: (typeof runningSessions)[number]) {
       const { session, terminalPid, process } = candidate;
       let mark = candidate.mark;
       const previous = quietSessions.get(session);

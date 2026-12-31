@@ -1,13 +1,16 @@
 import { threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
-import type { EnvironmentId, OrchestrationV2ThreadReference, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, OrchestrationV2ThreadReference } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { use, type KeyboardEvent } from "react";
 
-import { SideThreadsOpenContext } from "../../hooks/useSideThreadTrigger";
+import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { canOpenRelatedThreadInPanel } from "../../lib/relatedThreadPanel";
+import { openRelatedThreadWithIntent, type OpenRelatedThreadFn } from "../../lib/sideChatPane";
 import { useThreadTitle } from "../../state/threadTitles";
 import { textDirection } from "../../textDirection";
 import { InlineButton } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { TimelineRowCtx } from "./timelineRowContext";
 
 /**
  * The name of a thread that something came from or is about, which opens it. Nothing where a view
@@ -16,15 +19,20 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 export function ThreadNameLink(props: {
   readonly environmentId: EnvironmentId;
   readonly reference: OrchestrationV2ThreadReference;
-  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onOpenThread: OpenRelatedThreadFn;
 }) {
   const gt = useGT();
   const canOpen = use(SideThreadsOpenContext);
+  const panelRef = use(TimelineRowCtx)?.threadRef ?? null;
+  const trigger = useSideThreadTrigger();
   const ref = threadReferenceRef(props.reference, props.environmentId);
   const known =
     useThreadTitle(canOpen ? ref : null, props.environmentId) ?? props.reference.title?.trim();
   if (!canOpen) return null;
   const title = known || gt`Open thread`;
+  const handlers = trigger((intent) =>
+    openRelatedThreadWithIntent(props.onOpenThread, ref, intent),
+  );
   return (
     <SharedTooltipTrigger
       render={
@@ -35,9 +43,22 @@ export function ThreadNameLink(props: {
           // A row this sits in must not toggle too.
           onClick={(event) => {
             event.stopPropagation();
-            props.onOpenThread(ref.threadId, ref.environmentId);
+            handlers.onClick?.(event);
           }}
-          onKeyDown={(event: KeyboardEvent) => event.stopPropagation()}
+          onMouseDown={handlers.onMouseDown}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.stopPropagation();
+            handlers.onAuxClick?.(event);
+          }}
+          onKeyDown={(event: KeyboardEvent) => {
+            event.stopPropagation();
+            handlers.onKeyDown?.(event);
+          }}
+          onContextMenu={(event) => {
+            if (!canOpenRelatedThreadInPanel(ref, panelRef)) return;
+            handlers.onContextMenu?.(event);
+          }}
         />
       }
       label={known ? gt`Open thread ${{ title: known }}` : gt`Open thread`}

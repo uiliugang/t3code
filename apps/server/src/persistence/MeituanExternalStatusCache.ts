@@ -38,7 +38,7 @@ export interface MeituanExternalStatusEntry {
 
 export const MEITUAN_CACHE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 export const MEITUAN_CACHE_TOUCH_INTERVAL_MS = 6 * 60 * 60 * 1000;
-export const MEITUAN_PR_OPEN_TTL_MS = 60 * 1000;
+export const MEITUAN_PR_OPEN_TTL_MS = 90 * 1000;
 export const MEITUAN_PR_CLOSED_TTL_MS = 24 * 60 * 60 * 1000;
 export const MEITUAN_MCM_NON_TERMINAL_TTL_MS = 45 * 1000;
 export const MEITUAN_MEP_ISSUE_NON_TERMINAL_TTL_MS = 45 * 1000;
@@ -161,6 +161,12 @@ export class MeituanExternalStatusCache extends Context.Service<
     ) => Effect.Effect<void>;
     readonly invalidateNonTerminal: (
       kinds: ReadonlyArray<MeituanExternalStatusKind>,
+    ) => Effect.Effect<void>;
+    readonly invalidateNonTerminalByPrefixes: (
+      entries: ReadonlyArray<{
+        readonly kind: MeituanExternalStatusKind;
+        readonly keyPrefix: string;
+      }>,
     ) => Effect.Effect<void>;
     readonly pruneStale: () => Effect.Effect<number>;
   }
@@ -384,6 +390,49 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const invalidateNonTerminalByPrefixes = Effect.fn(
+    "MeituanExternalStatusCache.invalidateNonTerminalByPrefixes",
+  )(function* (
+    entries: ReadonlyArray<{
+      readonly kind: MeituanExternalStatusKind;
+      readonly keyPrefix: string;
+    }>,
+  ) {
+    const validEntries = entries.filter((entry) => entry.keyPrefix.length > 0);
+    if (validEntries.length === 0) return;
+    if (!(yield* integrationEnabled)) return;
+    yield* Effect.forEach(
+      validEntries,
+      (entry) =>
+        sql`
+          DELETE FROM meituan_external_status_cache
+          WHERE kind = ${entry.kind}
+            AND is_terminal = 0
+            AND instr(
+              CAST(canonical_key AS BLOB),
+              ${new TextEncoder().encode(entry.keyPrefix)}
+            ) = 1
+        `.pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              const prefix = `${entry.kind}\0${entry.keyPrefix}`;
+              for (const key of touchedAt.keys()) {
+                if (key.startsWith(prefix)) touchedAt.delete(key);
+              }
+            }),
+          ),
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to invalidate non-terminal Meituan status cache prefix", {
+              kind: entry.kind,
+              keyPrefix: entry.keyPrefix,
+              cause,
+            }),
+          ),
+        ),
+      { discard: true },
+    );
+  });
+
   const pruneStale = Effect.fn("MeituanExternalStatusCache.pruneStale", {
     attributes: routineSpan,
   })(function* () {
@@ -423,6 +472,7 @@ const make = Effect.gen(function* () {
     put,
     invalidate,
     invalidateNonTerminal,
+    invalidateNonTerminalByPrefixes,
     pruneStale,
   });
 });

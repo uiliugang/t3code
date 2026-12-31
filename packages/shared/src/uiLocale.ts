@@ -15,8 +15,15 @@ export type UiTranslator = (
 
 const zhCN: Readonly<Record<string, string>> = {
   "Sign in to {host}": "登录 {host}",
-  "Could not start sign-in. Close any existing login window and try again.":
-    "无法开始登录，请关闭已有登录窗口后重试。",
+  "Could not start sign-in. Please try again.": "无法开始登录，请重试。",
+  "The server browser is unavailable. Sign in with Meituan SSO in your browser, then paste the authorization code here.":
+    "服务器浏览器不可用。请在本机浏览器中登录美团 SSO，然后将授权码粘贴到这里。",
+  "Open Meituan SSO": "打开美团 SSO",
+  "Authorization code": "授权码",
+  "Complete sign-in": "完成登录",
+  "Could not verify the code. Try again or restart sign-in.":
+    "授权码验证失败，请重试或重新发起登录。",
+  "Could not open the sign-in page.": "无法打开登录页面。",
   "Quota sign-in": "额度账号登录",
   "Limits refresh automatically after sign-in. This window closes when usage is available.":
     "登录后将自动刷新额度，成功获取额度后关闭此窗口。",
@@ -6528,8 +6535,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "Waiting on a {kind}": "正在等待一个{kind}",
   "Running a {kind}": "正在运行一个{kind}",
   "Waiting on you · {tasks}": "等待你的操作 · {tasks}",
-  "Waiting on {tasks}": "正在等待{tasks}",
-  "Running {tasks}": "正在运行{tasks}",
+  "Waiting on {tasks}": "正在等待 {tasks}",
+  "Running {tasks}": "正在运行 {tasks}",
   subagent: "子智能体",
   "{count} subagent": "{count} 个子智能体",
   "{count} subagents": "{count} 个子智能体",

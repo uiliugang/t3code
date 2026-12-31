@@ -97,9 +97,11 @@ export function makeSubagentChildThread(input: {
   // Nor does a subagent take part in its parent's move or inherit auto-recommended scratch tags.
   const {
     delegatedFrom: _delegatedFrom,
+    delegatedContextSource: _delegatedContextSource,
     launchedFrom: _launchedFrom,
     handoff: _handoff,
     movedFrom: _movedFrom,
+    verificationRun: _verificationRun,
     scratchTags: parentScratchTags,
     inheritedTagIds: parentInheritedTagIds,
     ...inherited

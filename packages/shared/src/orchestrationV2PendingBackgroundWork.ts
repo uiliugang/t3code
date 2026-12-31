@@ -176,7 +176,7 @@ type PendingBackgroundWorkTurnItem = {
   readonly input?: unknown;
   readonly monitor?: boolean | undefined;
   readonly prompt?: string | undefined;
-  readonly childThreadId?: ThreadId | null;
+  readonly childThreadId?: ThreadId | null | undefined;
   readonly origin?: string;
   readonly subagentId?: string;
 };
@@ -365,19 +365,22 @@ export function derivePendingBackgroundWork(input: {
 }
 
 /** Active subagents currently running on a thread, whether or not the parent run is still active. */
-export function deriveRunningSubagentCount(input: {
+export function deriveRunningSubagentCounts(input: {
   readonly latestRun?: PendingBackgroundWorkRun | null | undefined;
   readonly providerThreads: ReadonlyArray<PendingBackgroundWorkProviderThread>;
   readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
   readonly activeProviderThreadId?: string | null;
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
-}): number {
+}) {
   if (rollbackEndedBackgroundWork(input)) {
-    return 0;
+    return { total: 0, inline: 0 };
   }
 
-  const byTaskId = new Map<string, ThreadId | null>();
+  const byTaskId = new Map<
+    string,
+    Partial<Pick<PendingBackgroundWorkTurnItem, "childThreadId" | "origin" | "status">>
+  >();
   const providerThreads =
     input.activeProviderThreadId === undefined || input.activeProviderThreadId === null
       ? input.providerThreads
@@ -388,11 +391,8 @@ export function deriveRunningSubagentCount(input: {
       if (task.kind !== "subagent" || task.taskId.length === 0) {
         continue;
       }
-      const existing = byTaskId.get(task.taskId);
-      if (existing === undefined) {
-        byTaskId.set(task.taskId, task.childThreadId ?? null);
-      } else if (existing === null && task.childThreadId != null) {
-        byTaskId.set(task.taskId, task.childThreadId);
+      if (byTaskId.get(task.taskId)?.childThreadId == null) {
+        byTaskId.set(task.taskId, task);
       }
     }
   }
@@ -402,24 +402,25 @@ export function deriveRunningSubagentCount(input: {
       continue;
     }
     const taskId = nativeTaskIdFromTurnItem(item);
-    const existing = byTaskId.get(taskId);
-    if (existing === undefined) {
-      byTaskId.set(taskId, item.childThreadId ?? null);
-    } else if (existing === null && item.childThreadId != null) {
-      byTaskId.set(taskId, item.childThreadId);
+    if (byTaskId.get(taskId)?.childThreadId == null) {
+      byTaskId.set(taskId, item);
     }
   }
 
   const childThreadIds = new Set<ThreadId>();
-  let count = 0;
-  for (const childThreadId of byTaskId.values()) {
-    if (childThreadId !== null) {
+  let total = 0;
+  let inline = 0;
+  for (const { childThreadId, origin, status } of byTaskId.values()) {
+    if (childThreadId != null) {
       if (childThreadIds.has(childThreadId)) continue;
       childThreadIds.add(childThreadId);
+    } else if (origin !== "app_owned" && (status === undefined || status === "running")) {
+      // A linked environment's task also lacks a local child id, but runs on its own host.
+      inline++;
     }
-    count += 1;
+    total++;
   }
-  return count;
+  return { total, inline };
 }
 
 export function pullRequestWatchTaskId(

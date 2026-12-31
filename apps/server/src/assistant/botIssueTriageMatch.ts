@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import type { OrchestrationV2ThreadShell, ProjectId, ServerSettings } from "@t3tools/contracts";
 import { isBotLaneThreadId, parseBranchIssueUrl } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -16,6 +17,7 @@ export type TriageMatchThread = Pick<
   | "settledAt"
   | "lineage"
   | "workflowRun"
+  | "verificationRun"
   | "delegatedFrom"
 >;
 
@@ -213,7 +215,7 @@ export function reusableThreadRejectionReason(
   ) {
     return "not_top_level";
   }
-  if (shell.workflowRun !== undefined || shell.delegatedFrom !== undefined) return "not_top_level";
+  if (isManagedExecutionThread(shell) || shell.delegatedFrom !== undefined) return "not_top_level";
   if (options.botProjectIds?.has(shell.projectId) === true) return "bot_project";
   if (
     options.candidateProjectIds !== undefined &&

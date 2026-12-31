@@ -19,6 +19,7 @@ import {
   WorkItemError,
   WorkItemExecutionId,
   WorkItemId,
+  isBotLaneThreadId,
   isMeituanServiceEnabled,
   parseBranchIssueUrl,
   IssueTrackerKind,
@@ -31,6 +32,8 @@ import {
   type WorkItemMutationResult,
   type WorkItemDraft,
   type WorkItemDraftInput,
+  VerificationAttempt,
+  type VerificationRunId,
 } from "@t3tools/contracts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
@@ -40,6 +43,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { routineSpan } from "@t3tools/shared/observability";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -66,7 +70,17 @@ import {
   exceededDispatchModeLimit,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { buildWorkItemPrompt, decideWorkItem, executionIsActive } from "./decide.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as Checkpoints from "../orchestration-v2/CheckpointService.ts";
+import * as VerificationStore from "../verification/VerificationStore.ts";
+import { computeCandidateBundleSha, computeRepoIdentitiesHash } from "../verification/hash.ts";
+import { isVerificationError } from "../verification/VerificationCommandApprovals.ts";
+import {
+  verificationBlock,
+  buildWorkItemPrompt,
+  decideWorkItem,
+  executionIsActive,
+} from "./decide.ts";
 import { workItemExecutionScope, WORK_ITEM_UNRELATED_WORK } from "./executionScope.ts";
 import { workItemCodeEvidence } from "./codeEvidence.ts";
 import {
@@ -77,11 +91,36 @@ import {
 } from "./deliveryDecision.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  unwatchBotLaunchedThreadInSettings,
+  watchBotLaunchedThreadInSettings,
+} from "../assistant/botSupervisionLists.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { deriveDeliveryAttention } from "../assistant/botDeliveryDerivation.ts";
 
 export class WorkItemService extends Context.Service<
   WorkItemService,
   {
+    readonly beginVerification: (
+      input: VerificationStore.NewRun,
+    ) => Effect.Effect<VerificationStore.StoredRun, WorkItemError>;
+    readonly finishVerification: (input: {
+      workItemId: WorkItemId;
+      runId: VerificationRunId;
+      expectedRunVersion: number;
+      attempt: VerificationAttempt;
+      status: "passed" | "failed";
+    }) => Effect.Effect<VerificationStore.StoredRun, WorkItemError>;
+    readonly requestVerificationStop: (input: {
+      runId: VerificationRunId;
+      expectedVersion: number;
+    }) => Effect.Effect<VerificationStore.StoredRun, WorkItemError>;
+    readonly markVerificationWorkspaceDrifted: (input: {
+      workItemId: WorkItemId;
+      runId: VerificationRunId;
+    }) => Effect.Effect<void, WorkItemError>;
+    readonly notifyVerificationChanged: () => Effect.Effect<void>;
+    readonly verificationStops: Stream.Stream<VerificationRunId>;
     readonly get: (id: WorkItemId) => Effect.Effect<WorkItem, WorkItemError>;
     readonly generateDraft: (
       input: WorkItemDraftInput,
@@ -122,6 +161,15 @@ export class WorkItemService extends Context.Service<
       readonly includeDone?: boolean | undefined;
       readonly limit?: number | undefined;
     }) => Effect.Effect<ReadonlyArray<WorkItem>, WorkItemError>;
+    /** Full open Todo and delivery-blocker counts for diagnostics, without a silent row cap. */
+    readonly readBotDiagnosticsCounts: () => Effect.Effect<
+      {
+        readonly openTodoCount: number;
+        readonly openDeliveryBlockerCount: number;
+        readonly deliveryBlockerReasonCounts: Readonly<Record<string, number>>;
+      },
+      WorkItemError
+    >;
     /** Bind a zero-form Todo to a launched thread and move it into progress. */
     readonly attachTodoThread: (input: {
       readonly id: WorkItemId;
@@ -175,13 +223,28 @@ const normalizeIssue = (issue: BranchIssueRef) => {
 
 const isWorkItemError = Schema.is(WorkItemError);
 const isImage = Schema.is(ChatImageAttachment);
+const verificationConflict = () =>
+  new WorkItemError({
+    code: "conflict",
+    message: "Verification changed. Reload this task before continuing.",
+  });
 const persistenceError = (cause: unknown) =>
   isWorkItemError(cause)
     ? cause
-    : new WorkItemError({ code: "persistence", message: "Could not access task data.", cause });
+    : isVerificationError(cause)
+      ? new WorkItemError({
+          code:
+            cause.code === "approval_required" || cause.code === "unsupported"
+              ? "invalid_state"
+              : cause.code,
+          message: cause.message,
+          cause,
+        })
+      : new WorkItemError({ code: "persistence", message: "Could not access task data.", cause });
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeItem = Schema.encodeEffect(Schema.fromJsonString(WorkItem));
 const decodeItem = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkItem));
+const sameAttempt = Schema.toEquivalence(VerificationAttempt);
 const sameExecution = Schema.toEquivalence(WorkItemExecution);
 const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 const summarizeDelivery = (item: Pick<WorkItem, "executions">, delivery: WorkItemDelivery) => {
@@ -256,6 +319,10 @@ const summarizeDelivery = (item: Pick<WorkItem, "executions">, delivery: WorkIte
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const verificationStore = yield* VerificationStore.VerificationStore;
+  const checkpoints = yield* Checkpoints.CheckpointServiceV2;
+  const vcsProcess = yield* VcsProcess.VcsProcess;
+  const verificationStops = yield* PubSub.unbounded<VerificationRunId>();
   const digest = yield* Digest.Digest;
   const launches = yield* ThreadLaunchService.ThreadLaunchService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -285,7 +352,7 @@ const make = Effect.gen(function* () {
     }
     return project.value;
   });
-  const get = Effect.fn("WorkItemService.get", { attributes: routineSpan })(function* (
+  const readItem = Effect.fn("WorkItemService.readItem", { attributes: routineSpan })(function* (
     id: WorkItemId,
   ) {
     const rows = yield* sql<{
@@ -295,8 +362,25 @@ const make = Effect.gen(function* () {
       return yield* new WorkItemError({ code: "not_found", message: "Task not found." });
     return yield* decodeItem(rows[0].item_json);
   }, Effect.mapError(persistenceError));
+  const projectVerification = Effect.fn("WorkItemService.projectVerification")(function* (
+    items: ReadonlyArray<WorkItem>,
+  ) {
+    const summaries = yield* verificationStore.getLatestSummariesByWorkItemIds(
+      items.map((item) => item.id),
+    );
+    return items.map((item) => {
+      const verification = summaries.get(item.id);
+      return verification ? { ...item, verification } : item;
+    });
+  }, Effect.mapError(persistenceError));
+  const get = Effect.fn("WorkItemService.get", { attributes: routineSpan })(function* (
+    id: WorkItemId,
+  ) {
+    return (yield* projectVerification([yield* readItem(id)]))[0]!;
+  });
   const save = Effect.fn("WorkItemService.save")(function* (item: WorkItem, eventType: string) {
-    const json = yield* encodeItem(item);
+    const { verification: _verification, ...stored } = item;
+    const json = yield* encodeItem(stored);
     const activeCount = item.executions.filter(executionIsActive).length;
     yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, ${activeCount}, ${json})
       ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, updated_at = excluded.updated_at, active_count = excluded.active_count, item_json = excluded.item_json`;
@@ -331,7 +415,7 @@ const make = Effect.gen(function* () {
   const list = Effect.fn("WorkItemService.list")(function* (input: WorkItemListInput) {
     const items = yield* readItems(input);
     const limit = input.limit ?? 50;
-    const page = items.slice(0, limit);
+    const page = yield* projectVerification(items.slice(0, limit));
     const last = page.at(-1);
     return {
       items: page.map((item) => ({
@@ -346,6 +430,8 @@ const make = Effect.gen(function* () {
         archived: item.archived,
         createdAt: item.createdAt,
         updatedAt: item.updatedAt,
+        ...(item.verification ? { verification: item.verification } : {}),
+        ...(item.submission?.verificationEvidence ? { hasVerificationEvidence: true } : {}),
         executionCount: item.executions.length,
         activeExecutionCount: item.executions.filter(executionIsActive).length,
         ...(item.images?.length ? { imageCount: item.images.length } : {}),
@@ -406,6 +492,65 @@ const make = Effect.gen(function* () {
     return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
   }, Effect.mapError(persistenceError));
 
+  const readBotDiagnosticsCounts: WorkItemService["Service"]["readBotDiagnosticsCounts"] =
+    Effect.fn("WorkItemService.readBotDiagnosticsCounts")(function* () {
+      return yield* NodeSqliteClient.readOnly(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const countRows = yield* sql<{
+              readonly count: number;
+            }>`SELECT COUNT(*) AS count FROM work_items
+              WHERE json_extract(item_json, '$.archived') = 0
+                AND json_extract(item_json, '$.delivery') IS NULL
+                AND json_extract(item_json, '$.status') <> 'done'`;
+            const openTodoCount = Number(countRows[0]?.count ?? 0);
+            let openDeliveryBlockerCount = 0;
+            const deliveryBlockerReasonCounts: Record<string, number> = {};
+            const pageSize = 200;
+            // Keyset pagination on the immutable primary key keeps the scan stable even if rows
+            // are updated concurrently between pages.
+            let lastId: string | null = null;
+            while (true) {
+              const cursor = lastId;
+              const rows: ReadonlyArray<{ readonly id: string; readonly item_json: string }> =
+                cursor === null
+                  ? yield* sql<{
+                      readonly id: string;
+                      readonly item_json: string;
+                    }>`SELECT id, item_json FROM work_items
+                    WHERE json_extract(item_json, '$.archived') = 0
+                      AND json_extract(item_json, '$.delivery') IS NOT NULL
+                    ORDER BY id ASC
+                    LIMIT ${pageSize}`
+                  : yield* sql<{
+                      readonly id: string;
+                      readonly item_json: string;
+                    }>`SELECT id, item_json FROM work_items
+                    WHERE json_extract(item_json, '$.archived') = 0
+                      AND json_extract(item_json, '$.delivery') IS NOT NULL
+                      AND id > ${cursor}
+                    ORDER BY id ASC
+                    LIMIT ${pageSize}`;
+              if (rows.length === 0) break;
+              for (const row of rows) {
+                const item = yield* decodeItem(row.item_json);
+                const attention = deriveDeliveryAttention(item);
+                if (attention === null) continue;
+                openDeliveryBlockerCount += 1;
+                deliveryBlockerReasonCounts[attention.reason] =
+                  (deliveryBlockerReasonCounts[attention.reason] ?? 0) + 1;
+              }
+              const lastRow = rows.at(-1);
+              if (lastRow === undefined) break;
+              lastId = lastRow.id;
+              if (rows.length < pageSize) break;
+            }
+            return { openTodoCount, openDeliveryBlockerCount, deliveryBlockerReasonCounts };
+          }),
+        ),
+      );
+    }, Effect.mapError(persistenceError));
+
   const updateExecution = Effect.fn("WorkItemService.updateExecution")(function* (
     itemId: WorkItemId,
     executionId: WorkItemExecutionId,
@@ -431,7 +576,7 @@ const make = Effect.gen(function* () {
     const updatedExecution = yield* writes.withPermits(1)(
       sql.withTransaction(
         Effect.gen(function* () {
-          const item = yield* get(itemId);
+          const item = yield* readItem(itemId);
           const current = item.executions.find((entry) => entry.id === executionId);
           if (!current) return false;
           if (
@@ -578,17 +723,20 @@ const make = Effect.gen(function* () {
             Effect.gen(function* () {
               if (execution.runId === null) return;
               const result = yield* Effect.result(
-                threads.getThreadRecords(execution.threadId, [
-                  "runs",
-                  "nodes",
-                  "runtimeRequests",
-                  "turnItems",
-                  "messages",
-                  "subagents",
-                  "providerThreads",
-                  "checkpointScopes",
-                  "checkpoints",
-                ]),
+                threads.getThreadRecords(
+                  execution.threadId,
+                  [
+                    "runs",
+                    "nodes",
+                    "runtimeRequests",
+                    "messages",
+                    "subagents",
+                    "providerThreads",
+                    "checkpointScopes",
+                    "checkpoints",
+                  ],
+                  { runtimeRequestStatuses: ["pending"] },
+                ),
               );
               if (result._tag === "Failure") {
                 if (executionIsActive(execution) && execution.status !== "recovering")
@@ -690,6 +838,23 @@ const make = Effect.gen(function* () {
                 owned.runIds,
                 yield* nowIso,
               );
+              const failedRun =
+                status === "failed" && (progress.resultRun ?? root).status === "failed"
+                  ? (progress.resultRun ?? root)
+                  : null;
+              const failedTurnItems =
+                failedRun === null
+                  ? []
+                  : yield* threads
+                      .getThreadRecords(execution.threadId, ["turnItems"], {
+                        turnItemRunId: failedRun.id,
+                        turnItemTypes: ["error"],
+                        turnItemStatuses: ["failed"],
+                      })
+                      .pipe(
+                        Effect.map((failed) => failed.turnItems),
+                        Effect.orElseSucceed(() => []),
+                      );
               yield* updateExecution(
                 item.id,
                 execution.id,
@@ -701,8 +866,8 @@ const make = Effect.gen(function* () {
                   summary,
                   error:
                     status === "failed"
-                      ? (latestRootProviderFailure(progress.resultRun ?? root, records.turnItems)
-                          ?.message ?? "Agent execution failed. Open its conversation for details.")
+                      ? (latestRootProviderFailure(failedRun, failedTurnItems)?.message ??
+                        "Agent execution failed. Open its conversation for details.")
                       : null,
                   ...evidence,
                 },
@@ -759,6 +924,43 @@ const make = Effect.gen(function* () {
     };
   });
 
+  // Covered by the enclosing WorkItemService.drain span.
+  const watchBotLaunchedWorkItemThread = Effect.fnUntraced(function* (
+    callerThreadId: ThreadId,
+    threadId: ThreadId,
+    respectExcluded: boolean,
+  ) {
+    const currentSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (
+      currentSettings !== null &&
+      currentSettings.botEnabled &&
+      (currentSettings.botThreadId === callerThreadId || isBotLaneThreadId(callerThreadId))
+    ) {
+      yield* watchBotLaunchedThreadInSettings({
+        settingsService: settings,
+        threadId,
+        respectExcluded,
+      });
+    }
+  });
+
+  // Covered by the enclosing WorkItemService.drain span.
+  const unwatchBotLaunchedWorkItemThread = Effect.fnUntraced(function* (
+    callerThreadId: ThreadId,
+    threadId: ThreadId,
+  ) {
+    const currentSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (
+      currentSettings !== null &&
+      (currentSettings.botThreadId === callerThreadId || isBotLaneThreadId(callerThreadId))
+    ) {
+      yield* unwatchBotLaunchedThreadInSettings({
+        settingsService: settings,
+        threadId,
+      });
+    }
+  });
+
   const runPending = Effect.fn("WorkItemService.drain", { attributes: routineSpan })(function* () {
     yield* effects.withPermits(1)(
       Effect.gen(function* () {
@@ -774,7 +976,7 @@ const make = Effect.gen(function* () {
           rows,
           (row) =>
             Effect.gen(function* () {
-              const item = yield* get(WorkItemId.make(row.work_item_id));
+              const item = yield* readItem(WorkItemId.make(row.work_item_id));
               const execution = item.executions.find((entry) => entry.id === row.execution_id);
               if (!execution) {
                 yield* sql`DELETE FROM work_item_outbox WHERE execution_id = ${row.execution_id} AND effect_type = ${row.effect_type} AND command_id = ${row.command_id}`;
@@ -822,6 +1024,13 @@ const make = Effect.gen(function* () {
                     row.caller_thread_id === null
                       ? null
                       : yield* threads.getThreadShell(ThreadId.make(row.caller_thread_id));
+                  if (caller !== null && execution.sideChatOf === undefined) {
+                    yield* watchBotLaunchedWorkItemThread(
+                      caller.id,
+                      execution.threadId,
+                      execution.status === "recovering",
+                    );
+                  }
                   const result = yield* Effect.result(
                     row.caller_thread_id !== null && caller === null
                       ? Effect.fail(
@@ -845,10 +1054,12 @@ const make = Effect.gen(function* () {
                                 : {}),
                               createdBy: caller === null ? "user" : "agent",
                               creationSource: "server",
+                              ...(caller === null ? {} : { launchedFrom: { threadId: caller.id } }),
                               initialMessage: {
                                 messageId: MessageId.make(`work-item:${execution.id}`),
                                 text: execution.prompt,
                                 attachments: [],
+                                ...(caller === null ? {} : { senderThreadId: caller.id }),
                               },
                             })
                           : launchSideChat(
@@ -893,6 +1104,9 @@ const make = Effect.gen(function* () {
                       return;
                     }
                     if (shell.success === null) {
+                      if (caller !== null && execution.sideChatOf === undefined) {
+                        yield* unwatchBotLaunchedWorkItemThread(caller.id, execution.threadId);
+                      }
                       yield* updateExecution(item.id, execution.id, {
                         status: "failed",
                         error:
@@ -1208,11 +1422,293 @@ const make = Effect.gen(function* () {
     return attachment;
   });
 
+  const verificationTransaction = <A, E>(operation: Effect.Effect<A, E>) =>
+    sql.withTransaction(operation).pipe(
+      writes.withPermits(1),
+      Effect.mapError(persistenceError),
+      Effect.tap(() => notify),
+    );
+
+  const beginVerification: WorkItemService["Service"]["beginVerification"] = Effect.fn(
+    "WorkItemService.beginVerification",
+  )(function* (input) {
+    const item = yield* readItem(input.workItemId);
+    if (yield* verificationStore.getRunByRequestKey(input.requestKey))
+      return yield* verificationStore.createRun(input);
+    if (item.projectId !== input.projectId || item.specRevision !== input.specRevision)
+      return yield* verificationConflict();
+    if (item.archived || item.status === "done" || item.delivery !== undefined)
+      return yield* new WorkItemError({
+        code: "invalid_state",
+        message: "Verification requires an open task without an external delivery.",
+      });
+    if (
+      item.executions.some(executionIsActive) ||
+      (yield* verificationStore.getActiveRunForWorkItem(item.id))
+    )
+      return yield* new WorkItemError({
+        code: "invalid_state",
+        message: "Another execution or verification is active.",
+      });
+    const evidence = item.submission?.verificationEvidence;
+    if (input.mode === "verify_only") {
+      if (
+        item.status !== "in_review" ||
+        item.submission?.specRevision !== item.specRevision ||
+        !evidence ||
+        evidence.runId !== input.parentRunId
+      )
+        return yield* new WorkItemError({
+          code: "invalid_state",
+          message: "Reverify the current verified submission.",
+        });
+    } else {
+      if (item.status === "in_review" && evidence)
+        return yield* new WorkItemError({
+          code: "invalid_state",
+          message: "Request changes on the verified submission first.",
+        });
+      yield* save(
+        {
+          ...item,
+          status: "in_progress",
+          submission: null,
+          version: item.version + 1,
+          updatedAt: yield* nowIso,
+        },
+        "verification.started",
+      );
+    }
+    const run = yield* verificationStore.createRun(input);
+    if (input.mode === "verify_only" && run.specHash !== evidence?.specHash)
+      return yield* verificationConflict();
+    return run;
+  }, verificationTransaction);
+
+  const finishVerification: WorkItemService["Service"]["finishVerification"] = Effect.fn(
+    "WorkItemService.finishVerification",
+  )(function* ({ workItemId, runId, expectedRunVersion, attempt, status }) {
+    const item = yield* readItem(workItemId);
+    const run = yield* verificationStore.getRun(runId);
+    if (
+      !run ||
+      run.workItemId !== item.id ||
+      run.projectId !== item.projectId ||
+      run.specRevision !== item.specRevision ||
+      run.stopRequestedAt !== null ||
+      attempt.runId !== run.id ||
+      attempt.phase !== "decided" ||
+      attempt.passed !== (status === "passed")
+    )
+      return yield* verificationConflict();
+    if (run.status === status) {
+      const recorded = yield* verificationStore.getAttempt(attempt.id);
+      if (recorded && run.version === expectedRunVersion + 1 && sameAttempt(recorded, attempt))
+        return run;
+      return yield* verificationConflict();
+    }
+    if (
+      run.version !== expectedRunVersion ||
+      run.staleReason ||
+      run.status === "stopping" ||
+      run.status === "paused" ||
+      ["passed", "failed", "cancelled"].includes(run.status) ||
+      item.archived ||
+      item.status === "done" ||
+      item.delivery ||
+      (run.mode === "verify_only" &&
+        item.submission?.verificationEvidence?.runId !== run.parentRunId)
+    )
+      return yield* verificationConflict();
+    const now = yield* nowIso;
+    const manifest = attempt.manifest;
+    const passed = status === "passed";
+    const failedRecheck = !passed && run.mode === "verify_only";
+    if (passed) {
+      if (
+        !manifest ||
+        !run.hostBindings ||
+        attempt.decision !== "accept_for_review" ||
+        attempt.reasonCode !== null ||
+        attempt.violatedPaths.length > 0 ||
+        attempt.checks.length !== run.frozenSpec.checks.length ||
+        !run.frozenSpec.checks.every((spec) =>
+          attempt.checks.some((check) => check.checkId === spec.id && check.passed),
+        ) ||
+        computeCandidateBundleSha(manifest.repoSnapshots) !== manifest.candidateBundleSha ||
+        computeRepoIdentitiesHash(manifest.repoSnapshots) !== run.repoIdentitiesHash ||
+        computeRepoIdentitiesHash(run.hostBindings) !== run.repoIdentitiesHash
+      )
+        return yield* verificationConflict();
+      yield* save(
+        {
+          ...item,
+          status: "in_review",
+          version: item.version + 1,
+          updatedAt: now,
+          submission: {
+            specRevision: run.specRevision,
+            executionIds: [],
+            summary: "Verification passed.",
+            artifacts: [],
+            createdAt: now,
+            verificationEvidence: {
+              runId,
+              attemptId: attempt.id,
+              specHash: run.specHash,
+              manifest,
+              verifiedAt: now,
+            },
+          },
+        },
+        "verification.passed",
+      );
+    } else if (failedRecheck && run.parentRunId) {
+      const parent = yield* verificationStore.getRun(run.parentRunId);
+      if (!parent || parent.workItemId !== item.id || parent.status !== "passed")
+        return yield* verificationConflict();
+      yield* verificationStore.transitionRun({
+        runId: parent.id,
+        expectedStatus: parent.status,
+        expectedVersion: parent.version,
+        patch: { staleReason: "workspace_changed" },
+      });
+    }
+    yield* verificationStore.upsertAttempt(attempt);
+    return yield* verificationStore.transitionRun({
+      runId,
+      expectedVersion: expectedRunVersion,
+      expectedStatus: run.status,
+      patch: {
+        status,
+        endedAt: now,
+        attemptCount: attempt.sequence,
+        latestReasonCode: attempt.reasonCode,
+        staleReason: failedRecheck ? "workspace_changed" : null,
+        verifiedAttemptId: passed ? attempt.id : null,
+        verifiedBundleSha: passed && manifest ? manifest.candidateBundleSha : null,
+      },
+    });
+  }, verificationTransaction);
+
+  const requestVerificationStop: WorkItemService["Service"]["requestVerificationStop"] = Effect.fn(
+    "WorkItemService.requestVerificationStop",
+  )(
+    function* ({ runId, expectedVersion }) {
+      const run = yield* verificationStore.getRun(runId);
+      if (!run || ["passed", "failed", "cancelled"].includes(run.status))
+        return yield* verificationConflict();
+      if (run.status === "stopping") return run;
+      return yield* verificationStore.transitionRun({
+        runId,
+        expectedStatus: run.status,
+        expectedVersion,
+        patch: {
+          status: "stopping",
+          stopRequestedAt: yield* nowIso,
+          latestReasonCode: run.staleReason === "spec_changed" ? "spec_changed" : "cancelled",
+        },
+      });
+    },
+    verificationTransaction,
+    Effect.tap((run) => PubSub.publish(verificationStops, run.id)),
+  );
+
+  const markVerificationWorkspaceDrifted: WorkItemService["Service"]["markVerificationWorkspaceDrifted"] =
+    Effect.fn("WorkItemService.markVerificationWorkspaceDrifted")(function* ({
+      workItemId,
+      runId,
+    }) {
+      const item = yield* readItem(workItemId);
+      const run = yield* verificationStore.getRun(runId);
+      if (
+        item.status !== "in_review" ||
+        item.submission?.verificationEvidence?.runId !== runId ||
+        !run ||
+        run.workItemId !== item.id ||
+        run.status !== "passed" ||
+        (yield* verificationStore.getActiveRunForWorkItem(workItemId))
+      )
+        return yield* verificationConflict();
+      if (!run.staleReason)
+        yield* verificationStore.transitionRun({
+          runId,
+          expectedStatus: "passed",
+          expectedVersion: run.version,
+          patch: { staleReason: "workspace_changed" },
+        });
+    }, verificationTransaction);
+
+  const verifyForAcceptance = Effect.fn("WorkItemService.verifyForAcceptance")(function* (
+    input: Extract<WorkItemCommandInput, { type: "review" }>,
+  ) {
+    const item = yield* get(input.id);
+    const evidence = item.submission?.verificationEvidence;
+    if (
+      !evidence ||
+      item.version !== input.expectedVersion ||
+      item.status !== "in_review" ||
+      item.archived
+    )
+      return;
+    const blocked = verificationBlock(item, "review");
+    if (blocked) return yield* blocked;
+    const run = yield* verificationStore.getRun(evidence.runId);
+    const latest = yield* verificationStore.getLatestRunForWorkItem(item.id);
+    if (
+      !run ||
+      run.status !== "passed" ||
+      run.workItemId !== item.id ||
+      run.specRevision !== item.specRevision ||
+      run.verifiedAttemptId !== evidence.attemptId ||
+      run.specHash !== evidence.specHash ||
+      run.verifiedBundleSha !== evidence.manifest.candidateBundleSha
+    )
+      return yield* verificationConflict();
+    if (latest && latest.id !== evidence.runId) {
+      if (!run.staleReason)
+        yield* markVerificationWorkspaceDrifted({ workItemId: item.id, runId: run.id });
+      return yield* new WorkItemError({
+        code: "invalid_state",
+        message: "Verification is outdated. Run verification only before accepting.",
+      });
+    }
+    const unchanged =
+      !run.staleReason &&
+      run.hostBindings &&
+      computeCandidateBundleSha(evidence.manifest.repoSnapshots) === run.verifiedBundleSha &&
+      (yield* checkpoints
+        .verifyVerificationManifest({
+          repositories: run.hostBindings,
+          manifest: evidence.manifest,
+        })
+        .pipe(Effect.provideService(VcsProcess.VcsProcess, vcsProcess))).unchanged;
+    if (!unchanged) {
+      if (!run.staleReason)
+        yield* markVerificationWorkspaceDrifted({ workItemId: item.id, runId: run.id });
+      return yield* new WorkItemError({
+        code: "invalid_state",
+        message: "Workspace changed. Run verification only before accepting.",
+      });
+    }
+    return {
+      runId: run.id,
+      version: run.version,
+      specRevision: run.specRevision,
+      bundleSha: run.verifiedBundleSha,
+    };
+  }, Effect.mapError(persistenceError));
+
   const mutate = Effect.fn("WorkItemService.mutate")(function* (
     input: WorkItemCommandInput,
     callerThreadId?: ThreadId,
     callerLimits?: typeof SavedCallerLimits.Type,
   ) {
+    const proof =
+      input.type === "review" && input.decision === "accept" && callerThreadId === undefined
+        ? yield* verifyForAcceptance(input)
+        : undefined;
+    let interruptedRunId: VerificationRunId | undefined;
     const operation = Effect.gen(function* () {
       // Check the receipt under the write lock before touching uploads, which can expire after commit.
       const inputJson = yield* encodeJson({ input, callerThreadId, callerLimits });
@@ -1284,6 +1780,14 @@ const make = Effect.gen(function* () {
                   message: "Use a canonical issue identity.",
                 });
               const existing = yield* findDeliveryItem(issue);
+              if (existing) {
+                const blocked = verificationBlock(
+                  existing,
+                  "start_delivery",
+                  !!(yield* verificationStore.getActiveRunForWorkItem(existing.id)),
+                );
+                if (blocked) return yield* blocked;
+              }
               mutated = existing === undefined;
               next = existing ?? (yield* newDeliveryItem(input.projectId, issue, input.title, now));
             } else if (input.type === "create") {
@@ -1308,8 +1812,22 @@ const make = Effect.gen(function* () {
                 updatedAt: now,
               };
             } else {
-              let item = yield* get(input.id);
+              let item = yield* readItem(input.id);
               previousItem = item;
+              const activeRun = yield* verificationStore.getActiveRunForWorkItem(item.id);
+              if (proof) {
+                const current = yield* verificationStore.getRun(proof.runId);
+                if (
+                  !current ||
+                  current.version !== proof.version ||
+                  current.status !== "passed" ||
+                  current.staleReason ||
+                  current.verifiedBundleSha !== proof.bundleSha ||
+                  item.specRevision !== proof.specRevision ||
+                  item.submission?.verificationEvidence?.runId !== proof.runId
+                )
+                  return yield* verificationConflict();
+              }
               yield* requireProject(item.projectId);
               if (
                 input.type === "report" &&
@@ -1400,9 +1918,24 @@ const make = Effect.gen(function* () {
               }));
               next = yield* Effect.try({
                 try: () =>
-                  decideWorkItem({ item, command: input, now, executions: frozenExecutions }),
+                  decideWorkItem({
+                    item,
+                    command: input,
+                    now,
+                    executions: frozenExecutions,
+                    verificationActive: !!activeRun,
+                    verifiedBundleSha: proof?.bundleSha,
+                  }),
                 catch: persistenceError,
               });
+              if (input.type === "update" && next.specRevision !== item.specRevision) {
+                yield* verificationStore.markRunsStaleForWorkItem({
+                  workItemId: item.id,
+                  reason: "spec_changed",
+                  now,
+                });
+                interruptedRunId = activeRun?.id;
+              }
               if (input.type === "start")
                 for (const execution of executions) {
                   yield* sql`INSERT INTO work_item_outbox (execution_id, work_item_id, effect_type, command_id, caller_thread_id, caller_limits_json) VALUES (${execution.id}, ${item.id}, 'launch', ${`work-item:${execution.id}:launch`}, ${callerThreadId ?? null}, ${savedLimitsJson})`;
@@ -1537,6 +2070,7 @@ const make = Effect.gen(function* () {
     input.type === "skip_release"
       ? effects.withPermits(1)(operation)
       : operation;
+    if (interruptedRunId) yield* PubSub.publish(verificationStops, interruptedRunId);
     if (mutated) {
       yield* syncThreadIssues(previousItem, result.item, callerThreadId).pipe(
         Effect.mapError(persistenceError),
@@ -1650,7 +2184,7 @@ const make = Effect.gen(function* () {
       .withPermits(1)(
         sql.withTransaction(
           Effect.gen(function* () {
-            const current = yield* get(id);
+            const current = yield* readItem(id);
             if (
               current.version !== expectedVersion ||
               current.delivery?.scope.revision !== delivery.scope.revision
@@ -1687,7 +2221,13 @@ const make = Effect.gen(function* () {
       .withPermits(1)(
         sql.withTransaction(
           Effect.gen(function* () {
-            const item = yield* get(input.id);
+            const item = yield* readItem(input.id);
+            const blocked = verificationBlock(
+              item,
+              "bot_todo",
+              !!(yield* verificationStore.getActiveRunForWorkItem(item.id)),
+            );
+            if (blocked) return yield* blocked;
             if (item.delivery !== undefined)
               return yield* new WorkItemError({
                 code: "invalid_request",
@@ -1736,7 +2276,13 @@ const make = Effect.gen(function* () {
       .withPermits(1)(
         sql.withTransaction(
           Effect.gen(function* () {
-            const item = yield* get(input.id);
+            const item = yield* readItem(input.id);
+            const blocked = verificationBlock(
+              item,
+              "bot_todo",
+              !!(yield* verificationStore.getActiveRunForWorkItem(item.id)),
+            );
+            if (blocked) return yield* blocked;
             if (item.delivery !== undefined)
               return yield* new WorkItemError({
                 code: "invalid_request",
@@ -1891,6 +2437,12 @@ const make = Effect.gen(function* () {
             }),
       ),
     ),
+    beginVerification,
+    finishVerification,
+    requestVerificationStop,
+    markVerificationWorkspaceDrifted,
+    notifyVerificationChanged: Effect.fn("WorkItemService.notifyVerificationChanged")(() => notify),
+    verificationStops: Stream.fromPubSub(verificationStops),
     get,
     list,
     subscribeList,
@@ -1901,9 +2453,12 @@ const make = Effect.gen(function* () {
     listActiveFull,
     listActiveDeliveries,
     listTodos,
+    readBotDiagnosticsCounts,
     attachTodoThread,
     archiveTodo,
   });
 });
 
-export const layer = Layer.effect(WorkItemService, make);
+export const layer = Layer.effect(WorkItemService, make).pipe(
+  Layer.provide(VerificationStore.layer),
+);

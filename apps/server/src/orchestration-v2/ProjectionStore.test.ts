@@ -29,8 +29,11 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
+  VerificationRunId,
+  WorkItemId,
   WorkspaceRevisionId,
   isLiveSubagentShell,
   isListedThreadLineage,
@@ -755,6 +758,12 @@ it.effect("record reads restrict provider histories to delivery identities", () 
       })).providerThreads,
       1,
     );
+    assert.deepEqual(
+      (yield* store.getThreadRecords(threadId, ["providerThreads"], {
+        providerThreadIds: [ProviderThreadId.make("provider-thread:owned")],
+      })).providerThreads.map((row) => row.id),
+      ["provider-thread:owned"],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1139,6 +1148,103 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
     assert.deepEqual(
       records.contextTransfers.map((transfer) => transfer.id),
       ["transfer:idle-compaction:pending"],
+    );
+    // Turns without a provider thread row (synthetic fixtures) fall back to the thread read.
+    const fallbackTurns = yield* store.getThreadRecords(threadId, ["providerTurns"], {
+      latestProviderTurnUsageOnly: true,
+    });
+    assert.deepEqual(
+      fallbackTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-other-thread"],
+    );
+    const other = ProviderThreadId.make("provider-thread:idle-other");
+    for (const providerThreadId of [selected, other]) {
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          `event:provider-thread:${providerThreadId}`,
+          makeProviderThread(threadId, providerThreadId, now),
+        ),
+      );
+    }
+    const explainProviderTurnQuery = Effect.fnUntraced(function* (query: string) {
+      return (yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`))
+        .map((row) => row.detail)
+        .join("\n");
+    });
+    const selectedUsage = traceSqlStatements();
+    const selectedUsageTurns = yield* store
+      .getThreadRecords(threadId, ["providerTurns"], {
+        providerTurnThreadIds: [selected],
+        latestProviderTurnUsageOnly: true,
+      })
+      .pipe(Effect.withTracer(selectedUsage.tracer));
+    assert.deepEqual(
+      selectedUsageTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-newest"],
+    );
+    const selectedUsageQuery = selectedUsage.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_provider_turns"),
+    );
+    assert.isDefined(selectedUsageQuery);
+    const selectedUsagePlan = yield* explainProviderTurnQuery(selectedUsageQuery);
+    assert.include(
+      selectedUsagePlan,
+      "USING INDEX orchestration_v2_projection_provider_turns_usage_idx",
+    );
+    assert.notInclude(selectedUsagePlan, "orchestration_v2_projection_provider_turns_thread_idx");
+
+    const indexedUsage = traceSqlStatements();
+    const indexedUsageTurns = yield* store
+      .getThreadRecords(threadId, ["providerTurns"], { latestProviderTurnUsageOnly: true })
+      .pipe(Effect.withTracer(indexedUsage.tracer));
+    assert.deepEqual(
+      indexedUsageTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-other-thread"],
+    );
+    const indexedUsageQuery = indexedUsage.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_provider_turns"),
+    );
+    assert.isDefined(indexedUsageQuery);
+    const indexedUsagePlan = yield* explainProviderTurnQuery(indexedUsageQuery);
+    assert.include(
+      indexedUsagePlan,
+      "USING INDEX orchestration_v2_projection_provider_turns_usage_idx",
+    );
+    assert.notInclude(indexedUsagePlan, "orchestration_v2_projection_provider_turns_thread_idx");
+
+    const tieAt = minutes(12);
+    for (const [id, providerThreadId, ordinal] of [
+      ["turn:idle-tie-selected", selected, 6],
+      ["turn:idle-tie-other", other, 2],
+      ["turn:idle-tie-other-later", other, 5],
+    ] as const) {
+      yield* store.apply({
+        id: EventId.make(`event:${id}`),
+        type: "provider-turn.updated",
+        threadId,
+        nodeId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make(id),
+          providerThreadId,
+          nodeId,
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          tokenUsage: { usedTokens: 200_000, updatedAt: DateTime.formatIso(tieAt) },
+        },
+      });
+    }
+    const tieTurns = yield* store.getThreadRecords(threadId, ["providerTurns"], {
+      latestProviderTurnUsageOnly: true,
+    });
+    assert.deepEqual(
+      tieTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-tie-other"],
     );
     const empty = yield* store.getThreadRecords(threadId, ["runs", "providerTurns"], {
       runStatuses: [],
@@ -2501,7 +2607,7 @@ it.effect(
       const emitSubagentItem = (
         id: string,
         status: "running" | "pending" | "idle" | "completed",
-        childThreadId: ThreadId,
+        childThreadId: ThreadId | null,
       ) =>
         store.apply({
           id: EventId.make(`event:running-subagent-count:item:${seq++}`),
@@ -2517,7 +2623,7 @@ it.effect(
             nodeId: NodeId.make(`node:running-subagent-count:${id}`),
             type: "subagent",
             subagentId: NodeId.make(`node:running-subagent-count:${id}`),
-            origin: "app_owned",
+            origin: childThreadId === null ? "provider_native" : "app_owned",
             driver,
             providerInstanceId,
             childThreadId,
@@ -2532,7 +2638,10 @@ it.effect(
       yield* emitSubagentItem("b", "pending", ThreadId.make("thread:running-subagent-count:b"));
       yield* emitSubagentItem("idle", "idle", ThreadId.make("thread:running-subagent-count:idle"));
 
-      const assertCount = Effect.fnUntraced(function* (expected: number | undefined) {
+      const assertCount = Effect.fnUntraced(function* (
+        expected: number | undefined,
+        inline?: number,
+      ) {
         const fromGet = yield* store.getThreadShell(threadId);
         const fromSnapshot = (yield* store.getShellSnapshot()).threads.find(
           (row) => row.id === threadId,
@@ -2544,9 +2653,15 @@ it.effect(
           assert.equal(shell?.status, "running");
           assert.deepEqual(shell?.pendingBackgroundTasks, []);
           assert.equal(shell?.runningSubagentCount, expected);
+          assert.equal(shell?.runningInlineSubagentCount, inline);
         }
       });
 
+      yield* emitSubagentItem("native", "pending", null);
+      yield* assertCount(3);
+      yield* emitSubagentItem("native", "running", null);
+      yield* assertCount(3, 1);
+      yield* emitSubagentItem("native", "completed", null);
       yield* assertCount(2);
       yield* emitSubagentItem("a", "completed", ThreadId.make("thread:running-subagent-count:a"));
       yield* assertCount(1);
@@ -3189,6 +3304,64 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     assert.notInclude(plan, `SCAN orchestration_v2_projection_${table}`);
     assert.notInclude(plan, "subagents_settled_idx (thread_id=?)");
   }
+  const fullProviderTrace = traceSqlStatements();
+  const fullProviderRecords = yield* store
+    .getThreadRecords(threadId, ["providerThreads"])
+    .pipe(Effect.withTracer(fullProviderTrace.tracer));
+  assert.lengthOf(fullProviderRecords.providerThreads, subagents.length);
+  const fullProviderQuery = fullProviderTrace.statements.find((statement) =>
+    statement.includes("FROM orchestration_v2_projection_provider_threads"),
+  );
+  assert.isDefined(fullProviderQuery);
+  const fullProviderPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+    `EXPLAIN QUERY PLAN ${fullProviderQuery}`,
+  ))
+    .map((row) => row.detail)
+    .join("\n");
+  assert.include(
+    fullProviderPlan,
+    "SEARCH orchestration_v2_projection_provider_threads USING INTEGER PRIMARY KEY",
+  );
+  assert.include(
+    fullProviderPlan,
+    "SEARCH owned USING COVERING INDEX orchestration_v2_projection_provider_threads_owner_idx",
+  );
+  assert.notInclude(fullProviderPlan, "SCAN owned");
+  assert.include(fullProviderPlan, "orchestration_v2_projection_provider_threads_owner_idx");
+  assert.notInclude(fullProviderPlan, "SCAN orchestration_v2_projection_provider_threads");
+  const requestedProviderThreadId = ProviderThreadId.make(
+    "provider-thread:settled-subagents:delivered",
+  );
+  const selectedProviderTrace = traceSqlStatements();
+  const selectedProviderRecords = yield* store
+    .getThreadRecords(threadId, ["providerThreads"], {
+      providerThreadIds: [requestedProviderThreadId],
+    })
+    .pipe(Effect.withTracer(selectedProviderTrace.tracer));
+  assert.deepEqual(
+    selectedProviderRecords.providerThreads.map((row) => row.id),
+    [requestedProviderThreadId],
+  );
+  const selectedProviderQuery = selectedProviderTrace.statements.find((statement) =>
+    statement.includes("FROM orchestration_v2_projection_provider_threads"),
+  );
+  assert.isDefined(selectedProviderQuery);
+  const selectedProviderPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+    `EXPLAIN QUERY PLAN ${selectedProviderQuery}`,
+  ))
+    .map((row) => row.detail)
+    .join("\n");
+  assert.include(
+    selectedProviderPlan,
+    "sqlite_autoindex_orchestration_v2_projection_provider_threads_1 (provider_thread_id=?)",
+  );
+  assert.include(
+    selectedProviderPlan,
+    "USING COVERING INDEX orchestration_v2_projection_subagents_provider_thread_idx (provider_thread_id=? AND thread_id=?)",
+  );
+  assert.notInclude(selectedProviderPlan, "SCAN orchestration_v2_projection_provider_threads");
+  assert.notInclude(selectedProviderPlan, "MERGE (UNION)");
+  assert.notInclude(selectedProviderPlan, "subagents_settled_idx (thread_id=?)");
   const subagentNames = (records: {
     readonly subagents: ReadonlyArray<{ readonly title: string | null }>;
   }) => records.subagents.map((subagent) => subagent.title ?? "").toSorted();
@@ -4732,6 +4905,121 @@ it.effect(
       yield* addFailedLimit("failed-limit");
       yield* addFailedLimit("session-override", "Provider process exited.");
 
+      const watchedLink = (number: number, source: "manual" | "stack-dismissed") => ({
+        host: "github.com",
+        repository: "owner/repository",
+        number,
+        url: `https://github.com/owner/repository/pull/${number}`,
+        source,
+        linkedAt: DateTime.formatIso(now),
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: DateTime.formatIso(now),
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: DateTime.formatIso(now),
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+          checksPending: true,
+        },
+      });
+      yield* create("watched-pr", {
+        pullRequests: [watchedLink(7, "manual"), watchedLink(8, "stack-dismissed")],
+      });
+      yield* create("linked", {
+        linkOrigin: {
+          sessionId: "session:cleanup-snapshot",
+          label: "Linked environment",
+          access: "full-access",
+        },
+        settledOverride: "settled",
+        pinnedAt: now,
+      });
+      const queuedBehindLimitFailedRunId = RunId.make(
+        "run:cleanup-snapshot:queued-behind-limit:failed",
+      );
+      const queuedBehindLimitNodeId = NodeId.make("node:cleanup-snapshot:queued-behind-limit");
+      yield* create("queued-behind-limit", {
+        limitRecovery: {
+          runId: queuedBehindLimitFailedRunId,
+          resetAt,
+          autoResume: true,
+        },
+      });
+      yield* store.apply(
+        runEvent(
+          "event:cleanup-snapshot:run:queued-behind-limit",
+          "run.created",
+          makeRun(id("queued-behind-limit"), queuedBehindLimitFailedRunId, now, {
+            ordinal: 1,
+            status: "failed",
+            rootNodeId: queuedBehindLimitNodeId,
+            completedAt: now,
+          }),
+          now,
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:cleanup-snapshot:error:queued-behind-limit",
+          {
+            id: TurnItemId.make("item:cleanup-snapshot:queued-behind-limit"),
+            threadId: id("queued-behind-limit"),
+            runId: queuedBehindLimitFailedRunId,
+            nodeId: queuedBehindLimitNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: "Usage limit reached",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "error",
+            failure: {
+              class: "usage_limit",
+              message: "Plan limit reached.",
+              resetAt,
+              code: "usageLimitExceeded",
+              retryable: null,
+            },
+          },
+          now,
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:cleanup-snapshot:run:queued-behind-limit:queued",
+          "run.created",
+          makeRun(
+            id("queued-behind-limit"),
+            RunId.make("run:cleanup-snapshot:queued-behind-limit:queued"),
+            now,
+            {
+              ordinal: 2,
+              status: "queued",
+              requestedAt: now,
+            },
+          ),
+          now,
+        ),
+      );
+      yield* create("family-root", { worktreePath: "/wt/cleanup-snapshot-family" });
+      yield* create("family-child", {
+        archivedAt: now,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: id("family-root"),
+        },
+      });
+
       yield* create("link-waiting");
       yield* addUserMessage("link-waiting", DateTime.subtract(now, { seconds: 10 }));
       yield* addLinkCard("link-waiting", now);
@@ -4862,6 +5150,37 @@ it.effect(
       assert.isTrue(
         !traced.statements.some((statement) => /FROM\s+orchestration_events/i.test(statement)),
       );
+      const threadQuery = traced.statements.find((statement) =>
+        statement.includes("cleanup_thread_ids"),
+      );
+      assert.isDefined(threadQuery);
+      assert.notMatch(threadQuery!, /(?:SELECT|,)\s*t\.payload_json\b/i);
+      assert.include(
+        threadQuery!,
+        "CASE WHEN json_valid(t.payload_json) THEN NULL ELSE t.payload_json END AS invalid_payload_json",
+      );
+      // Every JSON access on the thread payload stays behind a json_valid guard so a malformed
+      // row reaches decodeThreadRow instead of failing statement preparation with a SQLite error.
+      const jsonAccess = [
+        {
+          raw: /\b(?:json_extract|json_type)\(t\.payload_json/g,
+          guarded: /THEN\s+(?:json_extract|json_type)\(t\.payload_json/g,
+        },
+        {
+          raw: /json\(t\.payload_json\s*->/g,
+          guarded: /THEN\s+json\(t\.payload_json\s*->/g,
+        },
+      ];
+      for (const { raw, guarded } of jsonAccess) {
+        assert.equal(
+          (threadQuery!.match(guarded) ?? []).length,
+          (threadQuery!.match(raw) ?? []).length,
+          threadQuery,
+        );
+      }
+      assert.notMatch(threadQuery!, /json_each\(t\.payload_json/);
+      assert.match(threadQuery!, /NULLIF\(json_group_array\(json_object\(/);
+      assert.notInclude(threadQuery!, "orchestration_v2_projection_nodes runless_work");
       const providerThreadQuery = traced.statements.find((statement) =>
         /SELECT thread_id, payload_json\s+FROM orchestration_v2_projection_provider_threads/.test(
           statement,
@@ -4871,10 +5190,9 @@ it.effect(
       assert.include(providerThreadQuery, "$.pendingBackgroundTasks");
       assert.include(providerThreadQuery, "$.rollbackKeptBackgroundWork");
 
-      const shell = yield* store.getShellSnapshot();
-      const shellsById = new Map(
-        [...shell.threads, ...shell.archivedThreads].map((thread) => [thread.id, thread]),
-      );
+      const shell = yield* store.getShellSnapshot({ archivedScope: "worktree-backed" });
+      const shellThreads = [...shell.threads, ...shell.archivedThreads];
+      const shellsById = new Map(shellThreads.map((thread) => [thread.id, thread]));
       assert.sameMembers(
         cleanup.threads.map((thread) => thread.id),
         [
@@ -4888,7 +5206,16 @@ it.effect(
           id("secret-waiting"),
           id("pending-bg"),
           id("rolled-back-kept"),
+          id("watched-pr"),
+          id("linked"),
+          id("queued-behind-limit"),
+          id("family-root"),
+          id("family-child"),
         ],
+      );
+      assert.sameMembers(
+        shellThreads.map((thread) => thread.id),
+        cleanup.threads.map((thread) => thread.id),
       );
       const normalize = (value: unknown): unknown =>
         DateTime.isDateTime(value)
@@ -4957,6 +5284,518 @@ it.effect(
           ?.pendingBackgroundTasks?.map((task) => [task.taskId, task.kind]),
         [["kept", "command"]],
       );
+      assert.deepEqual(
+        byId.get(id("watched-pr"))?.pendingBackgroundTasks?.map((task) => task.taskId),
+        ["pull-request-watch:github.com/owner/repository#7"],
+      );
+      assert.deepEqual(byId.get(id("linked"))?.linkOrigin, {
+        sessionId: "session:cleanup-snapshot",
+        label: "Linked environment",
+        access: "full-access",
+      });
+      assert.equal(byId.get(id("linked"))?.settledOverride, "settled");
+      assert.equal(DateTime.formatIso(byId.get(id("linked"))!.pinnedAt!), DateTime.formatIso(now));
+      assert.equal(byId.get(id("queued-behind-limit"))?.status, "failed");
+      assert.equal(byId.get(id("queued-behind-limit"))?.latestRunId, queuedBehindLimitFailedRunId);
+      assert.equal(byId.get(id("queued-behind-limit"))?.lastErrorClass, "usage_limit");
+      assert.isTrue(cleanup.threads.some((thread) => thread.id === id("family-child")));
+      assert.equal(byId.get(id("family-child"))?.lineage.rootThreadId, id("family-root"));
+      assert.deepEqual(
+        cleanupView(byId.get(id("watched-pr"))!),
+        cleanupView(shellsById.get(id("watched-pr")) as ProjectionStore.CleanupThreadShell),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "getCleanupThreadSnapshot reports malformed thread payload JSON as a typed read error",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:cleanup-malformed");
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:cleanup-malformed:create",
+          makeThread(threadId, now, { worktreePath: "/wt/cleanup-malformed" }),
+          now,
+        ),
+      );
+      const [stored] = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+      `;
+      const setPayload = (payload: string) =>
+        sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${payload}
+          WHERE thread_id = ${threadId}`;
+      const storedThread = JSON.parse(stored!.payload_json) as Record<string, unknown>;
+      const nowIso = DateTime.formatIso(now);
+      const watchedLink = {
+        host: "github.com",
+        repository: "acme/project",
+        number: 7,
+        url: "https://github.com/acme/project/pull/7",
+        source: "agent",
+        linkedAt: nowIso,
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: nowIso,
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: nowIso,
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      };
+      const invalidPayloads = [
+        "{",
+        JSON.stringify({ ...storedThread, pullRequests: "invalid" }),
+        JSON.stringify({ ...storedThread, pullRequests: ["invalid"] }),
+        JSON.stringify({ ...storedThread, workspace: "invalid" }),
+        JSON.stringify({ ...storedThread, workspace: [] }),
+        JSON.stringify({ ...storedThread, limitRecovery: "invalid" }),
+        JSON.stringify({ ...storedThread, linkOrigin: "invalid" }),
+        JSON.stringify({
+          ...storedThread,
+          pullRequests: [{ ...watchedLink, watch: "invalid" }],
+        }),
+      ];
+      for (const payload of invalidPayloads) {
+        yield* setPayload(payload);
+        const failure = yield* store
+          .getCleanupThreadSnapshot()
+          .pipe(Effect.flip, Effect.ensuring(Effect.orDie(setPayload(stored!.payload_json))));
+        assert.strictEqual(failure._tag, "ProjectionStoreReadError");
+        assert.notInclude(
+          String((failure as { readonly cause?: unknown }).cause ?? ""),
+          "malformed JSON",
+        );
+      }
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "getWatchdogThreadSnapshot returns every watchdog field without full shell item, fork, or event work",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make("project:watchdog-snapshot");
+      const id = (name: string) => ThreadId.make(`thread:watchdog-snapshot:${name}`);
+      const failedId = id("failed");
+      const runningId = id("running");
+      const backgroundId = id("background");
+      const botId = id("archived-bot");
+      const archivedWorkerId = id("archived-worker");
+      const settledWorkerId = id("settled-worker");
+      const failedRunId = RunId.make("run:watchdog-snapshot:failed");
+      const runningRunId = RunId.make("run:watchdog-snapshot:running");
+      const backgroundRunId = RunId.make("run:watchdog-snapshot:background");
+      const failedNodeId = NodeId.make("node:watchdog-snapshot:failed");
+      const runningNodeId = NodeId.make("node:watchdog-snapshot:running");
+      const snoozedUntil = DateTime.add(now, { minutes: 10 });
+      const workflowRun = {
+        environmentId: EnvironmentId.make("environment:watchdog-snapshot"),
+        runId: "workflow-run-1",
+        workflow: "review",
+        step: "inspect",
+      };
+      const verificationRun = {
+        workItemId: WorkItemId.make("item:watchdog-snapshot"),
+        runId: VerificationRunId.make("verification:watchdog-snapshot"),
+      };
+
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:failed",
+          makeThread(failedId, now, {
+            projectId,
+            title: "Failed thread",
+            snoozedUntil,
+            workflowRun,
+          }),
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:watchdog-snapshot:run:failed",
+          "run.created",
+          makeRun(failedId, failedRunId, now, {
+            status: "failed",
+            rootNodeId: failedNodeId,
+            completedAt: now,
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:watchdog-snapshot:error:failed",
+          {
+            id: TurnItemId.make("item:watchdog-snapshot:failed-error"),
+            threadId: failedId,
+            runId: failedRunId,
+            nodeId: failedNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: "Provider failed",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "error",
+            failure: {
+              class: "provider_error",
+              message: "Provider exploded.",
+              resetAt: null,
+              code: "E_WATCHDOG",
+              retryable: true,
+            },
+          },
+          now,
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:watchdog-snapshot:interrupt:failed",
+          {
+            id: TurnItemId.make("item:watchdog-snapshot:failed-interrupt"),
+            threadId: failedId,
+            runId: failedRunId,
+            nodeId: failedNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: "Stopping",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "run_interrupt_request",
+            message: "Stopping",
+          },
+          now,
+        ),
+      );
+
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:running",
+          makeThread(runningId, now, { projectId, title: "Running thread", verificationRun }),
+        ),
+      );
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:watchdog-snapshot:provider:running",
+          makeProviderThread(runningId, ProviderThreadId.make("provider:watchdog-snapshot"), now, {
+            pendingBackgroundTasks: [{ taskId: "watch", kind: "monitor", awaited: true }],
+          }),
+          now,
+          runningId,
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:watchdog-snapshot:run:running",
+          "run.created",
+          makeRun(runningId, runningRunId, now, {
+            status: "running",
+            rootNodeId: runningNodeId,
+            completedAt: null,
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:watchdog-snapshot:wait:running",
+          makeDynamicToolItem(runningId, TurnItemId.make("item:watchdog-snapshot:wait"), now, {
+            runId: runningRunId,
+            nodeId: runningNodeId,
+            status: "waiting",
+            toolName: "t3_thread_wait",
+            input: {},
+            completedAt: null,
+          }),
+          now,
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:watchdog-snapshot:secret:running",
+          {
+            id: TurnItemId.make("item:watchdog-snapshot:secret"),
+            threadId: runningId,
+            runId: runningRunId,
+            nodeId: runningNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 4,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "secret_request",
+            label: "Test credential",
+            reason: "Test pending input",
+            secretStatus: "pending",
+          },
+          now,
+        ),
+      );
+      yield* store.apply({
+        id: EventId.make("event:watchdog-snapshot:message:running"),
+        type: "message.updated",
+        threadId: runningId,
+        occurredAt: now,
+        payload: makeMessage(
+          runningId,
+          MessageId.make("message:watchdog-snapshot:running-user"),
+          now,
+          {
+            role: "user",
+            createdBy: "user",
+            creationSource: "web",
+            text: "Please keep going",
+          },
+        ),
+      });
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:background",
+          makeThread(backgroundId, now, { projectId, title: "Background thread" }),
+        ),
+      );
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:watchdog-snapshot:provider:background",
+          makeProviderThread(
+            backgroundId,
+            ProviderThreadId.make("provider:watchdog-snapshot:background"),
+            now,
+            { pendingBackgroundTasks: [{ taskId: "bg-task", kind: "command", awaited: true }] },
+          ),
+          now,
+          backgroundId,
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:watchdog-snapshot:run:background",
+          "run.created",
+          makeRun(backgroundId, backgroundRunId, now, { completedAt: now }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:bot",
+          makeThread(botId, now, {
+            projectId,
+            title: "Bot",
+            archivedAt: now,
+            settledOverride: "settled",
+            settledAt: now,
+          }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:archived-worker",
+          makeThread(archivedWorkerId, now, {
+            projectId,
+            title: "Archived worker",
+            archivedAt: now,
+          }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:settled-worker",
+          makeThread(settledWorkerId, now, {
+            projectId,
+            title: "Settled worker",
+            settledOverride: "settled",
+            settledAt: now,
+          }),
+        ),
+      );
+
+      const traced = traceSqlStatements();
+      const snapshot = yield* store
+        .getWatchdogThreadSnapshot({
+          location: "active",
+          listedOnly: true,
+          unsettledOnly: true,
+          includeThreadIds: [botId],
+        })
+        .pipe(Effect.withTracer(traced.tracer));
+      assert.isTrue(
+        !traced.statements.some((statement) =>
+          statement.includes("orchestration_v2_projection_thread_item_counts"),
+        ),
+      );
+      assert.isTrue(!traced.statements.some((statement) => /WITH\s+RECURSIVE/i.test(statement)));
+      assert.isTrue(
+        !traced.statements.some((statement) =>
+          statement.includes("orchestration_v2_projection_plans"),
+        ),
+      );
+      assert.isTrue(
+        !traced.statements.some((statement) => /FROM\s+orchestration_events/i.test(statement)),
+      );
+      assert.isTrue(
+        !traced.statements.some((statement) => statement.includes("SELECT MAX(sequence)")),
+      );
+
+      assert.sameMembers(
+        snapshot.threads.map((thread) => thread.id),
+        [failedId, runningId, backgroundId],
+      );
+      assert.sameMembers(
+        snapshot.archivedThreads.map((thread) => thread.id),
+        [botId],
+      );
+
+      const sql = yield* SqlClient.SqlClient;
+      const watchdogQuery = traced.statements.find(
+        (statement) =>
+          statement.includes("latest_run_stop_requested") &&
+          statement.includes("FROM orchestration_v2_projection_threads t"),
+      );
+      assert.isDefined(watchdogQuery);
+      const watchdogPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${watchdogQuery}`,
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.include(watchdogPlan, "orchestration_v2_projection_threads_active_shell_idx");
+      assert.notMatch(watchdogPlan, /(?:^|\n)SCAN t2?(?=\n|$)/);
+      assert.match(
+        watchdogPlan,
+        /SCAN t2 USING (COVERING )?INDEX orchestration_v2_projection_threads_active_shell_idx/,
+      );
+      assert.match(watchdogPlan, /SEARCH t USING (INDEX|COVERING INDEX) /);
+
+      const fullShell = yield* store.getShellSnapshot();
+      const fullById = new Map(
+        [...fullShell.threads, ...fullShell.archivedThreads].map((thread) => [thread.id, thread]),
+      );
+      const watchdogView = (thread: ProjectionStore.WatchdogThreadShell) => ({
+        id: thread.id,
+        title: thread.title,
+        status: thread.status,
+        activeRunId: thread.activeRunId,
+        latestRunId: thread.latestRunId,
+        activityRunStatus: thread.activityRunStatus ?? null,
+        activityRunStartedAt: thread.activityRunStartedAt ?? null,
+        latestRunStartedAt: thread.latestRunStartedAt ?? null,
+        latestRunStopRequested: thread.latestRunStopRequested ?? false,
+        latestUserMessageAt: thread.latestUserMessageAt,
+        updatedAt: thread.updatedAt,
+        deletedAt: thread.deletedAt,
+        archivedAt: thread.archivedAt,
+        settledAt: thread.settledAt,
+        settledOverride: thread.settledOverride,
+        snoozedUntil: thread.snoozedUntil ?? null,
+        lineage: thread.lineage,
+        workflowRun: thread.workflowRun ?? null,
+        verificationRun: thread.verificationRun ?? null,
+        pendingRuntimeRequest: thread.pendingRuntimeRequest,
+        pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
+        blockedOnThreadWait: thread.blockedOnThreadWait ?? false,
+        lastError: thread.lastError ?? null,
+        lastErrorClass: thread.lastErrorClass ?? null,
+        lastErrorCode: thread.lastErrorCode ?? null,
+      });
+      for (const thread of [...snapshot.threads, ...snapshot.archivedThreads]) {
+        const full = fullById.get(thread.id);
+        assert.isDefined(full);
+        assert.deepEqual(watchdogView(thread), watchdogView(full!));
+      }
+
+      const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+      const failed = byId.get(failedId)!;
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.latestRunId, failedRunId);
+      assert.equal(failed.latestRunStopRequested, true);
+      assert.equal(failed.lastError, "Provider exploded.");
+      assert.equal(failed.lastErrorClass, "provider_error");
+      assert.equal(failed.lastErrorCode, "E_WATCHDOG");
+      assert.deepEqual(failed.snoozedUntil, snoozedUntil);
+      assert.deepEqual(failed.workflowRun, workflowRun);
+
+      const running = byId.get(runningId)!;
+      assert.deepEqual(running.verificationRun, verificationRun);
+      assert.equal(running.status, "running");
+      assert.equal(running.activeRunId, runningRunId);
+      assert.equal(running.activityRunStatus, "running");
+      assert.isNotNull(running.activityRunStartedAt);
+      assert.isNotNull(running.latestRunStartedAt);
+      assert.isNotNull(running.latestUserMessageAt);
+      assert.isNotNull(running.pendingRuntimeRequest);
+      assert.equal(running.blockedOnThreadWait, true);
+
+      const background = byId.get(backgroundId)!;
+      assert.deepEqual(
+        background.pendingBackgroundTasks?.map((task) => [task.taskId, task.kind]),
+        [["bg-task", "command"]],
+      );
+
+      const targeted = yield* store.getWatchdogThreadSnapshot({
+        threadIds: [runningId],
+        includeThreadIds: [botId],
+      });
+      assert.sameMembers(
+        targeted.threads.map((thread) => thread.id),
+        [runningId],
+      );
+      assert.sameMembers(
+        targeted.archivedThreads.map((thread) => thread.id),
+        [botId],
+      );
+
+      // Thread ids stay subject to the active/listed/unsettled filters while include ids bypass them.
+      const restrictedTrace = traceSqlStatements();
+      const restricted = yield* store
+        .getWatchdogThreadSnapshot({
+          location: "active",
+          listedOnly: true,
+          unsettledOnly: true,
+          threadIds: [failedId, archivedWorkerId, settledWorkerId],
+          includeThreadIds: [botId],
+        })
+        .pipe(Effect.withTracer(restrictedTrace.tracer));
+      assert.sameMembers(
+        restricted.threads.map((thread) => thread.id),
+        [failedId],
+      );
+      assert.sameMembers(
+        restricted.archivedThreads.map((thread) => thread.id),
+        [botId],
+      );
+      const restrictedQuery = restrictedTrace.statements.find(
+        (statement) =>
+          statement.includes("latest_run_stop_requested") &&
+          statement.includes("FROM orchestration_v2_projection_threads t"),
+      );
+      assert.isDefined(restrictedQuery);
+      const restrictedPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${restrictedQuery}`,
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.notMatch(restrictedPlan, /(?:^|\n)SCAN t2?(?=\n|$)/);
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -20368,5 +21207,226 @@ it.effect(
       yield* dispatchAndFinish({ threadId: botThreadId, ordinal: 13, status: "completed" });
       yield* assertParity(botThreadId, { silent: true, quiet: false });
       yield* assertShellIndexCoversShells();
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "treats silentWhenNoOp scheduled runs that reply [NO_OP] as quiet in memory and SQL",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const projectId = ProjectId.make("project:silent-noop-quiet");
+      const threadId = ThreadId.make("thread:silent-noop-quiet");
+      const baseTime = DateTime.makeUnsafe("2026-12-30T00:00:00.000Z");
+      let seq = 0;
+      const nextEventId = (tag: string) => EventId.make(`event:silent-noop:${tag}:${++seq}`);
+      yield* store.apply(
+        threadCreatedEvent(nextEventId("create"), makeThread(threadId, baseTime, { projectId })),
+      );
+
+      let ordinal = 0;
+      const fileAttachment = {
+        type: "file",
+        id: "att-silent-noop",
+        name: "report.md",
+        mimeType: "text/markdown",
+        sizeBytes: 10,
+      } as const;
+      const assertQuiet = (input: {
+        readonly silent?: boolean;
+        readonly reply: string;
+        readonly extraReplies?: ReadonlyArray<string>;
+        readonly replyAttachments?: ReadonlyArray<typeof fileAttachment>;
+        readonly replyTools?: ReadonlyArray<"send_to_user" | "html_render">;
+        readonly expected: boolean;
+      }) =>
+        Effect.gen(function* () {
+          ordinal += 1;
+          const runId = RunId.make(`run:silent-noop:${ordinal}`);
+          const userId = MessageId.make(`msg:silent-noop:user:${ordinal}`);
+          const replyId = MessageId.make(`msg:silent-noop:reply:${ordinal}`);
+          const when = DateTime.add(baseTime, { seconds: ordinal * 10 });
+          const completedAt = DateTime.add(when, { seconds: 2 });
+          yield* store.apply({
+            id: nextEventId("user"),
+            type: "message.updated",
+            threadId,
+            runId,
+            occurredAt: when,
+            payload: {
+              id: userId,
+              threadId,
+              runId,
+              nodeId: null,
+              role: "user",
+              text: `scheduled prompt ${ordinal}`,
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              scheduledTaskId: ScheduledTaskId.make("task:silent-noop"),
+              ...(input.silent === undefined ? {} : { scheduledTaskSilentWhenNoOp: input.silent }),
+              createdAt: when,
+              updatedAt: when,
+            },
+          });
+          const writeReply = (
+            id: MessageId,
+            text: string,
+            attachments: ReadonlyArray<typeof fileAttachment>,
+          ) =>
+            store.apply({
+              id: nextEventId(`reply:${String(id)}`),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: DateTime.add(when, { seconds: 1 }),
+              payload: {
+                id,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "assistant",
+                text,
+                attachments: [...attachments],
+                streaming: false,
+                createdBy: "agent",
+                creationSource: "server",
+                createdAt: DateTime.add(when, { seconds: 1 }),
+                updatedAt: DateTime.add(when, { seconds: 1 }),
+              },
+            });
+          yield* writeReply(replyId, input.reply, input.replyAttachments ?? []);
+          for (const [index, text] of (input.extraReplies ?? []).entries()) {
+            yield* writeReply(
+              MessageId.make(`msg:silent-noop:reply:${ordinal}:extra:${index}`),
+              text,
+              [],
+            );
+          }
+          for (const [index, tool] of (input.replyTools ?? []).entries()) {
+            yield* store.apply({
+              id: nextEventId(`tool:${index}`),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              occurredAt: DateTime.add(when, { seconds: 1 }),
+              payload: {
+                id: TurnItemId.make(`item:silent-noop:${ordinal}:tool:${index}`),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1_000 + ordinal * 10 + index,
+                status: "completed",
+                title: tool,
+                startedAt: DateTime.add(when, { seconds: 1 }),
+                completedAt: DateTime.add(when, { seconds: 1 }),
+                updatedAt: DateTime.add(when, { seconds: 1 }),
+                type: "dynamic_tool",
+                toolName: `mcp__t3-code__${tool}`,
+                input: {},
+                output:
+                  tool === "send_to_user"
+                    ? { sentMessage: "Report ready" }
+                    : { htmlRender: { attachmentId: "att-page", title: "Page", height: 200 } },
+              },
+            });
+          }
+          yield* store.apply(
+            runEvent(
+              nextEventId("run"),
+              "run.created",
+              makeRun(threadId, runId, when, {
+                ordinal,
+                userMessageId: userId,
+                status: "completed",
+                completedAt,
+              }),
+            ),
+          );
+          const [sqlShell, projection, snapshot] = yield* Effect.all([
+            store.getThreadShell(threadId),
+            store.getThreadProjection(threadId),
+            store.getShellSnapshot(),
+          ]);
+          const memoryShell = ProjectionStore.threadShellFromProjection(projection);
+          const listed = snapshot.threads.find((shell) => shell.id === threadId);
+          assert.isNotNull(sqlShell);
+          assert.strictEqual(memoryShell.latestRunQuiet, input.expected);
+          assert.strictEqual(sqlShell!.latestRunQuiet, input.expected);
+          assert.strictEqual(listed?.latestRunQuiet, input.expected);
+        });
+
+      const longReport = "Found 2 failing tasks:\n" + "- details ".repeat(40);
+      const longNoOp = "[NO_OP] No changes detected. " + "Checked every repository. ".repeat(20);
+      yield* assertQuiet({ silent: true, reply: "[NO_OP]", expected: true });
+      yield* assertQuiet({ silent: true, reply: "[NO_OP] 无变化", expected: true });
+      yield* assertQuiet({ silent: true, reply: "", expected: true });
+      yield* assertQuiet({ silent: true, reply: "发现 2 个失败任务", expected: false });
+      yield* assertQuiet({ silent: false, reply: "[NO_OP]", expected: false });
+      yield* assertQuiet({ reply: "[NO_OP]", expected: false });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[NO_OP]",
+        extraReplies: ["Found issue"],
+        expected: false,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[NO_OP]",
+        replyAttachments: [fileAttachment],
+        expected: false,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[NO_OP]",
+        replyTools: ["send_to_user"],
+        expected: false,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[NO_OP]",
+        replyTools: ["html_render"],
+        expected: false,
+      });
+      yield* assertQuiet({ silent: true, reply: longReport, expected: false });
+      yield* assertQuiet({ silent: true, reply: longNoOp, expected: true });
+      // SQL and in-memory no-op detection stay identical across backtick wrapping and length limits.
+      yield* assertQuiet({
+        silent: true,
+        reply: `\`${" ".repeat(58)}NO_OP\``,
+        expected: true,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: `\`${" ".repeat(120)}[NO_OP]X\``,
+        expected: false,
+      });
+      yield* assertQuiet({ silent: true, reply: "```", expected: false });
+      yield* assertQuiet({
+        silent: true,
+        reply: `[NO_OP]${"`".repeat(25)}x`,
+        expected: false,
+      });
+      // NUL bytes and ASCII-only uppercasing stay identical in both paths.
+      yield* assertQuiet({ silent: true, reply: "NO_OP\u0000 important", expected: false });
+      yield* assertQuiet({ silent: true, reply: "  \u0000  ", expected: false });
+      yield* assertQuiet({ silent: true, reply: "[NO_OP] \\u0000 literal", expected: true });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[ſILENT_NO_OP] no changes detected, 123456",
+        expected: false,
+      });
+
+      assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("  `NO_OP`  "));
+      assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("SILENT_NO_OP"));
+      assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("HEARTBEAT_OK."));
+      assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("```\n[NO_OP]\n```"));
+      assert.isFalse(ProjectionStore.isSilentNoOpAssistantText("NO_OP because the build failed"));
+      assert.isFalse(ProjectionStore.isSilentNoOpAssistantText("发现 2 个失败任务"));
     }).pipe(Effect.provide(layerTest)),
 );

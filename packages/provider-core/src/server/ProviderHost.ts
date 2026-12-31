@@ -1,6 +1,7 @@
 import type {
   BackgroundScope,
   ChatAttachment,
+  ProviderInstanceId,
   ServerSettings,
   ServerSettingsError,
   ThreadId,
@@ -46,6 +47,22 @@ export class ProviderHost extends Context.Service<
       readonly subscribe: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
     };
     readonly shouldRunBackgroundWork: (scope: BackgroundScope) => Effect.Effect<boolean>;
+    /**
+     * Tracks a live provider session for `instanceId` and returns an Effect that releases it.
+     * Allows idle ready subprocess providers to back off periodic health probes when unused.
+     */
+    readonly trackProviderSession?: (
+      instanceId: ProviderInstanceId,
+    ) => Effect.Effect<Effect.Effect<void>>;
+    /**
+     * Whether `instanceId` currently has a live session or had session activity within `recentWindowMs`.
+     */
+    readonly hasRecentProviderActivity?: (
+      instanceId: ProviderInstanceId,
+      recentWindowMs: number,
+    ) => Effect.Effect<boolean>;
+    /** Emits `instanceId` when that instance transitions from idle to having a live session. */
+    readonly providerActivityChanges?: Stream.Stream<ProviderInstanceId>;
     /** Completes once server startup finishes; first provider checks wait for it. */
     readonly awaitServerReady?: Effect.Effect<void>;
     /** Absolute attachment path, or null if the ID does not resolve inside attachmentsDir. */

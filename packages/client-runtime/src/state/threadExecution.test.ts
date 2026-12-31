@@ -11,23 +11,30 @@ import {
   RuntimeRequestId,
   type OrchestrationV2RunStatus,
   type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2PendingBackgroundTask,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2ExecutionNode,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { usageLimitBlockedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import { translateUi } from "@t3tools/shared/uiLocale";
+import { mSource } from "gt-i18n";
+import { createMessages } from "gt-i18n/internal";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 import {
   canResumeThread,
+  compactBackgroundWorkLabels,
   deriveLatestThreadRun,
   deriveResumableRunId,
   deriveThreadActivityRun,
   deriveThreadRuntime,
   isBackgroundWorkStopPending,
+  presentPendingBackgroundWork,
   presentRunStop,
+  splitPendingBackgroundWork,
   threadRuntimeHasInterruptibleRun,
   deriveReportedModelSelection,
   deriveProviderSubagentStatus,
@@ -40,6 +47,9 @@ import {
 import { createModelCapabilities, createModelSelection } from "@t3tools/shared/model";
 
 const now = DateTime.makeUnsafe("2026-07-28T10:00:00.000Z");
+
+const expectNoRawPlaceholders = (text: string) =>
+  expect(text).not.toMatch(/\{(?:items|last|first|rest|tasks|count)\}/u);
 
 function request(
   id: string,
@@ -1066,5 +1076,154 @@ describe("isBackgroundWorkStopPending", () => {
     expect(isBackgroundWorkStopPending(accepted, "env:thread", [{ taskId: "next" }], false)).toBe(
       false,
     );
+  });
+});
+
+describe("compactBackgroundWorkLabels", () => {
+  const watch = (number: string, repository = "github.com/acme/app") => ({
+    taskId: `pull-request-watch:${repository}#${number}`,
+    kind: "monitor" as const,
+    label: `Watching pull request #${number}`,
+  });
+  const labels = (items: ReadonlyArray<ReturnType<typeof watch>>, resolve = mSource) =>
+    compactBackgroundWorkLabels(items, resolve).map((item) => item.label);
+  // Mirrors the translator's catalog entries for the compacted label messages.
+  const zhCatalog: Readonly<Record<string, unknown>> = {
+    "5970c4e2fa669746": [["first"], "、", ["rest"]],
+    "9cbfb8fc9be6b579": ["正在监视合并请求 ", ["references"]],
+    e9f7bbee69f6ff6b: [["items"], " 和 ", ["last"]],
+  };
+  const zhMessages = createMessages({
+    getLocale: () => "zh",
+    lookupTranslation: (_tree, options) => zhCatalog[options.$_hash],
+  });
+
+  it("joins pr watch labels with source text in English", () => {
+    expect(labels([watch("12"), watch("34")], mSource)).toEqual([
+      "Watching pull requests #12 and #34",
+    ]);
+    expect(labels([watch("12"), watch("34"), watch("56")], mSource)).toEqual([
+      "Watching pull requests #12, #34 and #56",
+    ]);
+    expect(
+      labels(
+        ["12", "34", "56", "78", "90", "101"].map((number) => watch(number)),
+        mSource,
+      ),
+    ).toEqual(["Watching pull requests #12, #34, #56, #78, #90 and #101"]);
+    expect(
+      labels([watch("12", "github.com/acme/app"), watch("12", "github.com/acme/other")], mSource),
+    ).toEqual(["Watching pull requests github.com/acme/app#12 and github.com/acme/other#12"]);
+  });
+
+  it("joins pr watch labels through a Chinese GT catalog lookup", () => {
+    const two = labels([watch("12"), watch("34")], zhMessages);
+    const three = labels([watch("12"), watch("34"), watch("56")], zhMessages);
+    const six = labels(
+      ["12", "34", "56", "78", "90", "101"].map((number) => watch(number)),
+      zhMessages,
+    );
+    const sameNumber = labels(
+      [watch("12", "github.com/acme/app"), watch("12", "github.com/acme/other")],
+      zhMessages,
+    );
+    expect(two).toEqual(["正在监视合并请求 #12 和 #34"]);
+    expect(three).toEqual(["正在监视合并请求 #12、#34 和 #56"]);
+    expect(six).toEqual(["正在监视合并请求 #12、#34、#56、#78、#90 和 #101"]);
+    expect(sameNumber).toEqual([
+      "正在监视合并请求 github.com/acme/app#12 和 github.com/acme/other#12",
+    ]);
+    for (const text of [...two, ...three, ...six, ...sameNumber]) {
+      expectNoRawPlaceholders(text);
+    }
+  });
+});
+
+describe("presentPendingBackgroundWork", () => {
+  const monitor = (id: string, awaited = true): OrchestrationV2PendingBackgroundTask => ({
+    taskId: id,
+    kind: "monitor",
+    ...(awaited ? { awaited: true as const } : {}),
+  });
+  const command = (id: string): OrchestrationV2PendingBackgroundTask => ({
+    taskId: id,
+    kind: "command",
+  });
+  const backgroundTask = (id: string): OrchestrationV2PendingBackgroundTask => ({
+    taskId: id,
+    kind: "background_task",
+  });
+
+  it("names waiting monitors and running commands in English and Chinese", () => {
+    const monitors = Array.from({ length: 6 }, (_, index) => monitor(`monitor-${index}`));
+    const commands = [command("command-1"), command("command-2")];
+
+    const waitingEn = presentPendingBackgroundWork(monitors);
+    const waitingZh = presentPendingBackgroundWork(monitors, translateUi.bind(null, "zh-CN"));
+    const runningEn = presentPendingBackgroundWork(commands);
+    const runningZh = presentPendingBackgroundWork(commands, translateUi.bind(null, "zh-CN"));
+
+    expect(waitingEn?.title).toBe("Waiting on 6 monitors");
+    expect(waitingEn?.waiting).toBe(true);
+    expect(waitingZh?.title).toBe("正在等待 6 个监视任务");
+    expect(waitingZh?.waiting).toBe(true);
+    expect(runningEn?.title).toBe("Running 2 commands");
+    expect(runningEn?.waiting).toBe(false);
+    expect(runningZh?.title).toBe("正在运行 2 个命令");
+    expect(runningZh?.waiting).toBe(false);
+    for (const text of [
+      waitingEn?.title ?? "",
+      waitingZh?.title ?? "",
+      runningEn?.title ?? "",
+      runningZh?.title ?? "",
+    ])
+      expectNoRawPlaceholders(text);
+  });
+
+  it("joins mixed kinds in English and Chinese", () => {
+    const tasks = [
+      command("command-1"),
+      command("command-2"),
+      monitor("monitor-1"),
+      backgroundTask("background-1"),
+    ];
+
+    const english = presentPendingBackgroundWork(tasks);
+    const chinese = presentPendingBackgroundWork(tasks, translateUi.bind(null, "zh-CN"));
+
+    expect(english?.title).toBe("Waiting on 2 commands, 1 monitor and 1 background task");
+    expect(chinese?.title).toBe("正在等待 2 个命令、1 个监视任务 和 1 个后台任务");
+    expect(english?.waiting).toBe(true);
+    expect(chinese?.waiting).toBe(true);
+    expectNoRawPlaceholders(english?.title ?? "");
+    expectNoRawPlaceholders(chinese?.title ?? "");
+  });
+});
+
+describe("splitPendingBackgroundWork", () => {
+  const tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask> = [
+    { taskId: "signin", kind: "command", description: "Approve sign-in", needsUserAction: true },
+    { taskId: "unlock", kind: "command", description: "Unlock phone", needsUserAction: true },
+    { taskId: "test", kind: "command" },
+    { taskId: "lint", kind: "command" },
+  ];
+
+  it("joins user action and background work in English and Chinese", () => {
+    const english = splitPendingBackgroundWork(tasks);
+    const chinese = splitPendingBackgroundWork(tasks, translateUi.bind(null, "zh-CN"));
+
+    expect(english.userAction?.title).toBe("Waiting on you · Approve sign-in and Unlock phone");
+    expect(english.background?.title).toBe("Running 2 commands");
+    expect(chinese.userAction?.title).toBe("等待你的操作 · Approve sign-in 和 Unlock phone");
+    expect(chinese.background?.title).toBe("正在运行 2 个命令");
+    for (const text of [
+      english.userAction?.title ?? "",
+      english.background?.title ?? "",
+      chinese.userAction?.title ?? "",
+      chinese.background?.title ?? "",
+      ...(english.userAction?.items.map((item) => item.label) ?? []),
+      ...(chinese.userAction?.items.map((item) => item.label) ?? []),
+    ])
+      expectNoRawPlaceholders(text);
   });
 });

@@ -1,5 +1,6 @@
 import "~/index.css";
 import {
+  DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   NodeId,
   ProviderDriverKind,
@@ -8,9 +9,11 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
+import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts";
 import { EMPTY_TERMINAL_OUTPUT } from "@t3tools/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useMessages } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 vi.mock(import("./CommandOutputPanel"), () => ({
@@ -37,6 +40,8 @@ vi.mock(import("../../state/orchestration"), async (importOriginal) => {
 });
 
 import { render } from "../../../test/render";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { backgroundWorkNowItems } from "./ThreadActivityBanners";
 import { ThreadNow } from "./ThreadNow";
 
@@ -179,4 +184,53 @@ it("offers Details for a task the line already shows only when the line is cut o
   await screen.getByRole("button", { name: "Details", exact: true }).click();
   await expect.element(details.getByText("Waiting")).toBeVisible();
   await expect.element(details.getByText("Command output stream")).toBeVisible();
+});
+
+function BackgroundWorkLine({
+  tasks,
+}: {
+  readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+}) {
+  const t = useUiTranslation();
+  const resolve = useMessages();
+  return (
+    <ThreadNow
+      attention={null}
+      goal={null}
+      work={
+        backgroundWorkNowItems(
+          {
+            environmentId: EnvironmentId.make("mac"),
+            threadId: ThreadId.make("parent"),
+            tasks,
+            turnItems: [],
+            stopDisabled: false,
+            stopping: false,
+            onStop: async () => undefined,
+            onOpenThread: () => undefined,
+          },
+          resolve,
+          t,
+        ).background
+      }
+    />
+  );
+}
+
+it("joins six PR watches with the real Chinese catalog", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
+  using _settings = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
+  const tasks = [1, 2, 3, 4, 5, 6].map((number) => ({
+    taskId: `pull-request-watch:github.com/acme/app#${number}`,
+    kind: "monitor" as const,
+    awaited: true as const,
+  }));
+  await using screen = await render(<BackgroundWorkLine tasks={tasks} />, { locale: "zh" });
+  await expect.element(screen.getByText(/正在等待 6 个监视任务/)).toBeVisible();
+  await expect.element(screen.getByText(/正在监视合并请求 #1、#2、#3、#4、#5 和 #6/)).toBeVisible();
+  for (const token of ["{items}", "{last}", "{first}", "{rest}"]) {
+    expect(screen.container.textContent).not.toContain(token);
+  }
 });

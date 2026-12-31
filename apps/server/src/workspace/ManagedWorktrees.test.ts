@@ -6,6 +6,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EventId,
   GitCommandError,
+  ManagedWorktreeError,
   MessageId,
   NodeId,
   OrchestrationV2AppThread,
@@ -2279,6 +2280,409 @@ it.live(
 );
 
 it.live(
+  "restore skips inventory when a thread has no snapshots or only snapshots with unrelated checkout paths",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { path, sql, temp, thread } = context;
+      const spans: Array<string> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            if (span.name.startsWith("ManagedWorktrees.")) {
+              spans.push(span.name);
+            }
+          };
+          return span;
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        yield* service.restore({ threadId: thread.id }).pipe(Effect.withTracer(tracer));
+        assert.include(spans, "ManagedWorktrees.snapshotCheckoutRoots");
+        assert.notInclude(spans, "ManagedWorktrees.inventory");
+        assert.notInclude(spans, "ManagedWorktrees.readThreadPathIndex");
+
+        spans.length = 0;
+        const unrelatedRoot = path.join(temp, "unrelated-checkout");
+        const payload = JSON.stringify({
+          id: "unrelated-snapshot-group",
+          threads: [],
+          resources: [
+            {
+              identity: {
+                checkoutRoot: unrelatedRoot,
+                gitDir: path.join(unrelatedRoot, ".git"),
+                commonDir: path.join(unrelatedRoot, ".git"),
+                gitDirIdentity: "unrelated",
+                commonDirIdentity: "unrelated",
+              },
+              branch: null,
+              commit: "unrelated",
+              ref: "refs/heads/unrelated",
+              removed: true,
+            },
+          ],
+        });
+        yield* sql`
+          INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+          VALUES (${"unrelated-snapshot-group"}, ${payload})
+        `;
+
+        yield* service.restore({ threadId: thread.id }).pipe(Effect.withTracer(tracer));
+        assert.include(spans, "ManagedWorktrees.snapshotCheckoutRoots");
+        assert.notInclude(spans, "ManagedWorktrees.inventory");
+        assert.notInclude(spans, "ManagedWorktrees.readThreadPathIndex");
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "restore fails closed for corrupt target group snapshots while skipping unrelated corrupt snapshots",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { path, persist, sql, temp, thread } = context;
+      const unrelatedThread = {
+        ...thread,
+        id: ThreadId.make(`${thread.id}-unrelated`),
+        workspace: undefined,
+        worktreePath: path.join(temp, "other-checkout"),
+      };
+      yield* persist(unrelatedThread);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [group] = yield* service.list({});
+        assert.isDefined(group);
+        const corruptPayloads = [
+          "{not-json",
+          JSON.stringify({
+            id: group!.id,
+            threads: [],
+            resources: [
+              {
+                identity: {
+                  checkoutRoot: "\t",
+                  gitDir: "/tmp/git",
+                  commonDir: "/tmp/git",
+                  gitDirIdentity: "id",
+                  commonDirIdentity: "id",
+                },
+                branch: null,
+                commit: "sha",
+                ref: "refs/heads/main",
+                removed: true,
+              },
+            ],
+          }),
+          // A malformed restoredIdentity must mark the snapshot invalid even when its
+          // identity.checkoutRoot is a valid, unrelated path.
+          JSON.stringify({
+            id: group!.id,
+            threads: [],
+            resources: [
+              {
+                identity: {
+                  checkoutRoot: path.join(temp, "unrelated-corrupt-restored-identity"),
+                  gitDir: "/tmp/git",
+                  commonDir: "/tmp/git",
+                  gitDirIdentity: "id",
+                  commonDirIdentity: "id",
+                },
+                branch: null,
+                commit: "sha",
+                ref: "refs/heads/main",
+                removed: true,
+                restoredIdentity: "invalid",
+              },
+            ],
+          }),
+        ];
+        for (const payload of corruptPayloads) {
+          yield* sql`
+            INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+            VALUES (${group!.id}, ${payload})
+            ON CONFLICT(group_id) DO UPDATE SET payload_json = excluded.payload_json
+          `;
+
+          const targetError = yield* Effect.flip(service.restore({ threadId: thread.id }));
+          assert.isDefined(targetError);
+
+          yield* service.restore({ threadId: unrelatedThread.id });
+        }
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore fails closed when a saved snapshot row id disagrees with its payload id", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, path, persist, sql, temp, thread, workspace } = context;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const source = workspace.bindings[0]!.sourcePathAtBind;
+    const secondRoot = path.join(temp, "worktrees", "second-snapshot-group");
+    yield* git.execute({
+      operation: "test.addSecondWorktree",
+      cwd: source,
+      args: ["worktree", "add", "-b", "second-snapshot-branch", secondRoot, "HEAD"],
+    });
+    const { workspace: _omitWorkspace, ...threadWithoutWorkspace } = thread;
+    const secondThread = {
+      ...threadWithoutWorkspace,
+      id: ThreadId.make("second-snapshot-thread"),
+      title: "Second snapshot thread",
+      branch: "second-snapshot-branch",
+      worktreePath: secondRoot,
+    };
+    yield* persist(secondThread);
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const groups = yield* service.list({});
+      const groupA = groups.find((entry) =>
+        entry.threads.some((member) => member.id === thread.id),
+      );
+      const groupB = groups.find((entry) =>
+        entry.threads.some((member) => member.id === secondThread.id),
+      );
+      assert.isDefined(groupA);
+      assert.isDefined(groupB);
+      const removed = yield* service.remove({
+        targets: [groupA!, groupB!],
+        deleteIgnoredFiles: true,
+      });
+      assert.isTrue(removed.every((entry) => entry.outcome === "removed"));
+
+      const row = (yield* sql<{ payload_json: string }>`
+            SELECT payload_json FROM managed_worktree_snapshots WHERE group_id = ${groupA!.id}
+          `)[0];
+      assert.isDefined(row);
+      const payload = JSON.parse(row!.payload_json) as {
+        id: string;
+        threads: ReadonlyArray<{ id: string }>;
+      };
+      // Point group A's payload id at valid group B while keeping group A's thread index intact:
+      // findSnapshotForThread must fail closed instead of restoring group B.
+      payload.id = groupB!.id;
+      yield* sql`
+          UPDATE managed_worktree_snapshots
+          SET payload_json = ${JSON.stringify(payload)}
+          WHERE group_id = ${groupA!.id}
+        `;
+
+      const indexedError = yield* Effect.flip(service.restore({ threadId: thread.id }));
+      assert.instanceOf(indexedError, ManagedWorktreeError);
+      assert.include(indexedError.message, groupB!.id);
+      assert.include(indexedError.message, `does not match group ${groupA!.id}`);
+      assert.isFalse(yield* fs.exists(secondRoot));
+
+      // Also drop the thread index entries so restore must resolve group A via inventory
+      // and findSnapshotByGroupId, failing closed there too.
+      yield* sql`
+          DELETE FROM managed_worktree_snapshot_threads
+          WHERE group_id = ${groupA!.id}
+        `;
+      const fallbackError = yield* Effect.flip(service.restore({ threadId: thread.id }));
+      assert.instanceOf(fallbackError, ManagedWorktreeError);
+      assert.include(fallbackError.message, groupB!.id);
+      assert.include(fallbackError.message, `does not match group ${groupA!.id}`);
+      assert.isFalse(yield* fs.exists(secondRoot));
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore fails closed when a target thread has an empty workspace.resources array", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { path, sql, temp, thread } = context;
+    const malformedId = ThreadId.make("empty-workspace-resources-thread");
+    const malformedPayload = JSON.stringify({
+      id: malformedId,
+      projectId: thread.projectId,
+      title: "Malformed workspace",
+      branch: null,
+      worktreePath: null,
+      deletedAt: null,
+      archivedAt: null,
+      settledAt: null,
+      settledOverride: null,
+      workspace: {
+        ...thread.workspace,
+        resources: [],
+      },
+    });
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, runtime_mode,
+        interaction_mode, created_at, updated_at, payload_json
+      ) VALUES (
+        ${malformedId}, ${thread.projectId}, 'Malformed workspace', 'codex', 'full-access',
+        'default', 'now', 'now', ${malformedPayload}
+      )
+    `;
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"unrelated-snapshot"}, ${JSON.stringify({
+        id: "unrelated-snapshot",
+        threads: [],
+        resources: [
+          {
+            identity: {
+              checkoutRoot: path.join(temp, "unrelated-checkout"),
+              gitDir: path.join(temp, "unrelated-checkout", ".git"),
+              commonDir: path.join(temp, "unrelated-checkout", ".git"),
+              gitDirIdentity: "unrelated",
+              commonDirIdentity: "unrelated",
+            },
+            branch: null,
+            commit: "unrelated",
+            ref: "refs/heads/unrelated",
+            removed: true,
+          },
+        ],
+      })})
+    `;
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const error = yield* Effect.flip(service.restore({ threadId: malformedId }));
+      assert.instanceOf(error, ManagedWorktreeError);
+      yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${malformedId}`;
+
+      // Blank or non-text worktreePath values must also fail closed in both readThreadPaths and readThreadPathIndex.
+      for (const [suffix, badWorktreePath] of [
+        ["blank", "   "],
+        ["unicode-blank", "\u00a0"],
+        ["number", 123],
+      ] as const) {
+        const badId = ThreadId.make(`malformed-worktree-path-${suffix}`);
+        const badPayload = JSON.stringify({
+          id: badId,
+          projectId: thread.projectId,
+          title: `Malformed worktreePath ${suffix}`,
+          branch: null,
+          worktreePath: badWorktreePath,
+          deletedAt: null,
+          archivedAt: null,
+          settledAt: null,
+          settledOverride: null,
+        });
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode,
+            interaction_mode, created_at, updated_at, payload_json
+          ) VALUES (
+            ${badId}, ${thread.projectId}, 'Malformed worktreePath', 'codex', 'full-access',
+            'default', 'now', 'now', ${badPayload}
+          )
+        `;
+        const restoreError = yield* Effect.flip(service.restore({ threadId: badId }));
+        assert.instanceOf(restoreError, ManagedWorktreeError);
+        const listError = yield* Effect.flip(service.list({}));
+        assert.instanceOf(listError, ManagedWorktreeError);
+        yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${badId}`;
+      }
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "restore on a normal project thread only runs the PK thread path lookup without full payload decode",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { path, persist, sql, temp, thread } = context;
+      const normalThread = {
+        ...thread,
+        id: ThreadId.make("normal-project-thread"),
+        title: "Normal project thread",
+        workspace: undefined,
+        worktreePath: null,
+        branch: null,
+      };
+      yield* persist(normalThread);
+      yield* sql`
+        INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES (${"unrelated-snapshot"}, ${JSON.stringify({
+          id: "unrelated-snapshot",
+          threads: [],
+          resources: [
+            {
+              identity: {
+                checkoutRoot: path.join(temp, "unrelated-checkout"),
+                gitDir: path.join(temp, "unrelated-checkout", ".git"),
+                commonDir: path.join(temp, "unrelated-checkout", ".git"),
+                gitDirIdentity: "unrelated",
+                commonDirIdentity: "unrelated",
+              },
+              branch: null,
+              commit: "unrelated",
+              ref: "refs/heads/unrelated",
+              removed: true,
+            },
+          ],
+        })})
+      `;
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const { queries, trace } = traceSqlRouting();
+        yield* trace(service.restore({ threadId: normalThread.id }));
+        const threadQueries = queries.filter((entry) =>
+          entry.query.includes("orchestration_v2_projection_threads"),
+        );
+        assert.lengthOf(threadQueries, 1);
+        assert.include(threadQueries[0]!.query, "WHERE t.thread_id =");
+        assert.notMatch(threadQueries[0]!.query, /SELECT\s+payload_json\s+FROM/i);
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore ignores non-NotFound errors from unrelated snapshot checkout roots", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, path, sql, temp, thread } = context;
+    const loopA = path.join(temp, "loop-a");
+    const loopB = path.join(temp, "loop-b");
+    yield* fs.symlink(loopB, loopA);
+    yield* fs.symlink(loopA, loopB);
+    const payload = JSON.stringify({
+      id: "loop-snapshot-group",
+      threads: [],
+      resources: [
+        {
+          identity: {
+            checkoutRoot: loopA,
+            gitDir: path.join(loopA, ".git"),
+            commonDir: path.join(loopA, ".git"),
+            gitDirIdentity: "loop",
+            commonDirIdentity: "loop",
+          },
+          branch: null,
+          commit: "loop",
+          ref: "refs/heads/loop",
+          removed: true,
+        },
+      ],
+    });
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"loop-snapshot-group"}, ${payload})
+    `;
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      yield* service.restore({ threadId: thread.id });
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
   "restore and targeted list query snapshots on reader connections without decoding unrelated snapshots",
   () =>
     Effect.gen(function* () {
@@ -2314,7 +2718,9 @@ it.live(
 
         const { queries, trace } = traceSqlRouting();
 
+        const beforeMissingRestore = queries.length;
         yield* trace(service.restore({ threadId: ThreadId.make(`${memberThread.id}-missing`) }));
+        const missingRestoreQueries = queries.slice(beforeMissingRestore);
         const listed = yield* trace(service.list({}));
         assert.lengthOf(listed, 1);
         assert.equal(listed[0]!.id, group!.id);
@@ -2337,10 +2743,25 @@ it.live(
             entry.query.trimStart().startsWith("SELECT") &&
             entry.query.includes("managed_worktree_snapshots"),
         );
-        assert.lengthOf(snapshotReads, 4);
-        for (const entry of snapshotReads) {
+        const payloadReads = snapshotReads.filter((entry) => entry.query.includes("payload_json"));
+        assert.lengthOf(payloadReads, 5);
+        for (const entry of payloadReads) {
           assert.include(entry.query, "WHERE");
           assert.equal(entry.connection, "reader");
+        }
+        const rootsChecks = snapshotReads.filter((entry) =>
+          entry.query.includes("'$.identity.checkoutRoot'"),
+        );
+        assert.lengthOf(rootsChecks, 1);
+        assert.equal(rootsChecks[0]!.connection, "reader");
+        assert.include(rootsChecks[0]!.query, "json_valid(s.payload_json)");
+        assert.notMatch(rootsChecks[0]!.query, /SELECT\s+(?:DISTINCT\s+)?(?:s\.)?payload_json\b/i);
+        const missingThreadReads = missingRestoreQueries.filter((entry) =>
+          entry.query.includes("orchestration_v2_projection_threads"),
+        );
+        assert.lengthOf(missingThreadReads, 1);
+        for (const entry of missingThreadReads) {
+          assert.include(entry.query, "t.thread_id =");
         }
 
         const threadLookup = queries.find((entry) =>
@@ -2369,6 +2790,320 @@ it.live(
         assert.notMatch(scopeReads[0]!.query, /(?:SELECT|,)\s*(?:s\.)?payload_json\b/i);
       }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(readerInfrastructure), Effect.scoped),
+);
+
+it.live("restore short-circuits on an empty snapshot table without scanning worktree threads", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { sql, thread } = context;
+    const padding = "x".repeat(16 * 1024);
+    yield* Effect.forEach(
+      Array.from({ length: 220 }, (_, index) => index),
+      (index) => {
+        const id = ThreadId.make(`bulk-worktree-thread-${index}`);
+        const payload = JSON.stringify({
+          id,
+          projectId: thread.projectId,
+          title: `Bulk ${index}`,
+          worktreePath: `/tmp/bulk-worktrees/${index}`,
+          padding,
+        });
+        return sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode,
+              interaction_mode, created_at, updated_at, payload_json
+            ) VALUES (
+              ${id}, ${thread.projectId}, ${`Bulk ${index}`}, 'codex', 'full-access',
+              'default', 'now', 'now', ${payload}
+            )
+          `;
+      },
+      { discard: true },
+    );
+    const snapshotCounts = yield* sql<{ readonly count: number }>`
+        SELECT count(*) AS count FROM managed_worktree_snapshots
+      `;
+    assert.equal(snapshotCounts[0]!.count, 0);
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const { queries, trace } = traceSqlRouting();
+      yield* trace(service.restore({ threadId: thread.id }));
+      assert.lengthOf(queries, 2);
+      for (const entry of queries) {
+        assert.equal(entry.connection, "reader");
+      }
+      assert.isDefined(
+        queries.find((entry) =>
+          entry.query.includes("FROM managed_worktree_snapshot_threads AS st"),
+        ),
+      );
+      const rootsCheck = queries.find((entry) => entry.query.includes("'$.identity.checkoutRoot'"));
+      assert.isDefined(rootsCheck);
+      assert.equal(rootsCheck!.connection, "reader");
+      assert.include(rootsCheck!.query, "FROM managed_worktree_snapshots");
+      assert.notMatch(rootsCheck!.query, /SELECT\s+(?:DISTINCT\s+)?(?:s\.)?payload_json\b/i);
+      assert.isUndefined(
+        queries.find((entry) => entry.query.includes("orchestration_v2_projection_threads")),
+      );
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(readerInfrastructure), Effect.scoped),
+);
+
+it.live(
+  "restore point-looks-up the worktree thread without scanning when unrelated snapshots exist",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { sql, persist, thread } = context;
+      const padding = "x".repeat(16 * 1024);
+      yield* Effect.forEach(
+        Array.from({ length: 220 }, (_, index) => index),
+        (index) => {
+          const id = ThreadId.make(`bulk-worktree-thread-${index}`);
+          const payload = JSON.stringify({
+            id,
+            projectId: thread.projectId,
+            title: `Bulk ${index}`,
+            worktreePath: `/tmp/bulk-worktrees/${index}`,
+            padding,
+          });
+          return sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode,
+              interaction_mode, created_at, updated_at, payload_json
+            ) VALUES (
+              ${id}, ${thread.projectId}, ${`Bulk ${index}`}, 'codex', 'full-access',
+              'default', 'now', 'now', ${payload}
+            )
+          `;
+        },
+        { discard: true },
+      );
+      const unrelatedRoot = "/tmp/unrelated-snapshot-checkout";
+      yield* sql`
+        INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES (${"unrelated-snapshot"}, ${JSON.stringify({
+          id: "unrelated-snapshot",
+          threads: [],
+          resources: [
+            {
+              identity: { checkoutRoot: unrelatedRoot },
+              restoredIdentity: { checkoutRoot: unrelatedRoot },
+            },
+          ],
+        })})
+      `;
+      const target = {
+        ...thread,
+        id: ThreadId.make("unrelated-target-thread"),
+        title: "Unrelated target",
+        workspace: undefined,
+        worktreePath: "/tmp/bulk-worktrees/unrelated-target",
+      };
+      yield* persist(target);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const { queries, trace } = traceSqlRouting();
+        yield* trace(service.restore({ threadId: target.id }));
+        const threadQueries = queries.filter((entry) =>
+          entry.query.includes("FROM orchestration_v2_projection_threads"),
+        );
+        assert.lengthOf(threadQueries, 1);
+        assert.include(threadQueries[0]!.query, "WHERE t.thread_id =");
+        const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${threadQueries[0]!.query}`,
+        ))
+          .map((row) => row.detail)
+          .join("\n");
+        assert.include(
+          plan,
+          "SEARCH t USING INDEX sqlite_autoindex_orchestration_v2_projection_threads_1 (thread_id=?)",
+        );
+        assert.notInclude(plan, "SCAN orchestration_v2_projection_threads");
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(readerInfrastructure), Effect.scoped),
+);
+
+it.live(
+  "restores removed worktrees for a thread added after removal that shares a snapshot checkout path",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { fs, persist, resources, sql, thread } = context;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [initial] = yield* service.list({});
+        const [removed] = yield* service.remove({ targets: [initial!], deleteIgnoredFiles: true });
+        assert.equal(removed!.outcome, "removed", removed!.detail);
+        for (const resource of resources) {
+          assert.isFalse(yield* fs.exists(resource.checkoutRoot));
+        }
+        const subsetThread = {
+          ...thread,
+          id: ThreadId.make("post-removal-subset"),
+          title: "Post-removal subset",
+          workspace: undefined,
+          worktreePath: resources[0]!.checkoutRoot,
+        };
+        yield* persist(subsetThread);
+        const linked = yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM managed_worktree_snapshot_threads
+          WHERE thread_id = ${subsetThread.id}
+        `;
+        assert.lengthOf(linked, 0);
+
+        yield* service.restore({ threadId: subsetThread.id });
+        for (const resource of resources) {
+          assert.isTrue(yield* fs.exists(resource.checkoutRoot));
+        }
+
+        const [second] = yield* service.list({});
+        const [removedAgain] = yield* service.remove({
+          targets: [second!],
+          deleteIgnoredFiles: true,
+        });
+        assert.equal(removedAgain!.outcome, "removed", removedAgain!.detail);
+        const otherThread = {
+          ...thread,
+          id: ThreadId.make("post-removal-other-path"),
+          title: "Post-removal other path",
+          workspace: undefined,
+          worktreePath: resources[1]!.checkoutRoot,
+        };
+        yield* persist(otherThread);
+        const linkedOther = yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM managed_worktree_snapshot_threads
+          WHERE thread_id = ${otherThread.id}
+        `;
+        assert.lengthOf(linkedOther, 0);
+
+        yield* service.restore({ threadId: otherThread.id });
+        for (const resource of resources) {
+          assert.isTrue(yield* fs.exists(resource.checkoutRoot));
+        }
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore ignores an unrelated stale snapshot overlapping a healthy thread's paths", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, resources, sql, thread } = context;
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"stale-overlap"}, ${JSON.stringify({
+        id: "stale-overlap",
+        threads: [],
+        resources: [
+          {
+            identity: resources[0]!.identity,
+            branch: null,
+            commit: "0".repeat(40),
+            ref: "refs/t3/worktree-cleanup/stale-overlap/0",
+            removed: true,
+          },
+        ],
+      })})
+    `;
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      yield* service.restore({ threadId: thread.id });
+      const remaining = yield* sql<{ readonly group_id: string }>`
+        SELECT group_id FROM managed_worktree_snapshots
+      `;
+      assert.deepEqual(
+        remaining.map((row) => row.group_id),
+        ["stale-overlap"],
+      );
+      for (const resource of resources) {
+        assert.isTrue(yield* fs.exists(resource.checkoutRoot));
+      }
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "restore prefers the snapshot matching the thread over an earlier overlapping stale snapshot",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { fs, resources, sql, thread } = context;
+      yield* sql`
+        INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES (${"stale-earlier"}, ${JSON.stringify({
+          id: "stale-earlier",
+          threads: [{ id: "thread:stale-owner" }],
+          resources: resources.map((resource, index) => ({
+            identity: resource.identity,
+            branch: null,
+            commit: "0".repeat(40),
+            ref: `refs/t3/worktree-cleanup/stale-earlier/${index}`,
+            removed: true,
+          })),
+        })})
+      `;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [initial] = yield* service.list({});
+        const [removed] = yield* service.remove({ targets: [initial!], deleteIgnoredFiles: true });
+        assert.equal(removed!.outcome, "removed", removed!.detail);
+        yield* sql`DELETE FROM managed_worktree_snapshot_threads WHERE thread_id = ${thread.id}`;
+        const linked = yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM managed_worktree_snapshot_threads WHERE thread_id = ${thread.id}
+        `;
+        assert.lengthOf(linked, 0);
+        yield* service.restore({ threadId: thread.id });
+        for (const resource of resources) {
+          assert.isTrue(yield* fs.exists(resource.checkoutRoot));
+        }
+        const remaining = yield* sql<{ readonly group_id: string }>`
+          SELECT group_id FROM managed_worktree_snapshots ORDER BY group_id
+        `;
+        assert.deepEqual(
+          remaining.map((row) => row.group_id),
+          ["stale-earlier"],
+        );
+        const restored = yield* Ref.get(context.projection);
+        assert.notEqual(restored.thread.workspace!.id, context.workspace.id);
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore skips non-object snapshot resource entries without SQLite decode errors", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { resources, sql, thread } = context;
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"string-resource"}, ${JSON.stringify({
+        id: "string-resource",
+        threads: [],
+        resources: [
+          "not-an-object",
+          {
+            identity: resources[0]!.identity,
+            branch: null,
+            commit: "0".repeat(40),
+            ref: "refs/t3/worktree-cleanup/string-resource/0",
+            removed: true,
+          },
+        ],
+      })})
+    `;
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      yield* service.restore({ threadId: thread.id });
+      const remaining = yield* sql<{ readonly group_id: string }>`
+        SELECT group_id FROM managed_worktree_snapshots
+      `;
+      assert.deepEqual(
+        remaining.map((row) => row.group_id),
+        ["string-resource"],
+      );
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 
 it.effect("maintains managed_worktree_snapshot_threads across backfill and snapshot writes", () =>

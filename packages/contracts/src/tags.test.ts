@@ -13,6 +13,7 @@ import {
   resolveTagPreferredEnvironmentId,
   resolveTagPreferredRepositoryKeys,
   ScratchThreadTagAssignment,
+  tagDraftScopeDefaultsEqual,
   TagEntity,
   TagIconName,
   TagId,
@@ -435,6 +436,45 @@ describe("tag contracts", () => {
         repositoryIdentity: null,
       }),
     ).toBe("folder:env-a:/Users/dev/repo");
+  });
+
+  it("compares saved selections independently of fixed defaults and repository ordering", () => {
+    const a = TrimmedNonEmptyString.make("repo:a");
+    const b = TrimmedNonEmptyString.make("repo:b");
+    const fixed = {
+      mode: "repositories",
+      preferredEnvironmentId: envA,
+      repositoryKeys: [a],
+    } as const;
+    const saved = {
+      ...fixed,
+      rememberLastSelection: true,
+      lastSelection: { environmentId: envB, repositoryKeys: [b, a, b] },
+    };
+    const tag = { draftScopeDefault: saved };
+    expect(resolveTagPreferredEnvironmentId(tag)).toBe(envA);
+    expect(resolveTagPreferredRepositoryKeys(tag)).toEqual([a]);
+    const normalized = resolveTagDraftScopeDefault(tag);
+    expect(normalized.lastSelection).toEqual({ environmentId: envB, repositoryKeys: [a, b] });
+    expect(tagDraftScopeDefaultsEqual(saved, normalized)).toBe(true);
+    expect(tagDraftScopeDefaultsEqual(saved, { ...saved, rememberLastSelection: false })).toBe(
+      false,
+    );
+    expect(tagDraftScopeDefaultsEqual(saved, { ...fixed, rememberLastSelection: true })).toBe(
+      false,
+    );
+    expect(
+      tagDraftScopeDefaultsEqual(saved, {
+        ...saved,
+        lastSelection: { environmentId: envA, repositoryKeys: [a, b] },
+      }),
+    ).toBe(false);
+    expect(
+      tagDraftScopeDefaultsEqual(saved, {
+        ...saved,
+        lastSelection: { environmentId: envB, repositoryKeys: [a] },
+      }),
+    ).toBe(false);
   });
 
   it("normalizes and sync-merges TagDraftScopeDefault across peers via LWW", () => {

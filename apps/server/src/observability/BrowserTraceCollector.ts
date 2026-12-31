@@ -1,5 +1,6 @@
 import {
   isDroppableRoutineTraceRecord,
+  normalizeOtlpTraceRecord,
   routineSpan,
   type TraceRecord,
   type TraceSink,
@@ -30,10 +31,14 @@ export const make = (
       function (records) {
         return Effect.sync(() => {
           for (const record of records) {
-            if (sampleRoutineSpans && isDroppableRoutineTraceRecord(record)) {
+            const normalized =
+              record.type === "otlp-span"
+                ? normalizeOtlpTraceRecord(record, { defaultServiceName: "t3code-web" })
+                : record;
+            if (sampleRoutineSpans && isDroppableRoutineTraceRecord(normalized)) {
               continue;
             }
-            sink.push(record);
+            sink.push(normalized);
           }
         });
       },

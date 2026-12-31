@@ -7,6 +7,7 @@ import "./src/i18n/initializeI18n";
 // Pin the splash screen and start storage/connection startup before evaluating App's UI graph.
 import { waitForEarlyStartup } from "./src/startup";
 import "./src/features/agent-awareness/activityWakeTask";
+import { prepareMobileRelay } from "./src/lib/runtime";
 import { registerRootComponent } from "expo";
 import { createElement, useEffect, useState, type ComponentType } from "react";
 import { LogBox } from "react-native";
@@ -29,7 +30,7 @@ function loadApp(): ComponentType {
 }
 
 function startAppLoad(): Promise<ComponentType> {
-  loadAppPromise ??= waitForEarlyStartup().then(loadApp);
+  loadAppPromise ??= Promise.all([waitForEarlyStartup(), prepareMobileRelay()]).then(loadApp);
   return loadAppPromise;
 }
 

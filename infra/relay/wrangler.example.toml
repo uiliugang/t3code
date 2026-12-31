@@ -1,0 +1,18 @@
+name = "personal-relay"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "relay.example.com", custom_domain = true }]
+
+[vars]
+RELAY_URL = "https://relay.example.com"
+CF_ACCOUNT_ID = "replace-with-account-id"
+CF_ZONE_ID = "replace-with-zone-id"
+TUNNEL_DOMAIN = "example.com"
+ALLOWED_ORIGINS = "t3code://app,https://app.example.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "personal-relay"
+database_id = "replace-with-d1-id"

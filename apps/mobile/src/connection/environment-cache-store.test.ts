@@ -254,6 +254,11 @@ function makeDatabase() {
   const values = new Map<string, string>();
   const schemaVersions = new Map<string, number>();
   const removed: Array<string> = [];
+  const batchRemoved: Array<{
+    readonly environmentId: EnvironmentId;
+    readonly kind: MobileDatabase.ClientCacheKind;
+    readonly cacheKeys: ReadonlyArray<string>;
+  }> = [];
   const database = MobileDatabase.MobileDatabase.of({
     loadCache: (environmentId, kind, cacheKey) =>
       Effect.succeed(Option.fromUndefinedOr(values.get(cacheId(environmentId, kind, cacheKey)))),
@@ -262,6 +267,12 @@ function makeDatabase() {
         [...values.entries()]
           .filter(([key]) => key.split(":")[1] === kind)
           .map(([, payload]) => payload),
+      ),
+    listCacheKeys: (environmentId, kind) =>
+      Effect.sync(() =>
+        [...values.keys()]
+          .filter((key) => key.startsWith(`${environmentId}:${kind}:`))
+          .map((key) => key.slice(`${environmentId}:${kind}:`.length)),
       ),
     saveCache: (environmentId, kind, cacheKey, schemaVersion, payload) =>
       Effect.sync(() => {
@@ -274,6 +285,15 @@ function makeDatabase() {
         const id = cacheId(environmentId, kind, cacheKey);
         removed.push(id);
         values.delete(id);
+      }),
+    removeCacheBatch: (environmentId, kind, cacheKeys) =>
+      Effect.sync(() => {
+        batchRemoved.push({ environmentId, kind, cacheKeys: [...cacheKeys] });
+        for (const cacheKey of cacheKeys) {
+          const id = cacheId(environmentId, kind, cacheKey);
+          removed.push(id);
+          values.delete(id);
+        }
       }),
     clearCacheKind: (environmentId, kind) =>
       Effect.sync(() => {
@@ -292,7 +312,7 @@ function makeDatabase() {
     loadPreferencesJson: Effect.succeedNone,
     savePreferencesJson: () => Effect.void,
   });
-  return { database, removed, schemaVersions, values };
+  return { database, removed, batchRemoved, schemaVersions, values };
 }
 
 function storedServerConfig(cwd: string) {
@@ -714,5 +734,48 @@ describe("mobile SQLite environment cache store", () => {
         yield* store.clear(ENVIRONMENT_ID);
         expect(yield* store.loadTags(ENVIRONMENT_ID)).toEqual(Option.none());
       }),
+  );
+
+  it.effect("removes cached checkout refs in one batch", () =>
+    Effect.gen(function* () {
+      const memory = makeDatabase();
+      const store = yield* make().pipe(
+        Effect.provideService(MobileDatabase.MobileDatabase, memory.database),
+      );
+      const otherEnvironmentId = EnvironmentId.make("environment-2");
+      memory.values.set(cacheId(ENVIRONMENT_ID, "vcs-refs", "/repo-a"), "a");
+      memory.values.set(cacheId(ENVIRONMENT_ID, "vcs-refs", "/repo-b"), "b");
+      memory.values.set(cacheId(ENVIRONMENT_ID, "vcs-refs", "/repo-c"), "c");
+      memory.values.set(cacheId(otherEnvironmentId, "vcs-refs", "/repo-a"), "other-a");
+      memory.values.set(cacheId(otherEnvironmentId, "vcs-refs", "/repo-d"), "other-d");
+
+      expect((yield* store.listVcsRefsCwds!(ENVIRONMENT_ID)).toSorted()).toEqual([
+        "/repo-a",
+        "/repo-b",
+        "/repo-c",
+      ]);
+      expect((yield* store.listVcsRefsCwds!(otherEnvironmentId)).toSorted()).toEqual([
+        "/repo-a",
+        "/repo-d",
+      ]);
+
+      yield* store.removeVcsRefsBatch!(ENVIRONMENT_ID, ["/repo-a", "/repo-b"]);
+
+      expect(memory.batchRemoved).toEqual([
+        {
+          environmentId: ENVIRONMENT_ID,
+          kind: "vcs-refs",
+          cacheKeys: ["/repo-a", "/repo-b"],
+        },
+      ]);
+      expect(memory.values.has(cacheId(ENVIRONMENT_ID, "vcs-refs", "/repo-a"))).toBe(false);
+      expect(memory.values.has(cacheId(ENVIRONMENT_ID, "vcs-refs", "/repo-b"))).toBe(false);
+      expect(memory.values.has(cacheId(ENVIRONMENT_ID, "vcs-refs", "/repo-c"))).toBe(true);
+      expect(yield* store.listVcsRefsCwds!(ENVIRONMENT_ID)).toEqual(["/repo-c"]);
+      expect((yield* store.listVcsRefsCwds!(otherEnvironmentId)).toSorted()).toEqual([
+        "/repo-a",
+        "/repo-d",
+      ]);
+    }),
   );
 });

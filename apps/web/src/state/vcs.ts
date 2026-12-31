@@ -60,10 +60,15 @@ const environmentConnectedAtom = Atom.family((environmentId: EnvironmentId) =>
 export const vcsStatusRevalidation = createVcsStatusRevalidationAtomFamily({
   refreshStatus: vcsEnvironment.refreshStatus,
   makeInput: (cwd) => ({ cwd, omitResult: true }),
+  makeCooldownInput: (cwd) => ({ cwd, omitResult: true, localOnly: true }),
   connected: environmentConnectedAtom,
   refreshOnConnect: false,
   subscribeWake: subscribeDocumentReturn,
   wakeDebounceMs: 250,
+  // Rapid focus returns (e.g. Preview <-> chat) refresh local edits right away while
+  // throttling full remote fetches and PR lookups to the background refresh cadence.
+  wakeCooldownMs: 30_000,
+  seedCooldownOnMount: true,
 });
 
 export const vcsBranchRevalidation = createVcsStatusRevalidationAtomFamily({

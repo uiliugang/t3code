@@ -624,7 +624,7 @@ describe("macSelfSignedUpdater", () => {
           await writeFakeCodesignStub(binDir);
           await NodeFSP.writeFile(
             NodePath.join(binDir, "open"),
-            `#!/bin/sh\nprintf '%s\\n' "$*" >> '${openLog}'\n`,
+            `#!/bin/sh\nprintf '%s|%s\\n' "\${ELECTRON_RUN_AS_NODE+set:$ELECTRON_RUN_AS_NODE}" "$*" >> '${openLog}'\n`,
             { mode: 0o755 },
           );
 
@@ -654,7 +654,11 @@ describe("macSelfSignedUpdater", () => {
               CERT_A_SHA256,
             ],
             {
-              env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+              env: {
+                ...process.env,
+                ELECTRON_RUN_AS_NODE: "1",
+                PATH: `${binDir}:${process.env.PATH ?? ""}`,
+              },
               encoding: "utf8",
             },
           );
@@ -664,7 +668,7 @@ describe("macSelfSignedUpdater", () => {
             "new-app",
           );
           expect(await NodeFSP.readdir(appsDir)).toEqual(["T3 Code (Nightly).app"]);
-          expect((await NodeFSP.readFile(openLog, "utf8")).trim()).toBe(targetApp);
+          expect((await NodeFSP.readFile(openLog, "utf8")).trim()).toBe(`|${targetApp}`);
         } finally {
           await NodeFSP.rm(root, { recursive: true, force: true });
         }

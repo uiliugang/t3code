@@ -45,8 +45,8 @@ import {
   getAgentLiveActivities,
   startAgentLiveActivity,
 } from "./agentLiveActivity";
-import { resolveCloudPublicConfig } from "../cloud/publicConfig";
-import { supportsAgentAwarenessPush } from "./capabilities";
+import { activeRelayConfig } from "../cloud/publicConfig";
+import { supportsAgentAwarenessPush, supportsRelayPush } from "./capabilities";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
 
 const REMOTE_ACTIVITY_REGISTRATION_RETRY_MS = 15_000;
@@ -175,7 +175,7 @@ function mergeAgentAwarenessRegistrationPreferences(
 }
 
 function readRelayConfig(): { readonly url: string } | null {
-  const relayUrl = resolveCloudPublicConfig().relay.url;
+  const relayUrl = activeRelayConfig().relayUrl;
   if (!relayUrl) {
     return null;
   }
@@ -202,6 +202,7 @@ export function setAgentAwarenessRelayTokenProvider(
   provider: (() => Promise<string | null>) | null,
   identity?: string,
 ): void {
+  if (!supportsRelayPush()) provider = null;
   const isExistingIdentity =
     provider !== null &&
     !shouldRegisterAgentAwarenessDeviceForProvider(relayTokenProviderIdentity, identity);
@@ -486,7 +487,7 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
     readonly deviceId: string;
     readonly tokenProvider: () => Promise<string | null>;
   }): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
-    if (!readRelayConfig()) return;
+    if (!readRelayConfig() || !supportsRelayPush()) return;
     const token = yield* Effect.tryPromise({
       try: input.tokenProvider,
       catch: (cause) =>
@@ -717,7 +718,7 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
   input: RegisterDeviceInput = {},
   expectedGeneration = deviceRegistrationGeneration,
 ): Effect.fn.Return<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
-  if (!canRegisterPushNotifications()) {
+  if (!canRegisterPushNotifications() || !supportsRelayPush()) {
     return;
   }
 

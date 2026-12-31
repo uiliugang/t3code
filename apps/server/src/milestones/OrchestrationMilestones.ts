@@ -70,6 +70,9 @@ const make = Effect.gen(function* () {
     parentThreadId: thread.lineage.parentThreadId,
     actor,
     isSubagentChild: thread.lineage.relationshipToParent === "subagent",
+    ...(thread.verificationRun === undefined
+      ? {}
+      : { verificationRunId: thread.verificationRun.runId }),
     ...(thread.workflowRun === undefined ? {} : { workflowRunId: thread.workflowRun.runId }),
   });
 

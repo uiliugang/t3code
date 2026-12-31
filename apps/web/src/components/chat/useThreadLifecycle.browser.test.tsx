@@ -86,6 +86,15 @@ vi.mock(import("../../state/server"), async (importOriginal) => {
 });
 
 import { render } from "../../../test/render";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
+import type { OpenRelatedThreadOptions } from "../../lib/sideChatPane";
+import { isMacPlatform } from "../../lib/utils";
+import { linkedThreadSurface } from "../../linkedThreadSurface";
+import {
+  selectThreadRightPanelState,
+  threadSurfaceId,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 
@@ -118,37 +127,67 @@ type ThreadInput = ReturnType<typeof threadInput>;
 type Shortcuts = ReturnType<typeof useThreadLifecycle>["shortcuts"];
 
 it.each([
-  { remote: true, approval: false, link: "Open question" },
+  { remote: false, approval: false, link: "Open question" },
   { remote: true, approval: true, link: "Open approval" },
-])("opens the child in its environment ($remote, $link)", async ({ remote, approval, link }) => {
-  setup();
-  const parent = threadInput("parent", "main");
-  const childEnvironmentId = remote ? EnvironmentId.make("remote") : environmentId;
-  state.childThreadInputs = [
-    {
-      id: ThreadId.make("child"),
-      environmentId: childEnvironmentId,
-      title: "Child",
-      hasPendingApprovals: approval,
-      lineage: { sideChat: false },
-    } as EnvironmentThreadShell,
-  ];
-  await using screen = await render(
-    <RestoreBranchHarness
-      thread={parent}
-      currentRouteThreadKeyRef={{ current: parent.routeThreadKey }}
-      refreshGitStatus={() => undefined}
-      focusComposer={() => undefined}
-    />,
-    { router: "/environment:test/parent" },
-  );
-  await screen.getByRole("button", { name: link, exact: true }).click();
-  await vi.waitFor(() =>
-    expect(screen.router?.state.location.pathname).toBe(
-      `/${encodeURIComponent(childEnvironmentId)}/child`,
-    ),
-  );
-});
+])(
+  "opens the child in the side panel, or main view with modifier ($remote, $link)",
+  async ({ remote, approval, link }) => {
+    setup();
+    useRightPanelStore.setState(useRightPanelStore.getInitialState());
+    const parent = threadInput("parent", "main");
+    const childEnvironmentId = remote ? EnvironmentId.make("remote") : environmentId;
+    const childId = ThreadId.make("child");
+    state.childThreadInputs = [
+      {
+        id: childId,
+        environmentId: childEnvironmentId,
+        title: "Child",
+        hasPendingApprovals: approval,
+        lineage: { sideChat: false },
+      } as EnvironmentThreadShell,
+    ];
+    await using screen = await render(
+      <RestoreBranchHarness
+        thread={parent}
+        currentRouteThreadKeyRef={{ current: parent.routeThreadKey }}
+        refreshGitStatus={() => undefined}
+        focusComposer={() => undefined}
+      />,
+      { router: "/environment:test/parent" },
+    );
+    const button = screen.getByRole("button", { name: link, exact: true });
+    await button.click();
+    await vi.waitFor(() =>
+      expect(
+        selectThreadRightPanelState(
+          useRightPanelStore.getState().byThreadKey,
+          parent.activeThreadRef,
+        ),
+      ).toMatchObject({
+        isOpen: true,
+        activeSurfaceId: threadSurfaceId(
+          parent.activeThreadRef,
+          scopeThreadRef(childEnvironmentId, childId),
+        ),
+        surfaces: [
+          {
+            kind: "thread",
+            threadId: childId,
+            ...(remote ? { environmentId: childEnvironmentId } : {}),
+          },
+        ],
+      }),
+    );
+    expect(screen.router?.state.location.pathname).toBe("/environment:test/parent");
+
+    await button.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe(
+        `/${encodeURIComponent(childEnvironmentId)}/child`,
+      ),
+    );
+  },
+);
 
 function RestoreBranchHarness(props: {
   readonly thread: ThreadInput;
@@ -162,6 +201,8 @@ function RestoreBranchHarness(props: {
   readonly openRelatedTarget?: {
     readonly environmentId?: EnvironmentId;
     readonly threadId: ThreadId;
+    readonly intent?: SideThreadOpenIntent;
+    readonly options?: OpenRelatedThreadOptions;
   };
 }) {
   const lifecycle = useThreadLifecycle({
@@ -227,6 +268,8 @@ function RestoreBranchHarness(props: {
             void lifecycle.onOpenRelatedThreadStable(
               props.openRelatedTarget!.threadId,
               props.openRelatedTarget!.environmentId,
+              props.openRelatedTarget!.intent,
+              props.openRelatedTarget!.options,
             )
           }
         >
@@ -456,3 +499,233 @@ it.each([
     });
   },
 );
+
+it("opens a delegated subagent in the side panel but navigates to main view for a direct delegatedFrom parent", async () => {
+  setup();
+  useRightPanelStore.setState(useRightPanelStore.getInitialState());
+  const remoteEnv = EnvironmentId.make("remote");
+  const parentId = ThreadId.make("thread:parent");
+  const childId = ThreadId.make("thread:child");
+  const remoteChildId = ThreadId.make("thread:remote-child");
+  appAtomRegistry.set(state.connectedEnvironmentIdsAtom, [environmentId]);
+  const parentShell = {
+    id: parentId,
+    environmentId,
+    title: "Parent",
+    archivedAt: null,
+    deletedAt: null,
+    lineage: { sideChat: false, parentThreadId: null, relationshipToParent: null },
+    delegatedFrom: {
+      environmentId: remoteEnv,
+      threadId: ThreadId.make("thread:grandparent"),
+      title: "Grandparent",
+    },
+  } as EnvironmentThreadShell;
+  const childShell = {
+    id: childId,
+    environmentId,
+    title: "Delegated child",
+    archivedAt: null,
+    deletedAt: null,
+    lineage: { sideChat: false, parentThreadId: null, relationshipToParent: null },
+    delegatedFrom: {
+      environmentId,
+      threadId: parentId,
+      title: "Parent",
+    },
+  } as EnvironmentThreadShell;
+  state.shells.set(scopedThreadKey(scopeThreadRef(environmentId, parentId)), parentShell);
+  state.shells.set(scopedThreadKey(scopeThreadRef(environmentId, childId)), childShell);
+
+  const current = threadInput("thread:parent", "main");
+  await using screen = await render(
+    <RestoreBranchHarness
+      thread={current}
+      shell={parentShell}
+      currentRouteThreadKeyRef={{ current: current.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      openRelatedTarget={{ environmentId, threadId: childId }}
+    />,
+    { router: `/${encodeURIComponent(environmentId)}/thread:parent` },
+  );
+  await screen.getByRole("button", { name: "Open sender thread", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(
+      selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        current.activeThreadRef,
+      ),
+    ).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: threadSurfaceId(
+        current.activeThreadRef,
+        scopeThreadRef(environmentId, childId),
+      ),
+    }),
+  );
+  expect(screen.router?.state.location.pathname).toBe(
+    `/${encodeURIComponent(environmentId)}/thread:parent`,
+  );
+
+  // An unconnected linked environment's child opens as a read-only linked tab in the side panel.
+  await screen.rerender(
+    <RestoreBranchHarness
+      thread={current}
+      shell={parentShell}
+      currentRouteThreadKeyRef={{ current: current.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      openRelatedTarget={{ environmentId: remoteEnv, threadId: remoteChildId }}
+    />,
+  );
+  await screen.getByRole("button", { name: "Open sender thread", exact: true }).click();
+  const linkedSurface = linkedThreadSurface({
+    viaEnvironmentId: environmentId,
+    environmentId: remoteEnv,
+    threadId: remoteChildId,
+    label: remoteEnv,
+    title: null,
+  });
+  await vi.waitFor(() =>
+    expect(
+      selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        current.activeThreadRef,
+      ),
+    ).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: linkedSurface.id,
+    }),
+  );
+
+  // Opening this thread's own delegatedFrom parent navigates to main view instead of nesting it in the panel.
+  const childInput = threadInput("thread:child", "main");
+  await screen.rerender(
+    <RestoreBranchHarness
+      thread={childInput}
+      shell={childShell}
+      currentRouteThreadKeyRef={{ current: childInput.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      openRelatedTarget={{ environmentId, threadId: parentId }}
+    />,
+  );
+  await screen.getByRole("button", { name: "Open sender thread", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      `/${encodeURIComponent(environmentId)}/${encodeURIComponent(parentId)}`,
+    ),
+  );
+  expect(
+    selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      childInput.activeThreadRef,
+    ).surfaces,
+  ).toEqual([]);
+});
+
+it("honors verifyTarget intent for subagent, linked, and regular related threads", async () => {
+  setup();
+  useRightPanelStore.setState(useRightPanelStore.getInitialState());
+  const remoteEnv = EnvironmentId.make("remote");
+  const parentId = ThreadId.make("thread:parent");
+  const childId = ThreadId.make("thread:child");
+  const peerId = ThreadId.make("thread:peer");
+  const remoteChildId = ThreadId.make("thread:remote-child");
+  appAtomRegistry.set(state.connectedEnvironmentIdsAtom, [environmentId]);
+  const childShell = {
+    id: childId,
+    environmentId,
+    title: "Delegated child",
+    archivedAt: null,
+    deletedAt: null,
+    lineage: { sideChat: false, parentThreadId: parentId, relationshipToParent: "subagent" },
+  } as EnvironmentThreadShell;
+  const peerShell = {
+    id: peerId,
+    environmentId,
+    title: "Peer thread",
+    archivedAt: null,
+    deletedAt: null,
+    lineage: { sideChat: false, parentThreadId: null, relationshipToParent: null },
+  } as EnvironmentThreadShell;
+  state.shells.set(scopedThreadKey(scopeThreadRef(environmentId, childId)), childShell);
+  state.shells.set(scopedThreadKey(scopeThreadRef(environmentId, peerId)), peerShell);
+
+  const current = threadInput("thread:parent", "main");
+  // Alternate click on a subagent sender navigates to main view instead of panel.
+  await using screen = await render(
+    <RestoreBranchHarness
+      thread={current}
+      currentRouteThreadKeyRef={{ current: current.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      openRelatedTarget={{
+        environmentId,
+        threadId: childId,
+        intent: "alternate",
+        options: { verifyTarget: true },
+      }}
+    />,
+    { router: `/${encodeURIComponent(environmentId)}/thread:parent` },
+  );
+  await screen.getByRole("button", { name: "Open sender thread", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      `/${encodeURIComponent(environmentId)}/${encodeURIComponent(childId)}`,
+    ),
+  );
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, current.activeThreadRef)
+      .surfaces,
+  ).toEqual([]);
+
+  // Panel intent with verifyTarget on a regular non-subagent peer thread still navigates to main view.
+  await screen.rerender(
+    <RestoreBranchHarness
+      thread={current}
+      currentRouteThreadKeyRef={{ current: current.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      openRelatedTarget={{
+        environmentId,
+        threadId: peerId,
+        intent: "panel",
+        options: { verifyTarget: true },
+      }}
+    />,
+  );
+  await screen.getByRole("button", { name: "Open sender thread", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      `/${encodeURIComponent(environmentId)}/${encodeURIComponent(peerId)}`,
+    ),
+  );
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, current.activeThreadRef)
+      .surfaces,
+  ).toEqual([]);
+
+  // Alternate click with verifyTarget on a linked remote thread navigates to /linked/... main view.
+  await screen.rerender(
+    <RestoreBranchHarness
+      thread={current}
+      currentRouteThreadKeyRef={{ current: current.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      openRelatedTarget={{
+        environmentId: remoteEnv,
+        threadId: remoteChildId,
+        intent: "alternate",
+        options: { verifyTarget: true },
+      }}
+    />,
+  );
+  await screen.getByRole("button", { name: "Open sender thread", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      `/linked/${encodeURIComponent(environmentId)}/${remoteEnv}/${encodeURIComponent(remoteChildId)}`,
+    ),
+  );
+});

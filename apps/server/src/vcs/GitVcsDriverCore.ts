@@ -3515,6 +3515,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.gen(function* () {
         const pending = statusFetches.get(key);
         if (pending) return pending.fiber;
+        const startedAt = yield* Clock.currentTimeMillis;
         const claimed = yield* Deferred.make<void>();
         const finished = yield* Deferred.make<boolean>();
         const state: StatusFetchState = { phase: "queued", claimed, finished };
@@ -3524,7 +3525,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const fetch = isolatedFetch.pipe(
           Effect.tap(() =>
             Clock.currentTimeMillis.pipe(
-              Effect.tap((now) => Effect.sync(() => rememberStatusRemoteRefreshSuccess(key, now))),
+              Effect.tap((completedAt) =>
+                Effect.sync(() =>
+                  rememberStatusRemoteRefreshSuccess(key, { startedAt, completedAt }),
+                ),
+              ),
             ),
           ),
           Effect.tap((sshEnv) =>
@@ -3887,13 +3892,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   >();
   const statusRemoteRefreshFailureKey = (cacheKey: StatusRemoteRefreshCacheKey) =>
     `${cacheKey.gitCommonDir}\0${cacheKey.remoteName}`;
-  // Keys that have completed at least one status fetch, and until when their refs are fresh.
-  // Kept apart from the Cache so a poll can tell a stale value from one another poll is fetching.
-  const statusRemoteRefreshSuccess = new Map<string, number>();
-  const rememberStatusRemoteRefreshSuccess = (key: string, now: number) => {
+  // Start/completion timestamps per key: start honors configuredInterval for periodic polls
+  // without skipping alternating ticks; completion keeps the 15s floor after slow fetches.
+  const statusRemoteRefreshSuccess = new Map<
+    string,
+    { readonly startedAt: number; readonly completedAt: number }
+  >();
+  const rememberStatusRemoteRefreshSuccess = (
+    key: string,
+    timestamps: { readonly startedAt: number; readonly completedAt: number },
+  ) => {
     statusRemoteRefreshFailures.delete(key);
     statusRemoteRefreshSuccess.delete(key);
-    statusRemoteRefreshSuccess.set(key, now + Duration.toMillis(STATUS_UPSTREAM_REFRESH_INTERVAL));
+    statusRemoteRefreshSuccess.set(key, timestamps);
     if (statusRemoteRefreshSuccess.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
       const oldestKey = statusRemoteRefreshSuccess.keys().next().value;
       if (oldestKey !== undefined) statusRemoteRefreshSuccess.delete(oldestKey);
@@ -4064,7 +4075,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     knownHeadRef?: string,
     options?: { readonly waitForRemote?: boolean },
   ) {
-    if (Duration.isZero(yield* automaticFetchInterval)) return undefined;
+    const configuredInterval = yield* automaticFetchInterval;
+    if (Duration.isZero(configuredInterval)) return undefined;
+    const configuredIntervalMs = Duration.toMillis(configuredInterval);
+    const minRefreshIntervalMs = Duration.toMillis(STATUS_UPSTREAM_REFRESH_INTERVAL);
     const headRef =
       knownHeadRef ??
       (yield* runGitStdout(
@@ -4086,19 +4100,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (remoteName.length === 0 || remoteName === ".") return remoteName;
     const gitCommonDir = yield* resolveGitCommonDir(cwd);
     const cacheKey = new StatusRemoteRefreshCacheKey({ gitCommonDir, remoteName });
+    const fetchKey = statusRemoteRefreshFailureKey(cacheKey);
+    const now = yield* Clock.currentTimeMillis;
+    const lastSuccess = statusRemoteRefreshSuccess.get(fetchKey);
+    if (
+      !statusFetches.has(fetchKey) &&
+      lastSuccess !== undefined &&
+      (now - lastSuccess.completedAt < minRefreshIntervalMs ||
+        now - lastSuccess.startedAt < configuredIntervalMs)
+    ) {
+      return remoteName;
+    }
     if (options?.waitForRemote === false) {
-      const failureKey = statusRemoteRefreshFailureKey(cacheKey);
-      const fetchKey = `${gitCommonDir}\0${remoteName}`;
-      const now = yield* Clock.currentTimeMillis;
-      const freshUntil = statusRemoteRefreshSuccess.get(failureKey);
-      if (freshUntil !== undefined && now < freshUntil) return remoteName;
-      const failure = statusRemoteRefreshFailures.get(failureKey);
+      const failure = statusRemoteRefreshFailures.get(fetchKey);
       if (failure && now < failure.retryAt) return remoteName;
       if (statusFetches.has(fetchKey) || statusRemoteRefreshBackground.has(fetchKey)) {
         return remoteName;
       }
       const hasStaleRemoteState =
-        statusRemoteRefreshSuccess.has(failureKey) || (yield* hasReadableTrackingRef(cwd, headRef));
+        statusRemoteRefreshSuccess.has(fetchKey) || (yield* hasReadableTrackingRef(cwd, headRef));
       if (hasStaleRemoteState) {
         // Detached from the caller and service-scoped: the fetch survives poll cancellations but
         // ends with the server. Cache/fetch state coalesces concurrent polls into one fetch.
@@ -4118,7 +4138,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     yield* Cache.get(statusRemoteRefreshCache, cacheKey).pipe(Effect.ignore);
     if (!(yield* GitVcsDriver.AwaitStatusFetch)) return;
     // The cache returns after five seconds while the fetch keeps running.
-    const pending = statusFetches.get(`${gitCommonDir}\0${remoteName}`);
+    const pending = statusFetches.get(fetchKey);
     if (pending) yield* Fiber.await(pending.fiber);
     return remoteName;
   });
@@ -10887,6 +10907,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ? setListRefsGeneration(gitCommonDir, ++listRefsGenerationSequence)
       : setListRefsGeneration(gitCommonDir, current);
   };
+  // Remembers each worktree's last observed branch so an outside checkout can invalidate a ref
+  // snapshot that is still loading instead of waiting for it.
+  const lastObservedCheckoutBranchByWorktree = new Map<string, string | null>();
+  const observeCheckoutBranch = (worktreeRoot: string, branch: string | null) => {
+    const previous = lastObservedCheckoutBranchByWorktree.get(worktreeRoot);
+    lastObservedCheckoutBranchByWorktree.delete(worktreeRoot);
+    lastObservedCheckoutBranchByWorktree.set(worktreeRoot, branch);
+    if (lastObservedCheckoutBranchByWorktree.size > REPOSITORY_PATHS_CACHE_CAPACITY) {
+      const oldestKey = lastObservedCheckoutBranchByWorktree.keys().next().value;
+      if (oldestKey !== undefined) {
+        lastObservedCheckoutBranchByWorktree.delete(oldestKey);
+      }
+    }
+    return previous;
+  };
   const bumpListRefsGeneration = (gitCommonDir: string): number =>
     setListRefsGeneration(gitCommonDir, ++listRefsGenerationSequence);
   const listRefsSnapshotCache = yield* Cache.makeWith(
@@ -11003,8 +11038,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const generation = currentListRefsGeneration(gitCommonDir);
       const currentEpoch = listRefsEpochByCommonDir.get(gitCommonDir);
       if (!refresh && currentEpoch !== undefined) {
-        // Reuse a warm full snapshot when available so local queries avoid a redundant git read.
-        const fullSnapshot = yield* Cache.getOption(
+        // Reuse a resolved full snapshot when available so local queries avoid a redundant git read.
+        const fullSnapshot = yield* Cache.getSuccess(
           listRefsSnapshotCache,
           new GitRefsSnapshotCacheKey({ gitCommonDir, epoch: currentEpoch }),
         );
@@ -11059,19 +11094,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     repositoryPaths: Pick<GitRepositoryPaths, "gitCommonDir" | "worktreeRoot"> | null,
     branch: string | null,
   ) {
-    if (repositoryPaths === null) return;
+    if (repositoryPaths === null || repositoryPaths.worktreeRoot === null) return;
     const { gitCommonDir, worktreeRoot } = repositoryPaths;
+    const previousBranch = observeCheckoutBranch(worktreeRoot, branch);
     const epoch = listRefsEpochByCommonDir.get(gitCommonDir);
-    if (worktreeRoot === null || epoch === undefined) return;
+    if (epoch === undefined) return;
     const cacheKey = new GitRefsSnapshotCacheKey({ gitCommonDir, epoch });
-    const fullSnapshot = yield* Cache.getOption(listRefsSnapshotCache, cacheKey);
+    const fullSnapshot = yield* Cache.getSuccess(listRefsSnapshotCache, cacheKey);
     const snapshot = Option.isSome(fullSnapshot)
       ? fullSnapshot
-      : yield* Cache.getOption(listLocalRefsSnapshotCache, cacheKey);
-    if (Option.isNone(snapshot)) return;
-    const cachedBranch =
-      snapshot.value.localBranches.find((ref) => ref.worktreePath === worktreeRoot)?.name ?? null;
-    if (cachedBranch !== branch) yield* invalidateListRefsSnapshot(cwd);
+      : yield* Cache.getSuccess(listLocalRefsSnapshotCache, cacheKey);
+    if (Option.isSome(snapshot)) {
+      const cachedBranch =
+        snapshot.value.localBranches.find((ref) => ref.worktreePath === worktreeRoot)?.name ?? null;
+      if (cachedBranch !== branch) yield* invalidateListRefsSnapshot(cwd, gitCommonDir);
+      return;
+    }
+    if (previousBranch === undefined || previousBranch === branch) return;
+    const hasPendingSnapshot =
+      (yield* Cache.has(listRefsSnapshotCache, cacheKey)) ||
+      (yield* Cache.has(listLocalRefsSnapshotCache, cacheKey));
+    if (hasPendingSnapshot) yield* invalidateListRefsSnapshot(cwd, gitCommonDir);
   });
   // Single-flight only: concurrent ref lists share one read, and none outlives a checkout.
   const listRefsCurrentBranchCache = yield* Cache.makeWith(
@@ -12273,7 +12316,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   );
 
   /** Keeps a worktree until a thread moves it, five minutes pass or the caller goes. */
-  const createWorktreeAhead = Effect.fn("createWorktreeAhead")(
+  const createWorktreeAhead = Effect.fn("createWorktreeAhead", {
+    attributes: { "t3.trace.long_lived": true },
+  })(
     function* (input: VcsCreateWorktreeInput, options?: GitVcsDriver.CreateWorktreeOptions) {
       const { cwd } = input;
       if (!(yield* gitAtLeast(cwd, 36))) {
@@ -13748,6 +13793,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { allowNonZeroExit: true },
         );
         if (head.exitCode !== 0) return { branch: base, created: false };
+        if (input.canSwitchBranch !== undefined && !(yield* input.canSwitchBranch)) {
+          return { branch: base, created: false };
+        }
         const remote =
           input.startFromOrigin &&
           (yield* originRemoteExists(input.cwd)) &&

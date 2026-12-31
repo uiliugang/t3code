@@ -2,6 +2,7 @@ import { bootstrapRemoteBearerSession } from "@t3tools/client-runtime/authorizat
 import type { RemoteEnvironmentRequestError } from "@t3tools/client-runtime/rpc";
 import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -9,10 +10,12 @@ import * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
@@ -65,6 +68,8 @@ export class DesktopLocalEnvironmentAuth extends Context.Service<
     readonly getBearerToken: Effect.Effect<string, DesktopLocalEnvironmentAuthError>;
     /** Drops a token the server refused, so the next `getBearerToken` signs in again. */
     readonly forgetBearerToken: (token: string) => Effect.Effect<void>;
+    /** Publishes when a cached token is replaced or forgotten, not on a cold first fetch. */
+    readonly tokenChanges: Stream.Stream<void>;
   }
 >()("@t3tools/desktop/backend/DesktopLocalEnvironmentAuth") {}
 
@@ -77,6 +82,7 @@ export const make = Effect.gen(function* () {
     Option.none<{ readonly token: string; readonly refreshAtMs: number }>(),
   );
   const mutex = yield* Semaphore.make(1);
+  const tokenChangePubSub = yield* PubSub.sliding<void>(1);
 
   const getBearerToken = mutex
     .withPermits(1)(
@@ -140,18 +146,34 @@ export const make = Effect.gen(function* () {
         const refreshAtMs =
           issuedAtMs + Math.max(0, session.expires_in * 1000 - BEARER_REFRESH_SKEW_MS);
         yield* Ref.set(tokenRef, Option.some({ token: session.access_token, refreshAtMs }));
+        if (Option.isSome(cached) && cached.value.token !== session.access_token) {
+          yield* PubSub.publish(tokenChangePubSub, undefined);
+        }
         return session.access_token;
       }),
     )
-    .pipe(Effect.withSpan("desktop.localEnvironmentAuth.getBearerToken"));
-
-  const forgetBearerToken = (token: string) =>
-    Ref.update(
-      tokenRef,
-      Option.filter((cached) => cached.token !== token),
+    .pipe(
+      Effect.withSpan("desktop.localEnvironmentAuth.getBearerToken", {
+        attributes: routineSpan,
+      }),
     );
 
-  return DesktopLocalEnvironmentAuth.of({ getBearerToken, forgetBearerToken });
+  const forgetBearerToken = (token: string) =>
+    Ref.modify(tokenRef, (cached) =>
+      Option.isSome(cached) && cached.value.token === token
+        ? [true, Option.none<{ readonly token: string; readonly refreshAtMs: number }>()]
+        : [false, cached],
+    ).pipe(
+      Effect.flatMap((cleared) =>
+        cleared ? PubSub.publish(tokenChangePubSub, undefined) : Effect.void,
+      ),
+    );
+
+  return DesktopLocalEnvironmentAuth.of({
+    getBearerToken,
+    forgetBearerToken,
+    tokenChanges: Stream.fromPubSub(tokenChangePubSub),
+  });
 });
 
 export const layer = Layer.effect(DesktopLocalEnvironmentAuth, make);

@@ -7,7 +7,8 @@ import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 
 import * as Dpop from "../features/cloud/dpop";
 import * as ManagedRelayLayer from "../features/cloud/managedRelayLayer";
-import { resolveCloudPublicConfig } from "../features/cloud/publicConfig";
+import { restoreMobileRelay } from "../features/cloud/mobileRelay";
+import { activeRelayConfig } from "../features/cloud/publicConfig";
 import * as NativeWebSocket from "../native/nativeWebSocket";
 import * as Persistence from "../persistence/layer";
 import { disposeOnFoundationReplace, type FoundationHotModule } from "./foundation-fast-refresh";
@@ -15,8 +16,9 @@ import { isProtectedDataAvailableSync, whenProtectedDataAvailable } from "./prot
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
-function configuredRelayUrl(): string {
-  return resolveCloudPublicConfig().relay.url ?? "http://relay.invalid";
+export async function prepareMobileRelay() {
+  if (!isProtectedDataAvailableSync()) await whenProtectedDataAvailable();
+  await restoreMobileRelay();
 }
 
 const layerHttpClient = layerRemoteHttpClient((input, init) =>
@@ -33,7 +35,13 @@ type RuntimeLayerSource =
   | typeof Persistence.layer;
 
 const layerRuntime = Layer.merge(
-  ManagedRelayLayer.layer(configuredRelayUrl()),
+  Layer.unwrap(
+    Effect.promise(prepareMobileRelay).pipe(
+      Effect.map(() =>
+        ManagedRelayLayer.layer(activeRelayConfig().relayUrl ?? "http://relay.invalid"),
+      ),
+    ),
+  ),
   NativeWebSocket.layer,
 ).pipe(
   Layer.provideMerge(Dpop.layer),

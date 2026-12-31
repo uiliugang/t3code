@@ -2419,6 +2419,8 @@ describe("EnvironmentThreads", () => {
       expect(yield* Ref.get(harness.savedThreads)).toHaveLength(1);
 
       yield* TestClock.adjust("1 second");
+      // The queued rewrite waits for the debounce window after the interval boundary.
+      yield* TestClock.adjust("500 millis");
       const saved = yield* Ref.get(harness.savedThreads);
       expect(saved).toHaveLength(2);
       expect(saved[1]?.projection.thread.title).toBe("Settled later");

@@ -3,6 +3,8 @@ import type {
   PreviewViewportSetting,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -17,6 +19,7 @@ import { useClientSettingsHydrated } from "~/hooks/useSettings";
 import { useViewportSize } from "~/hooks/useViewportSize";
 import { setMediaAudible } from "~/lib/documentActivity";
 import { cn } from "~/lib/utils";
+import { environmentThreadShells } from "~/state/threads";
 
 import { leaveBrowserSurface } from "./browserSurfaceFocus";
 import {
@@ -38,6 +41,11 @@ import { lockedViewportAspectRatio } from "./browserDeviceToolbarState";
 import { BrowserViewportResizeHandles } from "./BrowserViewportResizeHandles";
 import { acquireDesktopTab, type AcquiredDesktopTab, withDesktopTab } from "./desktopTabLifetime";
 import { resolveHostedBrowserWebviewWrapperStyle } from "./hostedBrowserWebviewStyle";
+import {
+  canHibernatePreviewWebview,
+  HIDDEN_PREVIEW_HIBERNATE_MS,
+  resolvePreviewHibernationUrl,
+} from "./previewHibernation";
 import { usePreviewWebviewConfig } from "./previewWebviewConfigState";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
 import { useBrowserViewportResize } from "./useBrowserViewportResize";
@@ -123,7 +131,14 @@ export function HostedBrowserWebview(props: {
   );
   const recordingActive = useActiveBrowserRecordingTabIds().has(runtimeTabId);
   usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
-  const overlay = useThreadPreviewState(threadRef).desktopByTabId[tabId];
+  const threadPreview = useThreadPreviewState(threadRef);
+  const overlay = threadPreview.desktopByTabId[tabId];
+  const snapshotNavStatus = threadPreview.sessions[tabId]?.navStatus ?? null;
+  const tabEventRevision = threadPreview.tabEventRevision[tabId] ?? 0;
+  const tabNavigatedRevision = threadPreview.tabNavigatedRevision[tabId] ?? 0;
+  const threadShell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
+  const threadActive = threadRuntimeIsActive(threadShell?.runtime);
+  const devToolsOpen = overlay?.devToolsOpen === true;
   const viewerSize = overlay?.viewerSize ?? null;
 
   const serverColorScheme = serverRendering?.colorScheme;
@@ -175,17 +190,81 @@ export function HostedBrowserWebview(props: {
 
   const [webviewGeneration, setWebviewGeneration] = useState(0);
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
+  const [hibernatedState, setHibernatedState] = useState<{
+    readonly url: string;
+    readonly serverRevision: number;
+  } | null>(null);
   const active = presentation.visible && presentation.rect !== null;
   const shown = active || pictureInPicture;
   // PreviewManager automatically mutes hidden server tabs without changing the user's mute setting.
   const audible =
     overlay?.hasWebContents && overlay.audible && !overlay.audioMuted && (!serverDriven || shown);
+  const canHibernate = canHibernatePreviewWebview({
+    active,
+    pictureInPicture,
+    backgroundActivity,
+    recordingActive,
+    audible: Boolean(audible),
+    hasRemoteViewer: viewerSize !== null,
+    agentControlled: overlay?.controller === "agent",
+    threadActive,
+    devToolsOpen,
+  });
+  const wokenByServerEvent =
+    hibernatedState !== null && tabEventRevision > hibernatedState.serverRevision;
+  const shouldWakeFromHibernation =
+    hibernatedState !== null && (!canHibernate || wokenByServerEvent);
+  if (shouldWakeFromHibernation && hibernatedState !== null) {
+    const serverNavigated =
+      tabNavigatedRevision > hibernatedState.serverRevision &&
+      snapshotNavStatus !== null &&
+      snapshotNavStatus._tag !== "Idle";
+    const nextUrl = serverNavigated ? snapshotNavStatus.url : hibernatedState.url;
+    setHibernatedState(null);
+    setRecoverySrc(nextUrl);
+    setWebviewGeneration((generation) => generation + 1);
+  }
+  const isHibernated = hibernatedState !== null && !shouldWakeFromHibernation;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Thread pop-outs mirror root attributes but don't host the browser guests.
   useEffect(() => {
     if (!audible) return;
     setMediaAudible(runtimeTabId, true);
     return () => setMediaAudible(runtimeTabId, false);
   }, [audible, runtimeTabId]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases an idle hidden guest's process after the timeout while keeping its desktop tab lease alive
+  useEffect(() => {
+    if (
+      !clientSettingsHydrated ||
+      !config ||
+      !tabReady ||
+      hibernatedState !== null ||
+      !canHibernate
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setHibernatedState({
+        url: resolvePreviewHibernationUrl({
+          overlayNavStatus: overlay?.navStatus,
+          snapshotNavStatus,
+          webviewSrc: webviewRef.current?.src ?? null,
+          fallbackUrl: recoverySrc,
+        }),
+        serverRevision: tabEventRevision,
+      });
+    }, HIDDEN_PREVIEW_HIBERNATE_MS);
+    return () => window.clearTimeout(timer);
+  }, [
+    clientSettingsHydrated,
+    config,
+    tabReady,
+    hibernatedState,
+    canHibernate,
+    tabEventRevision,
+    overlay?.navStatus,
+    snapshotNavStatus,
+    recoverySrc,
+  ]);
   const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
     setRecoverySrc(lostUrlRef.current ?? initialUrl ?? initialSrc);
@@ -198,6 +277,21 @@ export function HostedBrowserWebview(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the webview's webContents with the desktop bridge and listens for crashes and focus
   useEffect(() => {
+    if (hibernatedState !== null) {
+      registeredWebviewRef.current = null;
+      lostUrlRef.current = null;
+      crashRecoveryRef.current = INITIAL_WEBVIEW_CRASH_RECOVERY_STATE;
+      const hibernatedUrl = hibernatedState.url;
+      guestRequests.set(runtimeTabId, (url) => {
+        setHibernatedState(null);
+        setRecoverySrc(url ?? hibernatedUrl);
+        setWebviewGeneration((generation) => generation + 1);
+        return true;
+      });
+      return () => {
+        guestRequests.delete(runtimeTabId);
+      };
+    }
     const webview = webviewRef.current;
     const bridge = previewBridge;
     if (!clientSettingsHydrated || !webview || !config || !bridge) return;
@@ -295,6 +389,7 @@ export function HostedBrowserWebview(props: {
     clientSettingsHydrated,
     config,
     runtimeTabId,
+    hibernatedState,
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Mounts the webview once createTab settles and remounts on crash recovery, so listeners rebind to the new element.
     tabReady,
     webviewGeneration,
@@ -470,7 +565,9 @@ export function HostedBrowserWebview(props: {
       onScroll={syncContentPresentation}
       onMouseDown={preventThumbButtonFocus}
       onMouseUp={(event) => takeThumbButtonNavigation(event, navigateThumb)}
-      data-preview-rendering={renderingActive ? "active" : "suspended"}
+      data-preview-rendering={
+        isHibernated ? "hibernated" : renderingActive ? "active" : "suspended"
+      }
       data-preview-viewport={runtimeTabId}
     >
       {active ? <BrowserSurfaceGuard tabId={runtimeTabId} edge={-1} /> : null}
@@ -496,44 +593,46 @@ export function HostedBrowserWebview(props: {
             transformStyle: viewportTransform && fullDetail ? "preserve-3d" : undefined,
           }}
         >
-          <webview
-            ref={setWebviewRef}
-            // Electron needs allowpopups at attachment. React drops boolean values for unknown attributes.
-            {...({ allowpopups: "true" } as unknown as { readonly allowpopups?: boolean })}
-            src={webviewGeneration === 0 ? initialSrc : recoverySrc}
-            partition={config.partition}
-            webpreferences={config.webPreferences}
-            {...(config.preloadUrl ? { preload: config.preloadUrl } : {})}
-            data-preview-tab={runtimeTabId}
-            data-preview-server-tab={tabId}
-            data-preview-viewport-mode={effectiveViewport._tag}
-            data-preview-viewport-key={browserViewportSettingKey(effectiveViewport)}
-            data-preview-css-width={
-              fittedSourceViewport
-                ? fittedSourceViewport.width
-                : effectiveViewport._tag === "fill"
-                  ? Math.max(1, Math.round(layout.viewportWidth / layoutZoomFactor))
-                  : effectiveViewport.width
-            }
-            data-preview-css-height={
-              fittedSourceViewport
-                ? fittedSourceViewport.height
-                : effectiveViewport._tag === "fill"
-                  ? Math.max(1, Math.round(layout.viewportHeight / layoutZoomFactor))
-                  : effectiveViewport.height
-            }
-            aria-hidden={active ? undefined : true}
-            className={cn(
-              "absolute top-0 left-0 flex overflow-hidden bg-white",
-              active && !layout.fillsPanel && "ring-1 ring-border/70 shadow-sm",
-            )}
-            style={{
-              width: layout.viewportWidth / layout.viewportScale,
-              height: layout.viewportHeight / layout.viewportScale,
-              transform: viewportTransform,
-              transformOrigin: "top left",
-            }}
-          />
+          {isHibernated ? null : (
+            <webview
+              ref={setWebviewRef}
+              // Electron needs allowpopups at attachment. React drops boolean values for unknown attributes.
+              {...({ allowpopups: "true" } as unknown as { readonly allowpopups?: boolean })}
+              src={webviewGeneration === 0 ? initialSrc : recoverySrc}
+              partition={config.partition}
+              webpreferences={config.webPreferences}
+              {...(config.preloadUrl ? { preload: config.preloadUrl } : {})}
+              data-preview-tab={runtimeTabId}
+              data-preview-server-tab={tabId}
+              data-preview-viewport-mode={effectiveViewport._tag}
+              data-preview-viewport-key={browserViewportSettingKey(effectiveViewport)}
+              data-preview-css-width={
+                fittedSourceViewport
+                  ? fittedSourceViewport.width
+                  : effectiveViewport._tag === "fill"
+                    ? Math.max(1, Math.round(layout.viewportWidth / layoutZoomFactor))
+                    : effectiveViewport.width
+              }
+              data-preview-css-height={
+                fittedSourceViewport
+                  ? fittedSourceViewport.height
+                  : effectiveViewport._tag === "fill"
+                    ? Math.max(1, Math.round(layout.viewportHeight / layoutZoomFactor))
+                    : effectiveViewport.height
+              }
+              aria-hidden={active ? undefined : true}
+              className={cn(
+                "absolute top-0 left-0 flex overflow-hidden bg-white",
+                active && !layout.fillsPanel && "ring-1 ring-border/70 shadow-sm",
+              )}
+              style={{
+                width: layout.viewportWidth / layout.viewportScale,
+                height: layout.viewportHeight / layout.viewportScale,
+                transform: viewportTransform,
+                transformOrigin: "top left",
+              }}
+            />
+          )}
         </div>
         {active && effectiveViewport._tag !== "fill" && !fittedSourceViewport ? (
           <>

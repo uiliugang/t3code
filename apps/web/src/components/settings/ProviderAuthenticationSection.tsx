@@ -6,6 +6,11 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import {
+  plaintextStorageQuestion,
+  providerSignOutBlocked,
+  providerSignOutNote,
+} from "@t3tools/client-runtime/provider-sign-in";
 import type {
   EnvironmentId,
   ProviderAuthInteraction,
@@ -22,6 +27,7 @@ import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { isWebUrl } from "../../browser/webUrl";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
+import { textDirection } from "../../textDirection";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -97,7 +103,9 @@ export function ProviderAuthenticationSection({
           ? gt`Complete sign-in in the terminal below.`
           : interaction?.type === "credentials"
             ? gt`Enter your credentials below.`
-            : gt`Finish signing in in your browser.`
+            : interaction?.type === "plaintextStorage"
+              ? gt`Choose how to save your sign-in below.`
+              : gt`Finish signing in in your browser.`
     : signedIn
       ? gt`Signed in.`
       : isDiscovering
@@ -115,6 +123,11 @@ export function ProviderAuthenticationSection({
     interaction?.type === "browser" || interaction?.type === "deviceCode"
       ? interaction.url
       : auth?.authorizationUrl;
+
+  const signOutBlocked = providerSignOutBlocked(provider);
+  const storageQuestion = m(
+    plaintextStorageQuestion(provider.displayName ?? provider.driver, environmentLabel),
+  );
 
   async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
     if (pendingRef.current) return false;
@@ -337,10 +350,10 @@ export function ProviderAuthenticationSection({
                 variant="ghost"
                 disabled={disabled || !auth}
                 onClick={() => {
+                  const question = gt`Sign out of ${{ provider: provider.displayName ?? provider.driver }} on ${{ environment: environmentLabel }}? This stops running threads that share this sign-in. Thread history is kept.`;
+                  const note = providerSignOutNote(provider, environmentLabel);
                   void ensureLocalApi()
-                    .dialogs.confirm(
-                      gt`Sign out of ${{ provider: provider.displayName ?? provider.driver }} on ${{ environment: environmentLabel }}? This stops running threads that share this sign-in. Thread history is kept.`,
-                    )
+                    .dialogs.confirm(note === null ? question : `${question} ${m(note)}`)
                     .then((confirmed) => {
                       if (confirmed) void run(() => logout(target));
                     });
@@ -348,6 +361,17 @@ export function ProviderAuthenticationSection({
               >
                 {t("Sign out")}
               </Button>
+            ) : !active && signOutBlocked !== null ? (
+              <SharedTooltipTrigger
+                label={m(signOutBlocked)}
+                side="bottom"
+                disabled={false}
+                render={
+                  <Button size="sm" variant="ghost" disabled className="pointer-events-auto">
+                    {t("Sign out")}
+                  </Button>
+                }
+              />
             ) : null}
           </>
         </div>
@@ -355,6 +379,7 @@ export function ProviderAuthenticationSection({
     >
       {interaction?.type === "terminal" ||
       interaction?.type === "credentials" ||
+      interaction?.type === "plaintextStorage" ||
       interaction?.type === "deviceCode" ||
       (url && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction)) ||
       error ||
@@ -433,6 +458,16 @@ export function ProviderAuthenticationSection({
               onSubmit={(credentials) => send({ type: "credentials", values: credentials })}
             />
           ) : null}
+          {interaction?.type === "plaintextStorage" ? (
+            <div className="grid gap-2 py-2 text-sm text-muted-foreground">
+              <p dir={textDirection(storageQuestion)}>{storageQuestion}</p>
+              <ProviderAuthPlaintextChoice
+                size="sm"
+                disabled={disabled}
+                onChoose={(allow) => void send({ type: "plaintextStorage", allow })}
+              />
+            </div>
+          ) : null}
           {url && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction) ? (
             <form
               className="grid gap-2 py-2 text-sm leading-normal"
@@ -484,6 +519,28 @@ export function ProviderAuthenticationSection({
         </>
       ) : null}
     </SettingsRow>
+  );
+}
+
+/** Whether the provider may save the sign-in in a file without encryption. */
+export function ProviderAuthPlaintextChoice({
+  size,
+  disabled,
+  onChoose,
+}: {
+  readonly size: "xs" | "sm";
+  readonly disabled: boolean;
+  readonly onChoose: (allow: boolean) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size={size} variant="outline" disabled={disabled} onClick={() => onChoose(true)}>
+        <T>Save without encryption</T>
+      </Button>
+      <Button size={size} variant="ghost" disabled={disabled} onClick={() => onChoose(false)}>
+        <T>Don't save</T>
+      </Button>
+    </div>
   );
 }
 

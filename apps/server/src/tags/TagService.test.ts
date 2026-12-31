@@ -933,6 +933,43 @@ describe("TagStore & TagService", () => {
         ],
       });
 
+      const lastSelection = { environmentId: EnvironmentId.make("env-gm3"), repositoryKeys: [] };
+      const remember = {
+        mode: "repositories",
+        repositoryKeys: [],
+        rememberLastSelection: true,
+      } as const;
+      yield* tags.update({ id: created.id, draftScopeDefault: { ...remember, lastSelection } });
+      const readDefault = tags.snapshot.pipe(
+        Effect.map(
+          (snapshot) => snapshot.tags.find((tag) => tag.id === created.id)?.draftScopeDefault,
+        ),
+      );
+      assert.deepEqual(yield* readDefault, { ...remember, lastSelection });
+      yield* tags.update({
+        id: created.id,
+        draftScopeDefault: { mode: "auto", rememberLastSelection: false, lastSelection },
+      });
+      assert.deepEqual(yield* readDefault, { mode: "auto", lastSelection });
+      yield* tags.update({ id: created.id, draftScopeDefault: remember });
+      assert.deepEqual(yield* readDefault, remember);
+
+      const tooManyRemembered = yield* Effect.flip(
+        tags.update({
+          id: created.id,
+          draftScopeDefault: {
+            ...remember,
+            lastSelection: {
+              ...lastSelection,
+              repositoryKeys: Array.from({ length: 17 }, (_, i) =>
+                TrimmedNonEmptyString.make(`repo:${i}`),
+              ),
+            },
+          },
+        }),
+      );
+      assert.equal(tooManyRemembered.reason, "invalid");
+
       // Rejects more than 16 default repositories (both repositories and auto/ask modes).
       const tooMany = yield* Effect.flip(
         tags.update({

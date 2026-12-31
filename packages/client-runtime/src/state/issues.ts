@@ -13,7 +13,7 @@ import {
   type IssueLabelCandidate,
   type IssueListEntry,
   type IssueListInput,
-  type IssueListResult,
+  IssueListResult,
   type IssueRef,
   type IssueSummary,
   type IssueCandidatesInput,
@@ -37,6 +37,7 @@ import {
   isAwaitingAnswer,
 } from "./runtime.ts";
 import { createLinkedThreadRefreshesAtomFamily } from "./pullRequests.ts";
+import { persistQuery } from "./queryPersistence.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { issueReferenceHost } from "../issueLinks.ts";
@@ -474,6 +475,7 @@ export function createIssueEnvironmentAtoms<R, E>(
     label: "environment-data:issues:list",
     refreshTrigger: ({ environmentId }: IssueListTarget) => sourceChanges?.(environmentId),
     staleTimeMs: 30_000,
+    persistence: persistQuery(IssueListResult),
     execute: Effect.fnUntraced(function* (
       input: IssueListInput,
     ): Effect.fn.Return<

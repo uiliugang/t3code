@@ -75,7 +75,7 @@ describe("Antigravity process environment", () => {
       BROWSER: "open-real-browser",
       browser: "another-real-browser",
       PYTHONUNBUFFERED: "0",
-      ELECTRON_RUN_AS_NODE: "0",
+      ELECTRON_RUN_AS_NODE: "1",
       CHROME_CRASHPAD_PIPE_NAME: "\\\\.\\pipe\\crashpad_50144_ZUJNJELFHHXPBIRT",
       chrome_crashpad_pipe_name: "\\\\.\\pipe\\crashpad_stale_alias",
       CUSTOM_SETTING: "keep-this",
@@ -105,9 +105,9 @@ describe("Antigravity process environment", () => {
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         BROWSER: profile.browserCommand,
         PYTHONUNBUFFERED: "1",
-        ELECTRON_RUN_AS_NODE: "1",
       },
     });
+    expect(spawn.env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
   });
 
   it("passes only the configured method's credential and keeps the GCP pair out of the environment", () => {
@@ -428,6 +428,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
 
       expect(profile.geminiHome).toBe(path.join(temporaryDirectory, "profile"));
+      expect(profile.browserCommand).toContain("'/usr/bin/env' 'ELECTRON_RUN_AS_NODE=1' ");
       expect(yield* fs.exists(profile.acpDirectory)).toBe(true);
       expect(yield* fs.exists(profile.tokenPath)).toBe(false);
       if ((yield* HostProcess.Platform) !== "win32") {

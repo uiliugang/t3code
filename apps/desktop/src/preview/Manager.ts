@@ -119,6 +119,7 @@ export interface PreviewTabState {
   controller: "human" | "agent" | "none";
   capturing: boolean;
   viewerSize: { readonly width: number; readonly height: number } | null;
+  devToolsOpen: boolean;
   favicon?: DesktopPreviewFavicon;
   serverTab?: { readonly threadId: string; readonly tabId: string };
   updatedAt: string;
@@ -1123,6 +1124,34 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (Option.isSome(next)) yield* emitIfCurrent(tabId, next.value);
   });
 
+  const syncTabDevToolsOpen = Effect.fn("PreviewManager.syncTabDevToolsOpen")(function* (
+    tabId: string,
+    wc: Electron.WebContents,
+    devToolsOpen: boolean,
+  ) {
+    if (wc.isDestroyed()) return;
+    const updatedAt = yield* currentIso;
+    const next = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
+      const current = tabs.get(tabId);
+      if (
+        !current ||
+        current.webContentsId !== wc.id ||
+        webContents.fromId(wc.id) !== wc ||
+        current.devToolsOpen === devToolsOpen
+      ) {
+        return [Option.none<PreviewTabState>(), tabs] as const;
+      }
+      const state: PreviewTabState = { ...current, devToolsOpen, updatedAt };
+      return [
+        Option.some(state),
+        replaceMap(tabs, (copy) => {
+          copy.set(tabId, state);
+        }),
+      ] as const;
+    });
+    if (Option.isSome(next)) yield* emitIfCurrent(tabId, next.value);
+  });
+
   const requireWebContents = Effect.fn("PreviewManager.requireWebContents")(function* (
     tabId: string,
   ) {
@@ -1494,6 +1523,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const audioStateChanged = (
       event: Electron.Event<Electron.WebContentsAudioStateChangedEventParams>,
     ) => runFork(syncTabAudible(tabId, wc, event.audible));
+    const devToolsOpened = () => runFork(syncTabDevToolsOpen(tabId, wc, true));
+    const devToolsClosed = () => runFork(syncTabDevToolsOpen(tabId, wc, false));
     const publishFavicon = Effect.fn("PreviewManager.publishFavicon")(function* (input: {
       readonly captureDocumentId: number;
       readonly dataUrl: string;
@@ -1914,6 +1945,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.off("dom-ready", restoreRecordingCursor);
         wc.off("did-fail-load", failed as never);
         wc.off("audio-state-changed", audioStateChanged);
+        wc.off("devtools-opened", devToolsOpened);
+        wc.off("devtools-closed", devToolsClosed);
         wc.off("found-in-page", foundInPage as never);
         wc.off("did-create-window", windowCreated);
         wc.off("before-input-event", beforeInput);
@@ -1938,6 +1971,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.on("dom-ready", restoreRecordingCursor);
         wc.on("did-fail-load", failed as never);
         wc.on("audio-state-changed", audioStateChanged);
+        wc.on("devtools-opened", devToolsOpened);
+        wc.on("devtools-closed", devToolsClosed);
         wc.on("found-in-page", foundInPage as never);
         wc.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
@@ -2054,6 +2089,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           controller: "none",
           capturing: false,
           viewerSize: null,
+          devToolsOpen: false,
           updatedAt,
         };
         return [
@@ -2151,6 +2187,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       controller: "none",
       capturing: false,
       viewerSize: null,
+      devToolsOpen: false,
       updatedAt,
     };
     yield* emit(tabId, closed);
@@ -2248,6 +2285,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       () => wc.isCurrentlyAudible(),
     ).pipe(Effect.orElseSucceed(() => false));
     const attachedAudible = yield* readAudible;
+    const readDevToolsOpen = attempt(
+      { operation: "registerWebview.readDevToolsOpen", tabId, webContentsId },
+      () => wc.isDevToolsOpened(),
+    ).pipe(Effect.orElseSucceed(() => false));
+    const attachedDevToolsOpen = yield* readDevToolsOpen;
     const registeredAt = yield* currentIso;
     const registration = yield* SynchronizedRef.modifyEffect(tabsRef, (tabs) =>
       Effect.gen(function* () {
@@ -2277,6 +2319,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           canGoBack: wc.navigationHistory.canGoBack(),
           canGoForward: wc.navigationHistory.canGoForward(),
           audible: attachedAudible,
+          devToolsOpen: attachedDevToolsOpen,
           updatedAt: registeredAt,
         };
         return [
@@ -2305,6 +2348,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     yield* emitIfCurrent(tabId, registered);
     // Ownership checks dropped pre-attach audibility events; reconcile through the event path.
     yield* syncTabAudible(tabId, wc, yield* readAudible);
+    // Ownership checks dropped pre-attach DevTools events; reconcile through the event path.
+    yield* syncTabDevToolsOpen(tabId, wc, yield* readDevToolsOpen);
     yield* attempt({ operation: "registerWebview.sendTheme", tabId, webContentsId }, () => {
       wc.send(ANNOTATION_THEME_CHANNEL, annotationTheme);
       wc.send(ANNOTATION_SEND_ENABLED_CHANNEL, annotationSendEnabled.get(tabId) === true);
@@ -2377,6 +2422,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
                 current.navStatus.kind === "Loading"
                   ? { ...current.navStatus, kind: "Success" }
                   : current.navStatus,
+              devToolsOpen: false,
             };
             return [
               Option.some(next),
@@ -2480,6 +2526,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         controller: current?.controller ?? "none",
         capturing: current?.capturing ?? false,
         viewerSize: current?.viewerSize ?? null,
+        devToolsOpen: current?.devToolsOpen ?? false,
         ...(current?.favicon ? { favicon: current.favicon } : {}),
         ...(current?.serverTab ? { serverTab: current.serverTab } : {}),
         updatedAt,

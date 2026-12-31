@@ -387,6 +387,7 @@ const STATUS_RESULT_CACHE_TTL = Duration.seconds(1);
 const STATUS_RESULT_CACHE_CAPACITY = 2_048;
 const PR_LOOKUP_CACHE_TTL = Duration.seconds(60);
 const PR_LOOKUP_NO_OPEN_PR_CACHE_TTL = Duration.minutes(5);
+const PR_LOOKUP_NO_PR_CACHE_TTL = Duration.minutes(15);
 const PR_LOOKUP_FAILURE_BASE_TTL = Duration.seconds(20);
 const PR_LOOKUP_FAILURE_MAX_TTL = Duration.minutes(15);
 
@@ -1460,6 +1461,7 @@ export const make = Effect.gen(function* () {
   )(
     function* (input, options) {
       if (input.ahead) {
+        yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
         return yield* gitCore.createWorktree(input, {
           ...(yield* readWorktreeCreationSettings),
           ...options,
@@ -2834,6 +2836,7 @@ export const make = Effect.gen(function* () {
         );
       }),
     );
+  const freshUnpublishedEntriesByReads = new WeakMap<object, WeakSet<object>>();
   const prLookupCache = yield* Cache.makeWith(
     (key: string) => {
       const [
@@ -2872,7 +2875,9 @@ export const make = Effect.gen(function* () {
             return {
               latest: null,
               headContext,
+              headSha: null as string | null,
               queriedProvider: false,
+              unpublished: false,
               ttlMs: undefined,
               stale: false,
             };
@@ -2883,26 +2888,46 @@ export const make = Effect.gen(function* () {
             (yield* isUnpublishedBranch(cwd, headContext))
           ) {
             yield* trackBranchKeys(headContext.headBranch);
-            return {
+            const entry = {
               latest: null,
               headContext,
+              headSha: null as string | null,
               queriedProvider: false,
+              unpublished: true,
               ttlMs: undefined,
               stale: false,
             };
+            const shared = yield* prLookupGitReads;
+            if (isActivePrLookupGitReads(shared, cwd) && shared.freshGitState) {
+              let entries = freshUnpublishedEntriesByReads.get(shared);
+              if (entries === undefined) {
+                entries = new WeakSet();
+                freshUnpublishedEntriesByReads.set(shared, entries);
+              }
+              entries.add(entry);
+            }
+            return entry;
           }
           const shared = yield* prLookupGitReads;
           if (isActivePrLookupGitReads(shared, cwd)) {
             shared.queriedProvider = true;
           }
-          const { latest, ttlMs, stale } = yield* findLatestPrForHeadContextWithTtl(
+          const { latest, headSha, ttlMs, stale } = yield* findLatestPrForHeadContextWithTtl(
             cwd,
             headContext,
             details.defaultBranch,
           );
           if (latest !== null && !stale) yield* noteLookupState(latest);
           if (!stale) yield* trackBranchKeys(headContext.headBranch);
-          return { latest, headContext, queriedProvider: true, ttlMs, stale };
+          return {
+            latest,
+            headContext,
+            headSha,
+            queriedProvider: true,
+            unpublished: false,
+            ttlMs,
+            stale,
+          };
         }),
       );
     },
@@ -2915,7 +2940,12 @@ export const make = Effect.gen(function* () {
           if (exit.value.ttlMs !== undefined) {
             return Duration.millis(Math.max(0, exit.value.ttlMs));
           }
-          return exit.value.latest?.state === "open"
+          if (exit.value.latest === null) {
+            return exit.value.queriedProvider && exit.value.headSha !== null
+              ? PR_LOOKUP_NO_PR_CACHE_TTL
+              : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL;
+          }
+          return exit.value.latest.state === "open"
             ? PR_LOOKUP_CACHE_TTL
             : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL;
         }
@@ -3713,11 +3743,20 @@ export const make = Effect.gen(function* () {
     const { stdout } = yield* gitCore.execute({
       ...options,
       cwd,
-      args: ["for-each-ref", "--format=%(refname)", ...candidates],
+      args: ["for-each-ref", "--format=%(refname)%00%(objectname)", ...candidates],
     });
     // A prefix also selects descendants, and remote names can contain slashes.
-    const refs = new Set(stdout.split("\n").map(trimAsciiWhitespace));
-    return remoteNames.filter((name) => refs.has(`refs/remotes/${name}/${branch}`));
+    const oidByRef = new Map<string, string>();
+    for (const line of stdout.split("\n")) {
+      const [rawRef = "", rawOid = ""] = line.split("\u0000");
+      const ref = trimAsciiWhitespace(rawRef);
+      if (ref.length === 0) continue;
+      oidByRef.set(ref, trimAsciiWhitespace(rawOid));
+    }
+    return remoteNames.flatMap((name) => {
+      const oid = oidByRef.get(`refs/remotes/${name}/${branch}`);
+      return oid === undefined ? [] : [{ name, oid }];
+    });
   });
 
   // Remote names can contain slashes; match refs literally.
@@ -3762,11 +3801,11 @@ export const make = Effect.gen(function* () {
       }
     }
     if (matching === undefined) {
-      matching = yield* trackingRemotesForBranch(cwd, remoteNames, branch, {
+      matching = (yield* trackingRemotesForBranch(cwd, remoteNames, branch, {
         operation: "GitManager.findRemoteTrackingRemote.refs",
         timeoutMs: 5_000,
         routine: true,
-      });
+      })).map((entry) => entry.name);
       if (!canReuseRemembered) {
         const stateScope = yield* resolvePrLookupStateScope(cwd);
         if (matching.length > 0) {
@@ -4300,7 +4339,8 @@ export const make = Effect.gen(function* () {
     const authFailure = yield* Cache.getOption(authFailures, authKey);
     if (Option.isSome(authFailure)) return yield* authFailure.value;
 
-    const fetchLatest = Effect.gen(function* () {
+    // Shares the enclosing findLatestPrForHeadContext span.
+    const fetchLatest = Effect.fnUntraced(function* (resolvedHeadSha?: string | null) {
       const parsedByNumber = new Map<number, PullRequestInfo>();
       let branchCache: {
         readonly cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"];
@@ -4310,7 +4350,10 @@ export const make = Effect.gen(function* () {
       if (provider.kind === "meituan" && Option.isSome(meituanCache)) {
         const repositoryKey = meituanBranchRepositoryKey(headContext);
         if (repositoryKey !== null) {
-          const headSha = yield* resolveLookupHeadSha(cwd, headContext);
+          const headSha =
+            resolvedHeadSha !== undefined
+              ? resolvedHeadSha
+              : yield* resolveLookupHeadSha(cwd, headContext);
           if (headSha !== null) {
             branchCache = {
               cache: meituanCache.value,
@@ -4423,12 +4466,19 @@ export const make = Effect.gen(function* () {
 
     const stateScope = yield* resolvePrLookupStateScope(cacheCwd);
     const nowMs = yield* Clock.currentTimeMillis;
-    const headSha =
-      provider.kind === "meituan"
-        ? null
-        : cachedHeadShaFromPrLookupState(stateScope, headContext, nowMs);
+    const knownHeadSha = cachedHeadShaFromPrLookupState(stateScope, headContext, nowMs);
+    const headSha = provider.kind === "meituan" ? null : knownHeadSha;
     if (headSha === null) {
-      return { latest: yield* fetchLatest, ttlMs: undefined, stale: false };
+      const lookupHeadSha =
+        provider.kind === "meituan"
+          ? yield* resolveLookupHeadSha(cwd, headContext)
+          : (knownHeadSha ?? (yield* resolveLookupHeadSha(cwd, headContext)));
+      return {
+        latest: yield* fetchLatest(lookupHeadSha),
+        headSha: lookupHeadSha,
+        ttlMs: undefined,
+        stale: false,
+      };
     }
     const epoch = prLookupEpoch(cacheCwd, stateScope);
     const resultKey = [
@@ -4453,6 +4503,7 @@ export const make = Effect.gen(function* () {
         if (nowMs < existing.expiresAtMs) {
           return {
             latest: existing.value,
+            headSha: knownHeadSha,
             ttlMs: existing.expiresAtMs - nowMs,
             stale: false,
           };
@@ -4486,7 +4537,7 @@ export const make = Effect.gen(function* () {
         Effect.suspend(() => {
           const readGen = sharedHeadPrGeneration(scopeBranchKey);
           const requestSeq = ++nextSharedHeadPrRequestSeq;
-          return fetchLatest.pipe(
+          return fetchLatest().pipe(
             Effect.flatMap((latest) =>
               Effect.gen(function* () {
                 const completedAtMs = yield* Clock.currentTimeMillis;
@@ -4515,7 +4566,11 @@ export const make = Effect.gen(function* () {
                   } satisfies SharedHeadPrLookupResult;
                 }
                 const ttlMs = Duration.toMillis(
-                  latest?.state === "open" ? PR_LOOKUP_CACHE_TTL : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL,
+                  latest === null
+                    ? PR_LOOKUP_NO_PR_CACHE_TTL
+                    : latest.state === "open"
+                      ? PR_LOOKUP_CACHE_TTL
+                      : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL,
                 );
                 const expiresAtMs = completedAtMs + ttlMs;
                 storeSharedHeadPrResult(resultKey, {
@@ -4544,6 +4599,7 @@ export const make = Effect.gen(function* () {
     const afterMs = yield* Clock.currentTimeMillis;
     return {
       latest: outcome.latest,
+      headSha: knownHeadSha,
       ttlMs: outcome.expiresAtMs === null ? 0 : Math.max(0, outcome.expiresAtMs - afterMs),
       stale: outcome.stale,
     };
@@ -5938,11 +5994,17 @@ export const make = Effect.gen(function* () {
     const exactBranch = (branchRef ?? "")
       .split("\n")
       .find((line) => line.split("\u0000", 1)[0] === expectedRefName);
-    const [refName = "", savedUpstream = "", savedRemoteName = "", savedRemoteRef = ""] =
-      exactBranch?.split("\u0000") ?? [];
+    const [
+      refName = "",
+      savedUpstream = "",
+      savedRemoteName = "",
+      savedRemoteRef = "",
+      localBranchOid = "",
+    ] = exactBranch?.split("\u0000") ?? [];
     const localBranchExists = refName.length > 0;
     let upstreamRef: string | null = null;
     let remoteName: string | null = null;
+    let remoteTrackingOid = "";
     if (savedUpstream.length > 0) {
       if (savedRemoteName.length === 0 || savedRemoteRef.length === 0) {
         return yield* new GitManagerError({
@@ -5962,6 +6024,7 @@ export const make = Effect.gen(function* () {
         options.freshGitState,
       );
       let matchingRemoteNames: ReadonlyArray<string>;
+      let fallbackTrackingOid = "";
       if (allRemoteTrackingRefOids !== null) {
         matchingRemoteNames =
           allRemoteTrackingRefOids.length === 0
@@ -5977,11 +6040,24 @@ export const make = Effect.gen(function* () {
           trackingRemotesForBranch(cacheCwd, remoteNames, branch, {
             operation: "GitManager.branchPullRequest.remoteTrackingRefs",
             routine: true,
-          }).pipe(Effect.map((names) => names.join("\n"))),
+          }).pipe(
+            Effect.map((entries) =>
+              entries.map((entry) => `${entry.name}\u0000${entry.oid}`).join("\n"),
+            ),
+          ),
         );
-        matchingRemoteNames = (trackingRemotes ?? "")
+        const matchingRemoteEntries = (trackingRemotes ?? "")
           .split("\n")
-          .filter((candidate) => candidate.length > 0);
+          .filter((line) => line.length > 0)
+          .map((line) => {
+            const [name = "", oid = ""] = line.split("\u0000");
+            return { name, oid };
+          })
+          .filter((entry) => entry.name.length > 0);
+        matchingRemoteNames = matchingRemoteEntries.map((entry) => entry.name);
+        if (matchingRemoteEntries.length === 1) {
+          fallbackTrackingOid = matchingRemoteEntries[0]!.oid;
+        }
       }
       if (matchingRemoteNames.length > 1) {
         return yield* new GitManagerError({
@@ -5993,6 +6069,10 @@ export const make = Effect.gen(function* () {
       remoteName = matchingRemoteNames[0] ?? null;
       if (remoteName !== null) {
         upstreamRef = `${remoteName}/${branch}`;
+        remoteTrackingOid =
+          allRemoteTrackingRefOids !== null
+            ? (findRefOid(allRemoteTrackingRefOids, `refs/remotes/${remoteName}/${branch}`) ?? "")
+            : fallbackTrackingOid;
       }
     }
     const defaultRemoteName = remoteNames.includes("origin") ? "origin" : firstRemoteName;
@@ -6060,11 +6140,35 @@ export const make = Effect.gen(function* () {
       [currentIdentity.headRemoteUrlKey, currentIdentity.targetRemoteUrlKey].some(
         (remoteKey) => remoteKey !== null && !remoteKey.includes("\0"),
       );
-    if (
+    const currentHeadOid = localBranchExists ? localBranchOid.trim() : remoteTrackingOid.trim();
+    const noPrHeadMoved =
+      cached.latest === null &&
+      cached.queriedProvider &&
+      currentHeadOid.length > 0 &&
+      cached.headSha !== currentHeadOid;
+    let needsRetry =
       cached.stale ||
+      noPrHeadMoved ||
       confirmInferredGitLabOrigin ||
-      !hasSameIdentity(cached.headContext, currentIdentity)
+      !hasSameIdentity(cached.headContext, currentIdentity);
+    if (
+      !needsRetry &&
+      options.freshGitState &&
+      !options.refresh &&
+      cached.latest === null &&
+      cached.unpublished &&
+      localBranchExists &&
+      (upstreamRef === null || cached.headContext.remoteName === null)
     ) {
+      const currentReads = yield* prLookupGitReads;
+      const loadedFreshThisCall =
+        currentReads !== null &&
+        (freshUnpublishedEntriesByReads.get(currentReads)?.has(cached) ?? false);
+      if (!loadedFreshThisCall) {
+        needsRetry = !(yield* isUnpublishedBranch(cacheCwd, cached.headContext));
+      }
+    }
+    if (needsRetry) {
       const retryCacheKey = prLookupCacheKey(cacheCwd, lookupCacheDetails);
       yield* Cache.invalidate(prLookupCache, cacheKey);
       if (retryCacheKey !== cacheKey) {

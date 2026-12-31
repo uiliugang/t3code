@@ -1,3 +1,4 @@
+import * as VerificationService from "./verification/VerificationService.ts";
 import {
   CommandId,
   DEFAULT_MODEL,
@@ -753,6 +754,9 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    const verification = yield* Effect.serviceOption(VerificationService.VerificationService);
+    if (verification._tag === "Some")
+      yield* runStartupPhase("verification.recovery", verification.value.recover);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
     const projectStore = yield* ProjectStore.ProjectStoreV2;

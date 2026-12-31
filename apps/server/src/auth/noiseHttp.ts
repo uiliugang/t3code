@@ -6,6 +6,7 @@ import {
   NOISE_HTTP_MAX_REQUEST_BYTES,
   NOISE_HTTP_MAX_RESPONSE_BYTES,
   NOISE_HTTP_ORIGIN,
+  NOISE_MEDIA_MAX_MESSAGE_BYTES,
   NoiseHttpError,
   type NoiseHttpRequest,
   type NoiseHttpUpload,
@@ -14,6 +15,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import type * as Socket from "effect/socket/Socket";
 import {
   HttpServerError,
   HttpServerRequest,
@@ -154,3 +156,88 @@ export function makeNoiseHttpBridge(session: AuthenticatedSession, router?: Http
     );
   return { dispatch, upload };
 }
+
+const OVERSIZED_LOCAL_DIAGNOSTICS = new Error(
+  "Local bot diagnostics response exceeds the Noise frame limit.",
+);
+
+/**
+ * Serves the read-only bot diagnostics route over an already authenticated local Noise socket.
+ * The client sends an empty trigger frame after the ready reply so the response is never
+ * batched with the handshake reply.
+ */
+export const serveLocalBotDiagnostics =
+  (router: HttpRouter.HttpRouter) =>
+  (
+    session: AuthenticatedSession,
+    noiseSocket: Socket.Socket,
+  ): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
+    Effect.gen(function* () {
+      const ack = yield* (yield* noiseSocket.reader).pull.pipe(
+        Effect.timeout("5 seconds"),
+        Effect.orElseSucceed(() => null),
+      );
+      if (
+        ack === null ||
+        ack.length !== 1 ||
+        !(ack[0] instanceof Uint8Array) ||
+        ack[0].length !== 0
+      ) {
+        return HttpServerResponse.empty();
+      }
+      const request = new Request(new URL("/api/bot/diagnostics", NOISE_HTTP_ORIGIN), {
+        method: "GET",
+      });
+      registerNoiseHttpSession(request, session);
+      // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- The Effect router exposes untyped handler errors at its public boundary.
+      const response = yield* router.asHttpEffect().pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.succeed(HttpServerResponse.empty()),
+        ),
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(request),
+        ),
+      );
+      if (response.status !== 200) return HttpServerResponse.empty();
+      const chunks: Array<Uint8Array> = [];
+      let size = 0;
+      const collected = yield* HttpServerResponse.toClientResponse(response).stream.pipe(
+        Stream.runForEach((chunk) => {
+          size += chunk.length;
+          if (size > NOISE_MEDIA_MAX_MESSAGE_BYTES) {
+            return Effect.fail(OVERSIZED_LOCAL_DIAGNOSTICS);
+          }
+          chunks.push(chunk);
+          return Effect.void;
+        }),
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(false),
+        ),
+      );
+      if (!collected) return HttpServerResponse.empty();
+      const body = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        body.set(chunk, offset);
+        offset += chunk.length;
+      }
+      yield* (yield* noiseSocket.writer)
+        .write(body)
+        .pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.void,
+          ),
+        );
+      return HttpServerResponse.empty();
+    }).pipe(
+      Effect.scoped,
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.succeed(HttpServerResponse.empty()),
+      ),
+    );

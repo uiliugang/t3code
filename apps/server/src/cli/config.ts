@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { isWildcardHost, normalizeHostname } from "@t3tools/shared/hostClassification";
 import {
@@ -5,6 +6,7 @@ import {
   OtlpProtocol,
   type SignalExport,
 } from "@t3tools/shared/observability";
+import { rotationSidecarBase } from "@t3tools/shared/logging";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
 import { DesktopBackendBootstrap, PortSchema } from "@t3tools/contracts";
@@ -97,13 +99,299 @@ const lanFlag = Flag.Boolean("lan").pipe(
   Flag.optional,
 );
 
-export const traceFileConfig = Config.String("T3CODE_TRACE_FILE").pipe(
-  Config.option,
-  Config.map(Option.getOrUndefined),
-);
+const nonBlankEnvConfig = (name: string) =>
+  Config.String(name).pipe(
+    Config.option,
+    Config.map(Option.filter((value) => value.trim().length > 0)),
+    Config.map(Option.getOrUndefined),
+  );
+
+export const traceFileConfig = nonBlankEnvConfig("T3CODE_TRACE_FILE");
+export const clientTraceFileConfig = nonBlankEnvConfig("T3CODE_CLIENT_TRACE_FILE");
 export const traceMaxFilesConfig = Config.Int("T3CODE_TRACE_MAX_FILES").pipe(
   Config.withDefault(10),
 );
+
+interface TracePathInputs {
+  readonly traceFile: string | undefined;
+  readonly clientTraceFile: string | undefined;
+  readonly derivedPaths: Pick<
+    ServerConfig.ServerDerivedPaths,
+    "serverTracePath" | "clientTracePath"
+  >;
+  readonly path: {
+    join(...parts: ReadonlyArray<string>): string;
+    dirname(value: string): string;
+    basename(value: string): string;
+    resolve(...parts: ReadonlyArray<string>): string;
+  };
+}
+
+function normalizeTraceCollisionPath(
+  filePath: string,
+  path: Pick<TracePathInputs["path"], "resolve">,
+  caseInsensitive: boolean,
+): string {
+  const resolved = path.resolve(filePath);
+  return caseInsensitive ? resolved.toLowerCase() : resolved;
+}
+
+/** Strips rotation sidecars (`.rotating*`) and numeric backups (`.1`, `.2`, ...) to the root file. */
+function stripRotationSuffixes(
+  resolvedPath: string,
+  path: Pick<TracePathInputs["path"], "dirname" | "basename" | "join">,
+): string {
+  const directory = path.dirname(resolvedPath);
+  let base = path.basename(resolvedPath);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const sidecarBase = rotationSidecarBase(base);
+    if (sidecarBase !== undefined && sidecarBase.length > 0) {
+      base = sidecarBase;
+      changed = true;
+      continue;
+    }
+    const backup = /^(.*)\.\d+$/.exec(base);
+    if (backup !== null && backup[1]!.length > 0) {
+      base = backup[1]!;
+      changed = true;
+    }
+  }
+  return path.join(directory, base);
+}
+
+/** True when any strict ancestor of targetPath names otherRoot (or a rotation root of it). */
+function ancestorMatchesRoot(
+  targetPath: string,
+  otherRoot: string,
+  path: Pick<TracePathInputs["path"], "dirname" | "basename" | "join">,
+): boolean {
+  let current = path.dirname(targetPath);
+  for (;;) {
+    if (current === otherRoot || stripRotationSuffixes(current, path) === otherRoot) return true;
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
+/**
+ * True when two trace paths are equal, one is a rotated backup/sidecar of the other, one lies
+ * inside an ancestor directory of the other's root, or both share the same root file. Comparison
+ * is case-insensitive by default on macOS.
+ */
+export function tracePathsCollide(
+  left: string,
+  right: string,
+  path: Pick<TracePathInputs["path"], "resolve" | "dirname" | "basename" | "join">,
+  caseInsensitive: boolean = HostProcess.Platform.defaultValue() === "darwin",
+): boolean {
+  const normalizedLeft = normalizeTraceCollisionPath(left, path, caseInsensitive);
+  const normalizedRight = normalizeTraceCollisionPath(right, path, caseInsensitive);
+  const leftRoot = stripRotationSuffixes(normalizedLeft, path);
+  const rightRoot = stripRotationSuffixes(normalizedRight, path);
+  return (
+    leftRoot === rightRoot ||
+    ancestorMatchesRoot(normalizedLeft, rightRoot, path) ||
+    ancestorMatchesRoot(normalizedRight, leftRoot, path)
+  );
+}
+
+type TracePathOps = TracePathInputs["path"];
+
+interface TracePathPlan {
+  readonly serverTracePath: string;
+  readonly clientTracePath: string;
+  readonly explicitClient: boolean;
+}
+
+function planTracePaths(input: TracePathInputs): TracePathPlan {
+  const serverTracePath = input.path.resolve(input.traceFile ?? input.derivedPaths.serverTracePath);
+  const derivedClientPath =
+    input.traceFile !== undefined
+      ? input.path.join(input.path.dirname(serverTracePath), "client.trace.ndjson")
+      : input.derivedPaths.clientTracePath;
+  const explicitClient = input.clientTraceFile !== undefined;
+  const clientTracePath = input.path.resolve(input.clientTraceFile ?? derivedClientPath);
+  return { serverTracePath, clientTracePath, explicitClient };
+}
+
+/** Built lazily only when the default client trace path actually collides with the server path. */
+function buildClientTraceCandidates(
+  serverTracePath: string,
+  path: TracePathOps,
+): ReadonlyArray<string> {
+  const directory = path.dirname(serverTracePath);
+  const serverBase = path.basename(serverTracePath);
+  return [
+    "client.trace.ndjson",
+    "browser.trace.ndjson",
+    "client-browser.trace.ndjson",
+    `${serverBase}.client.ndjson`,
+    ...Array.from({ length: 7 }, (_, index) => `${serverBase}.client.${String(index + 2)}.ndjson`),
+  ].map((name) => path.resolve(path.join(directory, name)));
+}
+
+export interface ResolvedTracePaths {
+  readonly serverTracePath: string;
+  readonly clientTracePath: string;
+  readonly explicitClientCollision: boolean;
+  readonly physicalAliasCollision: boolean;
+  readonly clientCollisionExhausted: boolean;
+}
+
+/** Returns a user-facing error when the resolved trace paths cannot be used. */
+export function tracePathCollisionError(resolved: ResolvedTracePaths): CliError.UserError | null {
+  if (resolved.physicalAliasCollision) {
+    return new CliError.UserError({
+      cause: `The client trace (${resolved.clientTracePath}) shares a physical file with the server trace (${resolved.serverTracePath}) or one of its rotated backups. Remove the hard link or set T3CODE_CLIENT_TRACE_FILE to a distinct file.`,
+    });
+  }
+  if (resolved.explicitClientCollision) {
+    return new CliError.UserError({
+      cause: `T3CODE_CLIENT_TRACE_FILE (${resolved.clientTracePath}) collides with the server trace path (${resolved.serverTracePath}). Choose a distinct file path.`,
+    });
+  }
+  if (resolved.clientCollisionExhausted) {
+    return new CliError.UserError({
+      cause: `No derived client trace path next to the server trace path (${resolved.serverTracePath}) avoids colliding with it. Choose a distinct file path with T3CODE_CLIENT_TRACE_FILE.`,
+    });
+  }
+  return null;
+}
+
+/** Every physical name a trace path can occupy, including symlinked parents and file targets. */
+interface TracePathNamespace {
+  readonly identity: string | null;
+  readonly values: ReadonlyArray<string>;
+}
+
+const MAX_SYMLINK_HOPS = 32;
+
+/** Resolves the deepest existing ancestor so symlinked directories and `/tmp` aliases collapse. */
+const canonicalizeTracePath = Effect.fn("config.canonicalizeTracePath")(function* (
+  fs: FileSystem.FileSystem,
+  path: TracePathOps,
+  filePath: string,
+) {
+  const resolved = path.resolve(filePath);
+  let current = resolved;
+  let hops = 0;
+  const missing: Array<string> = [];
+  while (true) {
+    const real = yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => null));
+    if (real !== null) {
+      return missing.length === 0 ? real : path.join(real, ...[...missing].reverse());
+    }
+    // A dangling symlink fails realPath but still names its target; follow it before climbing.
+    const linkTarget = yield* fs.readLink(current).pipe(Effect.orElseSucceed(() => null));
+    if (linkTarget !== null) {
+      if (hops >= MAX_SYMLINK_HOPS) return resolved;
+      hops += 1;
+      // Resolve the link against its real parent so a relative target survives directory symlinks.
+      const linkParent = path.dirname(current);
+      const realParent = yield* fs
+        .realPath(linkParent)
+        .pipe(Effect.orElseSucceed(() => linkParent));
+      current = path.resolve(realParent, linkTarget);
+      continue;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return resolved;
+    missing.push(path.basename(current));
+    current = parent;
+  }
+});
+
+export const resolveTracePathsEffect = Effect.fn("config.resolveTracePathsEffect")(function* (
+  input: Omit<TracePathInputs, "path">,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const fullInput: TracePathInputs = { ...input, path };
+  const plan = planTracePaths(fullInput);
+  const identityFor = Effect.fnUntraced(function* (filePath: string) {
+    const stat = yield* fs.stat(filePath).pipe(Effect.orElseSucceed(() => null));
+    return stat !== null && Option.isSome(stat.ino) && stat.ino.value !== 0n
+      ? `${stat.dev}:${stat.ino.value}`
+      : null;
+  });
+  const namespaces = new Map<string, TracePathNamespace>();
+  const namespaceFor = Effect.fnUntraced(function* (filePath: string) {
+    const resolved = path.resolve(filePath);
+    const cached = namespaces.get(resolved);
+    if (cached !== undefined) return cached;
+    const canonicalParent = yield* canonicalizeTracePath(fs, path, path.dirname(resolved));
+    const canonicalFile = yield* canonicalizeTracePath(fs, path, resolved);
+    const namespace: TracePathNamespace = {
+      identity: yield* identityFor(resolved),
+      values: [
+        ...new Set([resolved, path.join(canonicalParent, path.basename(resolved)), canonicalFile]),
+      ],
+    };
+    namespaces.set(resolved, namespace);
+    return namespace;
+  });
+  const entriesByDirectory = new Map<string, ReadonlyArray<string>>();
+  // Either trace can rotate a shared inode into a backup while the other link stays in place.
+  const identitiesForTracePath = Effect.fnUntraced(function* (
+    tracePath: string,
+    primaryIdentity: string | null,
+  ) {
+    const identities = new Set<string>();
+    if (primaryIdentity !== null) identities.add(primaryIdentity);
+    const directory = path.dirname(tracePath);
+    let entries = entriesByDirectory.get(directory);
+    if (entries === undefined) {
+      entries = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
+      entriesByDirectory.set(directory, entries);
+    }
+    for (const name of entries) {
+      const file = path.join(directory, name);
+      if (file === tracePath || !tracePathsCollide(tracePath, file, path)) continue;
+      const identity = yield* identityFor(file);
+      if (identity !== null) identities.add(identity);
+    }
+    return identities;
+  });
+  const serverNamespace = yield* namespaceFor(plan.serverTracePath);
+  const serverIdentities = yield* identitiesForTracePath(
+    plan.serverTracePath,
+    serverNamespace.identity,
+  );
+
+  const namesCollide = (client: TracePathNamespace) =>
+    serverNamespace.values.some((a) => client.values.some((b) => tracePathsCollide(a, b, path)));
+  const sharesFile = Effect.fnUntraced(function* (clientPath: string, client: TracePathNamespace) {
+    if (serverIdentities.size === 0) return false;
+    const clientIdentities = yield* identitiesForTracePath(clientPath, client.identity);
+    return !serverIdentities.isDisjointFrom(clientIdentities);
+  });
+  const clientNamespace = yield* namespaceFor(plan.clientTracePath);
+  const nameCollision = namesCollide(clientNamespace);
+  const physicalAliasCollision =
+    !nameCollision && (yield* sharesFile(plan.clientTracePath, clientNamespace));
+  const resolved: ResolvedTracePaths = {
+    serverTracePath: plan.serverTracePath,
+    clientTracePath: plan.clientTracePath,
+    explicitClientCollision: plan.explicitClient && (nameCollision || physicalAliasCollision),
+    physicalAliasCollision,
+    clientCollisionExhausted: false,
+  };
+  if (plan.explicitClient || !nameCollision) return resolved;
+
+  for (const candidate of buildClientTraceCandidates(plan.serverTracePath, path)) {
+    const candidateNamespace = yield* namespaceFor(candidate);
+    if (namesCollide(candidateNamespace)) continue;
+    return {
+      ...resolved,
+      clientTracePath: candidate,
+      physicalAliasCollision: yield* sharesFile(candidate, candidateNamespace),
+    };
+  }
+  return { ...resolved, clientCollisionExhausted: true };
+});
 
 // `--log-level` takes lowercase names and `warning`; the env vars accept the same spellings.
 const logLevelsByName = new Map<string, LogLevel.LogLevel>([
@@ -136,6 +424,7 @@ const EnvServerConfig = Config.all({
   ),
   traceTimingEnabled: Config.Boolean("T3CODE_TRACE_TIMING_ENABLED").pipe(Config.withDefault(true)),
   traceFile: traceFileConfig,
+  clientTraceFile: clientTraceFileConfig,
   traceMaxBytes: Config.Int("T3CODE_TRACE_MAX_BYTES").pipe(Config.withDefault(10 * 1024 * 1024)),
   traceMaxFiles: traceMaxFilesConfig,
   traceBatchWindowMs: Config.Int("T3CODE_TRACE_BATCH_WINDOW_MS").pipe(Config.withDefault(1_000)),
@@ -167,8 +456,6 @@ const EnvServerConfig = Config.all({
   ),
   port: Config.Port("T3CODE_PORT").pipe(Config.option, Config.map(Option.getOrUndefined)),
   host: Config.String("T3CODE_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  t3Home: Config.String("T3CODE_HOME").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
   devAllowedOrigins: Config.String("T3CODE_DEV_ALLOWED_ORIGINS").pipe(
     Config.withDefault(""),
     Config.map((value) =>
@@ -301,6 +588,27 @@ export const normalizeServerCwdArgument = Effect.fn("config.normalizeServerCwdAr
   return path.parse(yield* expandHomePath(trimmed)).root === "" ? cwd : trimmed;
 });
 
+export const resolveCliStatePaths = Effect.fn("config.resolveCliStatePaths")(function* (
+  flags: CliAuthLocationFlags,
+  bootstrapHome?: string,
+) {
+  const devUrl = Option.getOrUndefined(
+    resolveOptionPrecedence(
+      flags.devUrl ?? Option.none(),
+      yield* Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option),
+    ),
+  );
+  const explicitBaseDir = resolveOptionPrecedence(
+    flags.baseDir,
+    yield* Config.String("T3CODE_HOME").pipe(Config.option),
+  ).pipe(Option.filter((value) => value.trim().length > 0));
+  const baseDir = yield* resolveBaseDir(Option.getOrUndefined(explicitBaseDir) ?? bootstrapHome);
+  const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
+    baseDirIsExplicit: Option.isSome(explicitBaseDir),
+  });
+  return { baseDir, devUrl, derivedPaths };
+});
+
 export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(function* (
   flags: CliServerFlags,
   cliLogLevel: Option.Option<LogLevel.LogLevel>,
@@ -351,28 +659,16 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     () => "web",
   );
 
-  const devUrl = Option.getOrElse(
-    resolveOptionPrecedence(normalizedFlags.devUrl, Option.fromUndefinedOr(env.devUrl)),
-    () => undefined,
+  const { baseDir, devUrl, derivedPaths } = yield* resolveCliStatePaths(
+    normalizedFlags,
+    bootstrap?.t3Home,
   );
   const devAuthToken =
     mode === "web" && devUrl !== undefined ? yield* DevAuthTokenConfig : undefined;
-  const explicitBaseDir = resolveOptionPrecedence(
-    normalizedFlags.baseDir,
-    Option.fromUndefinedOr(env.t3Home),
-  ).pipe(Option.filter((value) => value.trim().length > 0));
-  const baseDir = yield* resolveBaseDir(
-    Option.getOrUndefined(
-      resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrap?.t3Home)),
-    ),
-  );
   const rawCwd = Option.isSome(normalizedFlags.cwd)
     ? yield* normalizeServerCwdArgument(normalizedFlags.cwd.value)
     : process.cwd();
   const cwd = path.resolve(yield* expandHomePath(rawCwd));
-  const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
-    baseDirIsExplicit: Option.isSome(explicitBaseDir),
-  });
   // An interactive CLI must not start over a discovered server. Lifetime locking
   // and supervisor handoff are separate; this preflight cannot arbitrate two starts.
   if (options?.rejectRunningServer && mode === "web") {
@@ -397,11 +693,21 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       });
     }
   }
-  const serverTracePath = env.traceFile ?? derivedPaths.serverTracePath;
+  const resolvedTracePaths = yield* resolveTracePathsEffect({
+    traceFile: env.traceFile,
+    clientTraceFile: env.clientTraceFile,
+    derivedPaths,
+  });
+  const traceCollisionError = tracePathCollisionError(resolvedTracePaths);
+  if (traceCollisionError !== null) {
+    return yield* traceCollisionError;
+  }
+  const { serverTracePath, clientTracePath } = resolvedTracePaths;
   if (options?.prepareDirectories !== false) {
     yield* fs.makeDirectory(cwd, { recursive: true });
     yield* ServerConfig.ensureServerDirectories(derivedPaths);
     yield* fs.makeDirectory(path.dirname(serverTracePath), { recursive: true });
+    yield* fs.makeDirectory(path.dirname(clientTracePath), { recursive: true });
   }
   const persistedObservabilitySettings = yield* loadPersistedObservabilitySettings(
     derivedPaths.settingsPath,
@@ -568,6 +874,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     baseDir,
     ...derivedPaths,
     serverTracePath,
+    clientTracePath,
     host,
     ...(privateNetworkOnly ? { privateNetworkOnly } : {}),
     ...(loopbackByDefault ? { loopbackByDefault } : {}),
@@ -598,7 +905,14 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
 export const resolveCliAuthConfig = (
   flags: CliAuthLocationFlags,
   cliLogLevel: Option.Option<LogLevel.LogLevel>,
-  options?: { readonly quietLogs?: boolean; readonly prepareDirectories?: boolean },
+  options?: {
+    readonly quietLogs?: boolean;
+    readonly prepareDirectories?: boolean;
+    readonly selectAutomaticPort?: (
+      preferred: number,
+      host: string | undefined,
+    ) => Effect.Effect<number, NetService.NetError | CliError.UserError>;
+  },
 ) => {
   const resolved = resolveServerConfig(
     {

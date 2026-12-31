@@ -3,7 +3,7 @@ import { ProviderInstanceId, ProviderThreadId } from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
-  deriveRunningSubagentCount,
+  deriveRunningSubagentCounts,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
@@ -476,7 +476,7 @@ describe("derivePendingBackgroundWork kinds", () => {
   });
 });
 
-describe("deriveRunningSubagentCount", () => {
+describe("deriveRunningSubagentCounts", () => {
   it("counts active subagent items while the parent run is active", () => {
     const input = {
       latestRun: { id: "run-1" as never, ordinal: 1, status: "running" as const },
@@ -525,12 +525,12 @@ describe("deriveRunningSubagentCount", () => {
     };
 
     expect(derivePendingBackgroundWork(input)).toEqual([]);
-    expect(deriveRunningSubagentCount(input)).toBe(2);
+    expect(deriveRunningSubagentCounts(input)).toEqual({ total: 2, inline: 0 });
   });
 
   it("dedupes provider-thread roster subagents and follow-ups sharing a child thread", () => {
     expect(
-      deriveRunningSubagentCount({
+      deriveRunningSubagentCounts({
         latestRun: { id: "run-1" as never, ordinal: 1, status: "running" },
         activeProviderThreadId: "pt-active",
         providerThreads: [
@@ -564,7 +564,16 @@ describe("deriveRunningSubagentCount", () => {
             childThreadId: "thread:child-1" as never,
           },
           {
+            id: "item-inline",
+            type: "subagent",
+            origin: "provider_native",
+            status: "running",
+            title: "Native child",
+            childThreadId: null,
+          },
+          {
             id: "item-remote",
+            origin: "app_owned",
             type: "subagent",
             status: "running",
             title: "Remote child",
@@ -572,7 +581,7 @@ describe("deriveRunningSubagentCount", () => {
           },
         ],
       }),
-    ).toBe(3);
+    ).toEqual({ total: 4, inline: 2 });
   });
 
   it("lists work the active provider kept running through a rollback", () => {
@@ -589,12 +598,12 @@ describe("deriveRunningSubagentCount", () => {
       turnItems: [],
     };
     expect(derivePendingBackgroundWork(input)).toMatchObject([{ taskId: "kept-bg" }]);
-    expect(deriveRunningSubagentCount(input)).toBe(1);
+    expect(deriveRunningSubagentCounts(input)).toEqual({ total: 1, inline: 1 });
   });
 
   it("returns 0 when the latest run is rolled back and skips items from rolled-back runs", () => {
     expect(
-      deriveRunningSubagentCount({
+      deriveRunningSubagentCounts({
         latestRun: { id: "run-1" as never, ordinal: 1, status: "rolled_back" },
         providerThreads: [
           {
@@ -612,10 +621,10 @@ describe("deriveRunningSubagentCount", () => {
           },
         ],
       }),
-    ).toBe(0);
+    ).toEqual({ total: 0, inline: 0 });
 
     expect(
-      deriveRunningSubagentCount({
+      deriveRunningSubagentCounts({
         latestRun: { id: "run-2" as never, ordinal: 2, status: "running" },
         runs: [
           { id: "run-1" as never, ordinal: 1, status: "rolled_back" },
@@ -639,6 +648,6 @@ describe("deriveRunningSubagentCount", () => {
           },
         ],
       }),
-    ).toBe(1);
+    ).toEqual({ total: 1, inline: 1 });
   });
 });

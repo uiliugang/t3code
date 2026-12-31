@@ -310,6 +310,53 @@ const expectHelperPid = (stdout: string) => {
 };
 
 describe("ProcessRunner.layer", () => {
+  it.live("retains independent byte tails when a command times out or is cancelled", () =>
+    Effect.gen(function* () {
+      const runner = yield* ProcessRunner.ProcessRunner;
+      for (const cancel of [false, true]) {
+        // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Simulate a caller cancelling from the output callback.
+        const controller = new AbortController();
+        let errors = "";
+        let output = "";
+        const abort = () => {
+          if (cancel && errors && output) controller.abort();
+        };
+        const result = yield* runner.run({
+          command: "sh",
+          // On timeout the parent can report exit 42 only after its sleeping child is gone.
+          args: [
+            "-c",
+            (cancel ? "" : "trap 'wait; exit 42' TERM; ") +
+              "sleep 60 & printf 12345; printf abcdef >&2; wait",
+          ],
+          onStdoutChunk(chunk) {
+            output += Buffer.from(chunk).toString();
+            abort();
+          },
+          onStderrChunk(chunk) {
+            errors += Buffer.from(chunk).toString();
+            abort();
+          },
+          signal: controller.signal,
+          timeout: "1 second",
+          maxOutputBytes: 3,
+          outputMode: "tail",
+          timeoutBehavior: "timedOutResultWithOutput",
+        });
+        expect(errors).toBe("abcdef");
+        expect(result).toMatchObject({
+          stdout: "345",
+          stderr: "def",
+          stdoutTruncated: true,
+          stderrTruncated: true,
+          timedOut: !cancel,
+          cancelled: cancel,
+          code: cancel ? null : 42,
+          signal: cancel ? "SIGTERM" : null,
+        });
+      }
+    }).pipe(Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
+  );
   // Forking the server for every git call stalls its event loop in proportion to its RSS.
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     "launches commands from a helper process instead of forking the server",

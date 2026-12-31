@@ -71,6 +71,11 @@ export function summarizeSubagentStatuses(
     .join(" · ");
 }
 
+/** A forked-context token cap, compact at round thousands: 8000 -> "8k", 1024 -> "1024". */
+export function formatDelegatedContextTokenCap(tokenBudget: number): string {
+  return tokenBudget > 0 && tokenBudget % 1000 === 0 ? `${tokenBudget / 1000}k` : `${tokenBudget}`;
+}
+
 export function formatSubagentDisplayTitle(title: string): string {
   const displayTitle = title.replace(/^Subagent:\s*/i, "");
   const path = /^\/root\/(?:[^/]+\/)*([^/]+)\/?$/u.exec(displayTitle);

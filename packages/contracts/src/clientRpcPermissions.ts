@@ -165,6 +165,14 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.botRouterConfirmIssueCreate]: AuthSourceControlWriteScope,
   [WS_METHODS.botMemoryUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.botMemoryMutate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.verificationInspectProject]: AuthOrchestrationReadScope,
+  [WS_METHODS.verificationApproveSpec]: AuthTerminalOperateScope,
+  [WS_METHODS.verificationRevokeSpec]: AuthTerminalOperateScope,
+  [WS_METHODS.verificationStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.verificationReverify]: AuthOrchestrationOperateScope,
+  [WS_METHODS.verificationPause]: AuthOrchestrationOperateScope,
+  [WS_METHODS.verificationResume]: AuthOrchestrationOperateScope,
+  [WS_METHODS.verificationCancel]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsGenerateDraft]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsCreateIssue]: AuthSourceControlWriteScope,
@@ -220,6 +228,12 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.verificationStart ||
+    method === WS_METHODS.verificationReverify ||
+    method === WS_METHODS.verificationResume
+  )
+    return [AuthOrchestrationOperateScope, AuthTerminalOperateScope];
   if (method === WS_METHODS.usageLimitLogin)
     return [
       AuthProvidersManageScope,

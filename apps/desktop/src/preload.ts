@@ -155,6 +155,15 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   getLocalEnvironmentBootstraps: readLocalEnvironmentBootstraps,
   getLocalEnvironmentBearerToken: (rejectedToken) =>
     ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL, rejectedToken),
+  onLocalEnvironmentBearerTokenChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(IpcChannels.LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANGED_CHANNEL, handler);
+    return () =>
+      ipcRenderer.removeListener(
+        IpcChannels.LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANGED_CHANNEL,
+        handler,
+      );
+  },
   getLocalEnvironmentEnabled: () => {
     cachedLocalEnvironmentEnabled ??=
       ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL) !== false;

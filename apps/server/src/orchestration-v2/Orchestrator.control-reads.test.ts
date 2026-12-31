@@ -1431,6 +1431,148 @@ it.effect(
 );
 
 it.effect(
+  "inherits project workspace configuration for a same-project delegated child when the parent thread predates it",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = "2026-12-29T00:00:00.000Z";
+      const projectId = ProjectId.make("project:legacy-multi-root");
+      const workspaceConfig = {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("root-a"),
+            alias: "repo-a",
+            sourcePath: "/work/repo-a",
+            description: "First repository",
+            defaultSelected: true,
+            accessIntent: "write" as const,
+          },
+          {
+            id: WorkspaceRootId.make("root-b"),
+            alias: "repo-b",
+            sourcePath: "/work/repo-b",
+            description: "Second repository",
+            defaultSelected: true,
+            accessIntent: "write" as const,
+          },
+        ],
+      };
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, scripts_json, created_at, updated_at, workspace_config_json
+        ) VALUES
+          (${projectId}, 'Legacy multi root', '/work/multi', '[]', ${now}, ${now}, NULL)
+      `;
+      const parentThreadId = ThreadId.make("thread:legacy-multi-root-parent");
+      const provenance = {
+        threadId: parentThreadId,
+        createdBy: "user",
+        creationSource: "web",
+      } as const;
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "thread.create",
+        commandId: CommandId.make("create-legacy-multi-root-parent"),
+        projectId,
+        title: "Legacy multi root",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      assert.isUndefined((yield* projections.getThread(parentThreadId)).workspaceConfiguration);
+      yield* sql`
+        UPDATE projection_projects
+        SET workspace_config_json = ${JSON.stringify(workspaceConfig)}
+        WHERE project_id = ${projectId}
+      `;
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "message.dispatch",
+        commandId: CommandId.make("start-legacy-multi-root-parent"),
+        messageId: MessageId.make("message:legacy-multi-root-parent"),
+        text: "Keep working",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-legacy-multi-root-worktree"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Change both repositories.",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: false },
+        completionWake: "always",
+      });
+      const parentAfter = yield* projections.getThreadProjection(parentThreadId);
+      const childThreadId = parentAfter.subagents[0]?.childThreadId;
+      assert.isNotNull(childThreadId ?? null);
+      const child = yield* projections.getThread(childThreadId!);
+      assert.deepEqual(child.workspaceConfiguration, workspaceConfig);
+
+      const singleSelectedWorkspaceConfig = {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("root-a"),
+            alias: "repo-a",
+            sourcePath: "/work/repo-a",
+            description: "First repository",
+            defaultSelected: true,
+            accessIntent: "write" as const,
+          },
+          {
+            id: WorkspaceRootId.make("root-b"),
+            alias: "repo-b",
+            sourcePath: "/work/repo-b",
+            description: "Second repository",
+            defaultSelected: false,
+            accessIntent: "write" as const,
+          },
+        ],
+      };
+      yield* sql`
+        UPDATE projection_projects
+        SET workspace_config_json = ${JSON.stringify(singleSelectedWorkspaceConfig)}
+        WHERE project_id = ${projectId}
+      `;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-legacy-multi-root-shared"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Keep working in the existing workspace.",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+      });
+      const parentWithShared = yield* projections.getThreadProjection(parentThreadId);
+      const sharedChildId = parentWithShared.subagents.find(
+        (subagent) => subagent.prompt === "Keep working in the existing workspace.",
+      )?.childThreadId;
+      assert.isNotNull(sharedChildId ?? null);
+      const sharedChild = yield* projections.getThreadProjection(sharedChildId!);
+      assert.isUndefined(sharedChild.thread.workspaceConfiguration);
+      assert.notEqual(sharedChild.runs[0]?.status, "preparing");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
   "keeps historical completionWake=never subagents silent across completion and follow-ups",
   () =>
     Effect.gen(function* () {

@@ -1654,6 +1654,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
       {quoteChoices.length > 0 && props.onCiteAssistantText ? (
         <Sheet title={gt`Choose quote source`} onClose={() => setQuoteSelection(null)}>
           <ScrollView
+            nestedScrollEnabled
             contentInsetAdjustmentBehavior="automatic"
             contentContainerStyle={{ padding: 20 }}
           >

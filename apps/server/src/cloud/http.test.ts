@@ -231,6 +231,53 @@ describe("link proof over a non-loopback transport", () => {
       }).pipe(Effect.provide(NodeCrypto.layerSignature)),
   );
 
+  it.effect("checks personal relay origins before signing or installing a client link", () =>
+    Effect.gen(function* () {
+      const { post, exchange } = yield* linkProofClient;
+      const headers = { authorization: `Bearer ${yield* exchange(DESKTOP_BOOTSTRAP_TOKEN)}` };
+      const origin = "https://my-relay.example.test";
+      for (const relayUrl of [
+        "https://127.0.0.1",
+        "https://[::ffff:169.254.169.254]",
+        "https://user:secret@example.com",
+        origin + "/key/..",
+        origin + "?secret",
+        "http://example.com",
+      ]) {
+        const response = yield* post(
+          "/api/connect/link-proof",
+          { ...proofRequest, personalRelayUrl: relayUrl, relayIssuer: relayUrl },
+          headers,
+        );
+        expect(response.status).toBe(400);
+        expect(yield* Effect.promise(() => response.text())).not.toContain("secret");
+      }
+      const accepted = yield* post(
+        "/api/connect/link-proof",
+        { ...proofRequest, personalRelayUrl: origin, relayIssuer: origin },
+        headers,
+      );
+      expect(accepted.status).toBe(200);
+      const rejected = yield* post(
+        "/api/connect/relay-config",
+        {
+          personalRelayUrl: origin,
+          relayUrl: "https://another.example.test",
+          relayIssuer: origin,
+          cloudUserId: "personal",
+          cloudMintPublicKey: "invalid",
+          environmentCredential: "credential",
+          endpointRuntime: null,
+        },
+        headers,
+      );
+      expect(rejected.status).toBe(400);
+      expect(yield* responseJson(rejected)).toMatchObject({
+        message: "Relay URL must be a secure absolute HTTPS URL.",
+      });
+    }),
+  );
+
   it.effect("offers Turn on to any session allowed to configure the relay", () =>
     Effect.gen(function* () {
       const { post, exchange, linkableHere } = yield* linkProofClient;
@@ -252,9 +299,13 @@ describe("link proof over a non-loopback transport", () => {
     Effect.gen(function* () {
       const { post, exchange } = yield* linkProofClient;
       const token = yield* exchange(DESKTOP_BOOTSTRAP_TOKEN, "relay:write");
-      const response = yield* post("/api/connect/link-proof", proofRequest, {
-        authorization: `Bearer ${token}`,
-      });
+      const response = yield* post(
+        "/api/connect/link-proof",
+        { ...proofRequest, personalRelayUrl: proofRequest.relayIssuer },
+        {
+          authorization: `Bearer ${token}`,
+        },
+      );
       expect(response.status).toBe(403);
       expect(yield* responseJson(response)).toMatchObject({
         code: "insufficient_scope",

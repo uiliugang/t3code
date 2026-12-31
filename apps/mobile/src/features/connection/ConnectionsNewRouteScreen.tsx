@@ -3,7 +3,8 @@ import { useGT, useMessages } from "gt-react-native";
 import { ListRow } from "../../components/ui/ListRow";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { useAuth } from "@clerk/expo";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { personalRelaySession } from "../cloud/mobileRelay";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
 import {
@@ -301,7 +302,9 @@ function PairingForm({
 
           {hasCloudPublicConfig() ? (
             <T3ConnectSection noisePin={linked?.noisePin ?? ""} expectedEnvironmentId={routeFor} />
-          ) : null}
+          ) : (
+            <ListRow label={gt`Personal relay`} onPress={openAccount} />
+          )}
         </View>
       </ScrollView>
     </SettingsScreen>
@@ -411,7 +414,8 @@ function T3ConnectSection({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
-  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const isSignedIn = useAtomValue(managedRelaySessionAtom) !== null;
+  const personal = personalRelaySession();
   const { connectedEnvironments, onSetEnvironmentEnabled, onRemoveEnvironmentPress } =
     useRemoteConnections();
   const { connectedCloudEnvironments } = splitEnvironmentSections({
@@ -422,8 +426,15 @@ function T3ConnectSection({
   return (
     <View collapsable={false} className="gap-2">
       <Text className="px-4 text-sm font-t3-medium text-foreground-muted">
-        {t("Or use the managed relay")}
+        {personal ? gt`Personal relay` : t("Or use the managed relay")}
       </Text>
+      {isSignedIn || personal ? (
+        <ListRow
+          label={personal?.relayUrl ?? gt`Official T3 Connect`}
+          detail={gt`Account`}
+          onPress={openAccount}
+        />
+      ) : null}
       {isSignedIn ? (
         <CloudEnvironmentRows
           connectedCloudEnvironments={connectedCloudEnvironments}
@@ -431,11 +442,10 @@ function T3ConnectSection({
           onRemoveEnvironment={onRemoveEnvironmentPress}
           showHeader={false}
         />
-      ) : (
+      ) : personal ? null : (
         <ListRow
           label={gt`Sign in to ${{ product: "T3 Connect" }}`}
           description={gt`Reach your machines from anywhere, no network setup.`}
-          disabled={!isLoaded}
           onPress={openAccount}
         />
       )}

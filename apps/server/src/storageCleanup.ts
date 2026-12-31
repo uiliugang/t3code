@@ -253,12 +253,10 @@ export class StorageCleanupStartupDelay extends Context.Reference<Duration.Durat
   "t3/storageCleanupStartupDelay",
   { defaultValue: () => AUTOMATIC_SWEEP_STARTUP_DELAY },
 ) {}
-// A sweep that takes this long defers the next automatic sweep for as long again,
-// capped, so a slow background sweep cannot run back to back at full load.
-const AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS = 5_000;
-// Project-scoped automatic sweeps hit git/fs across the repo even when fast, so enforce a floor.
-const AUTOMATIC_PROJECT_SWEEP_MIN_COOLDOWN_MS = 60_000;
-const AUTOMATIC_SWEEP_MAX_COOLDOWN_MS = 10 * 60_000;
+// Automatic sweeps hit git/fs and remote lookups even when fast, so enforce a floor.
+const AUTOMATIC_SWEEP_MIN_COOLDOWN_MS = 10 * 60_000;
+// A slow automatic sweep defers the next one for as long again, capped so it cannot run back to back.
+const AUTOMATIC_SWEEP_MAX_COOLDOWN_MS = 15 * 60_000;
 /** Millisecond delay for a non-negative monotonic-clock difference (well inside Number's range). */
 const nanosToMillis = (nanos: bigint): number => Number(nanos) / 1_000_000;
 
@@ -639,6 +637,14 @@ const make = Effect.gen(function* () {
   const orphanSizes = new Map<string, number | null>();
   // Pull request lookups shared by worktree and branch cleanup within one sweep.
   const sweepPullRequests = new Map<string, GitManager.GitBranchPullRequest | null>();
+  // Merged-PR branch listings resolved by branch cleanup, keyed by canonical common git dir.
+  const sweepMergedPrListingsByCommon = new Map<
+    string,
+    {
+      readonly branches: ReadonlySet<string>;
+      readonly truncated: boolean;
+    }
+  >();
   // Default remote-tracking ref refreshes shared by branch and worktree cleanup within one sweep.
   // Failures are cached too, so one broken repository costs one fetch per sweep.
   const sweepRefreshedDefaultRefs = new Map<string, DefaultRefRefreshOutcome>();
@@ -671,14 +677,19 @@ const make = Effect.gen(function* () {
       readonly expiresAt: number;
     }
   >();
-  // Unmerged (repo, branch, headSha) worktree PR proofs reused across automatic sweeps until TTL, merge, or manual run.
+  // Unmerged (repo, branch, headSha) worktree PR proofs reused across automatic sweeps until TTL, matching-repo merge, or manual run.
   const unmergedWorktreePrCache = new Map<
     string,
     {
+      readonly common: string | null;
+      readonly canonicalKey: string | null;
+      readonly projectId: ProjectId | null;
       readonly branch: string;
       readonly pullRequest: GitManager.GitBranchPullRequest | null;
       readonly checkedAt: number;
       readonly expiresAt: number;
+      readonly absentFromMergedListExpiresAt: number | null;
+      readonly seenInMergedPrList: boolean;
     }
   >();
   // Merged-PR branch listings per repository reused across automatic sweeps until TTL, merge, or manual run.
@@ -2784,44 +2795,9 @@ const make = Effect.gen(function* () {
       },
       { capacity: 512, timeToLive: successOnlyTtl },
     );
-    const resolveBranchPullRequest = (repositoryCwd: string, branch: string, headSha?: string) =>
-      Effect.suspend(() => {
-        const crossSweepKey = `${pathKey(repositoryCwd)}\0${branch}\0${headSha ?? ""}`;
-        if (trigger !== "manual") {
-          const crossSweepCached = unmergedWorktreePrCache.get(crossSweepKey);
-          if (
-            crossSweepCached !== undefined &&
-            crossSweepCached.checkedAt <= now &&
-            now < crossSweepCached.expiresAt
-          ) {
-            return Effect.succeed(crossSweepCached.pullRequest);
-          }
-        }
-        const key = `${repositoryCwd}\0${branch}`;
-        branchPullRequestInputs.set(key, { repositoryCwd, branch });
-        return Effect.tap(Cache.get(branchPullRequestCache, key), (pullRequest) =>
-          Effect.sync(() => {
-            if (pullRequest === null || pullRequest.state !== "merged") {
-              unmergedWorktreePrCache.delete(crossSweepKey);
-              if (unmergedWorktreePrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
-                const oldest = unmergedWorktreePrCache.keys().next().value;
-                if (oldest !== undefined) unmergedWorktreePrCache.delete(oldest);
-              }
-              unmergedWorktreePrCache.set(crossSweepKey, {
-                branch,
-                pullRequest,
-                checkedAt: now,
-                expiresAt: now + RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS,
-              });
-            } else {
-              unmergedWorktreePrCache.delete(crossSweepKey);
-            }
-          }),
-        );
-      });
     const refreshedCommitPullRequestRepos = new Set<string>();
     const commitPrCommonDirCache = new Map<string, string | null>();
-    // Untraced: resolves the repository common dir once per repo during commitPullRequest caching.
+    // Untraced: resolves the repository common dir once per repo during worktree PR caching.
     const resolveCommitPrCommonDir = Effect.fnUntraced(function* (repositoryCwd: string) {
       const repoKey = pathKey(repositoryCwd);
       if (commitPrCommonDirCache.has(repoKey)) {
@@ -2864,6 +2840,91 @@ const make = Effect.gen(function* () {
       }
       commitPrCommonDirCache.set(repoKey, common);
       return common;
+    });
+    // Untraced: shares the enclosing StorageCleanup.integrationReason span.
+    const resolveBranchPullRequest = Effect.fnUntraced(function* (
+      repositoryCwd: string,
+      branch: string,
+      headSha?: string,
+      projectId: ProjectId | null = null,
+      allowMergedPrListingExtension = false,
+    ) {
+      const sharedKey = `${pathKey(repositoryCwd)}\0${branch}`;
+      const crossSweepKey = `${sharedKey}\0${headSha ?? ""}`;
+      const shared = trigger === "automatic" ? sweepPullRequests.get(sharedKey) : undefined;
+      if (shared?.state === "merged") {
+        unmergedWorktreePrCache.delete(crossSweepKey);
+        return shared;
+      }
+      const common = yield* resolveCommitPrCommonDir(repositoryCwd);
+      const mergedListing =
+        common !== null ? sweepMergedPrListingsByCommon.get(pathKey(common)) : undefined;
+      const seenInMergedPrList = mergedListing?.branches.has(branch) === true;
+      const absentFromMergedPrList = mergedListing !== undefined && !seenInMergedPrList;
+      if (trigger !== "manual" && shared == null) {
+        const crossSweepCached = unmergedWorktreePrCache.get(crossSweepKey);
+        if (crossSweepCached !== undefined) {
+          const effectiveExpiresAt =
+            allowMergedPrListingExtension &&
+            absentFromMergedPrList &&
+            crossSweepCached.absentFromMergedListExpiresAt !== null
+              ? crossSweepCached.absentFromMergedListExpiresAt
+              : crossSweepCached.expiresAt;
+          if (
+            crossSweepCached.checkedAt <= now &&
+            now < effectiveExpiresAt &&
+            (!seenInMergedPrList || crossSweepCached.seenInMergedPrList)
+          ) {
+            return crossSweepCached.pullRequest;
+          }
+        }
+      }
+      let pullRequest: GitManager.GitBranchPullRequest | null;
+      if (shared != null) {
+        pullRequest = shared;
+      } else {
+        const key = `${repositoryCwd}\0${branch}`;
+        branchPullRequestInputs.set(key, { repositoryCwd, branch });
+        pullRequest = yield* Cache.get(branchPullRequestCache, key);
+      }
+      if (pullRequest === null || pullRequest.state !== "merged") {
+        const absentFromMergedListExpiresAt =
+          pullRequest === null &&
+          headSha !== undefined &&
+          allowMergedPrListingExtension &&
+          absentFromMergedPrList
+            ? now + UNMERGED_BRANCH_PR_CACHE_TTL_MS
+            : null;
+        const project = projectId !== null ? projectsById.get(projectId) : undefined;
+        const isSingleRepository =
+          project !== undefined &&
+          (project.trackedFolders?.length ?? 0) === 0 &&
+          (project.workspaceConfig?.roots.length ?? 0) <= 1;
+        const projectCanonicalKey = isSingleRepository
+          ? project.repositoryIdentity?.canonicalKey?.trim().toLowerCase() || null
+          : null;
+        const prCanonicalKey = pullRequest?.repositoryKey?.trim().toLowerCase() || null;
+        const canonicalKey = prCanonicalKey ?? projectCanonicalKey;
+        unmergedWorktreePrCache.delete(crossSweepKey);
+        if (unmergedWorktreePrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
+          const oldest = unmergedWorktreePrCache.keys().next().value;
+          if (oldest !== undefined) unmergedWorktreePrCache.delete(oldest);
+        }
+        unmergedWorktreePrCache.set(crossSweepKey, {
+          common,
+          canonicalKey,
+          projectId,
+          branch,
+          pullRequest,
+          checkedAt: now,
+          expiresAt: now + RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS,
+          absentFromMergedListExpiresAt,
+          seenInMergedPrList,
+        });
+      } else {
+        unmergedWorktreePrCache.delete(crossSweepKey);
+      }
+      return pullRequest;
     });
     const commitPullRequestInputs = new Map<
       string,
@@ -2953,7 +3014,9 @@ const make = Effect.gen(function* () {
       settledOwner: Pick<CleanupThreadShell, "id" | "lineage" | "projectId"> | undefined,
       detached = false,
       knownHeadSha?: string,
+      projectId: ProjectId | null = null,
     ) {
+      const resolvedProjectId = projectId ?? settledOwner?.projectId ?? null;
       const head =
         knownHeadSha !== undefined
           ? { commitSha: knownHeadSha }
@@ -3123,7 +3186,7 @@ const make = Effect.gen(function* () {
         const pullRequest = yield* resolveCommitPullRequest(
           repositoryCwd,
           head.commitSha,
-          settledOwner?.projectId ?? null,
+          resolvedProjectId,
         );
         if (
           storageCleanupPullRequestMerged(pullRequest, {
@@ -3139,6 +3202,8 @@ const make = Effect.gen(function* () {
           repositoryCwd,
           branchName,
           head.commitSha,
+          resolvedProjectId,
+          isMainOrMasterBranch(branch),
         );
         const checkedOut =
           pullRequest?.state === "merged" &&
@@ -3192,7 +3257,13 @@ const make = Effect.gen(function* () {
             parent.branch === defaultBranch
           )
             continue;
-          const pullRequest = yield* resolveBranchPullRequest(repositoryCwd, parent.branch);
+          const pullRequest = yield* resolveBranchPullRequest(
+            repositoryCwd,
+            parent.branch,
+            undefined,
+            resolvedProjectId,
+            isMainOrMasterBranch(defaultBranch),
+          );
           const headSha = pullRequest?.headSha;
           if (
             pullRequest?.state !== "merged" ||
@@ -3240,6 +3311,7 @@ const make = Effect.gen(function* () {
       readonly unchangedApplies: boolean;
       readonly detached: boolean;
       readonly settledOwner: CleanupThreadShell | undefined;
+      readonly projectId: ProjectId;
     };
     const sweepDetachedReachable = new Map<string, boolean>();
     const workspacePathReasonCache = yield* Cache.makeWith(
@@ -3265,6 +3337,7 @@ const make = Effect.gen(function* () {
           input.settledOwner,
           input.detached,
           workspaceResourceHeads.get(pathKey(input.resourcePath)),
+          input.projectId,
         );
       },
       { capacity: 512, timeToLive: () => Duration.infinity },
@@ -3444,6 +3517,7 @@ const make = Effect.gen(function* () {
                   (settlement !== undefined || member.archivedAt !== null),
                 detached: allowMergedDetached,
                 settledOwner: settlement === undefined ? undefined : member,
+                projectId: member.projectId,
               });
               if (!integrated.eligible) return;
             }
@@ -3458,6 +3532,7 @@ const make = Effect.gen(function* () {
                 rules.worktreeUnchanged && (settlement !== undefined || member.archivedAt !== null),
               detached: false,
               settledOwner: settlement === undefined ? undefined : member,
+              projectId: member.projectId,
             });
             if (!integrated.eligible) return;
           }
@@ -3893,6 +3968,7 @@ const make = Effect.gen(function* () {
                         (settlement !== undefined || member.archivedAt !== null),
                       detached: allowMergedDetached,
                       settledOwner: settlement === undefined ? undefined : member,
+                      projectId: member.projectId,
                     });
                     if (!integrated.eligible)
                       return (
@@ -3918,6 +3994,7 @@ const make = Effect.gen(function* () {
                       (settlement !== undefined || member.archivedAt !== null),
                     detached: false,
                     settledOwner: settlement === undefined ? undefined : member,
+                    projectId: member.projectId,
                   });
                   if (!integrated.eligible)
                     return (
@@ -4875,6 +4952,8 @@ const make = Effect.gen(function* () {
             notDueReason,
             settledThread === undefined ? undefined : thread,
             detached,
+            head.commitSha,
+            thread.projectId,
           );
           eligible = integration.eligible;
           if (integration.reason !== null) {
@@ -5259,12 +5338,25 @@ const make = Effect.gen(function* () {
       };
     const projects = yield* projectStore.listShells();
     const projectsById = new Map(projects.map((project) => [project.id, project]));
-    const readThreadsByBranch = yield* Effect.cachedWithTTL(
+    const readMergedBranchThreads = yield* Effect.cachedWithTTL(
       sharedThreadSnapshot.pipe(
-        Effect.map(({ threads }) => Map.groupBy(threads, (thread) => thread.branch)),
+        Effect.map(({ threads }) => ({
+          threads,
+          byBranch: Map.groupBy(threads, (thread) => thread.branch),
+          byWorktreePath: Map.groupBy(
+            threads.filter(
+              (thread): thread is CleanupThreadShell & { readonly worktreePath: string } =>
+                thread.worktreePath !== null,
+            ),
+            (thread) => pathKey(thread.worktreePath),
+          ),
+        })),
         Effect.withSpan("StorageCleanup.readMergedBranchThreads"),
       ),
       (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    );
+    const readThreadsByBranch = readMergedBranchThreads.pipe(
+      Effect.map(({ byBranch }) => byBranch),
     );
     const managedRoots = yield* Effect.forEach(
       managedWorktreesDirectories(
@@ -5766,10 +5858,242 @@ const make = Effect.gen(function* () {
               unmergedCandidates.push(branch);
             }
           }
-          // Once local main/master proves every candidate merged, remote main discovery and
-          // PR listings cannot change any branch outcome.
+          type LocalBranchBlock = {
+            readonly reason: string;
+            readonly wait: "session" | "terminal" | null;
+            readonly waitPaths: ReadonlyArray<string> | null;
+          };
+          const checkLocalBranchProtection = Effect.fnUntraced(function* (input: {
+            readonly branch: (typeof candidates)[number];
+            readonly settings: ServerSettings;
+            readonly worktreePath: string | null;
+            readonly resolvedWorktreePaths: ReadonlyArray<string> | null;
+            readonly activeRelated: ReadonlyArray<CleanupThreadShell>;
+            readonly sharing: ReadonlyArray<CleanupThreadShell>;
+            readonly worktreeExists: boolean;
+            readonly checkWorktreeGitState: boolean;
+          }) {
+            const {
+              branch,
+              settings: branchSettings,
+              worktreePath,
+              resolvedWorktreePaths,
+              activeRelated,
+              sharing,
+              worktreeExists,
+              checkWorktreeGitState,
+            } = input;
+            if (worktreePath !== null && resolvedWorktreePaths !== null) {
+              if (
+                checkWorktreeGitState &&
+                (yield* containsProjectRoot(
+                  resolvedWorktreePaths,
+                  yield* projectStore.listShells(),
+                  projectRealPathCache,
+                ))
+              )
+                return {
+                  reason: "contains a project checkout",
+                  wait: null,
+                  waitPaths: null,
+                } satisfies LocalBranchBlock;
+              if (yield* hasTerminal(worktreePath))
+                return {
+                  reason: "open terminal",
+                  wait: "terminal",
+                  waitPaths: resolvedWorktreePaths,
+                } satisfies LocalBranchBlock;
+              if (!worktreeExists) {
+                // A checkout already gone leaves only its branch. A live thread keeps it so the
+                // next turn can recreate the worktree; otherwise the branch is unused.
+                if (activeRelated.length > 0)
+                  return {
+                    reason: "worktree path is missing",
+                    wait: null,
+                    waitPaths: null,
+                  } satisfies LocalBranchBlock;
+              } else {
+                const real = yield* fs.realPath(worktreePath);
+                if (
+                  !managedRoots.some((root) => !isFilesystemRoot(root, path) && inside(root, real))
+                )
+                  return {
+                    reason: "outside the managed worktree folder",
+                    wait: null,
+                    waitPaths: null,
+                  } satisfies LocalBranchBlock;
+                const parent = yield* fs.realPath(path.dirname(worktreePath));
+                if (real !== path.join(parent, path.basename(worktreePath)))
+                  return {
+                    reason: "worktree is a symbolic link",
+                    wait: null,
+                    waitPaths: null,
+                  } satisfies LocalBranchBlock;
+                if (
+                  (yield* fs.stat(path.join(worktreePath, ".git")).pipe(
+                    Effect.catchIf(
+                      (error) => error.reason._tag === "NotFound",
+                      () => Effect.succeed(null),
+                    ),
+                  ))?.type !== "File"
+                )
+                  return {
+                    reason: "worktree metadata is missing; files were retained",
+                    wait: null,
+                    waitPaths: null,
+                  } satisfies LocalBranchBlock;
+                const gitDirectory = yield* resolveWorktreeGitDir(worktreePath);
+                if (yield* fs.exists(path.join(gitDirectory, "locked")))
+                  return {
+                    reason: "worktree is locked",
+                    wait: null,
+                    waitPaths: null,
+                  } satisfies LocalBranchBlock;
+                if (checkWorktreeGitState) {
+                  if (yield* branchChanged(worktreePath, branch.name))
+                    return {
+                      reason: "repository or branch changed",
+                      wait: null,
+                      waitPaths: null,
+                    } satisfies LocalBranchBlock;
+                  const changes = yield* localChangesReason(worktreePath, {
+                    ...resolveWorktreeCleanup(branchSettings, project.id),
+                    worktreeKeepWhen: "uncommitted-changes",
+                  });
+                  if (changes !== null)
+                    return {
+                      reason: changes,
+                      wait: null,
+                      waitPaths: null,
+                    } satisfies LocalBranchBlock;
+                }
+              }
+            }
+            if (worktreePath !== null && worktreeExists && sharing.length === 0) {
+              const modified = Option.getOrNull((yield* fs.stat(worktreePath)).mtime);
+              if (modified === null || modified.getTime() > now - ORPHAN_WORKTREE_GRACE_MS)
+                return {
+                  reason: "worktree was created recently",
+                  wait: null,
+                  waitPaths: null,
+                } satisfies LocalBranchBlock;
+            }
+            if (sharing.length > 1 && worktreeOwner(sharing) === undefined)
+              return {
+                reason: "worktree is shared by independent threads",
+                wait: null,
+                waitPaths: null,
+              } satisfies LocalBranchBlock;
+            for (const thread of activeRelated) {
+              if (!enabled(branchSettings, thread.projectId))
+                return {
+                  reason: "cleanup is disabled for a related thread's project",
+                  wait: null,
+                  waitPaths: null,
+                } satisfies LocalBranchBlock;
+              if (
+                !threadIdle(thread, now, branchSettings) ||
+                now - storageCleanupActivityAt(thread) < SETTLE_SCRIPT_GRACE_MS
+              ) {
+                const candidatePaths: string[] = [...(resolvedWorktreePaths ?? [])];
+                for (const member of activeRelated) {
+                  if (member.workspace !== undefined) {
+                    for (const resource of member.workspace.resources)
+                      candidatePaths.push(resource.checkoutRoot);
+                  } else if (member.worktreePath !== null) {
+                    candidatePaths.push(member.worktreePath);
+                  } else {
+                    const memberProject = projectsById.get(member.projectId);
+                    if (memberProject !== undefined)
+                      candidatePaths.push(memberProject.workspaceRoot);
+                  }
+                }
+                return {
+                  reason: !threadIdle(thread, now, branchSettings)
+                    ? "thread is running or has pending work"
+                    : "thread was active moments ago",
+                  wait: "session",
+                  waitPaths:
+                    candidatePaths.length > 0 ? yield* expandWaitPaths(candidatePaths) : null,
+                } satisfies LocalBranchBlock;
+              }
+            }
+            return null;
+          });
+          const localBranchBlock = Effect.fnUntraced(function* (
+            branch: (typeof candidates)[number],
+          ) {
+            const commonKey = pathKey(common);
+            const worktreePath = branch.worktreePath;
+            const resolvedWorktreePaths =
+              worktreePath === null ? null : yield* worktreePaths(worktreePath);
+            const references = yield* loadWorkspaceReferences();
+            if (references.branchesByCommon.get(commonKey)?.has(branch.name))
+              return {
+                reason: "branch is retained by a multi-repository workspace",
+                wait: null,
+                waitPaths: null,
+              };
+            if (
+              resolvedWorktreePaths !== null &&
+              (yield* containsProjectRoot(
+                resolvedWorktreePaths,
+                references.uniqueWorkspaceRoots,
+                references.workspaceRealPathCache,
+              ))
+            )
+              return {
+                reason: "worktree belongs to a multi-repository workspace",
+                wait: null,
+                waitPaths: null,
+              };
+            const { byBranch, byWorktreePath } = yield* readMergedBranchThreads;
+            const relatedById = new Map<ThreadId, CleanupThreadShell>();
+            for (const thread of byBranch.get(branch.name) ?? []) {
+              if (owners.has(thread.projectId)) relatedById.set(thread.id, thread);
+            }
+            if (worktreePath !== null) {
+              for (const thread of byWorktreePath.get(pathKey(worktreePath)) ?? []) {
+                relatedById.set(thread.id, thread);
+              }
+            }
+            const activeRelated = [...relatedById.values()].filter(
+              (thread) => thread.archivedAt === null && thread.deletedAt === null,
+            );
+            const sharing = activeRelated.filter(
+              (thread) =>
+                worktreePath !== null &&
+                thread.worktreePath !== null &&
+                pathKey(thread.worktreePath) === pathKey(worktreePath),
+            );
+            const worktreeExists =
+              worktreePath === null
+                ? false
+                : yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
+            const block = yield* checkLocalBranchProtection({
+              branch,
+              settings,
+              worktreePath,
+              resolvedWorktreePaths,
+              activeRelated,
+              sharing,
+              worktreeExists,
+              checkWorktreeGitState: false,
+            });
+            return block;
+          });
+          const localBranchBlocks = new Map<string, LocalBranchBlock>();
+          const eligibleUnmergedCandidates: Array<(typeof candidates)[number]> = [];
+          for (const branch of unmergedCandidates) {
+            // A local precheck failure must fall back to the remote path, never fail the repo.
+            const block = yield* localBranchBlock(branch).pipe(Effect.orElseSucceed(() => null));
+            if (block === null) eligibleUnmergedCandidates.push(branch);
+            else localBranchBlocks.set(branch.name, block);
+          }
+          // Once local main/master proves every candidate merged or locally blocked, remote main
+          // discovery and PR listings cannot change any branch outcome.
           const needsRemoteInspection =
-            baseSet.size === 0 || fallbackBases.length > 0 || unmergedCandidates.length > 0;
+            baseSet.size === 0 || fallbackBases.length > 0 || eligibleUnmergedCandidates.length > 0;
           const remote = needsRemoteInspection
             ? yield* git.resolvePrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null))
             : null;
@@ -5803,6 +6127,14 @@ const make = Effect.gen(function* () {
               ? null
               : `main=${mainSha ?? ""}\0master=${masterSha ?? ""}`;
           };
+          const recordSweepMergedPrListing = Effect.fnUntraced(function* (
+            listing: MergedPrBranchListing,
+          ) {
+            const canonicalCommon = yield* fs
+              .realPath(common)
+              .pipe(Effect.orElseSucceed(() => path.resolve(common)));
+            sweepMergedPrListingsByCommon.set(pathKey(canonicalCommon), listing);
+          });
           const loadMergedPrBranches = Effect.fnUntraced(function* () {
             if (mergedPrListChecked) return;
             mergedPrListChecked = true;
@@ -5812,6 +6144,7 @@ const make = Effect.gen(function* () {
             if (sweepCached !== undefined) {
               mergedPrBranches = sweepCached.branches;
               mergedPrListTruncated = sweepCached.truncated;
+              yield* recordSweepMergedPrListing(sweepCached);
               return;
             }
             if (trigger !== "manual") {
@@ -5826,6 +6159,10 @@ const make = Effect.gen(function* () {
               ) {
                 mergedPrBranches = cached.branches;
                 mergedPrListTruncated = cached.truncated;
+                yield* recordSweepMergedPrListing({
+                  branches: cached.branches,
+                  truncated: cached.truncated,
+                });
                 return;
               }
             }
@@ -5836,6 +6173,7 @@ const make = Effect.gen(function* () {
               if (shared !== null) {
                 mergedPrBranches = shared.branches;
                 mergedPrListTruncated = shared.truncated;
+                yield* recordSweepMergedPrListing(shared);
               }
               return;
             }
@@ -5873,6 +6211,7 @@ const make = Effect.gen(function* () {
               mergedPrBranches = branches;
               mergedPrListTruncated = truncated;
               sweepMergedPrListings.set(mergedPrCacheKey, resolved);
+              yield* recordSweepMergedPrListing(resolved);
               if (trigger !== "manual") {
                 // Re-insert to keep the entry newest, and evict the oldest when full.
                 mergedPrBranchesCache.delete(mergedPrCacheKey);
@@ -5955,7 +6294,11 @@ const make = Effect.gen(function* () {
             });
             let precheckedTrackingRefs: ReadonlyMap<string, string> | undefined;
             let preloadMergedPrBranches = false;
-            if (cachedHeads === undefined && baseSet.size > 0 && unmergedCandidates.length > 0) {
+            if (
+              cachedHeads === undefined &&
+              baseSet.size > 0 &&
+              eligibleUnmergedCandidates.length > 0
+            ) {
               // Local main/master often lags refs/remotes/<remote>/main|master in worktree
               // repos; precheck tracking refs locally before speculating on a merged-PR list.
               const trackingRefs = (["main", "master"] as const).map(
@@ -5971,7 +6314,7 @@ const make = Effect.gen(function* () {
                 const read = yield* readMergedRefsForBase(trackingSha);
                 if (read !== null) precheckedTrackingBySha.set(trackingSha, read);
               }
-              for (const branch of unmergedCandidates) {
+              for (const branch of eligibleUnmergedCandidates) {
                 let mergedInTracking = false;
                 for (const read of precheckedTrackingBySha.values()) {
                   if (read.mergedByBranch.get(branch.name)?.has(branch.sha) === true) {
@@ -6213,6 +6556,7 @@ const make = Effect.gen(function* () {
             for (const branch of candidates) {
               if (yield* isProjectRootCandidate(branch)) continue;
               if (mergedShasByBranch.get(branch.name)?.has(branch.sha) === true) continue;
+              if (localBranchBlocks.has(branch.name)) continue;
               const fallbackResult = yield* Effect.exit(checkFallbackMerged(branch));
               if (Exit.isFailure(fallbackResult) || fallbackResult.value !== "unmerged") continue;
               yield* loadMergedPrBranches();
@@ -6258,6 +6602,21 @@ const make = Effect.gen(function* () {
               repoEntries.push({ ...entry, reason: sentence(reason) });
             yield* Effect.gen(function* () {
               if (yield* isProjectRootCandidate(branch)) return keep("contains a project checkout");
+              const localBlock = localBranchBlocks.get(branch.name);
+              if (localBlock !== undefined) {
+                if (localBlock.wait === "terminal") {
+                  repoTerminalWaitTargets.push({
+                    projectId: project.id,
+                    paths: localBlock.waitPaths,
+                  });
+                } else if (localBlock.wait === "session") {
+                  repoSessionWaitTargets.push({
+                    projectId: project.id,
+                    paths: localBlock.waitPaths,
+                  });
+                }
+                return keep(localBlock.reason);
+              }
               let merged = mergedShasByBranch.get(branch.name)?.has(branch.sha) === true;
               if (!merged) {
                 const fallbackStatus = yield* checkFallbackMerged(branch);
@@ -6417,90 +6776,19 @@ const make = Effect.gen(function* () {
                   worktreePath === null
                     ? false
                     : yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
-                if (worktreePath !== null && resolvedWorktreePaths !== null) {
-                  if (
-                    yield* containsProjectRoot(
-                      resolvedWorktreePaths,
-                      yield* projectStore.listShells(),
-                      projectRealPathCache,
-                    )
-                  )
-                    return "contains a project checkout";
-                  if (yield* hasTerminal(worktreePath)) {
-                    protectionWaitPaths = resolvedWorktreePaths;
-                    return "open terminal";
-                  }
-                  if (!worktreeExists) {
-                    // A checkout already gone leaves only its branch. A live thread keeps it so the
-                    // next turn can recreate the worktree; otherwise the branch is unused.
-                    if (activeRelated.length > 0) return "worktree path is missing";
-                  } else {
-                    const real = yield* fs.realPath(worktreePath);
-                    if (
-                      !managedRoots.some(
-                        (root) => !isFilesystemRoot(root, path) && inside(root, real),
-                      )
-                    )
-                      return "outside the managed worktree folder";
-                    const parent = yield* fs.realPath(path.dirname(worktreePath));
-                    if (real !== path.join(parent, path.basename(worktreePath)))
-                      return "worktree is a symbolic link";
-                    if (
-                      (yield* fs.stat(path.join(worktreePath, ".git")).pipe(
-                        Effect.catchIf(
-                          (error) => error.reason._tag === "NotFound",
-                          () => Effect.succeed(null),
-                        ),
-                      ))?.type !== "File"
-                    )
-                      return "worktree metadata is missing; files were retained";
-                    const gitDirectory = yield* resolveWorktreeGitDir(worktreePath);
-                    if (yield* fs.exists(path.join(gitDirectory, "locked")))
-                      return "worktree is locked";
-                    if (yield* branchChanged(worktreePath, branch.name))
-                      return "repository or branch changed";
-                    const changes = yield* localChangesReason(worktreePath, {
-                      ...resolveWorktreeCleanup(currentSettings, project.id),
-                      worktreeKeepWhen: "uncommitted-changes",
-                    });
-                    if (changes !== null) return changes;
-                  }
-                }
-                if (worktreePath !== null && worktreeExists && sharing.length === 0) {
-                  const modified = Option.getOrNull((yield* fs.stat(worktreePath)).mtime);
-                  if (modified === null || modified.getTime() > now - ORPHAN_WORKTREE_GRACE_MS)
-                    return "worktree was created recently";
-                }
-                if (sharing.length > 1 && worktreeOwner(sharing) === undefined)
-                  return "worktree is shared by independent threads";
-                for (const thread of activeRelated) {
-                  if (!enabled(currentSettings, thread.projectId))
-                    return "cleanup is disabled for a related thread's project";
-                  if (
-                    !threadIdle(thread, now, currentSettings) ||
-                    now - storageCleanupActivityAt(thread) < SETTLE_SCRIPT_GRACE_MS
-                  ) {
-                    const candidatePaths: string[] = [...(resolvedWorktreePaths ?? [])];
-                    for (const member of activeRelated) {
-                      if (member.workspace !== undefined) {
-                        for (const resource of member.workspace.resources) {
-                          candidatePaths.push(resource.checkoutRoot);
-                        }
-                      } else if (member.worktreePath !== null) {
-                        candidatePaths.push(member.worktreePath);
-                      } else {
-                        const memberProject = projectsById.get(member.projectId);
-                        if (memberProject !== undefined) {
-                          candidatePaths.push(memberProject.workspaceRoot);
-                        }
-                      }
-                    }
-                    protectionWaitPaths =
-                      candidatePaths.length > 0 ? yield* expandWaitPaths(candidatePaths) : null;
-                    return !threadIdle(thread, now, currentSettings)
-                      ? "thread is running or has pending work"
-                      : "thread was active moments ago";
-                  }
+                const block = yield* checkLocalBranchProtection({
+                  branch,
+                  settings: currentSettings,
+                  worktreePath,
+                  resolvedWorktreePaths,
+                  activeRelated,
+                  sharing,
+                  worktreeExists,
+                  checkWorktreeGitState: true,
+                });
+                if (block !== null) {
+                  protectionWaitPaths = block.waitPaths;
+                  return block.reason;
                 }
                 if (worktreePath !== null) {
                   const rows = yield* sql<{ payload_json: string }>`
@@ -8232,6 +8520,7 @@ const make = Effect.gen(function* () {
     // Per-sweep PR lookups are stale by definition; a manual sweep also clears the
     // cross-sweep negative cache so the user sees fresh answers.
     sweepPullRequests.clear();
+    sweepMergedPrListingsByCommon.clear();
     sweepRefreshedDefaultRefs.clear();
     sweepFailedRemotes.clear();
     sweepRemoteHeads.clear();
@@ -8254,8 +8543,10 @@ const make = Effect.gen(function* () {
       if (entry.checkedAt > now || now >= entry.expiresAt) unmergedBranchPrCache.delete(key);
     for (const [key, entry] of unmergedCommitPrCache)
       if (entry.checkedAt > now || now >= entry.expiresAt) unmergedCommitPrCache.delete(key);
-    for (const [key, entry] of unmergedWorktreePrCache)
-      if (entry.checkedAt > now || now >= entry.expiresAt) unmergedWorktreePrCache.delete(key);
+    for (const [key, entry] of unmergedWorktreePrCache) {
+      const effectiveExpiresAt = entry.absentFromMergedListExpiresAt ?? entry.expiresAt;
+      if (entry.checkedAt > now || now >= effectiveExpiresAt) unmergedWorktreePrCache.delete(key);
+    }
     for (const [key, entry] of mergedPrBranchesCache) {
       const effectiveExpiresAt =
         entry.remoteMainFingerprint !== null ? entry.unchangedRemoteExpiresAt : entry.expiresAt;
@@ -8604,9 +8895,9 @@ const make = Effect.gen(function* () {
         projectId: merge.projectId,
         now,
       });
-      invalidateUnmergedWorktreePrCache(mergedBranch);
       if (
         unmergedBranchPrCache.size === 0 &&
+        unmergedWorktreePrCache.size === 0 &&
         unmergedCommitPrCache.size === 0 &&
         mergedPrBranchesCache.size === 0 &&
         remoteMainHeadsCache.size === 0
@@ -8624,6 +8915,14 @@ const make = Effect.gen(function* () {
           if (entry.branch === mergedBranch) {
             hasMatchingBranch = true;
             break;
+          }
+        }
+        if (!hasMatchingBranch) {
+          for (const entry of unmergedWorktreePrCache.values()) {
+            if (entry.branch === mergedBranch) {
+              hasMatchingBranch = true;
+              break;
+            }
           }
         }
         if (!hasMatchingBranch) return;
@@ -8666,6 +8965,17 @@ const make = Effect.gen(function* () {
             (mergedBranch === null || entry.branch === mergedBranch)
           ) {
             unmergedBranchPrCache.delete(key);
+          }
+        }
+        for (const [key, entry] of unmergedWorktreePrCache) {
+          if (
+            (entry.common === null ||
+              entry.projectId === merge.projectId ||
+              entry.canonicalKey === null ||
+              entry.canonicalKey === mergedCanonicalKey) &&
+            (mergedBranch === null || entry.branch === mergedBranch)
+          ) {
+            unmergedWorktreePrCache.delete(key);
           }
         }
         for (const [key, entry] of unmergedCommitPrCache) {
@@ -8720,6 +9030,17 @@ const make = Effect.gen(function* () {
           (mergedBranch === null || entry.branch === mergedBranch)
         ) {
           unmergedBranchPrCache.delete(key);
+        }
+      }
+      for (const [key, entry] of unmergedWorktreePrCache) {
+        if (
+          (entry.common === null ||
+            matchesCommon(entry.common) ||
+            (entry.projectId !== null && entry.projectId === merge.projectId) ||
+            (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)) &&
+          (mergedBranch === null || entry.branch === mergedBranch)
+        ) {
+          unmergedWorktreePrCache.delete(key);
         }
       }
       for (const [key, entry] of unmergedCommitPrCache) {
@@ -9028,18 +9349,11 @@ const make = Effect.gen(function* () {
         );
         const finishedAt = yield* Clock.monotonicTimeNanos;
         const elapsedMs = nanosToMillis(finishedAt - startedAt);
-        const cooldownMs =
-          pending instanceof Set
-            ? Math.min(
-                AUTOMATIC_SWEEP_MAX_COOLDOWN_MS,
-                Math.max(AUTOMATIC_PROJECT_SWEEP_MIN_COOLDOWN_MS, elapsedMs),
-              )
-            : elapsedMs >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS
-              ? Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, elapsedMs)
-              : 0;
-        if (cooldownMs > 0)
-          nextAutomaticSweepAllowedAtNanos =
-            finishedAt + BigInt(Math.round(cooldownMs * 1_000_000));
+        const cooldownMs = Math.min(
+          AUTOMATIC_SWEEP_MAX_COOLDOWN_MS,
+          Math.max(AUTOMATIC_SWEEP_MIN_COOLDOWN_MS, elapsedMs),
+        );
+        nextAutomaticSweepAllowedAtNanos = finishedAt + BigInt(Math.round(cooldownMs * 1_000_000));
         yield* exit.pipe(
           Effect.asVoid,
           Effect.catchCause((cause) => Effect.logWarning("storage cleanup failed", { cause })),

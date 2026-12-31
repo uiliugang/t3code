@@ -1,3 +1,4 @@
+import { personalRelaySession, relayStorageUnavailable } from "./mobileRelay";
 import Constants from "expo-constants";
 import { relayClerkTokenOptions } from "@t3tools/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
@@ -50,7 +51,16 @@ export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig
   } satisfies CloudPublicConfig;
 }
 
+export function activeRelayConfig() {
+  const personal = personalRelaySession();
+  return personal
+    ? { relayUrl: personal.relayUrl, personalRelayUrl: personal.relayUrl }
+    : { relayUrl: relayStorageUnavailable() ? null : resolveCloudPublicConfig().relay.url };
+}
+
 export function hasCloudPublicConfig(): boolean {
+  if (relayStorageUnavailable()) return false;
+  if (personalRelaySession()) return true;
   const config = resolveCloudPublicConfig();
   return Boolean(config.clerk.publishableKey && config.clerk.jwtTemplate && config.relay.url);
 }

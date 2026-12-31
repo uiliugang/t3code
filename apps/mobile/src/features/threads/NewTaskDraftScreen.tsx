@@ -734,7 +734,11 @@ export function NewTaskDraftScreen(props: {
   const selectedEnvironmentLabel =
     flow.environments.find(
       (environment) => environment.environmentId === flow.selectedEnvironmentId,
-    )?.environmentLabel ?? t("Environment");
+    )?.environmentLabel ??
+    flow.otherConnectedEnvironments.find(
+      (environment) => environment.environmentId === flow.selectedEnvironmentId,
+    )?.environmentLabel ??
+    t("Environment");
   const availableCurrentBranchName =
     flow.availableBranches.find((branch) => branch.current)?.name ??
     flow.availableBranches.find((branch) => branch.isDefault)?.name ??
@@ -880,9 +884,13 @@ export function NewTaskDraftScreen(props: {
       linkedEnvironments: flow.linkedEnvironments,
     })[0];
     if (strandedThread) {
-      const owner = flow.environments.find(
-        (environment) => environment.environmentId === strandedThread.environmentId,
-      )?.environmentLabel;
+      const owner =
+        flow.environments.find(
+          (environment) => environment.environmentId === strandedThread.environmentId,
+        )?.environmentLabel ??
+        flow.otherConnectedEnvironments.find(
+          (environment) => environment.environmentId === strandedThread.environmentId,
+        )?.environmentLabel;
       Dialog.alert(
         gt`Attached thread unavailable`,
         owner === undefined

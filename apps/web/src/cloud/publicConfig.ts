@@ -2,8 +2,9 @@ import {
   clerkFrontendApiHostnameFromPublishableKey,
   relayClerkTokenOptions,
 } from "@t3tools/shared/relayAuth";
-import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Schema from "effect/Schema";
+
+import { configuredOfficialRelayUrl, personalRelays } from "./personalRelay";
 
 export class CloudPublicConfigMissingError extends Schema.TaggedError<
   CloudPublicConfigMissingError,
@@ -32,12 +33,15 @@ export function resolveCloudPublicConfig(): CloudPublicConfig {
       import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined,
     ),
     clerkJwtTemplate: trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE as string | undefined),
-    relayUrl: normalizeSecureRelayUrl(
-      (import.meta.env.VITE_T3CODE_RELAY_URL as string | undefined) ?? "",
-    ),
+    relayUrl: configuredOfficialRelayUrl(),
   };
 }
 
+export function hasRelayConfig(): boolean {
+  return personalRelays.length > 0 || hasCloudPublicConfig();
+}
+
+/** Only Clerk-backed surfaces may mount under the managed auth shell. */
 export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boolean {
   if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {
     return false;

@@ -19,6 +19,8 @@ export const ServerProviderUsageWindow = Schema.Struct({
   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   resetsAt: Schema.optional(IsoDateTime),
+  /** The account keeps working past this limit, at extra cost. */
+  overageAllowed: Schema.optional(Schema.Boolean),
   windowDurationMins: Schema.optional(NonNegativeInt),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;
@@ -212,12 +214,26 @@ export const UsageLimitLoginInput = Schema.Union([
     url: TrimmedNonEmptyString,
     /** Keeps the browser open until the client finishes a deliberate re-login. */
     manual: Schema.optional(Schema.Boolean),
+    supportsCode: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("submitCode"),
+    threadId: TrimmedNonEmptyString,
+    code: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
   }),
   Schema.Struct({ action: Schema.Literal("cancel"), threadId: TrimmedNonEmptyString }),
   Schema.Struct({ action: Schema.Literal("finish"), threadId: TrimmedNonEmptyString }),
 ]);
 export type UsageLimitLoginInput = typeof UsageLimitLoginInput.Type;
 export const UsageLimitLoginResult = Schema.NullOr(
-  Schema.Struct({ threadId: TrimmedNonEmptyString, tabId: TrimmedNonEmptyString }),
+  Schema.Union([
+    Schema.Struct({ threadId: TrimmedNonEmptyString, tabId: TrimmedNonEmptyString }),
+    Schema.Struct({
+      threadId: TrimmedNonEmptyString,
+      codeUrl: Schema.String.check(
+        Schema.isPattern(/^https:\/\/ssosv\.sankuai\.com\/sson\/auth\/oidc\/v1\/authorize\?/u),
+      ),
+    }),
+  ]),
 );
 export type UsageLimitLoginResult = typeof UsageLimitLoginResult.Type;

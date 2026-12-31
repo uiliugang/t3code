@@ -5,6 +5,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   fullAccessOverrideExplanation,
@@ -16,6 +17,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useMessages, Var } from "gt-react";
 import { useState } from "react";
+import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useEnvironmentScope } from "../../state/session";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
@@ -30,9 +32,12 @@ function ChildApproval({
   onOpenThread,
 }: {
   entry: ChildThreadApproval;
-  onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+  onOpenThread?:
+    | ((threadId: ThreadId, environmentId?: EnvironmentId, intent?: SideThreadOpenIntent) => void)
+    | undefined;
 }) {
   const t = useUiTranslation();
+  const trigger = useSideThreadTrigger();
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
 
@@ -41,7 +46,11 @@ function ChildApproval({
   const [error, setError] = useState<string | null>(null);
   const { approval } = entry;
   const childLabel = onOpenThread ? (
-    <InlineButton onClick={() => onOpenThread(entry.thread.threadId, entry.thread.environmentId)}>
+    <InlineButton
+      {...trigger((intent) =>
+        onOpenThread(entry.thread.threadId, entry.thread.environmentId, intent),
+      )}
+    >
       {entry.title}
     </InlineButton>
   ) : (
@@ -124,7 +133,9 @@ export function ChildThreadApprovals({
   onOpenThread,
 }: {
   threadRef: ScopedThreadRef | null;
-  onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+  onOpenThread?:
+    | ((threadId: ThreadId, environmentId?: EnvironmentId, intent?: SideThreadOpenIntent) => void)
+    | undefined;
 }) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   if (approvals.length === 0) return null;

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
+import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as Board from "./GitHubIssues.ts";
 
@@ -104,5 +107,95 @@ describe("GitHub issue board", () => {
           { state: "open" },
         ]);
       }),
+  );
+
+  it.effect("caches the viewer login per host and credential and does not cache failures", () =>
+    Effect.gen(function* () {
+      let fingerprint = "fp-one";
+      let login = "julius";
+      let failViewer = false;
+      const viewerRequests: GitHubRest.GitHubRestInput[] = [];
+      const listRequests: GitHubRest.GitHubRestInput[] = [];
+      const board = yield* Board.make.pipe(
+        Effect.provide(
+          // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- exercises the viewer cache at the GitHub REST boundary.
+          Layer.mock(GitHubRest.GitHubRest)({
+            credential: () =>
+              Effect.succeed({
+                token: Redacted.make(`token-${fingerprint}`),
+                fingerprint,
+                source: "gh" as const,
+              }),
+            rest: (input) => {
+              if (input.path === "user") {
+                viewerRequests.push(input);
+                if (failViewer) {
+                  return Effect.fail(
+                    new GitHubRequestPolicy.GitHubApiResponseError({
+                      host: input.host,
+                      operation: input.operation,
+                      status: 500,
+                    }),
+                  );
+                }
+                return Effect.succeed({
+                  status: 200,
+                  headers: {},
+                  body: JSON.stringify({ login }),
+                  truncated: false,
+                  invalidUtf8: false,
+                });
+              }
+              listRequests.push(input);
+              return Effect.succeed({
+                status: 200,
+                headers: {},
+                body: "[]",
+                truncated: false,
+                invalidUtf8: false,
+              });
+            },
+          }),
+        ),
+      );
+      const search = (host = "github.com") =>
+        board.search({
+          cwd: "/repo",
+          source: { ...source, host },
+          assignee: "me",
+          query: "",
+          page: 1,
+        });
+      const lastAssignee = () =>
+        new URLSearchParams(listRequests.at(-1)!.path.split("?")[1]).get("assignee");
+
+      yield* Effect.all([search(), search(), search("GitHub.com")], { concurrency: "unbounded" });
+      expect(viewerRequests).toHaveLength(1);
+      expect(lastAssignee()).toBe("julius");
+
+      yield* search();
+      expect(viewerRequests).toHaveLength(1);
+      yield* TestClock.adjust("29 minutes");
+      yield* search();
+      expect(viewerRequests).toHaveLength(1);
+      yield* TestClock.adjust("2 minutes");
+      yield* search();
+      expect(viewerRequests).toHaveLength(2);
+
+      fingerprint = "fp-two";
+      login = "theo";
+      yield* search();
+      expect(viewerRequests).toHaveLength(3);
+      expect(lastAssignee()).toBe("theo");
+
+      fingerprint = "fp-three";
+      failViewer = true;
+      expect(yield* Effect.flip(search())).toMatchObject({ reason: "unavailable" });
+      expect(viewerRequests).toHaveLength(4);
+      failViewer = false;
+      yield* search();
+      expect(viewerRequests).toHaveLength(5);
+      expect(lastAssignee()).toBe("theo");
+    }),
   );
 });

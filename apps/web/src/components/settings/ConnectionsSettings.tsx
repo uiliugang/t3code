@@ -46,6 +46,7 @@ import {
   resolveLocalVersionStatusLabel,
   resolveTailscaleServeBaseUrl,
 } from "./ConnectionsSettings.logic";
+import { RelaySettings } from "./RelaySettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useAccessEnvironment } from "./useAccessEnvironment";
 import { GuestLinksSettingsRow } from "./LabsSettingsPanel";
@@ -213,6 +214,7 @@ function AccessSettings() {
   if (machine !== null && environment?.environmentId !== machine) {
     return (
       <SettingsPageContainer>
+        <RelaySettings />
         <div className="flex flex-wrap items-center gap-3 px-3 text-sm text-muted-foreground sm:px-4">
           <p>{m(msg("This environment is no longer available."))}</p>
           <Button
@@ -239,6 +241,7 @@ function AccessSettings() {
     !everyClient &&
     target !== AUTHORIZED_CLIENTS_TARGET &&
     target !== ACCESS_SETTINGS_SECTION_ID &&
+    target !== "relay-mode" &&
     target !== "guest-links";
   if (several && environment !== null && (machine === null ? needsEnvironment : everyClient)) {
     return (
@@ -271,6 +274,7 @@ function AccessSettings() {
         several && machine === null ? CLIENTS_FALLBACKS : ENVIRONMENT_FALLBACKS
       }
     >
+      <RelaySettings />
       {several && machine === null ? (
         <>
           <AccessClientsSettings environmentId={null} {...links} />

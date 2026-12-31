@@ -13,6 +13,9 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
   WorkspaceRootId,
@@ -28,6 +31,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
@@ -48,6 +52,7 @@ import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -57,9 +62,12 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { workspaceFixture } from "../../testkit/workspaceFixtures.ts";
 import {
   approveLayoutCommands,
@@ -76,6 +84,10 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../../testkit/CapturingCodexAdapter.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
@@ -108,6 +120,9 @@ interface LaunchFixtureOptions {
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly prepareWorkspace?: WorkspaceProvisioner.WorkspaceProvisioner["Service"]["prepare"];
   readonly realWorkspaceProvisioner?: boolean;
+  readonly realRuntimePolicy?: boolean;
+  readonly runEffectWorker?: boolean;
+  readonly adapter?: ProviderAdapter.ProviderAdapter["Service"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly wrapThreadManagement?: (
     real: ThreadManagement.ThreadManagementService["Service"],
@@ -181,13 +196,39 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     ),
   ).pipe(Layer.provide(layerBaseTerminalManager));
   const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
+  const layerRuntimePolicy =
+    options.realRuntimePolicy === true
+      ? RuntimePolicy.layerFromProjectStore.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ProjectStore.layer.pipe(Layer.provide(layerDb)),
+              WorkspaceFolders.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    ProjectStore.layer.pipe(Layer.provide(layerDb)),
+                    TaskFolderStore.layer.pipe(Layer.provide(layerDb)),
+                    layerGit,
+                  ),
+                ),
+              ),
+              WorkspaceRepositoryResolver.layer.pipe(Layer.provide(layerGit)),
+              ProjectionStore.layer.pipe(Layer.provide(layerDb)),
+            ),
+          ),
+          Layer.provide(ProviderInstanceRegistry.layerEmpty),
+          Layer.provide(layerServerSettings),
+          Layer.provide(layerNode),
+          Layer.orDie,
+        )
+      : undefined;
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
-    ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
+    ProviderAdapterRegistry.layerFromAdapters([options.adapter ?? codexAdapter]),
     {
       databaseLayer: layerDb,
-      runEffectWorker: false,
+      runEffectWorker: options.runEffectWorker ?? false,
       ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
+      ...(layerRuntimePolicy === undefined ? {} : { runtimePolicyLayer: layerRuntimePolicy }),
     },
   );
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDb));
@@ -356,6 +397,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
         layerReceipts,
         layerProjections,
         IdAllocator.layer,
+        ...(layerRuntimePolicy === undefined ? [] : [layerRuntimePolicy]),
       ).pipe(Layer.provideMerge(layerNode)),
     ),
   );
@@ -1999,10 +2041,8 @@ it("failureDetail unwraps orchestration dispatch wrappers to expose the underlyi
       }),
     }),
   });
-  assert.equal(
-    ThreadLaunch.failureDetail(withStringCause),
-    `Workspace preparation failed during release run: ${busyMessage}`,
-  );
+  assert.equal(ThreadLaunch.failureDetail(withStringCause), `Failed to start run: ${busyMessage}`);
+  assert.notInclude(ThreadLaunch.failureDetail(withStringCause), "release run");
 
   const withErrorCause = new ThreadLaunch.ThreadLaunchError({
     operation: "release-run",
@@ -2019,10 +2059,8 @@ it("failureDetail unwraps orchestration dispatch wrappers to expose the underlyi
       }),
     }),
   });
-  assert.equal(
-    ThreadLaunch.failureDetail(withErrorCause),
-    `Workspace preparation failed during release run: ${busyMessage}`,
-  );
+  assert.equal(ThreadLaunch.failureDetail(withErrorCause), `Failed to start run: ${busyMessage}`);
+  assert.notInclude(ThreadLaunch.failureDetail(withErrorCause), "release run");
 
   const withoutCause = new ThreadLaunch.ThreadLaunchError({
     operation: "release-run",
@@ -2034,10 +2072,12 @@ it("failureDetail unwraps orchestration dispatch wrappers to expose the underlyi
       commandType: "prepared-run.release",
     }),
   });
+  const withoutCauseDetail = ThreadLaunch.failureDetail(withoutCause);
   assert.equal(
-    ThreadLaunch.failureDetail(withoutCause),
-    `Workspace preparation failed during release run: Failed to dispatch orchestration command prepared-run.release (${commandId}).`,
+    withoutCauseDetail,
+    `Failed to start run: Failed to dispatch orchestration command prepared-run.release (${commandId}).`,
   );
+  assert.notInclude(withoutCauseDetail, "release run");
 
   const sqlCause = Object.assign(new Error("private-sql-param"), { errcode: 5 });
   const withSqlError = new ThreadLaunch.ThreadLaunchError({
@@ -2140,10 +2180,8 @@ it.live(
           const errorItem = settled.turnItems.find((item) => item.type === "error");
           assert.isDefined(errorItem);
           if (errorItem?.type === "error") {
-            assert.equal(
-              errorItem.failure.message,
-              `Workspace preparation failed during release run: ${busyMessage}`,
-            );
+            assert.equal(errorItem.failure.message, `Failed to start run: ${busyMessage}`);
+            assert.notInclude(errorItem.failure.message, "release run");
             assert.notInclude(
               errorItem.failure.message,
               "Failed to dispatch orchestration command",
@@ -2154,10 +2192,8 @@ it.live(
           );
           assert.isDefined(prepItem);
           if (prepItem?.type === "command_execution") {
-            assert.equal(
-              prepItem.output,
-              `Workspace preparation failed during release run: ${busyMessage}`,
-            );
+            assert.equal(prepItem.output, `Failed to start run: ${busyMessage}`);
+            assert.notInclude(prepItem.output, "release run");
           }
         }).pipe(Effect.provide(fixture.layer));
       }),
@@ -2391,6 +2427,627 @@ it.live(
             detachedSha,
           );
           assert.isNotNull(yield* git.findSavedWorktreeHead({ cwd: repo, path: detachedWorktree }));
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);
+
+it.live(
+  "lets parallel shared-read children start on a shared checkout while write children block",
+  () =>
+    withGitRepo("launch-shared-read-", ({ repo, git }) =>
+      Effect.gen(function* () {
+        const busyMessage =
+          "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.";
+        interface TurnGate {
+          readonly entered: Deferred.Deferred<void>;
+          readonly release: Deferred.Deferred<void>;
+        }
+        const gates = yield* Ref.make(new Map<ThreadId, TurnGate>());
+        const enteredTurns = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const registerGate = (threadId: ThreadId) =>
+          Effect.gen(function* () {
+            const gate: TurnGate = {
+              entered: yield* Deferred.make<void>(),
+              release: yield* Deferred.make<void>(),
+            };
+            yield* Ref.update(gates, (map) => new Map(map).set(threadId, gate));
+            return gate;
+          });
+        const baseAdapter = makeCapturingCodexAdapter(capturedTurns, {
+          response: "done",
+          modelSelection,
+        });
+        const gatedAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+          ...baseAdapter,
+          openSession: (input) =>
+            baseAdapter.openSession(input).pipe(
+              Effect.map((session) => ({
+                ...session,
+                startTurn: (turn) =>
+                  Effect.gen(function* () {
+                    yield* Ref.update(enteredTurns, (ids) => [...ids, turn.threadId]);
+                    const gate = (yield* Ref.get(gates)).get(turn.threadId);
+                    if (gate !== undefined) {
+                      yield* Deferred.succeed(gate.entered, undefined);
+                      yield* Deferred.await(gate.release);
+                    }
+                    yield* session.startTurn(turn);
+                  }),
+              })),
+            ),
+        };
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          realWorkspaceProvisioner: true,
+          realRuntimePolicy: true,
+          runEffectWorker: true,
+          adapter: gatedAdapter,
+        });
+        yield* Effect.gen(function* () {
+          const projects = yield* ProjectService.ProjectService;
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const crossProject = yield* projects.create({
+            commandId: CommandId.make("command:create-shared-read-project"),
+            projectId: ProjectId.make("project:shared-read-cross"),
+            title: TrimmedNonEmptyString.make("Shared read cross"),
+            workspaceRoot: repo,
+            workspaceConfig: {
+              roots: [
+                {
+                  id: WorkspaceRootId.make("root-a"),
+                  alias: TrimmedNonEmptyString.make("repo"),
+                  sourcePath: TrimmedNonEmptyString.make(repo),
+                  description: "",
+                  defaultSelected: true,
+                  accessIntent: "write",
+                },
+              ],
+            },
+          });
+          const waitForRunStatus = (
+            threadId: ThreadId,
+            runId: RunId,
+            statuses: ReadonlyArray<OrchestrationV2Run["status"]>,
+          ) =>
+            Effect.gen(function* () {
+              const current = yield* threads.getThreadProjection(threadId);
+              if (current.runs.some((run) => run.id === runId && statuses.includes(run.status))) {
+                return current;
+              }
+              yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "run.updated" &&
+                    event.payload.id === runId &&
+                    statuses.includes(event.payload.status),
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+              return yield* threads.getThreadProjection(threadId);
+            });
+          const parentGate = yield* registerGate(ThreadId.make("thread:shared-read-parent"));
+          const parent = yield* launches.launch(
+            launchInput({
+              command: "command:launch:shared-read-parent",
+              thread: "thread:shared-read-parent",
+              message: "Coordinate research",
+              workspace: { type: "worktree", baseRef: "main" },
+            }),
+          );
+          yield* Deferred.await(parentGate.entered);
+          const parentProjection = yield* threads.getThreadProjection(parent.threadId);
+          const parentRun = parentProjection.runs[0]!;
+          const delegate = (name: string, sharedReadOnly = false) =>
+            Effect.gen(function* () {
+              const commandId = CommandId.make(`command:delegate:shared-read:${name}`);
+              const { storedEvents } = yield* threads.dispatch({
+                type: "delegated_task.request",
+                commandId,
+                parentThreadId: parent.threadId,
+                parentRunId: parentRun.id,
+                parentNodeId: parentRun.rootNodeId!,
+                projectId: crossProject.id,
+                task: `Child ${name}`,
+                ...(sharedReadOnly ? { sharedReadOnly: true } : {}),
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                workspaceStrategy: { type: "root" },
+                createdBy: "agent",
+                creationSource: "mcp",
+              });
+              const child = storedEvents.flatMap(({ event }) =>
+                event.type === "run.created" ? [event.payload] : [],
+              )[0]!;
+              return { commandId, threadId: child.threadId, runId: child.id };
+            });
+          const prepare = (child: {
+            readonly commandId: CommandId;
+            readonly threadId: ThreadId;
+            readonly runId: RunId;
+          }) =>
+            launches.prepareRun({
+              commandId: child.commandId,
+              threadId: child.threadId,
+              runId: child.runId,
+            });
+          const currentBranch = () =>
+            git
+              .execute({
+                operation: "launch-test",
+                cwd: repo,
+                args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+              })
+              .pipe(Effect.map((result) => result.stdout.trim()));
+          const localBranches = () =>
+            git
+              .execute({
+                operation: "launch-test",
+                cwd: repo,
+                args: ["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+              })
+              .pipe(
+                Effect.map((result) =>
+                  result.stdout
+                    .trim()
+                    .split("\n")
+                    .filter((branch) => branch.length > 0),
+                ),
+              );
+          const rejectionText = (error: unknown): string => {
+            if (typeof error === "string") return error;
+            if (error === null || typeof error !== "object") return String(error);
+            const record = error as { readonly message?: unknown; readonly cause?: unknown };
+            return [
+              typeof record.message === "string" ? record.message : "",
+              rejectionText(record.cause),
+            ]
+              .filter((part) => part.length > 0)
+              .join(" ");
+          };
+          const expectFailedStart = (projection: OrchestrationV2ThreadProjection) => {
+            assert.equal(projection.runs[0]?.status, "failed");
+            const expected = `Failed to start run: ${busyMessage}`;
+            const errorItem = projection.turnItems.find((item) => item.type === "error");
+            assert.isDefined(errorItem);
+            if (errorItem?.type === "error") {
+              assert.equal(errorItem.failure.message, expected);
+              assert.notInclude(errorItem.failure.message, "release run");
+            }
+            const prepItem = projection.turnItems.find(
+              (item) => item.type === "command_execution" && item.input === "Preparing workspace",
+            );
+            assert.equal(
+              prepItem?.type === "command_execution" ? prepItem.output : undefined,
+              expected,
+            );
+          };
+
+          // Two readers reach provider.startTurn together while the repository stays on main.
+          const sharedA = yield* delegate("shared-a", true);
+          const sharedB = yield* delegate("shared-b", true);
+          const sharedGateA = yield* registerGate(sharedA.threadId);
+          const sharedGateB = yield* registerGate(sharedB.threadId);
+          // An exclusive workspace lease (as a cleanup holds) blocks both shared-read starts.
+          const leaseEntered = yield* Deferred.make<void>();
+          const releaseLease = yield* Deferred.make<void>();
+          const leaseFiber = yield* withWorkspaceLease(
+            repo,
+            Effect.gen(function* () {
+              yield* Deferred.succeed(leaseEntered, undefined);
+              yield* Deferred.await(releaseLease);
+            }),
+          ).pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Deferred.await(leaseEntered);
+          const prepared = yield* Effect.all([prepare(sharedA), prepare(sharedB)], {
+            concurrency: "unbounded",
+          }).pipe(Effect.forkChild({ startImmediately: true }));
+          // Both readers reach the turn-start barrier while the exclusive lease is held.
+          yield* Effect.all(
+            [
+              waitForRunStatus(sharedA.threadId, sharedA.runId, ["starting"]),
+              waitForRunStatus(sharedB.threadId, sharedB.runId, ["starting"]),
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(Effect.timeout("5 seconds"));
+          const enteredDuringLease = yield* Ref.get(enteredTurns);
+          assert.isFalse(enteredDuringLease.includes(sharedA.threadId));
+          assert.isFalse(enteredDuringLease.includes(sharedB.threadId));
+          assert.isFalse(yield* Deferred.isDone(sharedGateA.entered));
+          assert.isFalse(yield* Deferred.isDone(sharedGateB.entered));
+
+          // Promoting a queued follow-up while the shared-read run is still starting is refused.
+          const queuedWhileStarting = yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("command:follow-up:shared-a-starting"),
+            threadId: sharedA.threadId,
+            messageId: MessageId.make("message:follow-up:shared-a-starting"),
+            text: "Edit while starting",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const startingQueuedRun = queuedWhileStarting.storedEvents.flatMap(({ event }) =>
+            event.type === "run.created" ? [event.payload] : [],
+          )[0]!;
+          assert.equal(startingQueuedRun.status, "queued");
+          const startingPromote = yield* threads
+            .dispatch({
+              type: "queued-message.promote-to-steer",
+              commandId: CommandId.make("command:promote:shared-a-starting"),
+              threadId: sharedA.threadId,
+              queuedRunId: startingQueuedRun.id,
+              targetRunId: sharedA.runId,
+            })
+            .pipe(Effect.flip);
+          assert.include(
+            rejectionText(startingPromote),
+            "Follow-up messages can't steer a running shared-read task",
+          );
+          const startedAfterPromote = yield* threads.getThreadProjection(sharedA.threadId);
+          assert.equal(
+            startedAfterPromote.runs.find((run) => run.id === startingQueuedRun.id)?.status,
+            "queued",
+          );
+          assert.equal(startedAfterPromote.thread.lineage.sharedReadOnly, true);
+          yield* threads.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make("command:cancel:shared-a-starting"),
+            threadId: sharedA.threadId,
+            runId: startingQueuedRun.id,
+          });
+
+          yield* Deferred.succeed(releaseLease, undefined);
+          yield* Fiber.join(leaseFiber);
+          yield* Fiber.join(prepared);
+          yield* Effect.all(
+            [Deferred.await(sharedGateA.entered), Deferred.await(sharedGateB.entered)],
+            { concurrency: "unbounded" },
+          ).pipe(Effect.timeout("5 seconds"));
+          assert.equal(yield* currentBranch(), "main");
+
+          // A writer is refused by the real runtime policy while the readers hold the repository,
+          // without creating or switching to a task branch first.
+          const branchesBeforeWriter = yield* localBranches();
+          const blockedWriter = yield* delegate("writer-blocked");
+          yield* prepare(blockedWriter);
+          expectFailedStart(
+            yield* waitForRunStatus(blockedWriter.threadId, blockedWriter.runId, ["failed"]),
+          );
+          assert.equal(yield* currentBranch(), "main");
+          assert.deepEqual(yield* localBranches(), branchesBeforeWriter);
+
+          // A follow-up on an active shared reader queues instead of steering or clearing lineage.
+          const queuedFollowUp = yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("command:follow-up:shared-a-active"),
+            threadId: sharedA.threadId,
+            messageId: MessageId.make("message:follow-up:shared-a-active"),
+            text: "Edit after research",
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId: sharedA.runId },
+            deliveryIntent: "auto",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const queuedFollowUpRun = queuedFollowUp.storedEvents.flatMap(({ event }) =>
+            event.type === "run.created" ? [event.payload] : [],
+          )[0]!;
+          assert.equal(queuedFollowUpRun.status, "queued");
+          const activeA = yield* threads.getThreadProjection(sharedA.threadId);
+          assert.equal(activeA.thread.lineage.sharedReadOnly, true);
+          assert.equal(activeA.runs.find((run) => run.id === sharedA.runId)?.status, "running");
+
+          // Promoting a queued follow-up while the shared-read run is running is refused too.
+          const runningPromote = yield* threads
+            .dispatch({
+              type: "queued-message.promote-to-steer",
+              commandId: CommandId.make("command:promote:shared-a-running"),
+              threadId: sharedA.threadId,
+              queuedRunId: queuedFollowUpRun.id,
+              targetRunId: sharedA.runId,
+            })
+            .pipe(Effect.flip);
+          assert.include(
+            rejectionText(runningPromote),
+            "Follow-up messages can't steer a running shared-read task",
+          );
+          const activeAAfterPromote = yield* threads.getThreadProjection(sharedA.threadId);
+          assert.equal(
+            activeAAfterPromote.runs.find((run) => run.id === queuedFollowUpRun.id)?.status,
+            "queued",
+          );
+          assert.equal(activeAAfterPromote.thread.lineage.sharedReadOnly, true);
+
+          // Once the first reader ends, its queued write start is refused by the live sibling reader
+          // without committing the lineage clear.
+          yield* Deferred.succeed(sharedGateA.release, undefined);
+          yield* waitForRunStatus(sharedA.threadId, sharedA.runId, ["completed"]);
+          yield* waitForRunStatus(sharedA.threadId, queuedFollowUpRun.id, ["failed"]);
+          assert.equal(
+            (yield* threads.getThreadProjection(sharedA.threadId)).thread.lineage.sharedReadOnly,
+            true,
+          );
+
+          // Automatic wakes keep a shared-read thread read-only, including when queued work starts.
+          const notification = yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("command:notification:shared-b"),
+            threadId: sharedB.threadId,
+            messageId: MessageId.make("message:notification:shared-b"),
+            text: "Check update",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+            notification: {
+              source: { kind: "monitor" },
+              outcome: "updated",
+              summary: "Monitor update",
+            },
+          });
+          const notificationRun = notification.storedEvents.flatMap(({ event }) =>
+            event.type === "run.created" ? [event.payload] : [],
+          )[0]!;
+          assert.equal(notificationRun.status, "queued");
+          assert.equal(
+            (yield* threads.getThreadProjection(sharedB.threadId)).thread.lineage.sharedReadOnly,
+            true,
+          );
+          yield* Deferred.succeed(sharedGateB.release, undefined);
+          yield* waitForRunStatus(sharedB.threadId, sharedB.runId, ["completed"]);
+          yield* waitForRunStatus(sharedB.threadId, notificationRun.id, ["completed"]);
+          assert.equal(
+            (yield* threads.getThreadProjection(sharedB.threadId)).thread.lineage.sharedReadOnly,
+            true,
+          );
+          const followUp = yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("command:follow-up:shared-a"),
+            threadId: sharedA.threadId,
+            messageId: MessageId.make("message:follow-up:shared-a"),
+            text: "Now edit it",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const followUpRun = followUp.storedEvents.flatMap(({ event }) =>
+            event.type === "run.created" ? [event.payload] : [],
+          )[0]!;
+          const followedUp = yield* threads.getThreadProjection(sharedA.threadId);
+          assert.isUndefined(followedUp.thread.lineage.sharedReadOnly);
+          yield* waitForRunStatus(sharedA.threadId, followUpRun.id, ["completed"]);
+
+          // A second writer is refused while the first writer runs.
+          const writerA = yield* delegate("writer-a");
+          const writerGateA = yield* registerGate(writerA.threadId);
+          yield* prepare(writerA);
+          yield* Deferred.await(writerGateA.entered);
+          const writerB = yield* delegate("writer-b");
+          yield* prepare(writerB);
+          expectFailedStart(yield* waitForRunStatus(writerB.threadId, writerB.runId, ["failed"]));
+          yield* Deferred.succeed(writerGateA.release, undefined);
+          yield* Deferred.succeed(parentGate.release, undefined);
+          yield* waitForRunStatus(parent.threadId, parentRun.id, ["completed"]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);
+
+it.live(
+  "blocks a shared-read sibling's write follow-up while its sibling still reads the same workspace revision",
+  () =>
+    withGitRepo("launch-shared-read-siblings-", ({ repo }) =>
+      Effect.gen(function* () {
+        const busyMessage =
+          "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.";
+        interface TurnGate {
+          readonly entered: Deferred.Deferred<void>;
+          readonly release: Deferred.Deferred<void>;
+        }
+        const gates = yield* Ref.make(new Map<string, TurnGate>());
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const registerGate = (key: string) =>
+          Effect.gen(function* () {
+            const gate: TurnGate = {
+              entered: yield* Deferred.make<void>(),
+              release: yield* Deferred.make<void>(),
+            };
+            yield* Ref.update(gates, (map) => new Map(map).set(key, gate));
+            return gate;
+          });
+        const baseAdapter = makeCapturingCodexAdapter(capturedTurns, {
+          response: "done",
+          modelSelection,
+        });
+        const gatedAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+          ...baseAdapter,
+          openSession: (input) =>
+            baseAdapter.openSession(input).pipe(
+              Effect.map((session) => ({
+                ...session,
+                startTurn: (turn) =>
+                  Effect.gen(function* () {
+                    const name = /shared-sibling-[ab]/.exec(turn.message.text)?.[0];
+                    const gate = (yield* Ref.get(gates)).get(name ?? turn.threadId);
+                    if (gate !== undefined) {
+                      yield* Deferred.succeed(gate.entered, undefined);
+                      yield* Deferred.await(gate.release);
+                    }
+                    if (name === "shared-sibling-b") return;
+                    yield* session.startTurn(turn);
+                  }),
+              })),
+            ),
+        };
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          realWorkspaceProvisioner: true,
+          realRuntimePolicy: true,
+          runEffectWorker: true,
+          adapter: gatedAdapter,
+        });
+        yield* Effect.gen(function* () {
+          const projects = yield* ProjectService.ProjectService;
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const siblingsProject = yield* projects.create({
+            commandId: CommandId.make("command:create-shared-siblings-project"),
+            projectId: ProjectId.make("project:shared-siblings"),
+            title: TrimmedNonEmptyString.make("Shared siblings"),
+            workspaceRoot: repo,
+            workspaceConfig: {
+              roots: [
+                {
+                  id: WorkspaceRootId.make("root-a"),
+                  alias: TrimmedNonEmptyString.make("repo"),
+                  sourcePath: TrimmedNonEmptyString.make(repo),
+                  description: "",
+                  defaultSelected: true,
+                  accessIntent: "write",
+                },
+              ],
+            },
+          });
+          const waitForRunStatus = (
+            threadId: ThreadId,
+            runId: RunId,
+            statuses: ReadonlyArray<OrchestrationV2Run["status"]>,
+          ) =>
+            Effect.gen(function* () {
+              const current = yield* threads.getThreadProjection(threadId);
+              if (current.runs.some((run) => run.id === runId && statuses.includes(run.status))) {
+                return current;
+              }
+              yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "run.updated" &&
+                    event.payload.id === runId &&
+                    statuses.includes(event.payload.status),
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+              return yield* threads.getThreadProjection(threadId);
+            });
+          const rejectionText = (error: unknown): string => {
+            if (typeof error === "string") return error;
+            if (error === null || typeof error !== "object") return String(error);
+            const record = error as { readonly message?: unknown; readonly cause?: unknown };
+            return [
+              typeof record.message === "string" ? record.message : "",
+              rejectionText(record.cause),
+            ]
+              .filter((part) => part.length > 0)
+              .join(" ");
+          };
+          const parentId = ThreadId.make("thread:shared-siblings-parent");
+          const parentGate = yield* registerGate(parentId);
+          const parent = yield* launches.launch({
+            ...launchInput({
+              command: "command:launch:shared-siblings-parent",
+              thread: "thread:shared-siblings-parent",
+              message: "Coordinate research",
+              workspace: { type: "worktree", baseRef: "main" },
+            }),
+            projectId: siblingsProject.id,
+          });
+          yield* Deferred.await(parentGate.entered);
+          const parentProjection = yield* threads.getThreadProjection(parent.threadId);
+          const parentRun = parentProjection.runs[0]!;
+          const gateA = yield* registerGate("shared-sibling-a");
+          const gateB = yield* registerGate("shared-sibling-b");
+          const delegate = (name: "a" | "b") =>
+            Effect.gen(function* () {
+              const commandId = CommandId.make(`command:delegate:shared-siblings:${name}`);
+              const { storedEvents } = yield* threads.dispatch({
+                type: "delegated_task.request",
+                commandId,
+                parentThreadId: parent.threadId,
+                parentRunId: parentRun.id,
+                parentNodeId: parentRun.rootNodeId!,
+                task: `shared-sibling-${name}`,
+                sharedReadOnly: true,
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                createdBy: "agent",
+                creationSource: "mcp",
+              });
+              const thread = storedEvents.flatMap(({ event }) =>
+                event.type === "thread.created" ? [event.payload] : [],
+              )[0]!;
+              const run = storedEvents.flatMap(({ event }) =>
+                event.type === "run.created" ? [event.payload] : [],
+              )[0]!;
+              return { threadId: thread.id, runId: run.id };
+            });
+          const childA = yield* delegate("a");
+          const childB = yield* delegate("b");
+          yield* Effect.all([Deferred.await(gateA.entered), Deferred.await(gateB.entered)], {
+            concurrency: "unbounded",
+          }).pipe(Effect.timeout("5 seconds"));
+          const projectionA = yield* threads.getThreadProjection(childA.threadId);
+          const projectionB = yield* threads.getThreadProjection(childB.threadId);
+          assert.isDefined(parentProjection.thread.workspace);
+          assert.equal(projectionA.thread.workspace?.id, parentProjection.thread.workspace?.id);
+          assert.equal(projectionB.thread.workspace?.id, projectionA.thread.workspace?.id);
+          assert.equal(
+            projectionA.thread.lineage.rootThreadId,
+            projectionB.thread.lineage.rootThreadId,
+          );
+
+          yield* Deferred.succeed(gateB.release, undefined);
+          yield* waitForRunStatus(childB.threadId, childB.runId, ["running"]);
+          yield* Deferred.succeed(parentGate.release, undefined);
+          yield* Deferred.succeed(gateA.release, undefined);
+          yield* waitForRunStatus(childA.threadId, childA.runId, ["completed"]);
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.awaitRunFinalization(childA.runId);
+          const beforeFollowUp = yield* threads.getThreadProjection(childA.threadId);
+          assert.deepEqual(
+            beforeFollowUp.runs.map((run) => run.status),
+            ["completed"],
+          );
+          const writeRejected = yield* threads
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("command:follow-up:shared-siblings-a"),
+              threadId: childA.threadId,
+              messageId: MessageId.make("message:follow-up:shared-siblings-a"),
+              text: "Now edit it",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            })
+            .pipe(Effect.flip);
+          assert.include(rejectionText(writeRejected), busyMessage);
+          const afterRejection = yield* threads.getThreadProjection(childA.threadId);
+          assert.equal(afterRejection.thread.lineage.sharedReadOnly, true);
+          assert.lengthOf(afterRejection.runs, 1);
+          assert.equal(
+            (yield* threads.getThreadProjection(childB.threadId)).runs.find(
+              (run) => run.id === childB.runId,
+            )?.status,
+            "running",
+          );
+
+          yield* threads
+            .dispatch({
+              type: "run.interrupt",
+              commandId: CommandId.make("command:interrupt:shared-siblings-b"),
+              threadId: childB.threadId,
+              runId: childB.runId,
+            })
+            .pipe(Effect.ignore);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),

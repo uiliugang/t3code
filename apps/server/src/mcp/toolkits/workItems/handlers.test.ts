@@ -236,7 +236,23 @@ it.effect("lets the Bot read tasks across projects while a coding thread stays c
               listInputs.push({ projectId: input.projectId });
               return { items: [], candidates: [], nextCursor: null } as never;
             }),
-          get: () => Effect.succeed(item),
+          get: (id) =>
+            Effect.succeed(
+              id === "task-other"
+                ? item
+                : ({
+                    ...(item as object),
+                    verification: {
+                      status: "paused",
+                      attemptCount: 1,
+                      latestReasonCode: "environment_blocked",
+                      stale: false,
+                      command: "secret",
+                      logTail: "secret",
+                      cwd: "/private",
+                    },
+                  } as never),
+            ),
         }),
       ),
       Layer.provide(
@@ -251,7 +267,7 @@ it.effect("lets the Bot read tasks across projects while a coding thread stays c
     yield* Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const call = (
-        name: "work_item_list" | "work_item_get",
+        name: "work_item_list" | "work_item_get" | "work_item_verification_status",
         args: Record<string, unknown>,
         scope: Invocation.McpInvocationScope,
       ) =>
@@ -289,6 +305,32 @@ it.effect("lets the Bot read tasks across projects while a coding thread stays c
         },
       );
       expect(codingGet.isError).toBe(true);
+      const denied = yield* call(
+        "work_item_verification_status",
+        { id: "verified" },
+        { ...baseScope, botThreadId: null },
+      );
+      expect(denied.isError).toBe(true);
+      const botVerification = yield* call(
+        "work_item_verification_status",
+        { id: "verified" },
+        botScope,
+      );
+      expect(botVerification.isError).not.toBe(true);
+      expect(JSON.stringify(botVerification.content)).toContain("environment_blocked");
+      const external = yield* call(
+        "work_item_verification_status",
+        { id: "verified" },
+        {
+          ...baseScope,
+          thread: undefined,
+          client: { sessionId: "test", label: "test", access: "read-only" },
+        },
+      );
+      expect(external.isError).not.toBe(true);
+      const response = JSON.stringify(external.content);
+      expect(response).toContain("environment_blocked");
+      expect(response).not.toMatch(/secret|private/);
     }).pipe(Effect.provide(layer));
   }),
 );

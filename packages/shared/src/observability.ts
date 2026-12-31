@@ -117,8 +117,12 @@ export interface EffectTraceRecord extends BaseTraceRecord {
       };
 }
 
+export type TraceRecordExit = EffectTraceRecord["exit"];
+
 export interface OtlpTraceRecord extends BaseTraceRecord {
   readonly type: "otlp-span";
+  readonly "service.name"?: string | undefined;
+  readonly exit?: TraceRecordExit | undefined;
   readonly resourceAttributes: Readonly<Record<string, unknown>>;
   readonly scope: Readonly<{
     readonly name?: string;
@@ -633,17 +637,11 @@ function shouldDropRoutineSpan(input: {
 }
 
 export function isDroppableRoutineTraceRecord(record: TraceRecord): boolean {
-  const succeeded =
-    record.type === "effect-span"
-      ? record.exit._tag === "Success"
-      : record.status?.code !== "2" &&
-        record.attributes["effect.fiber.interrupted"] !== true &&
-        !(record.status?.code === "1" && record.status.message === "Interrupted");
   return shouldDropRoutineSpan({
     isRoutine:
       record.attributes["db.system.name"] === "sqlite" ||
       record.attributes[ROUTINE_ATTRIBUTE] === true,
-    succeeded,
+    succeeded: classifyTraceRecordExitTag(record) === "Success",
     hasEvents: record.events.length > 0,
     isSlow: record.durationMs * 1_000_000 >= Number(SLOW_ROUTINE_SPAN_NANOS),
     spanId: record.spanId,
@@ -826,6 +824,115 @@ export function decodeOtlpTraceRecords(
   return records;
 }
 
+function normalizeServiceName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function isTraceRecordExit(value: unknown): value is TraceRecordExit {
+  if (!isPlainObject(value)) return false;
+  if (value._tag === "Success") return true;
+  return (
+    (value._tag === "Interrupted" || value._tag === "Failure") && typeof value.cause === "string"
+  );
+}
+
+function isCauseDoneStatusMessage(message: unknown): boolean {
+  if (typeof message !== "string") return false;
+  try {
+    const parsed: unknown = JSON.parse(message);
+    return isPlainObject(parsed) && parsed._tag === "Done" && "~effect/Cause/Done" in parsed;
+  } catch {
+    return false;
+  }
+}
+
+export type TraceRecordExitTag = "Success" | "Interrupted" | "Failure";
+
+function extractExitTag(value: unknown): TraceRecordExitTag | undefined {
+  if (!isPlainObject(value)) return undefined;
+  return value._tag === "Success" || value._tag === "Interrupted" || value._tag === "Failure"
+    ? value._tag
+    : undefined;
+}
+
+/**
+ * Single exit classifier shared by trace normalization, trace diagnostics and the CLI summary.
+ * Canonical exits win; legacy status/attributes classify interrupts before failures so an
+ * interrupted span is never also counted as a failure.
+ */
+export function classifyTraceRecordExitTag(input: {
+  readonly exit?: unknown;
+  readonly status?: unknown;
+  readonly attributes?: unknown;
+}): TraceRecordExitTag {
+  const exitTag = extractExitTag(input.exit);
+  if (exitTag !== undefined) {
+    return exitTag;
+  }
+  const status = isPlainObject(input.status) ? input.status : null;
+  const attributes = isPlainObject(input.attributes) ? input.attributes : null;
+  const code = status?.code;
+  const message = status?.message;
+  if (
+    attributes?.["effect.fiber.interrupted"] === true ||
+    (code === "1" && message === "Interrupted")
+  ) {
+    return "Interrupted";
+  }
+  if (code === "2") {
+    return isCauseDoneStatusMessage(message) ? "Success" : "Failure";
+  }
+  return "Success";
+}
+
+function resolveTraceExit(record: OtlpTraceRecord): TraceRecordExit {
+  if (record.exit !== undefined && isTraceRecordExit(record.exit)) {
+    return record.exit;
+  }
+  const tag = classifyTraceRecordExitTag({
+    exit: record.exit,
+    status: record.status,
+    attributes: record.attributes,
+  });
+  if (tag === "Success") return { _tag: "Success" };
+  const statusMessage = record.status?.message;
+  const trimmedMessage = typeof statusMessage === "string" ? statusMessage.trim() : "";
+  return {
+    _tag: tag,
+    cause: trimmedMessage || (tag === "Interrupted" ? "Interrupted" : "Failure"),
+  };
+}
+
+/**
+ * Ensures an OTLP trace record carries a canonical top-level `service.name` and `exit`,
+ * without mutating the input. Existing valid values are preserved.
+ */
+export function normalizeOtlpTraceRecord(
+  record: OtlpTraceRecord,
+  options?: { readonly defaultServiceName?: string },
+): OtlpTraceRecord {
+  const existingServiceName = normalizeServiceName(record["service.name"]);
+  if (
+    existingServiceName !== undefined &&
+    existingServiceName === record["service.name"] &&
+    isTraceRecordExit(record.exit)
+  ) {
+    return record;
+  }
+  const { "service.name": _discardedServiceName, exit: _discardedExit, ...rest } = record;
+  const serviceName =
+    existingServiceName ??
+    normalizeServiceName(record.resourceAttributes["service.name"]) ??
+    normalizeServiceName(options?.defaultServiceName);
+  return {
+    ...rest,
+    ...(serviceName === undefined ? {} : { "service.name": serviceName }),
+    exit: resolveTraceExit(record),
+  };
+}
+
 function otlpSpanToTraceRecord(input: {
   readonly resourceAttributes: Readonly<Record<string, unknown>>;
   readonly scopeAttributes: Readonly<Record<string, unknown>>;
@@ -833,7 +940,7 @@ function otlpSpanToTraceRecord(input: {
   readonly scopeVersion: string | undefined;
   readonly span: OtlpSpan;
 }): OtlpTraceRecord {
-  return {
+  return normalizeOtlpTraceRecord({
     type: "otlp-span",
     name: input.span.name,
     traceId: input.span.traceId,
@@ -856,7 +963,7 @@ function otlpSpanToTraceRecord(input: {
     events: decodeEvents(input.span.events),
     links: decodeLinks(input.span.links),
     status: decodeStatus(input.span.status),
-  };
+  });
 }
 
 function decodeStatus(input: OtlpSpanStatus | undefined): OtlpTraceRecord["status"] {

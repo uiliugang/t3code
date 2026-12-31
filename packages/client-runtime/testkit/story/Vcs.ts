@@ -44,7 +44,11 @@ import {
   createVcsActionTransportId,
   EMPTY_VCS_ACTION_STATE,
 } from "../../src/state/vcsAction.ts";
-import { invalidateVcsRefs, vcsRefsCacheStateAtom } from "../../src/state/vcsRefInvalidation.ts";
+import {
+  invalidateVcsRefs,
+  recordVcsRefsCached,
+  vcsRefsCacheStateAtom,
+} from "../../src/state/vcsRefInvalidation.ts";
 import { FakeWebSocket, type FakeHost, type FakeHostOptions } from "../FakeHost.ts";
 import type { InMemoryStorage } from "../FakePlatform.ts";
 import { Client, Host, doStep, expectStep } from "./Actors.ts";
@@ -872,6 +876,11 @@ export const Vcs = {
           vcsCacheKey(box.environmentId, update.cache.cwd),
           update.cache.refs ?? CACHED_REFS,
         );
+        // Record the row in memory as a real cache load or save would, so invalidation sees it.
+        recordVcsRefsCached(requireRegistry(ctx, box), {
+          environmentId: box.environmentId,
+          cwd: update.cache.cwd,
+        });
       }
     }),
 

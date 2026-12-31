@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
-import { ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
+import { ProjectId, RunId, ThreadId, VerificationRunId, WorkItemId } from "./baseSchemas.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import {
   OrchestrationV2ArchivedShellSnapshot,
@@ -240,6 +240,10 @@ describe("compact shell wire codec", () => {
 
   it("round-trips shell stream items and keeps thread.patched sparse without array defaults", () => {
     const thread = makeFullThreadShell("thread:stream-1", {
+      verificationRun: {
+        workItemId: WorkItemId.make("item"),
+        runId: VerificationRunId.make("verify"),
+      },
       itemCount: 4,
       visibleItemCount: 4,
       updatedAt: t1,

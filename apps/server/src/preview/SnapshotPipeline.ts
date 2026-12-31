@@ -669,7 +669,13 @@ const ancestorsOf = (node: TreeNode): Array<TreeNode> => {
 };
 
 const nodePathKey = (node: TreeNode) =>
-  [...ancestorsOf(node), node].map((entry) => normalizeLine(render(entry, 0))).join("\u001f");
+  [
+    ...ancestorsOf(node).map((ancestor) => {
+      const attrs = ancestor.attrs.filter((attr) => attr !== "[active]" && !REF_ATTR.test(attr));
+      return render({ ...ancestor, attrs }, 0);
+    }),
+    normalizeLine(render(node, 0)),
+  ].join("\u001f");
 
 const countKeys = (nodes: ReadonlyArray<TreeNode>) => {
   const counts = new Map<string, number>();

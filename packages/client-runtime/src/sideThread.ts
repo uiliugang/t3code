@@ -8,36 +8,33 @@ export type SideThreadKind = "side-chat" | "subagent" | "provider-subagent" | "l
 
 export type SidePaneRole = "side-chat" | "subagent" | "provider-subagent" | "peer-thread";
 
+type SideThreadSubject = Pick<OrchestrationV2AppThread, "lineage"> &
+  Partial<Pick<OrchestrationV2AppThread, "creationSource">> & {
+    readonly delegatedFrom?: OrchestrationV2AppThread["delegatedFrom"] | null;
+  };
+
 /**
  * Which side thread `thread` is, or null for a thread that opens like any other. A row that does
  * not carry how the thread was created cannot tell a provider's own subagent from the app's.
  */
 export function sideThreadKindOf(
-  thread:
-    | (Pick<OrchestrationV2AppThread, "lineage"> &
-        Partial<Pick<OrchestrationV2AppThread, "creationSource">>)
-    | null
-    | undefined,
+  thread: SideThreadSubject | null | undefined,
 ): Exclude<SideThreadKind, "linked"> | null {
   if (!thread) return null;
   if (thread.lineage.sideChat === true && thread.lineage.parentThreadId !== null) {
     return "side-chat";
   }
-  if (thread.lineage.relationshipToParent !== "subagent") return null;
-  return thread.creationSource === "provider" ? "provider-subagent" : "subagent";
+  if (thread.lineage.relationshipToParent === "subagent") {
+    return thread.creationSource === "provider" ? "provider-subagent" : "subagent";
+  }
+  return thread.delegatedFrom != null ? "subagent" : null;
 }
 
 /**
  * What role `thread` plays in a side pane, or null before the thread is loaded. Ordinary threads
  * (including forks) open as `"peer-thread"`.
  */
-export function sidePaneRoleOf(
-  thread:
-    | (Pick<OrchestrationV2AppThread, "lineage"> &
-        Partial<Pick<OrchestrationV2AppThread, "creationSource">>)
-    | null
-    | undefined,
-): SidePaneRole | null {
+export function sidePaneRoleOf(thread: SideThreadSubject | null | undefined): SidePaneRole | null {
   if (!thread) return null;
   return sideThreadKindOf(thread) ?? "peer-thread";
 }

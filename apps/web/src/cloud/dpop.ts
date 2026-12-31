@@ -9,6 +9,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { relayStorageKey } from "./personalRelay";
+
 export interface BrowserDpopKey {
   readonly privateKey: CryptoKey;
   readonly publicJwk: DpopPublicJwk;
@@ -29,7 +31,7 @@ const isBrowserDpopError = Schema.is(BrowserDpopError);
 const DPOP_DATABASE_NAME = "t3code:cloud-auth";
 const DPOP_DATABASE_VERSION = 1;
 const DPOP_KEY_STORE_NAME = "keys";
-const DPOP_KEY_ID = "relay-dpop-proof-key";
+const DPOP_KEY_ID = relayStorageKey("relay-dpop-proof-key");
 const decodeDpopPublicJwk = Schema.decodeUnknownEffect(DpopPublicJwk);
 
 export const layer = Layer.mergeAll(Digest.layerWebCrypto, Signature.layerWebCrypto).pipe(

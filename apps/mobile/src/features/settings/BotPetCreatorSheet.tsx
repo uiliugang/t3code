@@ -399,6 +399,7 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
       expanded
     >
       <ScrollView
+        nestedScrollEnabled
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         automaticallyAdjustKeyboardInsets

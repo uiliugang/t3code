@@ -121,3 +121,13 @@ export const LocalDeviceNoiseReply = Schema.Union([
   Schema.Struct({ status: Schema.Literal("decided"), changed: Schema.Boolean }),
   Schema.Struct({ status: Schema.Literal("rejected") }),
 ]);
+export const LocalBotDiagnosticsNoiseRequest = Schema.Struct({
+  mode: Schema.Literal("local-bot-diagnostics"),
+  token: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(8192)),
+});
+export type LocalBotDiagnosticsNoiseRequest = typeof LocalBotDiagnosticsNoiseRequest.Type;
+export const LocalBotDiagnosticsNoiseReply = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("ready") }),
+  Schema.Struct({ status: Schema.Literal("rejected") }),
+]);
+export type LocalBotDiagnosticsNoiseReply = typeof LocalBotDiagnosticsNoiseReply.Type;

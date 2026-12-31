@@ -400,10 +400,8 @@ const make = Effect.gen(function* () {
   const knownAccounts = new WeakMap<ProviderInstance, string>();
   const wake = yield* Queue.sliding<void>(1);
   const signal = Queue.offer(wake, undefined).pipe(Effect.asVoid);
-  const accountKey = Effect.fn("DelegateLaunches.accountKey")(function* (
-    id: ProviderInstanceId,
-    cached?: ServerProvider,
-  ) {
+  // Covered by the enclosing service span; tracing per provider snapshot floods logs.
+  const accountKey = Effect.fnUntraced(function* (id: ProviderInstanceId, cached?: ServerProvider) {
     const instance = yield* instances.getInstance(id);
     const binding = instance?.auth?.credentialBinding;
     const individual = `instance:\0${id}`;
@@ -480,60 +478,70 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const accountSnapshots = Effect.fn("DelegateLaunches.accountSnapshots")(function* (
+  // Covered by the enclosing service span; observe and provider change sync run this on snapshots.
+  const accountSnapshots = Effect.fnUntraced(function* (
     snapshots: readonly ServerProvider[],
+    targetInstanceId?: ProviderInstanceId,
   ) {
     const sources = new Map<ProviderInstanceId, { key: string; provider: ServerProvider }>();
     for (const snapshot of snapshots) {
       const { key, provider } = yield* accountKey(snapshot.instanceId, snapshot);
       sources.set(snapshot.instanceId, { key, provider: provider ?? snapshot });
     }
+    const targetSource =
+      targetInstanceId === undefined
+        ? undefined
+        : (sources.get(targetInstanceId) ?? (yield* accountKey(targetInstanceId)));
+    const targetKey = targetSource?.key;
     const latest = new Map<string, UsageReport[]>();
-    for (const report of sources.values().flatMap(({ provider }) => usageReports(provider))) {
-      const { key } = sources.get(report.instanceId)!;
-      const { usageLimits } = report;
-      if (report.driver === "opencode" && usageLimits) {
-        // A Console budget can cover several upstreams, or selected models on each.
-        const pools = new Map<string, ServerProviderUsageWindow[]>();
-        const go = launchKey(key, "opencode-go/");
-        pools.set(go, []);
-        const held = new Map<string, QuotaHold>();
-        // A workspace switch can remove coverage for an entire upstream.
-        for (const [pool, account] of accounts) {
-          if (!account.modelResets.size || (pool !== key && !pool.startsWith(`${key}\0`))) continue;
-          for (const [id, hold] of account.modelResets) held.set(id, hold);
-          // A failed provider listing leaves all-spend budgets without aliases.
-          pools.set(
-            pool,
-            usageLimits.windows.filter(
-              (w) => w.providerIds?.length === 0 && account.modelResets.has(w.id),
-            ),
-          );
-        }
-        for (const window of usageLimits.windows) {
-          const previous = held.get(window.id);
-          for (const pool of openCodePools(report.instanceId, window)) {
-            // A budget can move to an entirely new set of aliases in one refresh.
-            if (
-              previous &&
-              window.usedPercent >= 100 &&
-              !accounts.get(pool)?.modelResets.has(window.id)
-            )
-              accountFor(pool).modelResets.set(window.id, previous);
-            const windows = pools.get(pool) ?? [];
-            windows.push(window);
-            pools.set(pool, windows);
+    for (const { key, provider } of sources.values()) {
+      if (targetKey !== undefined && key !== targetKey) continue;
+      for (const report of usageReports(provider)) {
+        const { usageLimits } = report;
+        if (report.driver === "opencode" && usageLimits) {
+          // A Console budget can cover several upstreams, or selected models on each.
+          const pools = new Map<string, ServerProviderUsageWindow[]>();
+          const go = launchKey(key, "opencode-go/");
+          pools.set(go, []);
+          const held = new Map<string, QuotaHold>();
+          // A workspace switch can remove coverage for an entire upstream.
+          for (const [pool, account] of accounts) {
+            if (!account.modelResets.size || (pool !== key && !pool.startsWith(`${key}\0`)))
+              continue;
+            for (const [id, hold] of account.modelResets) held.set(id, hold);
+            // A failed provider listing leaves all-spend budgets without aliases.
+            pools.set(
+              pool,
+              usageLimits.windows.filter(
+                (w) => w.providerIds?.length === 0 && account.modelResets.has(w.id),
+              ),
+            );
           }
+          for (const window of usageLimits.windows) {
+            const previous = held.get(window.id);
+            for (const pool of openCodePools(report.instanceId, window)) {
+              // A budget can move to an entirely new set of aliases in one refresh.
+              if (
+                previous &&
+                window.usedPercent >= 100 &&
+                !accounts.get(pool)?.modelResets.has(window.id)
+              )
+                accountFor(pool).modelResets.set(window.id, previous);
+              const windows = pools.get(pool) ?? [];
+              windows.push(window);
+              pools.set(pool, windows);
+            }
+          }
+          for (const [pool, windows] of pools) {
+            const source =
+              pool === go ? usageLimits : (workspaceUsage.get(usageLimits) ?? usageLimits);
+            latest.set(pool, [{ ...report, usageLimits: { ...source, windows } }]);
+          }
+        } else {
+          const reports = latest.get(key);
+          if (reports) reports.push(report);
+          else latest.set(key, [report]);
         }
-        for (const [pool, windows] of pools) {
-          const source =
-            pool === go ? usageLimits : (workspaceUsage.get(usageLimits) ?? usageLimits);
-          latest.set(pool, [{ ...report, usageLimits: { ...source, windows } }]);
-        }
-      } else {
-        const reports = latest.get(key);
-        if (reports) reports.push(report);
-        else latest.set(key, [report]);
       }
     }
     for (const [key, reports] of latest) {
@@ -553,7 +561,7 @@ const make = Effect.gen(function* () {
       );
       latest.set(key, full > 0 ? current.slice(full) : current);
     }
-    return { sources, latest };
+    return { sources, latest, targetSource };
   });
 
   const reconcileModels = (
@@ -613,7 +621,7 @@ const make = Effect.gen(function* () {
   // A credit redemption or new sign-in can release a quota hold early. The
   // provider's retry delay remains independent of its quota window.
   if (providers)
-    yield* providers.streamChanges.pipe(
+    yield* (providers.streamUsageProbeChanges ?? providers.streamChanges).pipe(
       Stream.runForEach((snapshots) =>
         Effect.gen(function* () {
           if (!accounts.size) return;
@@ -894,8 +902,8 @@ const make = Effect.gen(function* () {
         modelCooldown?.accountResetAt === null ||
         (!modelCooldown && "failure" in item && item.failure.class === "usage_limit");
       const snapshots = providers ? yield* providers.getProviders : [];
-      const { latest, sources } = yield* accountSnapshots(snapshots);
-      const source = sources.get(instanceId) ?? (yield* accountKey(instanceId));
+      const { latest, targetSource } = yield* accountSnapshots(snapshots, instanceId);
+      const source = targetSource ?? (yield* accountKey(instanceId));
       const key = launchKey(source.key, restoring ? item.model : context?.model);
       const current = latest.get(key);
       const account = accountFor(key);

@@ -25,6 +25,7 @@ export interface DesktopPreviewOverlay {
   audible: boolean;
   controller: "human" | "agent" | "none";
   viewerSize: { readonly width: number; readonly height: number } | null;
+  devToolsOpen?: boolean;
   favicon: DesktopPreviewFavicon | null;
 }
 
@@ -39,6 +40,10 @@ export interface ThreadPreviewState {
   locallyOpenedTabIds: ReadonlySet<string>;
   /** Live reveal request IDs keyed by tabId (explicit `revealRequestId` from live events only). */
   pendingRevealIds: ReadonlyMap<string, string>;
+  /** Latest server event revision seen for each tab, even when the snapshot itself did not change. */
+  tabEventRevision: Readonly<Record<string, number>>;
+  /** Latest server revision that changed a tab's navigation (opened/navigated only, not resized). */
+  tabNavigatedRevision: Readonly<Record<string, number>>;
   activeTabId: string | null;
   desktopOverlay: DesktopPreviewOverlay | null;
   desktopByTabId: Record<string, DesktopPreviewOverlay>;
@@ -49,6 +54,8 @@ export interface ThreadPreviewState {
 
 const EMPTY_PENDING_REVEAL_IDS: ReadonlyMap<string, string> = new Map();
 const EMPTY_TAB_IDS: ReadonlySet<string> = new Set();
+const EMPTY_TAB_EVENT_REVISION: Readonly<Record<string, number>> = Object.freeze({});
+const EMPTY_TAB_NAVIGATED_REVISION: Readonly<Record<string, number>> = Object.freeze({});
 
 const EMPTY_THREAD_PREVIEW_STATE: ThreadPreviewState = Object.freeze({
   snapshot: null,
@@ -57,6 +64,8 @@ const EMPTY_THREAD_PREVIEW_STATE: ThreadPreviewState = Object.freeze({
   closingTabIds: EMPTY_TAB_IDS,
   locallyOpenedTabIds: EMPTY_TAB_IDS,
   pendingRevealIds: EMPTY_PENDING_REVEAL_IDS,
+  tabEventRevision: EMPTY_TAB_EVENT_REVISION,
+  tabNavigatedRevision: EMPTY_TAB_NAVIGATED_REVISION,
   activeTabId: null,
   desktopOverlay: null,
   desktopByTabId: {},
@@ -216,8 +225,33 @@ const latestSnapshot = (
     .toSorted((a, b) => a.updatedAt.localeCompare(b.updatedAt))
     .at(-1) ?? null;
 
+function withoutTabEventRevision(
+  revisions: Readonly<Record<string, number>>,
+  tabId: string,
+): Readonly<Record<string, number>> {
+  if (!(tabId in revisions)) return revisions;
+  const { [tabId]: _removed, ...rest } = revisions;
+  return rest;
+}
+
+function withTabEventRevision(
+  revisions: Readonly<Record<string, number>>,
+  tabId: string,
+  revision: number,
+): Readonly<Record<string, number>> {
+  if (revisions[tabId] === revision) return revisions;
+  return { ...revisions, [tabId]: revision };
+}
+
 const removeSession = (current: ThreadPreviewState, tabId: string): ThreadPreviewState => {
-  if (!current.sessions[tabId]) return current;
+  const tabEventRevision = withoutTabEventRevision(current.tabEventRevision, tabId);
+  const tabNavigatedRevision = withoutTabEventRevision(current.tabNavigatedRevision, tabId);
+  if (!current.sessions[tabId]) {
+    return tabEventRevision === current.tabEventRevision &&
+      tabNavigatedRevision === current.tabNavigatedRevision
+      ? current
+      : { ...current, tabEventRevision, tabNavigatedRevision };
+  }
   const { [tabId]: _closed, ...sessions } = current.sessions;
   const { [tabId]: _desktop, ...desktopByTabId } = current.desktopByTabId;
   const openerTabId = current.sessions[tabId].openerTabId;
@@ -228,6 +262,8 @@ const removeSession = (current: ThreadPreviewState, tabId: string): ThreadPrevie
   return {
     ...current,
     sessions,
+    tabEventRevision,
+    tabNavigatedRevision,
     desktopByTabId,
     locallyOpenedTabIds: withoutTabId(current.locallyOpenedTabIds, tabId),
     activeTabId: snapshot?.tabId ?? null,
@@ -320,6 +356,19 @@ export function applyPreviewServerEvent(
             ...current,
             sessions,
             pendingRevealIds,
+            tabEventRevision: withTabEventRevision(
+              current.tabEventRevision,
+              snapshot.tabId,
+              event.revision,
+            ),
+            tabNavigatedRevision:
+              event.type === "resized"
+                ? current.tabNavigatedRevision
+                : withTabEventRevision(
+                    current.tabNavigatedRevision,
+                    snapshot.tabId,
+                    event.revision,
+                  ),
             activeTabId: activeTabId ?? snapshot.tabId,
             snapshot: activeSnapshot,
             desktopOverlay: current.desktopByTabId[activeSnapshot.tabId] ?? null,
@@ -389,6 +438,8 @@ export function applyPreviewServerSnapshot(
         ...current,
         snapshot: null,
         sessions: {},
+        tabEventRevision: EMPTY_TAB_EVENT_REVISION,
+        tabNavigatedRevision: EMPTY_TAB_NAVIGATED_REVISION,
         activeTabId: null,
         desktopOverlay: null,
         desktopByTabId: {},
@@ -460,6 +511,12 @@ export function reconcilePreviewServerSessions(
           Object.entries(current.desktopByTabId).filter(([tabId]) => sessions[tabId] !== undefined),
         )
       : {};
+    const tabEventRevision = sameServer
+      ? retainTabRevisions(current.tabEventRevision, sessions, EMPTY_TAB_EVENT_REVISION)
+      : EMPTY_TAB_EVENT_REVISION;
+    const tabNavigatedRevision = sameServer
+      ? retainTabRevisions(current.tabNavigatedRevision, sessions, EMPTY_TAB_NAVIGATED_REVISION)
+      : EMPTY_TAB_NAVIGATED_REVISION;
     const suppressedTabIds = new Set(
       [...currentSuppressedTabIds].filter((tabId) =>
         snapshots.some((snapshot) => snapshot.tabId === tabId),
@@ -504,6 +561,8 @@ export function reconcilePreviewServerSessions(
       current.desktopOverlay === desktopOverlay &&
       haveSameValues(current.sessions, sessions) &&
       haveSameValues(current.desktopByTabId, desktopByTabId) &&
+      current.tabEventRevision === tabEventRevision &&
+      current.tabNavigatedRevision === tabNavigatedRevision &&
       current.suppressedTabIds.size === suppressedTabIds.size
     ) {
       return current;
@@ -514,6 +573,8 @@ export function reconcilePreviewServerSessions(
       suppressedTabIds,
       locallyOpenedTabIds,
       pendingRevealIds,
+      tabEventRevision,
+      tabNavigatedRevision,
       activeTabId,
       snapshot,
       desktopByTabId,
@@ -523,6 +584,17 @@ export function reconcilePreviewServerSessions(
       serverRevision: result.revision,
     };
   });
+}
+
+function retainTabRevisions(
+  revisions: Readonly<Record<string, number>>,
+  sessions: Record<string, PreviewSessionSnapshot>,
+  empty: Readonly<Record<string, number>>,
+): Readonly<Record<string, number>> {
+  const retained = Object.entries(revisions).filter(([tabId]) => sessions[tabId] !== undefined);
+  if (retained.length === 0) return empty;
+  if (retained.length === Object.keys(revisions).length) return revisions;
+  return Object.fromEntries(retained);
 }
 
 function haveSameValues<T>(left: Record<string, T>, right: Record<string, T>): boolean {
@@ -566,6 +638,7 @@ function isPreviewStateEqual(
       previous.controller === next.controller &&
       previous.viewerSize?.width === next.viewerSize?.width &&
       previous.viewerSize?.height === next.viewerSize?.height &&
+      previous.devToolsOpen === next.devToolsOpen &&
       previous.favicon?.dataUrl === next.favicon?.dataUrl &&
       previous.favicon?.pageUrl === next.favicon?.pageUrl &&
       previous.favicon?.capturedAt === next.favicon?.capturedAt)

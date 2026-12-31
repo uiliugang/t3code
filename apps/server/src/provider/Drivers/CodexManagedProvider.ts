@@ -43,7 +43,10 @@ import {
   probeCodexAppServerProvider,
   probeCodexSkillsForCwd,
 } from "../CodexProvider.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  DEFAULT_IDLE_READY_REFRESH_INTERVAL,
+  makeManagedServerProvider,
+} from "@t3tools/provider-core/server/managedProvider";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   type ProviderDriverCreateInput,
@@ -336,6 +339,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     haveSettingsChanged: () => false,
     initialSnapshot: () => pending,
     checkProvider: check,
+    idleReadyRefreshInterval: DEFAULT_IDLE_READY_REFRESH_INTERVAL,
   }).pipe(
     Effect.mapError(
       (cause) =>

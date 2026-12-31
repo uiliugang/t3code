@@ -468,7 +468,10 @@ describe("RepositoryScopePicker", () => {
         .elements()
         .map((el) => el.getAttribute("data-environment-id")),
     ).toEqual([ENV_A, ENV_B, envC, "all"]);
+    const selected = page.getByRole("option", { name: "All environments", exact: true });
+    await expect.element(selected).toHaveFocus();
     await userEvent.keyboard("{Escape}");
+    await expect.element(selected).not.toBeInTheDocument();
 
     await userEvent.click(page.getByRole("button", { name: "Start without repository" }));
     expect(onConfirm).toHaveBeenCalledExactlyOnceWith({

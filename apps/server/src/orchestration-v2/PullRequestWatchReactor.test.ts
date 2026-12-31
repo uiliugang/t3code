@@ -3662,4 +3662,187 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.deepEqual(yield* Queue.take(flags), { background: true, backgroundGit: true });
     }),
   );
+
+  it.effect(
+    "pauses watch polling while a thread is snoozed and resumes after the snooze expires",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId } = yield* createWatchedThread("snoozed");
+        const projectId = ProjectId.make(`${threadId}-project`);
+        const following = yield* Deferred.make<void>();
+        let fingerprints = 0;
+        let details = 0;
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                detail: (input) =>
+                  Effect.sync(() => {
+                    if (input.projectId === projectId) details += 1;
+                    return {
+                      ...watchedPullRequestDetail({
+                        projectId: input.projectId,
+                        number: input.number,
+                        at: "2026-10-02T12:00:00.000Z",
+                      }),
+                      checks: [
+                        { name: "ci", status: "success" as const, description: null, url: null },
+                      ],
+                    };
+                  }),
+                watchFingerprint: (input) =>
+                  Effect.sync(() => {
+                    if (input.projectId === projectId) fingerprints += 1;
+                    return { status: "steady", remarks: "" };
+                  }),
+                changes: () =>
+                  Stream.fromEffectDrain(Deferred.succeed(following, undefined)).pipe(
+                    Stream.concat(Stream.never),
+                  ),
+              }),
+            ),
+          ),
+        );
+        yield* reactor.start();
+        yield* Deferred.await(following);
+        const initialReads = details;
+        const initialFingerprints = fingerprints;
+        assert.isAbove(initialReads, 0);
+        assert.isAbove(initialFingerprints, 0);
+
+        const now = yield* DateTime.now;
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make(`${threadId}-snooze`),
+          threadId,
+          snoozedUntil: DateTime.formatIso(DateTime.add(now, { minutes: 10 })),
+        });
+
+        // Snoozed threads are skipped before any host detail/fingerprint request, but keep the watch.
+        yield* reactor.sweep;
+        assert.equal(details, initialReads);
+        assert.equal(fingerprints, initialFingerprints);
+        assert.isDefined((yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
+
+        // Advance past snoozedUntil: the next sweep resumes polling automatically.
+        yield* TestClock.adjust("11 minutes");
+        yield* reactor.sweep;
+        assert.isAbove(details, initialReads);
+        assert.isAbove(fingerprints, initialFingerprints);
+      }),
+  );
+
+  it.effect("keeps polling an armed auto-merge while its thread is snoozed", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId: plainThreadId } = yield* createWatchedThread("snoozed-plain");
+      const autoThreadId = ThreadId.make("pr-wake-snoozed-auto-merge");
+      const autoProjectId = ProjectId.make(`${autoThreadId}-project`);
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const autoKey = { host: "github.com", repository: "pingdotgg/t3code", number: 77 };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${autoThreadId}-create`),
+        threadId: autoThreadId,
+        projectId: autoProjectId,
+        title: "Snoozed auto-merge",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "feature",
+        worktreePath: process.cwd(),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${autoThreadId}-arm`),
+        threadId: autoThreadId,
+        ...autoKey,
+        watching: true,
+        until: "merged",
+        checksPending: true,
+        headSha: "abc1234def",
+        link: { url: "https://github.com/pingdotgg/t3code/pull/77", source: "manual" },
+        autoMerge: {
+          settleOnMerge: true,
+          mergeMethod: "squash",
+          pinnedHeadSha: "abc1234def",
+          armedAt: now,
+        },
+      });
+
+      const following = yield* Deferred.make<void>();
+      const reads = new Map<ProjectId, number>();
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (input) =>
+                Effect.sync(() => {
+                  reads.set(input.projectId, (reads.get(input.projectId) ?? 0) + 1);
+                  const detail = watchedPullRequestDetail({
+                    projectId: input.projectId,
+                    number: input.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  });
+                  return {
+                    ...detail,
+                    capabilities: {
+                      ...detail.capabilities,
+                      actions: ["merge" as const],
+                      mergeMethods: ["merge" as const, "squash" as const, "rebase" as const],
+                    },
+                    viewerPermissions: {
+                      ...detail.viewerPermissions,
+                      actions: ["merge" as const],
+                    },
+                    checks: [
+                      { name: "ci", status: "pending" as const, description: null, url: null },
+                    ],
+                  };
+                }),
+              watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "" }),
+              changes: () =>
+                Stream.fromEffectDrain(Deferred.succeed(following, undefined)).pipe(
+                  Stream.concat(Stream.never),
+                ),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.start();
+      yield* Deferred.await(following);
+      const plainProjectId = ProjectId.make(`${plainThreadId}-project`);
+      const initialPlain = reads.get(plainProjectId) ?? 0;
+      const initialAuto = reads.get(autoProjectId) ?? 0;
+      assert.isAbove(initialPlain, 0);
+      assert.isAbove(initialAuto, 0);
+
+      const snoozedUntil = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 10 }));
+      for (const [threadId, suffix] of [
+        [plainThreadId, "plain"],
+        [autoThreadId, "auto"],
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make(`${threadId}-snooze-${suffix}`),
+          threadId,
+          snoozedUntil,
+        });
+      }
+
+      yield* reactor.sweep;
+      assert.strictEqual(reads.get(plainProjectId) ?? 0, initialPlain);
+      assert.isAbove(reads.get(autoProjectId) ?? 0, initialAuto);
+      assert.isDefined(
+        (yield* orchestrator.getThreadShell(autoThreadId))?.pullRequests?.[0]?.watch?.autoMerge,
+      );
+    }),
+  );
 });

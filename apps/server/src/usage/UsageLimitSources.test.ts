@@ -583,14 +583,11 @@ it.effect(
       Effect.provide([
         passthroughSecrets,
         Layer.succeed(MeituanOidcService, {
+          ...MeituanOidcService.defaultValue(),
           readStatus: Effect.succeed({ authenticated: true, modifiedAt: null, mis: null }),
           refreshRootSession: Effect.succeed(true),
           tokenExchange: () => Effect.succeed("exchanged-token"),
-          invalidateAudience: () => Effect.void,
           syncMcmToken: Effect.succeed(true),
-          startLoginSession: Effect.die("unused"),
-          fetchWithMtcurl: () => Effect.succeed(null),
-          startKeepalive: Effect.void,
         }),
         ServerSettings.layerTest({
           providerInstances: {

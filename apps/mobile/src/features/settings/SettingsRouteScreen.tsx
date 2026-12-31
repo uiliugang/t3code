@@ -26,6 +26,7 @@ import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics
 import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { personalRelaySession } from "../cloud/mobileRelay";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -73,7 +74,11 @@ function useSettingsListPlacement() {
 }
 
 function SettingsListContent() {
-  return hasCloudPublicConfig() ? <ConfiguredSettingsRouteScreen /> : <LocalSettingsRouteScreen />;
+  return !personalRelaySession() && hasCloudPublicConfig() ? (
+    <ConfiguredSettingsRouteScreen />
+  ) : (
+    <LocalSettingsRouteScreen />
+  );
 }
 
 export function SettingsListScreen(props: {
@@ -136,7 +141,6 @@ function ConfiguredSettingsRouteScreen() {
           icon: "person.crop.circle",
           label: gt`T3 Account`,
           value: accountLabel,
-          disabled: !isLoaded,
           showNavigationChevron: true,
           onPress: openAccount,
         },
@@ -151,7 +155,17 @@ function LocalSettingsRouteScreen() {
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <SettingsList
-      connections={[environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length)]}
+      connections={[
+        {
+          id: "account",
+          icon: "person.crop.circle",
+          label: gt`Personal relay`,
+          value: personalRelaySession()?.relayUrl ?? gt`Sign in`,
+          showNavigationChevron: true,
+          onPress: openAccount,
+        },
+        environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
+      ]}
     />
   );
 }

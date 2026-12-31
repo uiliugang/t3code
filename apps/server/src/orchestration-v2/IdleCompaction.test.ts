@@ -1,3 +1,4 @@
+import { VerificationRunId, WorkItemId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -254,6 +255,7 @@ function botLaneLookupLayer(
       syncLane: unsupported,
       flushBeforeCompaction: onFlush,
       buildRecoveryAnchor: unsupported,
+      setWatchdogStateReader: () => Effect.void,
     }),
   );
 }
@@ -449,6 +451,7 @@ describe("IdleCompactionService", () => {
   it.effect.each([
     { mode: "onReturn", reads: 0 },
     { mode: "beforeCacheExpires", reads: 1 },
+    { mode: "beforeCacheExpires", verification: true, reads: 0 },
     { mode: "beforeCacheExpires", override: "off", reads: 0 },
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
     { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
@@ -472,6 +475,14 @@ describe("IdleCompactionService", () => {
           ...base,
           thread: {
             ...base.thread,
+            ...("verification" in test
+              ? {
+                  verificationRun: {
+                    runId: VerificationRunId.make("verification"),
+                    workItemId: WorkItemId.make("item"),
+                  },
+                }
+              : {}),
             providerInstanceId: selectedInstance,
             modelSelection: { ...base.thread.modelSelection, instanceId: selectedInstance },
           },

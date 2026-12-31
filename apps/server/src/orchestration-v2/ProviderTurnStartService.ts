@@ -50,6 +50,9 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
 import {
+  withSharedWorkspaceLease,
+  withSharedWorkspaceLeases,
+  withTurnStartExclusive,
   withTurnStartLease,
   withTurnStartReservation,
   withWorkspaceLeases,
@@ -1594,20 +1597,26 @@ export const layer: Layer.Layer<
       }
       const recreateResult = yield* Effect.result(
         Effect.gen(function* () {
-          const direct: RecreatedWorktree | void = yield* restoreMissingWorktree(
-            projection.thread,
-            {
-              beforeRecreate: (pending) =>
-                worktreeRestore
-                  .takeRecreated(projection.thread.id, {
-                    action: "record",
-                    projectId: projection.thread.projectId,
-                    worktreePath: pending.worktreePath,
-                    project: pending.project,
-                  })
-                  .pipe(Effect.asVoid),
-            },
-          );
+          const recreate = restoreMissingWorktree(projection.thread, {
+            beforeRecreate: (pending) =>
+              worktreeRestore
+                .takeRecreated(projection.thread.id, {
+                  action: "record",
+                  projectId: projection.thread.projectId,
+                  worktreePath: pending.worktreePath,
+                  project: pending.project,
+                })
+                .pipe(Effect.asVoid),
+          });
+          const exclusiveRecreate =
+            projection.thread.workspace === undefined &&
+            projection.thread.worktreePath !== null &&
+            (projection.thread.lineage.sideChat === true ||
+              projection.thread.lineage.readOnlyWorkspace === true ||
+              projection.thread.lineage.sharedReadOnly === true);
+          const direct: RecreatedWorktree | void = yield* exclusiveRecreate
+            ? withTurnStartExclusive(path.resolve(projection.thread.worktreePath!), recreate)
+            : recreate;
           if (direct !== undefined) return direct;
           if (
             projection.thread.workspace !== undefined ||
@@ -4230,6 +4239,10 @@ export const layer: Layer.Layer<
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
           let { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
+          const isReadOnlyShared =
+            thread.lineage.sideChat === true ||
+            thread.lineage.readOnlyWorkspace === true ||
+            thread.lineage.sharedReadOnly === true;
           let admission;
           if (input.launchSlot && isDelegatedAppThread(thread)) {
             const { runs, messages } = yield* projectionStore.getThreadRecords(
@@ -4249,8 +4262,9 @@ export const layer: Layer.Layer<
                 (message) => message.id === run.userMessageId && message.createdBy === "agent",
               )
             ) {
-              const worktreeCheckout =
-                thread.worktreePath ?? thread.workspace?.resources[0]?.checkoutRoot ?? null;
+              const worktreeCheckout = isReadOnlyShared
+                ? null
+                : (thread.worktreePath ?? thread.workspace?.resources[0]?.checkoutRoot ?? null);
               admission = yield* launches.acquire(
                 run.providerInstanceId,
                 thread.delegatedFrom?.threadId ?? thread.lineage.parentThreadId ?? thread.id,
@@ -4277,7 +4291,9 @@ export const layer: Layer.Layer<
             const workspace = thread.workspace;
             const roots = workspace.resources.map((resource) => resource.checkoutRoot);
             const turn = Effect.gen(function* () {
-              const providerTurn = yield* withWorkspaceLeases(roots, startSettled);
+              const providerTurn = yield* isReadOnlyShared
+                ? withSharedWorkspaceLeases(roots, startSettled)
+                : withWorkspaceLeases(roots, startSettled);
               if (
                 providerTurn === RETRY_ADMISSION ||
                 providerTurn === NATIVE_FORK_PENDING ||
@@ -4301,7 +4317,7 @@ export const layer: Layer.Layer<
               fileSystem,
               path,
               roots,
-              thread.lineage.sideChat === true || thread.lineage.readOnlyWorkspace === true
+              isReadOnlyShared
                 ? turn
                 : withWorkspaceLeases(
                     roots.map((root) => `checkout:${root}`),
@@ -4339,7 +4355,9 @@ export const layer: Layer.Layer<
                   path.resolve(cwd),
                   thread.worktreePath === null
                     ? startSettled
-                    : withTurnStartLease(path.resolve(thread.worktreePath), startSettled),
+                    : isReadOnlyShared
+                      ? withSharedWorkspaceLease(path.resolve(thread.worktreePath), startSettled)
+                      : withTurnStartLease(path.resolve(thread.worktreePath), startSettled),
                 );
           });
           // Keep the checkout's queue position across setup, without holding the git lease.

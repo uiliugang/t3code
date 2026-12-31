@@ -1,3 +1,4 @@
+import { VerifiedRun } from "./VerifiedRun";
 import { DraftFillButton } from "../requirements/DraftFillButton";
 import { ProjectTag, Disclosure } from "../requirements/RequirementPrimitives";
 import {
@@ -18,6 +19,8 @@ import {
   type WorkItemSource,
 } from "@t3tools/contracts";
 import {
+  supportsVerifiedRuns,
+  verificationReview,
   buildWorkItemContinuePrompt,
   selectWorkItemResultIds,
   workItemExecutionIsActive,
@@ -379,6 +382,9 @@ export function TaskDetail(props: {
   const [selectedExecutions, setSelectedExecutions] = useState<ReadonlyArray<WorkItemExecutionId>>(
     [],
   );
+  const gt = useGT();
+  const config = useEnvironmentServerConfig(environmentId);
+  const review = verificationReview(item);
   const active = item.executions.some(workItemExecutionIsActive);
   const openThread = (threadId: ThreadId, messageId?: string) => {
     if (messageId)
@@ -497,12 +503,32 @@ export function TaskDetail(props: {
           />
         ) : null}
       </Section>
+      {supportsVerifiedRuns(config?.environment.capabilities) && !item.delivery ? (
+        <Section title={gt`Verified Runs`}>
+          {item.verification ? (
+            <VerifiedRun
+              key={item.verification.runId}
+              environmentId={environmentId}
+              summary={item.verification}
+              parent={review.reverifyParent}
+              openThread={openThread}
+            />
+          ) : null}
+          <Text className="text-foreground-muted">{gt`Configure and approve new verification specifications on desktop or web.`}</Text>
+        </Section>
+      ) : null}
       <Section title={t("Agents")}>
         <View className="flex-row flex-wrap gap-3">
           <Button
             label={t("Add agents")}
             icon="plus"
-            disabled={props.disabled || item.archived || item.status === "done"}
+            disabled={
+              props.disabled ||
+              item.archived ||
+              review.active ||
+              item.status === "done" ||
+              (item.status === "in_review" && !!item.submission?.verificationEvidence)
+            }
             onPress={() => setAssigning(!assigning)}
           />
           {active ? (
@@ -514,7 +540,7 @@ export function TaskDetail(props: {
             />
           ) : null}
         </View>
-        {assigning ? (
+        {assigning && !review.active ? (
           <AgentAssignment
             environmentId={environmentId}
             item={item}
@@ -561,7 +587,11 @@ export function TaskDetail(props: {
               {!workItemExecutionIsActive(execution) && !item.archived && item.status !== "done" ? (
                 <Button
                   label={t("Retry agent")}
-                  disabled={props.disabled}
+                  disabled={
+                    props.disabled ||
+                    review.active ||
+                    (item.status === "in_review" && !!item.submission?.verificationEvidence)
+                  }
                   onPress={() =>
                     void props.run({
                       type: "start",
@@ -623,6 +653,28 @@ export function TaskDetail(props: {
             </Text>
           ))}
           <Text className="text-sm text-foreground-muted">v{item.submission.specRevision}</Text>
+          {item.submission.verificationEvidence ? (
+            <View className="gap-1.5 border-t border-border-subtle py-3">
+              <Text className="font-t3-medium">
+                {gt`Host verification`} ·{" "}
+                {new Date(item.submission.verificationEvidence.verifiedAt).toLocaleString()}
+              </Text>
+              <Text selectable className="font-mono text-xs text-foreground-muted">
+                {gt`Specification`} {item.submission.verificationEvidence.specHash.slice(0, 12)} ·{" "}
+                {gt`Candidate`}{" "}
+                {item.submission.verificationEvidence.manifest.candidateBundleSha.slice(0, 12)}
+              </Text>
+              {item.submission.verificationEvidence.manifest.repoSnapshots.map((repo) => (
+                <Text
+                  key={repo.repoKey}
+                  selectable
+                  className="font-mono text-xs text-foreground-muted"
+                >
+                  {repo.checkpointRef}
+                </Text>
+              ))}
+            </View>
+          ) : null}
           {item.submission.executionEvidence?.length ? (
             <>
               <Text className="font-t3-medium">{t("Selected execution evidence")}</Text>
@@ -666,7 +718,7 @@ export function TaskDetail(props: {
                 <Button
                   label={t("Accept task")}
                   tone="primary"
-                  disabled={props.disabled || active}
+                  disabled={props.disabled || !review.canAccept}
                   onPress={() =>
                     void props.run({
                       type: "review",
@@ -680,7 +732,7 @@ export function TaskDetail(props: {
                 />
                 <Button
                   label={t("Request changes")}
-                  disabled={props.disabled || active}
+                  disabled={props.disabled || active || review.active}
                   onPress={() =>
                     void props.run({
                       type: "review",
@@ -697,7 +749,11 @@ export function TaskDetail(props: {
           ) : null}
         </Section>
       ) : null}
-      {!item.archived && item.status !== "done" && item.status !== "in_review" ? (
+      {!item.delivery &&
+      !review.active &&
+      !item.archived &&
+      item.status !== "done" &&
+      item.status !== "in_review" ? (
         <Section title={t("Submit for review")}>
           <Field
             label={t("Delivery summary")}
@@ -730,7 +786,12 @@ export function TaskDetail(props: {
         {item.status === "todo" || item.status === "in_progress" ? (
           <Button
             label={t(item.status === "todo" ? "Mark in progress" : "Move to to do")}
-            disabled={props.disabled || item.archived || (active && item.status === "in_progress")}
+            disabled={
+              props.disabled ||
+              item.archived ||
+              review.active ||
+              (active && item.status === "in_progress")
+            }
             onPress={() =>
               void props.run({
                 type: "move",
@@ -758,7 +819,7 @@ export function TaskDetail(props: {
         ) : null}
         <Button
           label={t(item.archived ? "Restore task" : "Archive task")}
-          disabled={props.disabled || active}
+          disabled={props.disabled || active || review.active}
           onPress={() =>
             void props.run({
               type: "archive",

@@ -304,6 +304,72 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
   expect(panel().surfaces).toHaveLength(1);
 });
 
+it("opens a connected remote subagent beside the thread, and in main view with the modifier", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const localEnv = EnvironmentId.make("local");
+  const remoteEnv = EnvironmentId.make("remote-peer");
+  const remoteChildId = ThreadId.make("remote-child");
+  state.connectedEnvironment = remoteEnv;
+  state.remoteShells.set(`${remoteEnv}/${remoteChildId}`, { title: "Remote check" });
+  state.projection = {
+    ...projection,
+    subagents: [
+      {
+        id: NodeId.make("remote-agent"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "remote",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: null,
+        remoteChild: {
+          environmentId: remoteEnv,
+          threadId: remoteChildId,
+          label: "GM3Pro",
+        },
+        nativeTaskRef: null,
+        prompt: "Check logs",
+        title: "Remote check",
+        model: null,
+        status: "running",
+        result: null,
+        startedAt: projection.thread.updatedAt,
+        completedAt: null,
+        updatedAt: projection.thread.updatedAt,
+      },
+    ],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={localEnv}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+  const child = screen.getByRole("button", { name: /Remote check/ });
+  const panelRef = scopeThreadRef(localEnv, projection.thread.id);
+  const panel = () =>
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef);
+  await child.click();
+  expect(panel()).toMatchObject({
+    isOpen: true,
+    activeSurfaceId: "thread:remote-peer:remote-child",
+    surfaces: [{ kind: "thread", threadId: remoteChildId, environmentId: remoteEnv }],
+  });
+  expect(screen.router?.state.location.pathname).toBe("/");
+
+  await child.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/remote-peer/remote-child"),
+  );
+  expect(panel().surfaces).toHaveLength(1);
+});
+
 it("lays a right-to-left parent thread title out right to left", async () => {
   setup();
   const parentTitle = "مراجعة صفحة الإعدادات قبل إطلاق النسخة الجديدة";

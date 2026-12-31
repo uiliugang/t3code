@@ -13,7 +13,11 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BootService from "../cloud/bootService.ts";
 import * as CliState from "../cloud/CliState.ts";
-import { CLOUD_ENDPOINT_RUNTIME_CONFIG, CLOUD_LINK_REVOKED } from "../cloud/config.ts";
+import {
+  CLOUD_ENDPOINT_RUNTIME_CONFIG,
+  CLOUD_LINK_REVOKED,
+  CLOUD_LINKED_USER_ID,
+} from "../cloud/config.ts";
 import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
 import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
@@ -21,6 +25,8 @@ import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import {
+  checkRelayChoice,
+  personalRelayFlag,
   connectSubcommands,
   disconnectCloud,
   headlessFlag,
@@ -34,6 +40,7 @@ import {
   hostRequestFlags,
   requestHostEnrollment,
 } from "./connectRequest.ts";
+import { addStandbyIfLinked } from "./connectRelay.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import * as CliService from "./service.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
@@ -60,6 +67,7 @@ interface Setup {
   readonly connect: boolean | null;
   /** T3 Connect revoked the link; `t3 connect` links again. */
   readonly connectRevoked: boolean;
+  readonly personal: boolean;
   readonly lan: boolean;
   /** An installed service with no T3CODE_LAN or T3CODE_HOST keeps the old default: on. */
   readonly lanFromOldDefault: boolean;
@@ -88,7 +96,11 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
     .pipe(Config.option)
     .parse(ConfigProvider.fromEnv({ env: entries }));
   const secrets = yield* ServerSecretStore.ServerSecretStore;
-  const { hasCloudPublicConfig: cloudEnabled } = yield* UpConnectHooks;
+  const user = yield* secrets.get(CLOUD_LINKED_USER_ID);
+  const personal =
+    (Option.isSome(user) && new TextDecoder().decode(user.value) === "personal") ||
+    Option.isSome(yield* secrets.get(CliState.CLOUD_CLI_PERSONAL_RELAY_SECRET));
+  const cloudEnabled = (yield* UpConnectHooks).hasCloudPublicConfig || personal;
   const connectRevoked = cloudEnabled && Option.isSome(yield* secrets.get(CLOUD_LINK_REVOKED));
   const connect = cloudEnabled
     ? connectEnabled({
@@ -104,6 +116,7 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
     service,
     connect,
     connectRevoked,
+    personal,
     lan: Option.getOrElse(lan, () => servesThisHome),
     lanFromOldDefault: Option.isNone(lan) && servesThisHome && entries.T3CODE_HOST === undefined,
     host: entries.T3CODE_HOST,
@@ -190,7 +203,9 @@ const formatSetup = (setup: Setup, hints: Hints) => {
           [
             "T3 Connect",
             setup.connect
-              ? "on · your T3 account"
+              ? setup.personal
+                ? "on · personal relay"
+                : "on · your T3 account"
               : setup.connectRevoked
                 ? `off · link revoked. Run \`${hints.connect}\`.`
                 : "off",
@@ -223,10 +238,19 @@ const formatSetup = (setup: Setup, hints: Hints) => {
   ].join("\n");
 };
 
-const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints) =>
+const formatNextSteps = (
+  routes: Routes,
+  serviceInstalled: boolean,
+  hints: Hints,
+  personal = false,
+) =>
   [
     ...(routes.connect
-      ? ["On your other device, sign in to T3 Connect with the same account."]
+      ? [
+          personal
+            ? "On your other device, sign in to the same personal relay."
+            : "On your other device, sign in to T3 Connect with the same account.",
+        ]
       : []),
     ...(routes.lan ? [`Run \`${hints.pair}\`. Use the code on your other device.`] : []),
     ...(routes.connect || routes.lan
@@ -245,6 +269,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   readonly connect: Option.Option<boolean>;
   readonly lan: Option.Option<boolean>;
   readonly yes: boolean;
+  readonly relay?: Option.Option<string>;
   readonly headless: boolean;
 }) {
   const { baseDir } = yield* ServerConfig.ServerConfig;
@@ -263,7 +288,12 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       baseDir,
     });
   }
-  if (before.connect === null && Option.getOrElse(flags.connect, () => false)) {
+  if (flags.relay) yield* checkRelayChoice(flags.relay);
+  if (
+    before.connect === null &&
+    Option.getOrElse(flags.connect, () => false) &&
+    !Option.isSome(flags.relay ?? Option.none())
+  ) {
     return yield* new CliError.UserError({
       cause: "connect",
       userMessage: "T3 Connect is unavailable in this build.",
@@ -350,6 +380,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   if (routes.connect && !current.connect) {
     const linked = yield* connectHooks.linkEnvironmentForConnect({
       headless: flags.headless,
+      ...(flags.relay ? { relay: flags.relay } : {}),
       installRelayClient: true,
     });
     if (linked === null) return;
@@ -478,6 +509,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       { connect: after.connect === true, lan: after.lan },
       after.service.installed,
       hints,
+      after.personal,
     )}`,
   );
 });
@@ -520,6 +552,7 @@ export const upCommand = Command.make("up", {
 );
 
 export const connectCommand = Command.make("connect", {
+  relay: personalRelayFlag,
   ...projectLocationFlags,
   headless: headlessFlag,
   ...hostRequestFlags,
@@ -533,12 +566,22 @@ export const connectCommand = Command.make("connect", {
       command: "t3 connect --for you@example.com --json",
       description: "Ask to join that account. Approve from a signed-in device, even hours later.",
     },
+    {
+      command: "t3 connect --relay https://relay.example.com",
+      description: "绑定个人中继。已有绑定时添加为备用，不切换当前隧道。",
+    },
     { command: "t3 connect request status", description: "Check that request." },
   ]),
   Command.withHandler((flags) =>
     runCloudCommand(
       flags,
       Effect.gen(function* () {
+        if (Option.isSome(flags.for) && Option.isSome(flags.relay)) {
+          return yield* new CliError.UserError({
+            cause: "connect",
+            userMessage: "--relay cannot be combined with --for.",
+          });
+        }
         if (Option.isSome(flags.for)) {
           return yield* requestHostEnrollment({
             baseDir: flags.baseDir,
@@ -551,6 +594,10 @@ export const connectCommand = Command.make("connect", {
             cause: "connect",
             userMessage: "--json needs --for.",
           });
+        }
+        if (Option.isSome(flags.relay)) {
+          yield* requireConnectAllowed;
+          if (yield* addStandbyIfLinked(flags.relay.value)) return;
         }
         return yield* setUp({
           ...flags,

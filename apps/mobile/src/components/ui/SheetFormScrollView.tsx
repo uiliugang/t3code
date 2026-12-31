@@ -15,6 +15,7 @@ export function SheetFormScrollView({
   return (
     <ScrollView
       ref={ref}
+      nestedScrollEnabled
       className="flex-1 bg-sheet-solid"
       contentInsetAdjustmentBehavior="automatic"
       automaticallyAdjustKeyboardInsets

@@ -188,6 +188,14 @@ export interface MeituanOidcServiceShape {
   ) => Effect.Effect<string | null>;
   readonly invalidateAudience: (audience: string) => Effect.Effect<void>;
   readonly syncMcmToken: Effect.Effect<boolean>;
+  readonly startCodeLogin: Effect.Effect<
+    {
+      readonly state: string;
+      readonly codeUrl: string;
+      readonly submitCode: (code: string) => Effect.Effect<boolean>;
+    },
+    MeituanOidcError
+  >;
   readonly startLoginSession: Effect.Effect<MeituanOidcLoginSession, MeituanOidcError, Scope.Scope>;
   readonly fetchWithMtcurl: (
     input: MeituanOidcMtcurlFetchInput,
@@ -204,6 +212,11 @@ export class MeituanOidcService extends Context.Reference<MeituanOidcServiceShap
       tokenExchange: () => Effect.succeed(null),
       invalidateAudience: () => Effect.void,
       syncMcmToken: Effect.succeed(false),
+      startCodeLogin: Effect.fail(
+        new MeituanOidcError({
+          detail: "Meituan OIDC service is not configured on this environment.",
+        }),
+      ),
       startLoginSession: Effect.fail(
         new MeituanOidcError({
           detail: "Meituan OIDC service is not configured on this environment.",
@@ -685,12 +698,40 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
     },
   );
 
-  const startLoginSessionFn = Effect.fn("MeituanOidcService.startLoginSession")(function* () {
+  const prepareLogin = Effect.fn("MeituanOidcService.prepareLogin")(function* () {
     const codeVerifier = Base64Url.encode(yield* random.randomBytes(48));
     const codeChallenge = Base64Url.encode(
       yield* digest.digest(Digest.sha256, new TextEncoder().encode(codeVerifier)),
     );
     const state = Hex.encode(yield* random.randomBytes(16));
+    const authorizeParams = fixedOidcParams();
+    authorizeParams.set("scope", "profile");
+    authorizeParams.set("response_type", "code");
+    authorizeParams.set("client_id", clientId);
+    authorizeParams.set("state", state);
+    authorizeParams.set("code_challenge_method", "S256");
+    authorizeParams.set("code_challenge", codeChallenge);
+
+    const authorizeUrl = (redirectUri: string) => {
+      authorizeParams.set("redirect_uri", redirectUri);
+      return `${origin}/sson/auth/oidc/v1/authorize?${authorizeParams.toString()}`;
+    };
+    return { authorizeUrl, state, codeVerifier };
+  });
+
+  const startCodeLogin = Effect.fn("MeituanOidcService.startCodeLogin")(function* () {
+    const { authorizeUrl, state, codeVerifier } = yield* prepareLogin();
+    return {
+      state,
+      codeUrl: authorizeUrl(`${origin}/websso/callback-code?original-url=%2F`),
+      // The SSO CLI manual_input flow returns only the code. PKCE binds it to this login.
+      submitCode: (code: string) =>
+        exchangeCodeForRootTokens(code, "", codeVerifier).pipe(Effect.orElseSucceed(() => false)),
+    };
+  });
+
+  const startLoginSessionFn = Effect.fn("MeituanOidcService.startLoginSession")(function* () {
+    const { authorizeUrl, state, codeVerifier } = yield* prepareLogin();
     const completed = yield* Deferred.make<boolean>();
     const services = yield* Effect.context<never>();
     const runWithServices = Effect.runPromiseWith(services);
@@ -766,18 +807,10 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
         }),
     );
 
-    const redirectUri = `http://localhost:${bound.port}/websso/oauth/callback?original-url=%2F`;
-    const authorizeParams = fixedOidcParams();
-    authorizeParams.set("scope", "profile");
-    authorizeParams.set("response_type", "code");
-    authorizeParams.set("client_id", clientId);
-    authorizeParams.set("state", state);
-    authorizeParams.set("code_challenge_method", "S256");
-    authorizeParams.set("code_challenge", codeChallenge);
-    authorizeParams.set("redirect_uri", redirectUri);
-
     return {
-      authorizeUrl: `${origin}/sson/auth/oidc/v1/authorize?${authorizeParams.toString()}`,
+      authorizeUrl: authorizeUrl(
+        `http://localhost:${bound.port}/websso/oauth/callback?original-url=%2F`,
+      ),
       waitForCompletion: Deferred.await(completed),
     } satisfies MeituanOidcLoginSession;
   });
@@ -1103,6 +1136,7 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
     tokenExchange,
     invalidateAudience,
     syncMcmToken,
+    startCodeLogin: Effect.suspend(() => startCodeLogin()),
     startLoginSession,
     fetchWithMtcurl,
     startKeepalive,

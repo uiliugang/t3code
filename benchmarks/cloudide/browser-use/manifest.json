@@ -1,0 +1,379 @@
+{
+  "schemaVersion": "1.0.0",
+  "suite": "browser-use-cloudide-benchmark",
+  "description": "Portable CloudIDE-ready Browser Use benchmark comparing T3 Code ServerBrowser/PreviewAutomation against mainstream open-source browser automation solutions.",
+  "pinnedSharedChromium": {
+    "name": "chrome-headless-shell",
+    "version": "159.0.8154.112",
+    "source": "apps/server/src/preview/PreviewBrowser.ts",
+    "archives": {
+      "linux64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip",
+        "bytes": 131970436,
+        "sha256": "698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802"
+      },
+      "linux-arm64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux-arm64/chrome-headless-shell-linux-arm64.zip",
+        "bytes": 130065932,
+        "sha256": "c9133d3f2ab193c266b6b5611e65d30813c8168896e15d00440df4030757bd00"
+      },
+      "mac-arm64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+        "bytes": 105866992,
+        "sha256": "8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d8fddc9714a54"
+      },
+      "mac-x64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-x64/chrome-headless-shell-mac-x64.zip",
+        "bytes": 112225692,
+        "sha256": "07deeee4d25bd2e561f7c5c215dd777e0d691f2088956f73d473323a8d3075a8"
+      }
+    }
+  },
+  "cloudIdeDefaults": {
+    "benchHome": "${HOME}/.cache/t3-bench/browser-use",
+    "forbiddenCleanupPaths": ["${HOME}/.t3/userdata", "${HOME}/.t3/secrets", "${HOME}/.ssh"],
+    "requiredDiskFreeMB": 2500,
+    "recommendedRamMB": 4096,
+    "sandboxFallbackEnv": {
+      "T3CODE_SERVER_BROWSER_SANDBOX": "0"
+    }
+  },
+  "exitCodes": {
+    "0": "SUCCESS: All requested runnable arms completed and reports were emitted.",
+    "2": "INVALID_ARGS: Bad CLI arguments or missing required flags.",
+    "10": "ENV_PROBE_FAILED: Unsupported OS/arch or missing critical baseline tools (curl/tar/unzip).",
+    "11": "MISSING_T3_REPO: T3 Code arm selected but --t3-repo path is invalid or uninstalled.",
+    "12": "BROWSER_LAUNCH_BLOCKED: Chromium failed missing shared libs or sandbox check even after rootless fallback.",
+    "20": "PARTIAL_SUCCESS: At least one arm passed and at least one arm was skipped/failed (inspect results.json).",
+    "30": "ALL_ARMS_FAILED: No arm produced valid benchmark samples."
+  },
+  "fairnessInvariants": [
+    "All Chromium-based headless arms share the exact same chrome-headless-shell 159.0.8154.112 binary unless explicitly flagged as requiresFullChrome.",
+    "All arms execute against the same local deterministic HTTP fixture server (scripts/metrics/browser/fixtures.ts) with zero external internet access.",
+    "Each arm runs N rounds (default 3) sequentially on an idle host; primary latency metrics use median and P90.",
+    "Token counts use the same deterministic BPE-like estimator (scripts/metrics/browser/report.ts) across all arms.",
+    "Layer 2 Agent tasks (T1-T6) must use the same LLM model, temperature/thinking effort, and deterministic Ground Truth grader.",
+    "Never touch ~/.t3/userdata or kill processes by global pattern; terminate only spawned child PIDs."
+  ],
+  "arms": [
+    {
+      "id": "t3code",
+      "displayName": "T3 Code (ServerBrowser + PreviewAutomation MCP)",
+      "tier": "core",
+      "role": "subject",
+      "runtime": "node",
+      "protocol": "t3-mcp-inprocess",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "repo-vp",
+      "capabilities": {
+        "layer1": true,
+        "layer2": true,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": true,
+        "secretRedaction": true,
+        "sandboxedScript": true
+      },
+      "notes": "Exercises real T3 Code MCP preview handlers -> PreviewAutomationBroker -> ServerBrowser -> SnapshotPipeline via apps/server/benchmarks/browserMetricsDriver.ts."
+    },
+    {
+      "id": "playwright-mcp",
+      "displayName": "Playwright MCP (@playwright/mcp)",
+      "tier": "core",
+      "role": "competitor",
+      "runtime": "node",
+      "protocol": "mcp-stdio",
+      "package": "@playwright/mcp@latest",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "npm-isolated",
+      "capabilities": {
+        "layer1": true,
+        "layer2": true,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": false,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      }
+    },
+    {
+      "id": "playwright-cli",
+      "displayName": "Playwright CLI (@playwright/cli)",
+      "tier": "core",
+      "role": "competitor",
+      "runtime": "node",
+      "protocol": "cli-daemon",
+      "package": "@playwright/cli@latest",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "npm-isolated",
+      "capabilities": {
+        "layer1": true,
+        "layer2": true,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": false,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      }
+    },
+    {
+      "id": "agent-browser",
+      "displayName": "Vercel agent-browser",
+      "tier": "core",
+      "role": "competitor",
+      "runtime": "node-rust",
+      "protocol": "cli-daemon-cdp",
+      "package": "agent-browser@latest",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "npm-isolated",
+      "capabilities": {
+        "layer1": true,
+        "layer2": true,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": true,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      }
+    },
+    {
+      "id": "chrome-devtools-mcp",
+      "displayName": "Google Chrome DevTools MCP",
+      "tier": "core",
+      "role": "competitor",
+      "runtime": "node",
+      "protocol": "mcp-stdio",
+      "package": "chrome-devtools-mcp@latest",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "npm-isolated",
+      "capabilities": {
+        "layer1": true,
+        "layer2": true,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": false,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      }
+    },
+    {
+      "id": "cdp-use",
+      "displayName": "cdp-use (Raw Python CDP Lower Bound)",
+      "tier": "core",
+      "role": "reference-lower-bound",
+      "runtime": "python",
+      "protocol": "raw-cdp",
+      "package": "cdp-use",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "uv-venv",
+      "capabilities": {
+        "layer1": true,
+        "layer2": false,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": false,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      }
+    },
+    {
+      "id": "browser-use",
+      "displayName": "browser-use (Python Agent / Code-Mode MCP)",
+      "tier": "core",
+      "role": "competitor",
+      "runtime": "python",
+      "protocol": "mcp-code-mode",
+      "package": "browser-use",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "uv-venv",
+      "capabilities": {
+        "layer1": true,
+        "layer2": true,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": false,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      },
+      "notes": "Layer 1 drives browser-use headless session/code-mode without LLM; autonomous Agent loop requires LLM API key."
+    },
+    {
+      "id": "pinchtab",
+      "displayName": "PinchTab (Go HTTP + CDP Bridge)",
+      "tier": "extended",
+      "role": "competitor",
+      "runtime": "go-binary",
+      "protocol": "http-cdp",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "binary-release",
+      "capabilities": {
+        "layer1": true,
+        "layer2": true,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": true,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      }
+    },
+    {
+      "id": "lightpanda",
+      "displayName": "Lightpanda (Zig Native Headless Engine + MCP)",
+      "tier": "extended",
+      "role": "reference-nonvisual-lower-bound",
+      "runtime": "zig-binary",
+      "protocol": "mcp-stdio-or-cdp",
+      "browserEngine": "lightpanda-native",
+      "requiresFullChrome": false,
+      "requiresLlmKey": false,
+      "cloudIdeSupport": "full",
+      "installMethod": "binary-release",
+      "capabilities": {
+        "layer1": true,
+        "layer2": true,
+        "pixelScreenshot": false,
+        "multiIframe": false,
+        "diffSnapshot": true,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      },
+      "notes": "Non-visual Zig engine without pixel compositor; expected to fail visual/iframe tasks (T3/T5) while establishing the DOM latency lower bound."
+    },
+    {
+      "id": "stagehand",
+      "displayName": "Stagehand (@browserbasehq/stagehand)",
+      "tier": "optional-heavy",
+      "role": "competitor",
+      "runtime": "node",
+      "protocol": "sdk-extension-rpc",
+      "package": "@browserbasehq/stagehand@latest",
+      "browserEngine": "full-chrome-for-testing",
+      "requiresFullChrome": true,
+      "requiresLlmKey": true,
+      "cloudIdeSupport": "conditional",
+      "installMethod": "npm-isolated",
+      "capabilities": {
+        "layer1": true,
+        "layer2": false,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": false,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      },
+      "notes": "Requires full Chrome for Testing (Extensions.loadUnpacked is unsupported in chrome-headless-shell). AI primitives (act/extract/observe) require an LLM key."
+    },
+    {
+      "id": "midscene",
+      "displayName": "Midscene.js (@midscene/web, Pure Vision VLM)",
+      "tier": "optional-vlm",
+      "role": "competitor",
+      "runtime": "node",
+      "protocol": "vlm-pixel-grounding",
+      "package": "@midscene/web@latest",
+      "browserEngine": "shared-chrome-headless-shell",
+      "requiresFullChrome": false,
+      "requiresLlmKey": true,
+      "cloudIdeSupport": "conditional",
+      "installMethod": "npm-isolated",
+      "capabilities": {
+        "layer1": false,
+        "layer2": true,
+        "pixelScreenshot": true,
+        "multiIframe": true,
+        "diffSnapshot": false,
+        "secretRedaction": false,
+        "sandboxedScript": false
+      },
+      "notes": "Pure vision paradigm (UI-TARS / Qwen-VL / GPT-4o Vision). Participates in Layer 2 visual/canvas tasks when MIDSCENE_MODEL_API_KEY is configured."
+    }
+  ],
+  "layer1Fixtures": [
+    {
+      "id": "M1",
+      "route": "/m1-simple",
+      "focus": "Cold launch, first snapshot, and click latency"
+    },
+    {
+      "id": "M2",
+      "route": "/m2-single,/m2-iframes",
+      "focus": "20/200-char typing & fill in single-frame vs multi-iframe"
+    },
+    {
+      "id": "M3",
+      "route": "/m3-table",
+      "focus": "1,500-node SaaS table full / interactive / diff snapshot latency & tokens"
+    },
+    {
+      "id": "M4",
+      "route": "/m4-hidpi",
+      "focus": "2x HiDPI visual screenshot latency & payload bytes"
+    },
+    {
+      "id": "M5",
+      "route": "/m5-workflow",
+      "focus": "10-step deployment workflow sequential vs batch/script"
+    },
+    {
+      "id": "M6",
+      "route": "/m6-security",
+      "focus": "5-secret redaction across password, CSS mask, Shadow DOM, iframe, data URL"
+    }
+  ],
+  "layer2Tasks": [
+    {
+      "id": "T1",
+      "route": "/m5-workflow",
+      "focus": "Multi-step release form + async validation + receipt verification"
+    },
+    {
+      "id": "T2",
+      "route": "/m3-table",
+      "focus": "1,500-node table filtering + pagination + page-2 top-5 extraction"
+    },
+    {
+      "id": "T3",
+      "route": "/m2-iframes",
+      "focus": "Cross-iframe auth submit + postMessage parent state confirmation"
+    },
+    {
+      "id": "T4",
+      "route": "/t4-spa-error",
+      "focus": "SPA async fetch HTTP 503 diagnosis (errorCode + traceId + console)"
+    },
+    {
+      "id": "T5",
+      "route": "/m4-hidpi",
+      "focus": "Dark color scheme + 390x844 mobile viewport + DOMRect non-overlap + screenshot"
+    },
+    {
+      "id": "T6",
+      "route": "/t6-crud",
+      "focus": "Login + create + rename + window.confirm delete + empty-state check"
+    }
+  ]
+}

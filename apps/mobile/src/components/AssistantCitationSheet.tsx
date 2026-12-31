@@ -56,6 +56,7 @@ export function AssistantCitationSheet(props: {
       dismissDisabled={commentTooLong}
     >
       <ScrollView
+        nestedScrollEnabled
         contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "automatic" : "never"}
         automaticallyAdjustKeyboardInsets
         contentContainerStyle={{

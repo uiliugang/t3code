@@ -1,9 +1,16 @@
 import {
   AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
+  LocalBotDiagnosticsNoiseReply,
+  LocalBotDiagnosticsNoiseRequest,
   LocalDeviceNoiseRequest,
   LocalDeviceNoiseReply,
 } from "@t3tools/contracts";
-import { SessionStore, LOCAL_NOISE_DEVICE_SUBJECT } from "./SessionStore.ts";
+import {
+  SessionStore,
+  LOCAL_NOISE_BOT_DIAGNOSTICS_SUBJECT,
+  LOCAL_NOISE_DEVICE_SUBJECT,
+} from "./SessionStore.ts";
 import { PeerTrust, type PeerPrincipal } from "../peer/noiseTrust.ts";
 import { timingSafeEqual } from "effect/crypto/Mac";
 import {
@@ -65,6 +72,30 @@ const decideLocalDevice = Effect.fn("connectNoise.decideLocalDevice")(
         ? auth.revokePairingLink(input.target)
         : auth.revokeConnectDevice(input.target);
     return { status: "decided", changed } as const;
+  },
+  Effect.orElseSucceed(() => ({ status: "rejected" }) as const),
+);
+const decodeLocalBotDiagnostics = Schema.decodeOption(
+  Schema.fromJsonString(LocalBotDiagnosticsNoiseRequest),
+);
+const encodeLocalBotDiagnostics = Schema.encodeEffect(
+  Schema.fromJsonString(LocalBotDiagnosticsNoiseReply),
+);
+type ServeLocalBotDiagnostics<R> = (
+  session: EnvironmentAuth.AuthenticatedSession,
+  socket: Socket.Socket,
+) => Effect.Effect<HttpServerResponse.HttpServerResponse, never, R>;
+const decideLocalBotDiagnostics = Effect.fn("connectNoise.decideLocalBotDiagnostics")(
+  function* (input: LocalBotDiagnosticsNoiseRequest, serveEnabled: boolean) {
+    const session = yield* (yield* SessionStore).verify(input.token);
+    if (
+      session.method !== "bearer-access-token" ||
+      session.subject !== LOCAL_NOISE_BOT_DIAGNOSTICS_SUBJECT ||
+      !session.scopes.includes(AuthOrchestrationReadScope) ||
+      !serveEnabled
+    )
+      return { status: "rejected" } as const;
+    return { status: "ready", session } as const;
   },
   Effect.orElseSucceed(() => ({ status: "rejected" }) as const),
 );
@@ -141,7 +172,7 @@ const authenticate = Effect.fn("connectNoise.authenticate")(function* (
       : { reply: { status: "approved" } };
 });
 
-export const routeLayer = <R>(
+export const routeLayer = <R, R2 = never>(
   serve: (
     request: HttpServerRequest.HttpServerRequest,
     session: EnvironmentAuth.AuthenticatedSession,
@@ -158,6 +189,7 @@ export const routeLayer = <R>(
     principal: PeerPrincipal,
     socket: Socket.Socket,
   ) => Effect.Effect<HttpServerResponse.HttpServerResponse, never, R>,
+  serveLocalBotDiagnostics?: ServeLocalBotDiagnostics<R2>,
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -216,6 +248,28 @@ export const routeLayer = <R>(
               const reply = yield* decideLocalDevice(decision.value);
               yield* writer.write(peer.write(Buffer.from(yield* encodeLocalDevice(reply))));
               return HttpServerResponse.empty();
+            }
+            const botDiagnostics = decodeLocalBotDiagnostics(text);
+            if (Option.isSome(botDiagnostics)) {
+              const decision = yield* decideLocalBotDiagnostics(
+                botDiagnostics.value,
+                serveLocalBotDiagnostics !== undefined,
+              );
+              yield* writer.write(
+                peer.write(
+                  Buffer.from(
+                    yield* encodeLocalBotDiagnostics(
+                      decision.status === "ready" ? { status: "ready" } : { status: "rejected" },
+                    ),
+                  ),
+                ),
+              );
+              if (decision.status !== "ready") return HttpServerResponse.empty();
+              return {
+                localBotDiagnostics: true as const,
+                session: decision.session,
+                socket: makeNoiseRpcSocket(reader, writer, peer),
+              };
             }
             const host = decodePeer(text);
             if (Option.isSome(host)) {
@@ -293,6 +347,8 @@ export const routeLayer = <R>(
             return yield* servePeer!(request, result.value.host, result.value.socket);
           if ("guest" in result.value && result.value.guest)
             return yield* serveGuest!(request, result.value.guest, result.value.socket);
+          if ("localBotDiagnostics" in result.value && result.value.localBotDiagnostics)
+            return yield* serveLocalBotDiagnostics!(result.value.session, result.value.socket);
           return yield* serve(
             request,
             result.value.session,

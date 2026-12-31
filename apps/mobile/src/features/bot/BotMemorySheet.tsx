@@ -532,6 +532,7 @@ function BotMemorySheetContent(props: {
           onBack: () => setScopePickerTarget(null),
           children: (
             <ScrollView
+              nestedScrollEnabled
               className="flex-1"
               contentInsetAdjustmentBehavior="automatic"
               contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 32 }}
@@ -581,6 +582,7 @@ function BotMemorySheetContent(props: {
             onBack: () => setKindPickerTarget(null),
             children: (
               <ScrollView
+                nestedScrollEnabled
                 className="flex-1"
                 contentInsetAdjustmentBehavior="automatic"
                 contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 32 }}
@@ -652,6 +654,7 @@ function BotMemorySheetContent(props: {
         }
       >
         <ScrollView
+          nestedScrollEnabled
           className="flex-1"
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"

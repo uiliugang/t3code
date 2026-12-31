@@ -122,6 +122,8 @@ export class WorkspaceProvisioner extends Context.Service<
       readonly strategy: OrchestrationV2ThreadLaunchWorkspaceStrategy;
       readonly generatedBranchName?: GitVcsDriver.CreateWorktreeOptions["generatedBranchName"];
       readonly childWorktree?: boolean;
+      readonly skipTaskBranch?: boolean;
+      readonly canSwitchTaskBranch?: (cwd: string) => Effect.Effect<boolean>;
       readonly carryChanges?: boolean;
       readonly carrySourceThreadId?: ThreadId;
       readonly carrySourceBranch?: string | null;
@@ -357,11 +359,14 @@ export const layer = Layer.effect(
                         : root.sourcePath
                     : null;
                   const taskBranch =
-                    root.defaultSelected && input.strategy.type === "root"
+                    root.defaultSelected && input.strategy.type === "root" && !input.skipTaskBranch
                       ? yield* git.prepareTaskBranch({
                           cwd: root.sourcePath,
                           branch: `t3/${token.slice(0, 8)}`,
                           startFromOrigin: projectSettings?.newWorktreesStartFromOrigin ?? true,
+                          ...(input.canSwitchTaskBranch === undefined
+                            ? {}
+                            : { canSwitchBranch: input.canSwitchTaskBranch(root.sourcePath) }),
                         })
                       : null;
                   let baseRef: string;

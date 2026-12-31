@@ -2,6 +2,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import * as MeituanOidcLogin from "./meituan/MeituanOidcLoginService.ts";
 import { NoiseGuestCall } from "./auth/noiseGuestContext.ts";
+import * as VerificationService from "./verification/VerificationService.ts";
+import * as VerificationCommandApprovalWrites from "./verification/VerificationCommandApprovalWrites.ts";
 import * as WorkItems from "./work-items/WorkItemService.ts";
 import * as DeliveryAutomation from "./work-items/DeliveryAutomationService.ts";
 import * as DeliverySync from "./work-items/DeliverySyncReactor.ts";
@@ -347,7 +349,7 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import { makeNoiseHttpBridge } from "./auth/noiseHttp.ts";
+import { makeNoiseHttpBridge, serveLocalBotDiagnostics } from "./auth/noiseHttp.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import type * as Socket from "effect/socket/Socket";
 import { serveNoiseMedia } from "./auth/noiseMedia.ts";
@@ -1493,6 +1495,7 @@ type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>
 // the group, so its type cost grows with handlers × RPCs. Register remaining
 // handlers in two disjoint groups to stay below TypeScript's instantiation limit.
 const SPLIT_WS_RPC_PREFIXES = [
+  "verification",
   "server",
   "pullRequests",
   "issues",
@@ -3917,6 +3920,9 @@ const layerWsRpc = (
         const threadViewers = yield* ThreadViewers.ThreadViewers;
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+        const verification = yield* VerificationService.VerificationService;
+        const verificationApprovals =
+          yield* VerificationCommandApprovalWrites.VerificationCommandApprovalWrites;
         const workItems = yield* WorkItems.WorkItemService;
         const deliveryAutomation = yield* DeliveryAutomation.DeliveryAutomationService;
         const deliverySync = yield* DeliverySync.DeliverySyncReactor;
@@ -5425,32 +5431,33 @@ const layerWsRpc = (
               .pipe(Effect.tap(() => refreshStatus(input.cwd))),
           [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
           [WS_METHODS.vcsCreateWorktree]: (input) =>
-            // A project that tracks repositories gets a task folder, as its new worktree threads do.
-            workspaceAccess
-              .run(
-                input,
-                (input.ahead
-                  ? Effect.succeed(null)
-                  : taskFolders.createForProjectFolder(input, { projectCommands })
-                ).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new GitCommandError({
-                        operation: "TaskFolders.create",
-                        command: "git worktree add",
-                        cwd: input.cwd,
-                        detail: cause.detail,
-                      }),
-                  ),
-                  Effect.filterOrElse(
-                    (created) => created !== null,
-                    () => gitWorkflow.createWorktree(input),
-                  ),
-                ),
-                // `ahead` never mutates `input.cwd`; allow pre-creation alongside borrowed Local threads.
-                !input.ahead,
-              )
-              .pipe(Effect.tap(() => refreshStatus(input.cwd))),
+            input.ahead
+              ? // `ahead` never mutates `input.cwd` and waits up to 5 minutes; validate without holding WorkspaceAccess.run open or refreshing unchanged status.
+                workspaceAccess
+                  .validate(input, false)
+                  .pipe(Effect.andThen(gitWorkflow.createWorktree(input)))
+              : // A project that tracks repositories gets a task folder, as its new worktree threads do.
+                workspaceAccess
+                  .run(
+                    input,
+                    taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new GitCommandError({
+                            operation: "TaskFolders.create",
+                            command: "git worktree add",
+                            cwd: input.cwd,
+                            detail: cause.detail,
+                          }),
+                      ),
+                      Effect.filterOrElse(
+                        (created) => created !== null,
+                        () => gitWorkflow.createWorktree(input),
+                      ),
+                    ),
+                    true,
+                  )
+                  .pipe(Effect.tap(() => refreshStatus(input.cwd))),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
             // A thread's worktree may be a task folder: its repositories' worktrees go with it.
             workspaceAccess.validate({ cwd: input.path }).pipe(
@@ -5636,6 +5643,18 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadPredictMessage]: (input) => threadPrediction.predict(input),
           [ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage]: getOrchestrationV2ThreadHistoryPage,
+          [WS_METHODS.verificationApproveSpec]: (input) => verificationApprovals.approve(input),
+          [WS_METHODS.verificationRevokeSpec]: (input) => verificationApprovals.revoke(input),
+          [WS_METHODS.verificationStart]: (input) => verification.start(input),
+          [WS_METHODS.verificationReverify]: (input) => verification.reverify(input),
+          [WS_METHODS.verificationPause]: (input) => verification.pause(input),
+          [WS_METHODS.verificationResume]: (input) => verification.resume(input),
+          [WS_METHODS.verificationCancel]: (input) => verification.cancel(input),
+          [WS_METHODS.verificationInspectProject]: (input) => verification.inspectProject(input),
+          [WS_METHODS.verificationGetRun]: (input) => verification.getRun(input),
+          [WS_METHODS.verificationListAttempts]: (input) => verification.listAttempts(input),
+          [WS_METHODS.verificationGetAttemptLog]: (input) => verification.getAttemptLog(input),
+          [WS_METHODS.verificationSubscribeRun]: (input) => verification.subscribeRun(input),
           [WS_METHODS.workItemsSubscribe]: (input) => workItems.subscribeList(input),
           [WS_METHODS.workItemsMutate]: (input) => workItems.mutate(input),
           [WS_METHODS.workItemsGenerateDraft]: (input) => workItems.generateDraft(input),
@@ -6072,6 +6091,7 @@ export const layer = Layer.unwrap(
             Effect.provideService(NoiseGuestCall, true),
           ),
         (request, host, socket) => serveNoiseMedia(request, host, socket, router),
+        serveLocalBotDiagnostics(router),
       ),
     );
   }),

@@ -1394,7 +1394,9 @@ const SETTINGS_ROWS = [
     id: "provider-update-checks",
     title: msg("Provider update checks"),
     to: "/settings/providers",
-    searchTerms: [msg("installed cli versions newer available codex claude cursor grok opencode")],
+    searchTerms: [
+      msg("installed cli versions newer available codex claude cursor grok opencode copilot"),
+    ],
     scope: "environment-defaults",
   },
   {
@@ -1667,7 +1669,7 @@ const SETTINGS_ROWS = [
       msg("Display name"),
       msg("ChatGPT account"),
       msg(
-        "agents cli codex claude cursor grok opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
+        "agents cli codex claude cursor grok opencode github copilot antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
       ),
     ],
   },
@@ -2088,6 +2090,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("serve magicdns endpoint remote secure network")],
     desktopOnly: true,
     localBackendManagementOnly: true,
+  },
+  {
+    id: "relay-mode",
+    title: msg("Relay accounts"),
+    to: "/settings/access",
+    searchTerms: [msg("personal relay URL key sign in official T3 Connect backup failover")],
   },
   {
     id: "t3-connect",

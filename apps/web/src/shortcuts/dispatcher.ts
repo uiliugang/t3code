@@ -6,6 +6,7 @@ import { eventDocument } from "../lib/ownerWindow";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
+import { recordUiAction } from "../observability/uiTelemetry";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
@@ -75,7 +76,10 @@ export function isInsideKeybindingCapture(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("[data-keybinding-capture]") !== null;
 }
 
-function scopeCommandHandler(scope: CommandScope, event: KeyboardEvent) {
+function scopeCommandMatch(
+  scope: CommandScope,
+  event: KeyboardEvent,
+): { readonly command: KeybindingCommand; readonly handler: CommandHandler } | undefined {
   if (event.isComposing || event.keyCode === 229) return undefined;
   const { commands, options } = scope;
   const command = resolveShortcutCommand(
@@ -86,17 +90,34 @@ function scopeCommandHandler(scope: CommandScope, event: KeyboardEvent) {
       readContext: () => ({ ...readFocusContext(event), ...options.context?.() }),
     },
   );
-  return command === null ? undefined : commands[command];
+  if (command === null) return undefined;
+  const handler = commands[command];
+  return handler === undefined ? undefined : { command, handler };
+}
+
+function scopeCommandHandler(scope: CommandScope, event: KeyboardEvent) {
+  return scopeCommandMatch(scope, event)?.handler;
+}
+
+/** Keeps dynamic project-script names out of telemetry by collapsing `script.<id>.run`. */
+export function sanitizeShortcutCommand(command: string): string {
+  return command.startsWith("script.") && command.endsWith(".run") ? "script.run" : command;
 }
 
 function runScope(scope: CommandScope, event: KeyboardEvent): boolean {
   const { options } = scope;
   if (options.when && !options.when(event)) return false;
   if (options.onKeyDown && options.onKeyDown(event) !== false) return true;
-  const handler = scopeCommandHandler(scope, event);
-  if (handler === undefined) return false;
+  const match = scopeCommandMatch(scope, event);
+  if (match === undefined) return false;
   if (blockConfirmationShortcut(event)) return true;
-  return handler(event) !== false;
+  if (match.handler(event) === false) return false;
+  recordUiAction({
+    category: "shortcut",
+    action: sanitizeShortcutCommand(match.command),
+    landmark: "keyboard",
+  });
+  return true;
 }
 
 /**

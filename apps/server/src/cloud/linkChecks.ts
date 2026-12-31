@@ -5,6 +5,22 @@ import type {
   RelayManagedEndpointRuntimeConfig,
 } from "@t3tools/contracts/relay";
 
+import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import { isPrivateNetworkHost } from "@t3tools/shared/hostClassification";
+import { isGloballyRoutable } from "../mcp/McpWebhookTransport.ts";
+
+export function publicRelayOrigin(value: string): string | null {
+  const origin = normalizeSecureRelayUrl(value);
+  // Inspect the input too: URL parsing erases dot segments, empty credentials and delimiters.
+  if (!origin || !/^https:\/\/[^\s\\/?#@]+\/?$/iu.test(value)) return null;
+  const host = new URL(origin).hostname.replace(/^\[|\]$/gu, "");
+  if (isPrivateNetworkHost(host)) return null;
+  if (host.includes(":") || /^[0-9.]+$/u.test(host)) {
+    return isGloballyRoutable(host) ? origin : null;
+  }
+  return host.includes(".") && !host.endsWith(".") ? origin : null;
+}
+
 const CLOUD_PROOF_MAX_LIFETIME_SECONDS = 5 * 60;
 const CLOUD_PROOF_CLOCK_SKEW_SECONDS = 60;
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);

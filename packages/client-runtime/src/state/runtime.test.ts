@@ -42,6 +42,7 @@ import {
 } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as ConnectionWakeups from "../connection/wakeups.ts";
 import type * as Persistence from "../platform/persistence.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type * as RpcSession from "../rpc/session.ts";
@@ -116,6 +117,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     onAnswer,
     queryStore,
     entries,
+    wakeups,
   }: {
     readonly refreshTrigger?: Atom.Atom<unknown>;
     readonly refreshIntervalMs?: number;
@@ -129,6 +131,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     readonly entries?: SubscriptionRef.SubscriptionRef<
       ReadonlyMap<EnvironmentId, { readonly target: { readonly label: string } }>
     >;
+    readonly wakeups?: ConnectionWakeups.ConnectionWakeups["Service"];
   } = {},
 ) {
   const supervisorState = yield* SubscriptionRef.make(initialState ?? queryConnectionState());
@@ -169,11 +172,20 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     followStream,
     stateChanges: () => SubscriptionRef.changes(supervisorState),
   } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+  const baseLayer = Layer.mergeAll(
+    Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+    Layer.succeed(EnvironmentQueryStore, queryStore ?? null),
+  );
   const runtime = Atom.runtime(
-    Layer.mergeAll(
-      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
-      Layer.succeed(EnvironmentQueryStore, queryStore ?? null),
-    ),
+    wakeups === undefined
+      ? baseLayer
+      : Layer.mergeAll(
+          baseLayer,
+          Layer.succeed(
+            ConnectionWakeups.ConnectionWakeups,
+            ConnectionWakeups.ConnectionWakeups.of(wakeups),
+          ),
+        ),
   );
   const family = createEnvironmentQueryAtomFamily(runtime, {
     label: "test.environment-query",
@@ -222,6 +234,33 @@ const mountEnvironmentQuery = Effect.fn("TestEnvironmentQuery.mount")(function* 
   );
   return registry;
 });
+
+function createTestVisibility(initialVisible = true) {
+  let visible = initialVisible;
+  const listeners = new Set<(visible: boolean) => void>();
+  return {
+    source: {
+      current: () => visible,
+      onChange: (listener: (visible: boolean) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    } satisfies ConnectionWakeups.ClientVisibilitySource,
+    set(next: boolean) {
+      visible = next;
+      for (const listener of listeners) listener(next);
+    },
+    listenerCount: () => listeners.size,
+  };
+}
+
+const flushQueryUpdates = Effect.promise(() =>
+  Promise.resolve()
+    .then(() => Promise.resolve())
+    .then(() => Promise.resolve()),
+);
 
 it.effect("keeps complete review metadata visible while a refresh is held", () =>
   Effect.gen(function* () {
@@ -2618,6 +2657,239 @@ describe("environment query lifecycle", () => {
       expect(yield* readEnvironmentQuery(registry, sidebar)).toBe("after edit");
       expect(fetches).toBe(2);
     }),
+  );
+
+  it.effect("pauses interval polling while hidden and catches up immediately when overdue", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      let now = 0;
+      using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+      let executions = 0;
+      const visibility = createTestVisibility();
+      const harness = yield* makeEnvironmentQueryHarness(
+        Effect.sync(() => (executions += 1)),
+        {
+          refreshIntervalMs: 1_000,
+          wakeups: { changes: Stream.never, visibility: visibility.source },
+        },
+      );
+      const registry = yield* mountEnvironmentQuery(harness.atom);
+      const read = readEnvironmentQuery(registry, harness.atom);
+      expect(yield* read).toBe(1);
+
+      visibility.set(false);
+      yield* flushQueryUpdates;
+      now += 10_000;
+      vi.advanceTimersByTime(10_000);
+      now += 10_000;
+      vi.advanceTimersByTime(10_000);
+      expect(executions).toBe(1);
+
+      visibility.set(true);
+      yield* flushQueryUpdates;
+      vi.advanceTimersByTime(0);
+      expect(yield* read).toBe(2);
+      expect(executions).toBe(2);
+
+      now += 1_000;
+      vi.advanceTimersByTime(1_000);
+      expect(yield* read).toBe(3);
+      expect(executions).toBe(3);
+    }),
+  );
+
+  it.effect(
+    "reschedules by the remaining interval when visible again before the period elapsed",
+    () =>
+      Effect.gen(function* () {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        let now = 0;
+        using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+        let executions = 0;
+        const visibility = createTestVisibility();
+        const harness = yield* makeEnvironmentQueryHarness(
+          Effect.sync(() => (executions += 1)),
+          {
+            refreshIntervalMs: 1_000,
+            wakeups: { changes: Stream.never, visibility: visibility.source },
+          },
+        );
+        const registry = yield* mountEnvironmentQuery(harness.atom);
+        const read = readEnvironmentQuery(registry, harness.atom);
+        expect(yield* read).toBe(1);
+
+        visibility.set(false);
+        yield* flushQueryUpdates;
+        now = 400;
+        vi.advanceTimersByTime(400);
+        visibility.set(true);
+        yield* flushQueryUpdates;
+        expect(executions).toBe(1);
+
+        now = 999;
+        vi.advanceTimersByTime(599);
+        expect(executions).toBe(1);
+
+        now = 1_000;
+        vi.advanceTimersByTime(1);
+        expect(yield* read).toBe(2);
+        expect(executions).toBe(2);
+      }),
+  );
+
+  it.effect("does not interrupt or duplicate an in-flight refresh when visible again", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      let now = 0;
+      using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const refreshStarted = yield* Deferred.make<void>();
+      const releaseRefresh = yield* Deferred.make<void>();
+      let executions = 0;
+      const execute = Effect.gen(function* () {
+        const attempt = ++executions;
+        if (attempt === 2) {
+          yield* Deferred.succeed(refreshStarted, undefined);
+          yield* Deferred.await(releaseRefresh);
+        }
+        return attempt;
+      });
+      const visibility = createTestVisibility();
+      const harness = yield* makeEnvironmentQueryHarness(execute, {
+        refreshIntervalMs: 1_000,
+        wakeups: { changes: Stream.never, visibility: visibility.source },
+      });
+      const registry = yield* mountEnvironmentQuery(harness.atom);
+      const read = readEnvironmentQuery(registry, harness.atom);
+      expect(yield* read).toBe(1);
+
+      now += 1_000;
+      vi.advanceTimersByTime(1_000);
+      yield* Deferred.await(refreshStarted);
+      expect(executions).toBe(2);
+
+      visibility.set(false);
+      yield* flushQueryUpdates;
+      now += 5_000;
+      vi.advanceTimersByTime(5_000);
+      visibility.set(true);
+      yield* flushQueryUpdates;
+      now += 999;
+      vi.advanceTimersByTime(999);
+      expect(executions).toBe(2);
+
+      yield* Deferred.succeed(releaseRefresh, undefined);
+      expect(yield* read).toBe(2);
+      expect(executions).toBe(2);
+    }),
+  );
+
+  it.effect("pauses interval polling while mobile appState is in the background", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      let now = 0;
+      using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+      let appState = "active";
+      const appStateListeners = new Set<(state: string) => void>();
+      const setAppState = (state: string) => {
+        appState = state;
+        for (const listener of appStateListeners) listener(state);
+      };
+      let executions = 0;
+      const harness = yield* makeEnvironmentQueryHarness(
+        Effect.sync(() => (executions += 1)),
+        {
+          refreshIntervalMs: 1_000,
+          wakeups: {
+            changes: Stream.never,
+            appState: {
+              current: () => appState,
+              onChange: (listener) => {
+                appStateListeners.add(listener);
+                return () => {
+                  appStateListeners.delete(listener);
+                };
+              },
+            },
+          },
+        },
+      );
+      const registry = yield* mountEnvironmentQuery(harness.atom);
+      const read = readEnvironmentQuery(registry, harness.atom);
+      expect(yield* read).toBe(1);
+
+      setAppState("background");
+      yield* flushQueryUpdates;
+      now += 5_000;
+      vi.advanceTimersByTime(5_000);
+      expect(executions).toBe(1);
+
+      setAppState("active");
+      yield* flushQueryUpdates;
+      vi.advanceTimersByTime(0);
+      expect(yield* read).toBe(2);
+      expect(executions).toBe(2);
+    }),
+  );
+
+  it.effect(
+    "remounting after hidden does not double-read and releases the visibility listener",
+    () =>
+      Effect.gen(function* () {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        let now = 0;
+        using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+        let executions = 0;
+        const visibility = createTestVisibility();
+        const harness = yield* makeEnvironmentQueryHarness(
+          Effect.sync(() => (executions += 1)),
+          {
+            refreshIntervalMs: 1_000,
+            wakeups: { changes: Stream.never, visibility: visibility.source },
+          },
+        );
+        const registry = AtomRegistry.make({
+          scheduleTask: (task) => {
+            let cancelled = false;
+            queueMicrotask(() => {
+              if (!cancelled) task();
+            });
+            return () => {
+              cancelled = true;
+            };
+          },
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+        const read = readEnvironmentQuery(registry, harness.atom);
+        const unmount = registry.mount(harness.atom);
+        expect(yield* read).toBe(1);
+        expect(visibility.listenerCount()).toBe(1);
+
+        visibility.set(false);
+        yield* flushQueryUpdates;
+        unmount();
+        yield* flushQueryUpdates;
+        expect(visibility.listenerCount()).toBe(0);
+
+        now = 61_000;
+        visibility.set(true);
+        const remount = registry.mount(harness.atom);
+        yield* Effect.addFinalizer(() => Effect.sync(remount));
+        expect(yield* read).toBe(2);
+        expect(executions).toBe(2);
+        expect(visibility.listenerCount()).toBe(1);
+
+        vi.advanceTimersByTime(999);
+        expect(executions).toBe(2);
+        now = 62_000;
+        vi.advanceTimersByTime(1);
+        expect(yield* read).toBe(3);
+        expect(executions).toBe(3);
+      }),
   );
 });
 

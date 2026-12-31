@@ -1074,3 +1074,527 @@ it.effect(
       assert.deepEqual(snapshotCalls, [{ threadIds: [peerThreadId] }]);
     }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer))),
 );
+
+it.effect(
+  "allows parallel shared-read delegations without provider read-only support and keeps write locking",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const baseWorkspace = workspaceFixture({ projectId });
+      const existingWorkspace = {
+        ...baseWorkspace,
+        mode: "existing" as const,
+        resources: [baseWorkspace.resources[0]!],
+        bindings: [baseWorkspace.bindings[0]!],
+      };
+      const rootThreadId = ThreadId.make("thread:shared-root");
+      const busyReader: OrchestrationV2AppThread = {
+        ...makeThread({ now, worktreePath: null }),
+        id: ThreadId.make("thread:busy-reader"),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread:busy-reader-root"),
+          sharedReadOnly: true,
+        },
+        workspace: existingWorkspace,
+      };
+      const busyWriter: OrchestrationV2AppThread = {
+        ...makeThread({ now, worktreePath: null }),
+        id: ThreadId.make("thread:busy-write"),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread:busy-write-root"),
+        },
+        workspace: existingWorkspace,
+      };
+      const busySameRootWriter: OrchestrationV2AppThread = {
+        ...makeThread({ now, worktreePath: null }),
+        id: ThreadId.make("thread:busy-same-root"),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId,
+        },
+        workspace: {
+          ...existingWorkspace,
+          id: WorkspaceRevisionId.make("workspace:busy-same-root"),
+        },
+      };
+      const busyReaderSibling: OrchestrationV2AppThread = {
+        ...makeThread({ now, worktreePath: null }),
+        id: ThreadId.make("thread:busy-reader-sibling"),
+        lineage: {
+          parentThreadId: rootThreadId,
+          relationshipToParent: "subagent",
+          rootThreadId,
+          sharedReadOnly: true,
+        },
+        workspace: existingWorkspace,
+      };
+      const busyWriterSibling: OrchestrationV2AppThread = {
+        ...makeThread({ now, worktreePath: null }),
+        id: ThreadId.make("thread:busy-writer-sibling"),
+        lineage: {
+          parentThreadId: rootThreadId,
+          relationshipToParent: "subagent",
+          rootThreadId,
+        },
+        workspace: existingWorkspace,
+      };
+      const busyParent: OrchestrationV2AppThread = {
+        ...makeThread({ now, worktreePath: null }),
+        id: rootThreadId,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId,
+        },
+        workspace: existingWorkspace,
+      };
+      const busyThreads = [
+        busyReader,
+        busyWriter,
+        busySameRootWriter,
+        busyReaderSibling,
+        busyWriterSibling,
+        busyParent,
+      ];
+      const shellFor = (payload: OrchestrationV2AppThread) => ({
+        ...ProjectionStore.threadShellFromProjection(
+          ProjectionStore.emptyProjection({
+            type: "thread.created",
+            id: EventId.make("created"),
+            threadId: payload.id,
+            occurredAt: now,
+            payload,
+          }),
+        ),
+        status: "running" as const,
+      });
+      const busyShells = busyThreads.map(shellFor);
+      const sharedDatabase = SqlitePersistence.layerMemory;
+      const sharedLayer = Layer.mergeAll(
+        layerWithPolicy(undefined, { database: sharedDatabase }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              projectionSnapshotLayer(
+                (options) =>
+                  Effect.succeed({
+                    schemaVersion: 2,
+                    snapshotSequence: 1,
+                    threads:
+                      options?.threadIds === undefined
+                        ? busyShells
+                        : busyShells.filter((shell) => options.threadIds!.includes(shell.id)),
+                    archivedThreads: [],
+                  }),
+                sharedDatabase,
+              ),
+              workspaceRepositoryResolverTestLayer({
+                inspect: () => Effect.succeed(existingWorkspace.resources[0]!.identity),
+                inspectIfRepository: () => Effect.succeed(existingWorkspace.resources[0]!.identity),
+              }),
+            ),
+          ),
+        ),
+        sharedDatabase,
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        for (const thread of busyThreads) {
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+               created_at, updated_at, payload_json)
+            VALUES (${thread.id}, ${projectId}, 'Busy', 'codex', 'full-access', 'default',
+              '2026-12-09T00:00:00.000Z', '2026-12-09T00:00:00.000Z', ${JSON.stringify(thread)})
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_runs
+              (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+            VALUES (${`run:${thread.id}`}, ${thread.id}, 1, 'codex', 'running',
+              '2026-12-09T00:00:00.000Z', '{}')
+          `;
+        }
+        const setActive = (activeThreadIds: ReadonlyArray<ThreadId>) =>
+          Effect.forEach(
+            busyThreads,
+            (thread) => sql`
+              UPDATE orchestration_v2_projection_runs
+              SET status = ${activeThreadIds.includes(thread.id) ? "running" : "completed"}
+              WHERE thread_id = ${thread.id}
+            `,
+            { discard: true },
+          );
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const grokSelection = { instanceId: grokInstanceId, model: "grok-4" };
+        const readerSubject: OrchestrationV2AppThread = {
+          ...makeThread({ now, worktreePath: null }),
+          id: ThreadId.make("thread:reader-subject"),
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make("thread:reader-subject-root"),
+            sharedReadOnly: true,
+          },
+        };
+        const writerSubject: OrchestrationV2AppThread = {
+          ...makeThread({ now, worktreePath: null }),
+          id: ThreadId.make("thread:writer-subject"),
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId,
+          },
+        };
+        const crossRootWriterSubject: OrchestrationV2AppThread = {
+          ...writerSubject,
+          id: ThreadId.make("thread:writer-cross-root-subject"),
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make("thread:other-root"),
+          },
+        };
+        const parentSubject: OrchestrationV2AppThread = {
+          ...makeThread({ now, worktreePath: null }),
+          id: rootThreadId,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId,
+          },
+          workspace: existingWorkspace,
+        };
+        const writerSiblingSubject: OrchestrationV2AppThread = {
+          ...makeThread({ now, worktreePath: null }),
+          id: ThreadId.make("thread:writer-sibling-subject"),
+          lineage: {
+            parentThreadId: rootThreadId,
+            relationshipToParent: "subagent",
+            rootThreadId,
+          },
+          workspace: existingWorkspace,
+        };
+        const readerSiblingSubject: OrchestrationV2AppThread = {
+          ...makeThread({ now, worktreePath: null }),
+          id: ThreadId.make("thread:reader-sibling-subject"),
+          lineage: {
+            parentThreadId: rootThreadId,
+            relationshipToParent: "subagent",
+            rootThreadId,
+            sharedReadOnly: true,
+          },
+          workspace: existingWorkspace,
+        };
+        const expectBlocked = (
+          thread: OrchestrationV2AppThread,
+          selection: typeof modelSelection = modelSelection,
+        ) =>
+          Effect.gen(function* () {
+            const failed = yield* policy
+              .resolve({ thread, modelSelection: selection })
+              .pipe(Effect.flip);
+            assert.equal(failed._tag, "RuntimePolicyResolveError");
+            assert.include(
+              failed.message,
+              "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.",
+            );
+          });
+        const expectLegacyBlocked = (thread: OrchestrationV2AppThread) =>
+          Effect.gen(function* () {
+            const failed = yield* policy
+              .resolve({
+                thread: { ...thread, projectWorkspaceRoot: "/project-root" },
+                modelSelection,
+              })
+              .pipe(Effect.flip);
+            assert.equal(failed._tag, "RuntimePolicyResolveError");
+          });
+
+        // Reader + Reader: shared-read delegations run in parallel on both resolution paths, even
+        // without provider-enforced read-only sandboxing.
+        yield* setActive([busyReader.id]);
+        const readerWorkspace = yield* policy.resolve({
+          thread: { ...readerSubject, workspace: existingWorkspace },
+          modelSelection: grokSelection,
+        });
+        assert.equal(readerWorkspace.cwd, "/tasks/frontend");
+        assert.isUndefined(readerWorkspace.sandboxPolicy);
+        const readerLegacy = yield* policy.resolve({
+          thread: { ...readerSubject, projectWorkspaceRoot: "/project-root" },
+          modelSelection: grokSelection,
+        });
+        assert.equal(readerLegacy.cwd, "/project-root");
+        // Writer + Reader: a writer is refused while a reader holds the repository.
+        yield* expectBlocked({ ...writerSubject, workspace: existingWorkspace });
+        yield* expectBlocked({ ...crossRootWriterSubject, workspace: existingWorkspace });
+        yield* expectLegacyBlocked(writerSubject);
+
+        // Reader + Writer: a reader is refused while a writer holds the repository.
+        yield* setActive([busyWriter.id]);
+        yield* expectBlocked({ ...readerSubject, workspace: existingWorkspace }, grokSelection);
+        yield* expectLegacyBlocked(readerSubject);
+        yield* expectBlocked({ ...writerSubject, workspace: existingWorkspace });
+
+        // Writer + Writer: same-root and cross-root writers never share the repository.
+        yield* setActive([busySameRootWriter.id]);
+        yield* expectBlocked({ ...readerSubject, workspace: existingWorkspace }, grokSelection);
+        yield* expectLegacyBlocked(readerSubject);
+        yield* expectBlocked({ ...writerSubject, workspace: existingWorkspace });
+        yield* expectBlocked({ ...crossRootWriterSubject, workspace: existingWorkspace });
+        yield* expectLegacyBlocked(writerSubject);
+
+        yield* setActive([busyWriter.id, busySameRootWriter.id]);
+        yield* expectBlocked({ ...writerSubject, workspace: existingWorkspace });
+        yield* expectBlocked({ ...crossRootWriterSubject, workspace: existingWorkspace });
+
+        // Parent wakes while an async shared-read child runs, and a shared-read child starts
+        // while its parent runs: parent/child delegations share the inherited workspace revision.
+        yield* setActive([busyReaderSibling.id]);
+        const parentWake = yield* policy.resolve({
+          thread: parentSubject,
+          modelSelection,
+        });
+        assert.equal(parentWake.cwd, "/tasks/frontend");
+        yield* setActive([busyParent.id]);
+        const readerChild = yield* policy.resolve({
+          thread: readerSiblingSubject,
+          modelSelection: grokSelection,
+        });
+        assert.equal(readerChild.cwd, "/tasks/frontend");
+
+        // Sibling delegations sharing one inherited workspace revision still follow the read/write lock.
+        yield* setActive([busyReaderSibling.id]);
+        yield* expectBlocked(writerSiblingSubject);
+        const readerSibling = yield* policy.resolve({
+          thread: readerSiblingSubject,
+          modelSelection: grokSelection,
+        });
+        assert.equal(readerSibling.cwd, "/tasks/frontend");
+        yield* setActive([busyWriterSibling.id]);
+        yield* expectBlocked(readerSiblingSubject, grokSelection);
+
+        // Switching a root task's branch checks the target checkout before the checkout is touched.
+        const expectTargetBlocked = (
+          thread: OrchestrationV2AppThread,
+          selection: typeof modelSelection = modelSelection,
+        ) =>
+          Effect.gen(function* () {
+            const failed = yield* policy
+              .resolve({
+                thread,
+                modelSelection: selection,
+                targetCheckoutRoot: "/tasks/frontend",
+              })
+              .pipe(Effect.flip);
+            assert.equal(failed._tag, "RuntimePolicyResolveError");
+            assert.include(
+              failed.message,
+              "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.",
+            );
+          });
+        yield* setActive([busyReader.id]);
+        yield* expectTargetBlocked(writerSubject);
+        yield* policy.resolve({
+          thread: readerSubject,
+          modelSelection: grokSelection,
+          targetCheckoutRoot: "/tasks/frontend",
+        });
+        yield* setActive([busyWriter.id]);
+        yield* expectTargetBlocked(writerSubject);
+        yield* expectTargetBlocked(readerSubject, grokSelection);
+        yield* setActive([busySameRootWriter.id]);
+        yield* expectTargetBlocked(writerSubject);
+      }).pipe(Effect.provide(sharedLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("fails closed when the target checkout repository probe errors or returns null", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const writerSubject: OrchestrationV2AppThread = {
+      ...makeThread({ now, worktreePath: null }),
+      id: ThreadId.make("thread:target-probe-writer"),
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make("thread:target-probe-writer-root"),
+      },
+    };
+    const identity = workspaceFixture({ projectId }).resources[0]!.identity;
+    const probeOutcomes = [
+      {
+        label: "error",
+        inspectIfRepository: () =>
+          Effect.fail(
+            new WorkspaceRepositoryResolver.WorkspaceRepositoryError({
+              path: "/tasks/frontend",
+              operation: "inspect",
+              cause: new Error("git probe failed"),
+            }),
+          ),
+      },
+      {
+        label: "null",
+        inspectIfRepository: () => Effect.succeed(null),
+      },
+    ];
+    for (const outcome of probeOutcomes) {
+      const sharedDatabase = SqlitePersistence.layerMemory;
+      const layer = Layer.mergeAll(
+        layerWithPolicy(undefined, { database: sharedDatabase }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              projectionSnapshotLayer(
+                () =>
+                  Effect.succeed({
+                    schemaVersion: 2,
+                    snapshotSequence: 1,
+                    threads: [],
+                    archivedThreads: [],
+                  }),
+                sharedDatabase,
+              ),
+              workspaceRepositoryResolverTestLayer({
+                inspect: () => Effect.succeed(identity),
+                inspectIfRepository: outcome.inspectIfRepository,
+              }),
+            ),
+          ),
+        ),
+        sharedDatabase,
+      );
+      yield* Effect.gen(function* () {
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const failed = yield* policy
+          .resolve({
+            thread: writerSubject,
+            modelSelection,
+            targetCheckoutRoot: "/tasks/frontend",
+          })
+          .pipe(Effect.flip);
+        assert.equal(failed._tag, "RuntimePolicyResolveError", outcome.label);
+      }).pipe(Effect.provide(layer));
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "does not let a preparing worktree run lock the shared repository, while a preparing root run does",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const baseWorkspace = workspaceFixture({ projectId });
+      const existingWorkspace = {
+        ...baseWorkspace,
+        mode: "existing" as const,
+        resources: [baseWorkspace.resources[0]!],
+        bindings: [baseWorkspace.bindings[0]!],
+      };
+      const busyThread: OrchestrationV2AppThread = {
+        ...makeThread({ now, worktreePath: null }),
+        id: ThreadId.make("thread:preparing"),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread:preparing"),
+        },
+        workspace: existingWorkspace,
+      };
+      const busyShell = {
+        ...ProjectionStore.threadShellFromProjection(
+          ProjectionStore.emptyProjection({
+            type: "thread.created",
+            id: EventId.make("created"),
+            threadId: busyThread.id,
+            occurredAt: now,
+            payload: busyThread,
+          }),
+        ),
+        status: "preparing" as const,
+      };
+      const sharedDatabase = SqlitePersistence.layerMemory;
+      const sharedLayer = Layer.mergeAll(
+        layerWithPolicy(undefined, { database: sharedDatabase }).pipe(
+          Layer.provide(
+            projectionSnapshotLayer(
+              () =>
+                Effect.succeed({
+                  schemaVersion: 2,
+                  snapshotSequence: 1,
+                  threads: [busyShell],
+                  archivedThreads: [],
+                }),
+              sharedDatabase,
+            ),
+          ),
+        ),
+        sharedDatabase,
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads
+            (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+             created_at, updated_at, payload_json)
+          VALUES (${busyThread.id}, ${projectId}, 'Preparing', 'codex', 'full-access', 'default',
+            '2026-12-09T00:00:00.000Z', '2026-12-09T00:00:00.000Z', ${JSON.stringify(busyThread)})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES ('run:preparing', ${busyThread.id}, 1, 'codex', 'preparing',
+            '2026-12-09T00:00:00.000Z',
+            ${JSON.stringify({ workspacePreparation: { type: "worktree", baseRef: "main" } })})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, run_id, node_id, ordinal, type, status, updated_at, payload_json)
+          VALUES ('item:preparing', ${busyThread.id}, 'run:preparing', 'node:preparing', 1,
+            'command_execution', 'running', '2026-12-09T00:00:00.000Z',
+            ${JSON.stringify({ input: "Preparing workspace" })})
+        `;
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const subject: OrchestrationV2AppThread = {
+          ...makeThread({ now, worktreePath: null }),
+          id: ThreadId.make("thread:writer"),
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make("thread:writer"),
+          },
+          workspace: existingWorkspace,
+        };
+        const released = yield* policy.resolve({ thread: subject, modelSelection });
+        assert.equal(released.cwd, "/tasks/frontend");
+
+        // Missing or malformed preparation payloads must still count as busy (no NULL three-valued logic).
+        for (const payload of ["{}", "not-json"]) {
+          yield* sql`
+            UPDATE orchestration_v2_projection_runs
+            SET payload_json = ${payload}
+            WHERE run_id = 'run:preparing'
+          `;
+          const blocked = yield* policy
+            .resolve({ thread: subject, modelSelection })
+            .pipe(Effect.flip);
+          assert.equal(blocked._tag, "RuntimePolicyResolveError");
+          assert.include(blocked.message, "A repository is currently used by another task");
+        }
+
+        yield* sql`
+          UPDATE orchestration_v2_projection_runs
+          SET payload_json = ${JSON.stringify({ workspacePreparation: { type: "root" } })}
+          WHERE run_id = 'run:preparing'
+        `;
+        const blocked = yield* policy
+          .resolve({ thread: subject, modelSelection })
+          .pipe(Effect.flip);
+        assert.equal(blocked._tag, "RuntimePolicyResolveError");
+        assert.include(blocked.message, "A repository is currently used by another task");
+      }).pipe(Effect.provide(sharedLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

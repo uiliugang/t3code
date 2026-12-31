@@ -710,6 +710,8 @@ export interface DesktopPreviewTabState {
   capturing: boolean;
   /** A streamed viewer's panel size, which a fill tab takes while no desktop window shows it. */
   viewerSize: { readonly width: number; readonly height: number } | null;
+  /** The guest's DevTools are open in the desktop host. */
+  devToolsOpen?: boolean;
   favicon?: DesktopPreviewFavicon;
   updatedAt: string;
 }
@@ -1283,6 +1285,8 @@ export interface DesktopBridge {
   getHostEnvironmentId?: () => Promise<string | null>;
   /** `rejectedToken` is one the local server refused: it is replaced, never returned again. */
   getLocalEnvironmentBearerToken: (rejectedToken?: string) => Promise<string>;
+  /** Fires when the main process replaces or forgets the cached local bearer token. */
+  onLocalEnvironmentBearerTokenChanged?: (listener: () => void) => () => void;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   getConnectionCatalog: () => Promise<string | null>;

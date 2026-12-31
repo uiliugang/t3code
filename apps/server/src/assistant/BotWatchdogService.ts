@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import {
   BotWatchdogError,
   type BotWatchdogActionInput,
@@ -40,7 +41,6 @@ import { routineSpan } from "@t3tools/shared/observability";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- bounded alert ids need deterministic hashing before dispatch.
 import * as NodeCrypto from "node:crypto";
 import * as Cause from "effect/Cause";
@@ -52,7 +52,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -65,11 +64,19 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import { BotLaneStateStore } from "./BotLaneStateStore.ts";
+import { BotLaneStateStore, type BotLaneWatchdogState } from "./BotLaneStateStore.ts";
 import { BotSemanticInspector } from "./BotSemanticInspector.ts";
 import * as BotService from "./BotService.ts";
 import { BotSupervisionLaneService } from "./BotSupervisionLaneService.ts";
 import { formatBotReplyLanguageDirective, resolveBotWorkspaceDir } from "./botCharter.ts";
+import {
+  WATCHDOG_STATE_VERSION,
+  decodeWatchdogState,
+  emptyWatchdogState,
+  encodeWatchdogState,
+  isValidPersistedMillis,
+  type PersistedWatchdogTarget,
+} from "./botPersistedSchemas.ts";
 
 /** 30s–60s zero-token deterministic probe. */
 const WATCHDOG_TIER1_INTERVAL: Duration.Duration = Duration.seconds(45);
@@ -159,40 +166,6 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set
 /** The recorded age of a continuation chain that still counts against the recovery budget. */
 const CONTINUATION_CHAIN_WINDOW_MS = 5 * 60_000;
 
-const WATCHDOG_STATE_VERSION = 1;
-
-const PersistedWatchdogTarget = Schema.Struct({
-  threadId: ThreadId,
-  title: Schema.String,
-  targetKind: BotWatchdogTargetKind,
-  healthStatus: BotWatchdogHealthStatus,
-  circuitState: BotWatchdogCircuitState,
-  faultKind: Schema.NullOr(BotWatchdogFaultKind),
-  recoveryCount: NonNegativeInt,
-  lastErrorFingerprint: Schema.NullOr(Schema.String),
-  lastErrorSummary: Schema.NullOr(Schema.String),
-  fingerprintCounts: Schema.Record(Schema.String, NonNegativeInt),
-  nextRetryAtMs: Schema.NullOr(Schema.Number),
-  mutedUntilMs: Schema.NullOr(Schema.Number),
-  confirmationReason: Schema.NullOr(Schema.String),
-  lastObservedFailureRunId: Schema.NullOr(RunId),
-  lastRecoveredAtMs: Schema.NullOr(Schema.Number),
-});
-type PersistedWatchdogTarget = typeof PersistedWatchdogTarget.Type;
-
-const WatchdogState = Schema.Struct({
-  version: Schema.Literal(WATCHDOG_STATE_VERSION),
-  targets: Schema.Array(PersistedWatchdogTarget),
-});
-type WatchdogState = typeof WatchdogState.Type;
-
-const decodeWatchdogState = Schema.decodeUnknownOption(Schema.fromJsonString(WatchdogState));
-const encodeWatchdogState = Schema.encodeSync(fromJsonStringPretty(WatchdogState));
-const emptyWatchdogState = (): WatchdogState => ({
-  version: WATCHDOG_STATE_VERSION,
-  targets: [],
-});
-
 function isCleanTargetForReset(state: TargetState, nowMs: number): boolean {
   const stillMuted = state.mutedUntilMs !== null && state.mutedUntilMs > nowMs;
   if (state.mutedUntilMs !== null && !stillMuted) return false;
@@ -220,8 +193,16 @@ interface HighRiskInterruptionBoundary {
   readonly reason: string | null;
 }
 
-function isoFromMillis(ms: number): IsoDateTime {
-  return IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms)));
+/** Persisted millis may be finite yet outside JS `Date`'s ±8.64e15 range. */
+function validPersistedMillis(ms: number | null | undefined): number | null {
+  return isValidPersistedMillis(ms) ? ms : null;
+}
+
+function isoFromMillis(ms: number): IsoDateTime | null {
+  return Option.match(DateTime.make(ms), {
+    onNone: () => null,
+    onSome: (dt) => IsoDateTime.make(DateTime.formatIso(dt)),
+  });
 }
 
 function millisOf(value: DateTime.Utc | string | null | undefined): number | null {
@@ -233,7 +214,7 @@ function millisOf(value: DateTime.Utc | string | null | undefined): number | nul
   return DateTime.toEpochMillis(value);
 }
 
-function latestActivityMillis(shell: OrchestrationV2ThreadShell): number | null {
+function latestActivityMillis(shell: ProjectionStore.WatchdogThreadShell): number | null {
   const candidates = [
     millisOf(shell.updatedAt),
     millisOf(shell.activityRunStartedAt),
@@ -243,7 +224,7 @@ function latestActivityMillis(shell: OrchestrationV2ThreadShell): number | null 
   return candidates.length === 0 ? null : Math.max(...candidates);
 }
 
-function isSettledOrSnoozed(shell: OrchestrationV2ThreadShell, nowMs: number): boolean {
+function isSettledOrSnoozed(shell: ProjectionStore.WatchdogThreadShell, nowMs: number): boolean {
   const snoozedUntil = millisOf(shell.snoozedUntil);
   if (snoozedUntil !== null && snoozedUntil > nowMs) return true;
   if (shell.settledOverride === "active") return false;
@@ -254,7 +235,14 @@ function isSettledOrSnoozed(shell: OrchestrationV2ThreadShell, nowMs: number): b
 function isSupervisedThread(
   shell: Pick<
     OrchestrationV2ThreadShell,
-    "id" | "deletedAt" | "archivedAt" | "lineage" | "settledAt" | "settledOverride" | "workflowRun"
+    | "id"
+    | "deletedAt"
+    | "archivedAt"
+    | "lineage"
+    | "settledAt"
+    | "settledOverride"
+    | "workflowRun"
+    | "verificationRun"
   >,
   settings: Pick<
     ServerSettings,
@@ -267,7 +255,7 @@ function isSupervisedThread(
   if (isBotLaneThreadId(shell.id)) return false;
   if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
   // Workflow runs own their own supervision; the watchdog must not interfere with their threads.
-  if (shell.workflowRun !== undefined) return false;
+  if (isManagedExecutionThread(shell)) return false;
   if (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true) {
     return false;
   }
@@ -417,6 +405,9 @@ export class BotWatchdogService extends Context.Service<
     ) => Effect.Effect<BotWatchdogActionResult, BotWatchdogError>;
     readonly isCircuitOpen: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly isMuted: (threadId: ThreadId) => Effect.Effect<boolean>;
+    readonly getLaneWatchdogState: (
+      threadId: ThreadId,
+    ) => Effect.Effect<BotLaneWatchdogState | null>;
   }
 >()("t3/assistant/BotWatchdogService") {}
 
@@ -477,8 +468,9 @@ function resetState(state: TargetState, nowMs: number): void {
 }
 
 function targetStateFromPersisted(row: PersistedWatchdogTarget, nowMs: number): TargetState {
+  const persistedMutedUntilMs = validPersistedMillis(row.mutedUntilMs);
   const mutedUntilMs =
-    row.mutedUntilMs !== null && row.mutedUntilMs > nowMs ? row.mutedUntilMs : null;
+    persistedMutedUntilMs !== null && persistedMutedUntilMs > nowMs ? persistedMutedUntilMs : null;
   const healthStatus: BotWatchdogHealthStatus =
     mutedUntilMs !== null
       ? "muted"
@@ -497,10 +489,10 @@ function targetStateFromPersisted(row: PersistedWatchdogTarget, nowMs: number): 
     recoveryCount: row.recoveryCount,
     lastErrorFingerprint: row.lastErrorFingerprint,
     lastErrorSummary: row.lastErrorSummary,
-    nextRetryAtMs: row.nextRetryAtMs,
+    nextRetryAtMs: validPersistedMillis(row.nextRetryAtMs),
     mutedUntilMs,
     lastCheckedAtMs: null,
-    lastRecoveredAtMs: row.lastRecoveredAtMs,
+    lastRecoveredAtMs: validPersistedMillis(row.lastRecoveredAtMs),
     lanePath: null,
     confirmationReason: row.confirmationReason,
     activeRunKey: null,
@@ -676,7 +668,7 @@ const make = Effect.gen(function* () {
     yield* flushPersistState();
   });
 
-  const runKeyOf = (shell: OrchestrationV2ThreadShell): string =>
+  const runKeyOf = (shell: ProjectionStore.WatchdogThreadShell): string =>
     String(shell.latestRunId ?? shell.activeRunId ?? shell.status);
 
   /** One log entry and lane sync per thread/run/fault, so a 45s probe cannot flood the ring buffer. */
@@ -751,19 +743,13 @@ const make = Effect.gen(function* () {
     faultKind: state.faultKind,
     lastErrorFingerprint: state.lastErrorFingerprint,
     lastErrorSummary: state.lastErrorSummary,
-    nextRetryAt:
-      state.nextRetryAtMs === null
-        ? null
-        : DateTime.formatIso(DateTime.makeUnsafe(state.nextRetryAtMs)),
-    mutedUntil:
-      state.mutedUntilMs === null
-        ? null
-        : DateTime.formatIso(DateTime.makeUnsafe(state.mutedUntilMs)),
+    nextRetryAt: state.nextRetryAtMs === null ? null : isoFromMillis(state.nextRetryAtMs),
+    mutedUntil: state.mutedUntilMs === null ? null : isoFromMillis(state.mutedUntilMs),
   });
 
   const syncLane = Effect.fnUntraced(function* (
     state: TargetState,
-    shell: OrchestrationV2ThreadShell,
+    shell: ProjectionStore.WatchdogThreadShell,
     flushReason: string,
   ) {
     // A lane is a view of its target's lane file. Writing here would create a phantom
@@ -772,7 +758,7 @@ const make = Effect.gen(function* () {
     yield* laneStore
       .syncLane({
         threadId: state.threadId,
-        shell,
+        ...("projectId" in shell ? { shell: shell as OrchestrationV2ThreadShell } : {}),
         watchdog: toLaneWatchdog(state),
         flushReason,
       })
@@ -832,7 +818,7 @@ const make = Effect.gen(function* () {
   const laneTargetShellFor = Effect.fnUntraced(function* (
     laneThreadId: ThreadId,
     settings: ServerSettings,
-    byId?: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+    byId?: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>,
   ) {
     const targetId = botLaneTargetThreadId(laneThreadId);
     if (targetId === null) return null;
@@ -1180,8 +1166,8 @@ const make = Effect.gen(function* () {
   });
 
   const detectZombieSubagent = Effect.fnUntraced(function* (input: {
-    readonly shell: OrchestrationV2ThreadShell;
-    readonly byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+    readonly shell: ProjectionStore.WatchdogThreadShell;
+    readonly byId: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>;
     readonly nowMs: number;
   }) {
     const { shell, byId, nowMs } = input;
@@ -1250,9 +1236,9 @@ const make = Effect.gen(function* () {
   const evaluateBot = Effect.fn("BotWatchdogService.evaluateBot", { attributes: routineSpan })(
     function* (input: {
       readonly settings: ServerSettings;
-      readonly shell: OrchestrationV2ThreadShell | null;
+      readonly shell: ProjectionStore.WatchdogThreadShell | null;
       readonly nowMs: number;
-      readonly byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+      readonly byId: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>;
     }) {
       const botThreadId = input.settings.botThreadId;
       if (botThreadId === null) return;
@@ -1437,10 +1423,10 @@ const make = Effect.gen(function* () {
     attributes: routineSpan,
   })(function* (input: {
     readonly settings: ServerSettings;
-    readonly shell: OrchestrationV2ThreadShell;
+    readonly shell: ProjectionStore.WatchdogThreadShell;
     readonly state: TargetState;
     readonly nowMs: number;
-    readonly byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+    readonly byId: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>;
   }) {
     const { settings, shell, state, nowMs } = input;
     const runId = shell.latestRunId ?? shell.activeRunId;
@@ -1699,9 +1685,9 @@ const make = Effect.gen(function* () {
     attributes: routineSpan,
   })(function* (input: {
     readonly settings: ServerSettings;
-    readonly shell: OrchestrationV2ThreadShell;
+    readonly shell: ProjectionStore.WatchdogThreadShell;
     readonly nowMs: number;
-    readonly byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+    readonly byId: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>;
   }) {
     const { settings, shell, nowMs } = input;
     const state = stateFor({
@@ -1938,7 +1924,7 @@ const make = Effect.gen(function* () {
 
   const inspectTier2 = Effect.fnUntraced(function* (input: {
     readonly settings: ServerSettings;
-    readonly shell: OrchestrationV2ThreadShell;
+    readonly shell: ProjectionStore.WatchdogThreadShell;
     readonly state: TargetState;
     readonly nowMs: number;
   }) {
@@ -2161,20 +2147,46 @@ const make = Effect.gen(function* () {
     const persistBatch = { dirty: false };
     let prunedTargets = false;
     yield* Effect.gen(function* () {
-      let threads: ReadonlyArray<OrchestrationV2ThreadShell>;
-      let byId: Map<ThreadId, OrchestrationV2ThreadShell>;
-      let botShell: OrchestrationV2ThreadShell | null;
+      let threads: ReadonlyArray<ProjectionStore.WatchdogThreadShell>;
+      let byId: Map<ThreadId, ProjectionStore.WatchdogThreadShell>;
+      let botShell: ProjectionStore.WatchdogThreadShell | null;
+      const readLightSnapshot = (
+        options: ProjectionStore.WatchdogThreadSnapshotOptions,
+      ): Effect.Effect<{
+        readonly threads: ReadonlyArray<ProjectionStore.WatchdogThreadShell>;
+        readonly archivedThreads: ReadonlyArray<ProjectionStore.WatchdogThreadShell>;
+      } | null> => {
+        const reader = projections.getWatchdogThreadSnapshot;
+        if (typeof reader !== "function") return Effect.succeed(null);
+        return Effect.suspend(() => reader(options)).pipe(
+          // Legacy test doubles only mock getShellSnapshot; the mock proxy's stub dies here.
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+          ),
+          Effect.map((snapshot) => snapshot ?? null),
+        );
+      };
 
       if (settings.botGlobalSupervision) {
-        const snapshot = yield* projections
-          .getShellSnapshot({ location: "active", listedOnly: true, unsettledOnly: true })
-          .pipe(Effect.orElseSucceed(() => null));
+        let snapshot = yield* readLightSnapshot({
+          location: "active",
+          listedOnly: true,
+          unsettledOnly: true,
+          includeThreadIds: [botThreadId],
+        });
+        if (snapshot === null) {
+          snapshot = yield* projections
+            .getShellSnapshot({ location: "active", listedOnly: true, unsettledOnly: true })
+            .pipe(Effect.orElseSucceed(() => null));
+        }
         // A transient read failure must not wipe circuits, mutes, or recovery counters.
         if (snapshot === null) return;
         threads = snapshot.threads;
         byId = new Map(threads.map((thread) => [thread.id, thread]));
         botShell =
-          byId.get(botThreadId) ??
+          [...snapshot.threads, ...snapshot.archivedThreads].find(
+            (thread) => thread.id === botThreadId,
+          ) ??
           (yield* projections.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null)));
       } else {
         const excludedIds = new Set(settings.botExcludedThreadIds);
@@ -2194,16 +2206,20 @@ const make = Effect.gen(function* () {
           threads = [];
           byId = new Map(botShell === null ? [] : [[botShell.id, botShell]]);
         } else {
-          const snapshot = yield* projections
-            .getShellSnapshot({ threadIds: [botThreadId, ...candidateIds] })
-            .pipe(Effect.orElseSucceed(() => null));
+          const snapshotOptions = { threadIds: [botThreadId, ...candidateIds] };
+          let snapshot = yield* readLightSnapshot(snapshotOptions);
+          if (snapshot === null) {
+            snapshot = yield* projections
+              .getShellSnapshot(snapshotOptions)
+              .pipe(Effect.orElseSucceed(() => null));
+          }
           // A transient read failure must not wipe circuits, mutes, or recovery counters.
           if (snapshot === null) return;
-          const loadedById = new Map<ThreadId, OrchestrationV2ThreadShell>(
+          const loadedById = new Map<ThreadId, ProjectionStore.WatchdogThreadShell>(
             [...snapshot.threads, ...snapshot.archivedThreads].map((shell) => [shell.id, shell]),
           );
           botShell = loadedById.get(botThreadId) ?? null;
-          const activeThreads: Array<OrchestrationV2ThreadShell> = [];
+          const activeThreads: Array<ProjectionStore.WatchdogThreadShell> = [];
           for (const id of candidateIds) {
             const shell = loadedById.get(id);
             if (shell !== undefined && shell.deletedAt === null && shell.archivedAt === null) {
@@ -2260,8 +2276,8 @@ const make = Effect.gen(function* () {
   const handleThreadMilestone: BotWatchdogService["Service"]["handleThreadMilestone"] = Effect.fn(
     "BotWatchdogService.handleThreadMilestone",
   )(function* (event) {
+    if (event.verificationRunId !== undefined || event.threadId === null) return;
     yield* loadState();
-    if (event.threadId === null) return;
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (settings === null || !settings.botEnabled) return;
     const threadId = event.threadId;
@@ -2397,6 +2413,40 @@ const make = Effect.gen(function* () {
       return state.mutedUntilMs > nowMs;
     },
   );
+
+  const getLaneWatchdogState: BotWatchdogService["Service"]["getLaneWatchdogState"] = Effect.fn(
+    "BotWatchdogService.getLaneWatchdogState",
+  )(function* (threadId) {
+    yield* loadState();
+    const state =
+      botTarget !== null && botTarget.threadId === threadId ? botTarget : targets.get(threadId);
+    if (state !== undefined && state !== null) {
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      if (state.mutedUntilMs !== null && state.mutedUntilMs <= nowMs) {
+        return toLaneWatchdog({
+          ...state,
+          mutedUntilMs: null,
+          healthStatus: state.circuitState === "open" ? "circuit_open" : "healthy",
+        });
+      }
+      return toLaneWatchdog(state);
+    }
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (settings?.botEnabled === true) {
+      return {
+        healthStatus: "healthy",
+        circuitState: "closed",
+        recoveryCount: 0,
+        maxRecoveryAttempts: MAX_RECOVERY_ATTEMPTS,
+        faultKind: null,
+        lastErrorFingerprint: null,
+        lastErrorSummary: null,
+        nextRetryAt: null,
+        mutedUntil: null,
+      };
+    }
+    return null;
+  });
 
   const performAction: BotWatchdogService["Service"]["performAction"] = Effect.fn(
     "BotWatchdogService.performAction",
@@ -2678,6 +2728,15 @@ const make = Effect.gen(function* () {
     },
   );
 
+  if (typeof laneStore.setWatchdogStateReader === "function") {
+    yield* laneStore.setWatchdogStateReader(getLaneWatchdogState).pipe(
+      // Partial test mocks leave the method unimplemented and die on call.
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.void,
+      ),
+    );
+  }
+
   return BotWatchdogService.of({
     start,
     probeOnce,
@@ -2686,6 +2745,7 @@ const make = Effect.gen(function* () {
     performAction,
     isCircuitOpen,
     isMuted,
+    getLaneWatchdogState,
   });
 });
 

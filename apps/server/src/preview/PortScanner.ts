@@ -1536,34 +1536,36 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
   );
 
   const registerTerminalProcesses: PortDiscovery["Service"]["registerTerminalProcesses"] =
-    Effect.fn("PortDiscovery.registerTerminalProcesses")(function* (input) {
-      const owner = {
-        threadId: ThreadId.make(input.threadId),
-        terminalId: input.terminalId,
-      };
-      const processIds = new Set(
-        input.processIds.filter((processId) => Number.isInteger(processId) && processId > 0),
-      );
-      const changed = yield* Ref.modify(stateRef, (state) => {
-        const terminalProcesses = new Map(state.terminalProcesses);
-        const key = terminalOwnerKey(owner);
-        const existing = terminalProcesses.get(key);
-        const keepOnSettle = input.keepOnSettle ?? existing?.keepOnSettle ?? false;
-        if (processIds.size === 0 && !keepOnSettle) {
-          const deleted = terminalProcesses.delete(key);
-          return [deleted, deleted ? { ...state, terminalProcesses } : state] as const;
-        }
-        const same =
-          existing !== undefined &&
-          existing.keepOnSettle === keepOnSettle &&
-          existing.processIds.size === processIds.size &&
-          [...processIds].every((pid) => existing.processIds.has(pid));
-        if (same) return [false, state] as const;
-        terminalProcesses.set(key, { owner, processIds, keepOnSettle });
-        return [true, { ...state, terminalProcesses }] as const;
-      });
-      if (changed) resetPollDelay();
-    });
+    Effect.fn("PortDiscovery.registerTerminalProcesses", { attributes: routineSpan })(
+      function* (input) {
+        const owner = {
+          threadId: ThreadId.make(input.threadId),
+          terminalId: input.terminalId,
+        };
+        const processIds = new Set(
+          input.processIds.filter((processId) => Number.isInteger(processId) && processId > 0),
+        );
+        const changed = yield* Ref.modify(stateRef, (state) => {
+          const terminalProcesses = new Map(state.terminalProcesses);
+          const key = terminalOwnerKey(owner);
+          const existing = terminalProcesses.get(key);
+          const keepOnSettle = input.keepOnSettle ?? existing?.keepOnSettle ?? false;
+          if (processIds.size === 0 && !keepOnSettle) {
+            const deleted = terminalProcesses.delete(key);
+            return [deleted, deleted ? { ...state, terminalProcesses } : state] as const;
+          }
+          const same =
+            existing !== undefined &&
+            existing.keepOnSettle === keepOnSettle &&
+            existing.processIds.size === processIds.size &&
+            [...processIds].every((pid) => existing.processIds.has(pid));
+          if (same) return [false, state] as const;
+          terminalProcesses.set(key, { owner, processIds, keepOnSettle });
+          return [true, { ...state, terminalProcesses }] as const;
+        });
+        if (changed) resetPollDelay();
+      },
+    );
 
   const unregisterTerminal: PortDiscovery["Service"]["unregisterTerminal"] = Effect.fn(
     "PortDiscovery.unregisterTerminal",

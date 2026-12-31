@@ -98,7 +98,10 @@ async function applyClientTracingConfig(): Promise<void> {
   const previousRuntime = activeRuntime;
   const previousScope = activeScope;
 
-  ClientTracer.setDelegate(null);
+  // First startup has no previous runtime or delegate; clearing here would drop early spans.
+  if (previousRuntime !== null || ClientTracer.hasDelegate()) {
+    ClientTracer.setDelegate(null);
+  }
   activeRuntime = null;
   activeScope = null;
 

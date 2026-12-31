@@ -7,6 +7,7 @@ import {
   ProjectId,
   SourceControlProviderKind,
   TagId,
+  TrimmedNonEmptyString,
   WorkspaceRootId,
   type TagEntity,
 } from "@t3tools/contracts";
@@ -21,12 +22,21 @@ const ENV_A = EnvironmentId.make("env-a");
 const TAG_A = TagId.make("11111111-1111-4111-8111-111111111111");
 const TAG_B = TagId.make("22222222-2222-4222-8222-222222222222");
 const NOW = IsoDateTime.make("2026-12-24T00:00:00.000Z");
+const LAST_SELECTION = {
+  environmentId: ENV_A,
+  repositoryKeys: [TrimmedNonEmptyString.make("repo:beidou-fe")],
+};
 
 const TAGS: TagEntity[] = [
   {
     id: TAG_A,
     name: "Beidou",
     normalizedName: "beidou",
+    draftScopeDefault: {
+      mode: "auto",
+      rememberLastSelection: true,
+      lastSelection: LAST_SELECTION,
+    },
     color: "blue",
     sortOrder: 0,
     pinnedAt: null,
@@ -145,7 +155,7 @@ describe("TagsAndRepositoriesSettings", () => {
 
     await expect.element(page.getByText("Beidou").first()).toBeVisible();
     await expect.element(page.getByText("T3code").first()).toBeVisible();
-    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+    await expect.element(page.getByText("beidou-fe", { exact: true })).toBeVisible();
     await expect.element(page.getByText("DCIM前后端")).not.toBeInTheDocument();
 
     await userEvent.click(page.getByRole("button", { name: "Pin #Beidou" }));
@@ -177,8 +187,19 @@ describe("TagsAndRepositoriesSettings", () => {
       expect.objectContaining({ name: "Ops", color: "violet", icon: "terminal", sortOrder: 2 }),
     );
 
-    // Edit Beidou to configure color, icon, preferred server, and preferred repository.
+    const dialog = page.getByRole("dialog");
+    const save = page.getByRole("button", { name: "Save", exact: true });
     await userEvent.click(page.getByRole("button", { name: "Edit #Beidou" }));
+    await expect.element(dialog.getByText("GM5pro")).toBeVisible();
+    await expect.element(dialog.getByText("beidou-fe")).toBeVisible();
+    await expect
+      .element(page.getByTestId("tag-edit-preferred-env-trigger"))
+      .not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("button", { name: "Clear last selection" }));
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+
+    await userEvent.click(page.getByRole("button", { name: "Edit #Beidou" }));
+    await userEvent.click(page.getByRole("button", { name: "Fixed preferences" }));
     await userEvent.click(page.getByRole("radio", { name: "Rose" }));
     await userEvent.click(page.getByRole("radio", { name: "Compass" }));
     await userEvent.click(page.getByTestId("tag-edit-preferred-env-trigger"));
@@ -186,7 +207,7 @@ describe("TagsAndRepositoriesSettings", () => {
     await userEvent.click(
       page.getByTestId("tag-edit-default-repos").getByRole("option", { name: /beidou-fe/ }),
     );
-    await userEvent.click(page.getByRole("button", { name: "Save", exact: true }));
+    await userEvent.click(save);
     expect(actions.updateTag).toHaveBeenCalledWith(
       expect.objectContaining({
         id: TAG_A,
@@ -196,6 +217,26 @@ describe("TagsAndRepositoriesSettings", () => {
           mode: "auto",
           preferredEnvironmentId: ENV_A,
           repositoryKeys: ["repo:beidou-fe"],
+          lastSelection: LAST_SELECTION,
+        },
+      }),
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Edit #Beidou" }));
+    await userEvent.click(page.getByRole("button", { name: "Clear last selection" }));
+    await userEvent.click(page.getByTestId("tag-edit-default-scope-trigger"));
+    await userEvent.click(page.getByRole("option", { name: "Specific repositories" }));
+    await userEvent.click(page.getByRole("button", { name: "Fixed preferences" }));
+    await expect.element(save).toBeDisabled();
+    await userEvent.click(page.getByRole("button", { name: "Remember last selection" }));
+    await userEvent.click(save);
+    expect(actions.updateTag).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: TAG_A,
+        draftScopeDefault: {
+          mode: "repositories",
+          repositoryKeys: [],
+          rememberLastSelection: true,
         },
       }),
     );

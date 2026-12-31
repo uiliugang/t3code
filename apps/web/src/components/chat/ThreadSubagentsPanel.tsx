@@ -56,7 +56,12 @@ import { cn } from "~/lib/utils";
 import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import { isSensitiveBranchName } from "~/privacy/privacyMode";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import { linkedThreadSurface } from "~/linkedThreadSurface";
+import {
+  selectThreadRightPanelState,
+  threadSurfaceId,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 import {
   readThreadShell,
   useDescendantSubagentShells,
@@ -86,6 +91,10 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { AgentElapsed, WorkflowMemberElapsed } from "./AgentElapsed";
+import {
+  DelegatedContextSourceDetail,
+  DelegatedContextSourceLabel,
+} from "./DelegatedContextSource";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { phaseElapsed } from "./ThreadLineageWorkflowRow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
@@ -148,15 +157,13 @@ function formatCompactPreview(raw: string | null | undefined): string | null {
   return subagentCardDetail(cleaned.length > 0 ? cleaned : raw);
 }
 
-function focusOpenedPanelThread(parentRef: ScopedThreadRef, childThreadId: ThreadId) {
-  const kind = sideThreadKindOf(
-    readThreadShell(scopeThreadRef(parentRef.environmentId, childThreadId))?.source ?? null,
-  );
+function focusOpenedPanelThread(targetRef: ScopedThreadRef) {
+  const kind = sideThreadKindOf(readThreadShell(targetRef)?.source ?? null);
   requestWorkspaceFocus(
     kind !== null && sideThreadComposer(kind) === "composer"
       ? {
           area: "panel",
-          selector: `[data-side-chat-pane="${CSS.escape(childThreadId)}"] [data-workspace-area="composer"] [contenteditable="true"]`,
+          selector: `[data-side-chat-pane="${CSS.escape(targetRef.threadId)}"] [data-workspace-area="composer"] [contenteditable="true"]`,
         }
       : { area: "panel" },
   );
@@ -378,10 +385,22 @@ function RemoteSubagentRow(props: {
       gt`Subagent`,
   );
   const opener = useLinkedThreadOpener(ctx.threadRef, remoteChild, title);
+  const remoteSurfaceId =
+    opener?.mode === "linked"
+      ? linkedThreadSurface({
+          viaEnvironmentId: ctx.threadRef.environmentId,
+          environmentId: remoteChild.environmentId,
+          threadId: remoteChild.threadId,
+          label: remoteChild.label,
+          title: null,
+        }).id
+      : threadSurfaceId(ctx.threadRef, childRef);
+  const isOpen = ctx.openSurfaceIds.has(remoteSurfaceId);
   const provider = ctx.providersByEnvironment
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
   const preview = formatCompactPreview(subagentDetailPreview(subagent));
+  const hasContextSource = subagent.contextSource !== undefined;
   const remoteLabel = <span data-privacy="project">{remoteChild.label}</span>;
   const attachedDiffLabel =
     subagent.attachedLocalDiff !== undefined
@@ -412,11 +431,14 @@ function RemoteSubagentRow(props: {
         }
         title={title}
         titleBadge={
-          <span className="shrink-0 text-2xs text-muted-foreground">
-            <T>
-              on <Var>{remoteLabel}</Var>
-            </T>
-          </span>
+          <>
+            {isOpen ? <span className="size-1.5 shrink-0 rounded-full bg-primary/70" /> : null}
+            <span className="shrink-0 text-2xs text-muted-foreground">
+              <T>
+                on <Var>{remoteLabel}</Var>
+              </T>
+            </span>
+          </>
         }
         trailing={
           <SubagentRowTrailing
@@ -427,7 +449,7 @@ function RemoteSubagentRow(props: {
           />
         }
         meta={
-          fallbackLabel || attachedDiffLabel || preview ? (
+          fallbackLabel || attachedDiffLabel || hasContextSource || preview ? (
             <>
               {fallbackLabel ? (
                 <span
@@ -442,6 +464,7 @@ function RemoteSubagentRow(props: {
               {attachedDiffLabel ? (
                 <span className="shrink-0 text-muted-foreground">{attachedDiffLabel}</span>
               ) : null}
+              <DelegatedContextSourceLabel contextSource={subagent.contextSource} />
               {preview ? (
                 <span
                   data-privacy="message"
@@ -450,14 +473,34 @@ function RemoteSubagentRow(props: {
                     row.status === "failed" ? "text-destructive/90" : "text-muted-foreground/85",
                   )}
                 >
-                  {fallbackLabel || attachedDiffLabel ? `· ${preview}` : preview}
+                  {fallbackLabel || attachedDiffLabel || hasContextSource
+                    ? `· ${preview}`
+                    : preview}
                 </span>
               ) : null}
             </>
           ) : null
         }
         updatedAt={!row.active && row.updatedAt ? DateTime.formatIso(row.updatedAt) : null}
-        triggerProps={opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : null}
+        triggerProps={
+          opener
+            ? trigger(
+                (intent) => {
+                  if (opener.open(intent) !== "panel") return;
+                  if (opener.mode === "linked") requestWorkspaceFocus({ area: "panel" });
+                  else focusOpenedPanelThread(childRef);
+                },
+                { panel: opener.panelAvailable },
+              )
+            : null
+        }
+        actions={
+          opener ? (
+            <RowActionButton label={gt`Open in main view`} onClick={() => opener.open("main")}>
+              <ArrowUpRightIcon aria-hidden className="size-3.5" />
+            </RowActionButton>
+          ) : null
+        }
         tooltip={
           <TooltipPopup side="left">
             <span data-privacy="title" className="block font-medium">
@@ -481,6 +524,10 @@ function RemoteSubagentRow(props: {
             {attachedDiffLabel ? (
               <span className="block text-muted-foreground">{attachedDiffLabel}</span>
             ) : null}
+            <DelegatedContextSourceDetail
+              contextSource={subagent.contextSource}
+              className="text-muted-foreground"
+            />
           </TooltipPopup>
         }
       />
@@ -558,6 +605,8 @@ function SubagentRowItem(props: {
         ? gt`Fallback from ${{ model: subagent.fallbackAttribution.requestedModel ?? subagent.fallbackAttribution.requestedInstanceId ?? "" }} on ${{ machine: subagent.fallbackAttribution.requestedEnvironmentLabel }}`
         : gt`Fallback from ${{ model: subagent.fallbackAttribution.requestedModel ?? subagent.fallbackAttribution.requestedInstanceId ?? "" }}`
       : null;
+  const contextSource = subagent?.contextSource;
+  const hasContextSource = contextSource !== undefined;
   const preview = formatCompactPreview(
     (subagent ? subagentDetailPreview(subagent) : null) ??
       (childShell?.latestVisibleMessage?.role === "assistant"
@@ -737,7 +786,7 @@ function SubagentRowItem(props: {
           />
         }
         meta={
-          modelLabel || branchLabel || localFallbackLabel || preview ? (
+          modelLabel || branchLabel || localFallbackLabel || hasContextSource || preview ? (
             <>
               {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
               {localFallbackLabel ? (
@@ -760,6 +809,7 @@ function SubagentRowItem(props: {
                   />
                 </span>
               ) : null}
+              <DelegatedContextSourceLabel contextSource={contextSource} />
               {preview ? (
                 <span
                   data-privacy="message"
@@ -768,7 +818,9 @@ function SubagentRowItem(props: {
                     failed ? "text-destructive/90" : "text-muted-foreground/85",
                   )}
                 >
-                  {modelLabel || branchLabel || localFallbackLabel ? `· ${preview}` : preview}
+                  {modelLabel || branchLabel || localFallbackLabel || hasContextSource
+                    ? `· ${preview}`
+                    : preview}
                 </span>
               ) : null}
             </>
@@ -800,6 +852,7 @@ function SubagentRowItem(props: {
                 childThread={childShell ?? undefined}
                 parentProject={ctx.currentProject}
                 childProject={childProject}
+                contextSource={contextSource}
               />
             </ThreadHoverCardPopup>
           ) : (
@@ -1089,8 +1142,9 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           canOperate,
           canOperateWorkflow,
           openSideThread: (targetThreadId, intent) => {
+            const targetRef = scopeThreadRef(environmentId, targetThreadId);
             const target = openSideThread({
-              threadRef: scopeThreadRef(environmentId, targetThreadId),
+              threadRef: targetRef,
               panelRef: threadRef,
               intent,
               navigate: (ref) =>
@@ -1099,7 +1153,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
                   params: buildThreadRouteParams(ref),
                 }),
             });
-            if (target === "panel") focusOpenedPanelThread(threadRef, targetThreadId);
+            if (target === "panel") focusOpenedPanelThread(targetRef);
           },
           openInMain,
           stopTarget: (stopKey, target) => void stopTarget(stopKey, target),

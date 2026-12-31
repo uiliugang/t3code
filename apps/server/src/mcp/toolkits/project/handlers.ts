@@ -105,7 +105,7 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { resolveImportedModelSelection } from "./importModelSelection.ts";
-import { watchBotLaunchedThreadInSettings } from "../botSupervisionLists.ts";
+import { watchBotLaunchedThreadInSettings } from "../../../assistant/botSupervisionLists.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -1251,7 +1251,7 @@ const launchesThread = McpToolAccess.startsThreads(
             ? checked
             : checked.pipe(
                 Effect.catchIf(
-                  (error) => error.code === "model_unavailable",
+                  (error) => error.code === "model_unavailable" || error.code === "invalid_request",
                   () =>
                     Project.ProjectService.pipe(
                       Effect.flatMap((projects) => projects.workspaceScanDirectory(cwd)),

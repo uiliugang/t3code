@@ -531,11 +531,12 @@ function ComposerPreviewAnnotationDetails({
 }
 
 function ComposerThreadContextChip(props: { record: ThreadContextRecord }) {
-  const { environmentId } = use(ComposerContextActionsContext);
+  const { environmentId, threadRef } = use(ComposerContextActionsContext);
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   return (
     <ThreadContextChip
       record={props.record}
+      panelRef={threadRef ?? null}
       unreadable={
         environmentId !== null &&
         props.record.environmentId !== environmentId &&

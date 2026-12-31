@@ -93,6 +93,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeAuthAccess
   | typeof WS_METHODS.subscribeServerConfig
   | typeof WS_METHODS.subscribeServerLifecycle
+  | typeof WS_METHODS.verificationSubscribeRun
   | typeof WS_METHODS.workItemsSubscribe
   | typeof WS_METHODS.scheduledTasksSubscribe
   | typeof WS_METHODS.workflowsSubscribe
@@ -278,9 +279,13 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
     input: EnvironmentRpcInput<TTag>,
   ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const isLongLivedRequest =
+      tag === WS_METHODS.vcsCreateWorktree &&
+      (input as { readonly ahead?: boolean }).ahead === true;
     yield* Effect.annotateCurrentSpan({
       "environment.id": supervisor.target.environmentId,
       "rpc.method": tag,
+      ...(isLongLivedRequest ? LONG_LIVED_SPAN_ATTRIBUTES : {}),
     });
     yield* authorizeRequest(tag, input);
     const observer = yield* EnvironmentRpcRequestObserver;
@@ -291,9 +296,11 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
       environmentLabel: supervisor.target.label,
       method: tag,
     });
-    const call = ROUTINE_RPC_METHODS.has(tag)
-      ? Effect.annotateSpans(method(input), routineSpan)
-      : method(input);
+    const call = isLongLivedRequest
+      ? Effect.annotateSpans(method(input), LONG_LIVED_SPAN_ATTRIBUTES)
+      : ROUTINE_RPC_METHODS.has(tag)
+        ? Effect.annotateSpans(method(input), routineSpan)
+        : method(input);
     return yield* call.pipe(Effect.ensuring(completeObservation));
   },
 );

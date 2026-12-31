@@ -51,7 +51,7 @@ import { SettingsSelectRow } from "../components/SettingsSelectRow";
 import { SettingsSection } from "../components/SettingsSection";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
 import { AccessRow } from "./AccessRow";
-import { AccessSettingsSection } from "./AccessSettings";
+import { AccessSettingsSection, HostRelaySection } from "./AccessSettings";
 import {
   accessEnvironmentsAtom,
   useFilteredAccessEnvironments,
@@ -142,6 +142,9 @@ export function SettingsAccessRouteScreen({
               }}
             />
           </SettingsSection>
+        ) : null}
+        {environmentId !== null ? (
+          <HostRelaySection key={environmentId} environmentId={environmentId} />
         ) : null}
         {environmentId === null ? (
           <Text className="px-2 text-base text-foreground-muted">

@@ -1,6 +1,6 @@
 # T3 Connect setup
 
-Deployment and client configuration for T3 Connect. See [T3 Connect](../internals/06_t3-connect.md) for trust boundaries and [infra/relay/README.md](../../infra/relay/README.md#deployment) for relay provisioning.
+The Clerk settings below apply to the official mode. For a single-owner Worker without Clerk, follow the [personal relay guide](../../infra/relay/README.md). See [T3 Connect](../internals/06_t3-connect.md) for trust boundaries.
 
 ## Public application configuration
 

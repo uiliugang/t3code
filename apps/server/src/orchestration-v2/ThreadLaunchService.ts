@@ -1,3 +1,4 @@
+import { VerificationDispatchRun } from "./managedExecutionThread.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -18,6 +19,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2WorkflowOrigin,
+  type VerificationThreadOrigin,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadReference,
@@ -76,6 +78,7 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as RuntimePolicy from "./RuntimePolicy.ts";
 import {
   userFacingDatabaseErrorMessage,
   userFacingDispatchErrorMessage,
@@ -122,6 +125,7 @@ export type ThreadLaunchWorkspaceStrategy =
 export interface ThreadLaunchInitialMessage {
   readonly messageId?: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
+  readonly scheduledTaskSilentWhenNoOp?: boolean;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
@@ -173,6 +177,7 @@ export interface ThreadLaunchInput {
   /** The thread whose agent asked for this launch. */
   readonly launchedFrom?: OrchestrationV2ThreadReference;
   /** The workflow run this thread is an agent step of. */
+  readonly verificationRun?: VerificationThreadOrigin;
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
 }
 
@@ -185,6 +190,7 @@ type PreparationInput = Pick<
   | "forkFrom"
   | "linkOrigin"
   | "projectCheckStartedAt"
+  | "verificationRun"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
@@ -403,6 +409,9 @@ export function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
     const cause = error.cause;
     const gitError = isWorkspacePreparationError(cause) ? cause.cause : cause;
+    if (error.operation === "release-run") {
+      return `Failed to start run: ${errorDetail(cause)}`;
+    }
     if (
       isGitCommandError(gitError) &&
       (gitError.operation === "GitVcsDriver.fetchRemote" ||
@@ -434,6 +443,7 @@ const make = Effect.gen(function* () {
   const ids = yield* IdAllocator.IdAllocatorV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const runtimePolicy = yield* Effect.serviceOption(RuntimePolicy.RuntimePolicyV2);
   const eventSink = yield* EventSink.EventSinkV2;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const taskFolders = yield* TaskFolders.TaskFolders;
@@ -863,6 +873,28 @@ const make = Effect.gen(function* () {
           .getThreadShell(workspaceThread.lineage.parentThreadId!)
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))
       : null;
+    const readOnlySharedWorkspace =
+      workspaceThread?.lineage.sideChat === true ||
+      workspaceThread?.lineage.readOnlyWorkspace === true ||
+      workspaceThread?.lineage.sharedReadOnly === true;
+    const canSwitchTaskBranch =
+      !readOnlySharedWorkspace &&
+      input.workspaceStrategy.type === "root" &&
+      Option.isSome(runtimePolicy) &&
+      workspaceThread !== null
+        ? (cwd: string) =>
+            Effect.gen(function* () {
+              const { thread } = yield* threads.getThreadRecords(workspaceThread.id, []);
+              return yield* runtimePolicy.value.resolve({
+                thread,
+                modelSelection: workspaceThread.modelSelection,
+                targetCheckoutRoot: cwd,
+              });
+            }).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            )
+        : undefined;
     const settings = resolveProjectSettings(
       yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS)),
       input.projectId,
@@ -978,6 +1010,8 @@ const make = Effect.gen(function* () {
             scripts: project.scripts,
             strategy: input.workspaceStrategy,
             ...(childWorktree ? { childWorktree: true } : {}),
+            ...(readOnlySharedWorkspace ? { skipTaskBranch: true } : {}),
+            ...(canSwitchTaskBranch === undefined ? {} : { canSwitchTaskBranch }),
             ...(carryChanges ? { carryChanges: true } : {}),
             ...(carrySourceThread === null
               ? {}
@@ -1069,21 +1103,38 @@ const make = Effect.gen(function* () {
               Effect.forkChild,
             );
           }
-          yield* setupTracker.markUncancellable(threadId);
-          yield* setupTracker.stageStatus(threadId, "agent", "running");
-          yield* releaseRunAndWorkspace;
-          yield* setupTracker.stageStatus(threadId, "agent", "done");
-          yield* Effect.all(
-            [
-              naming === null ? Effect.void : Fiber.join(naming),
-              prepared.completion.pipe(
-                Effect.catch((cause) =>
-                  Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+          if (runId === null && input.verificationRun !== undefined) {
+            // Keep verification setup cancellable until async setup scripts finish.
+            yield* Effect.all(
+              [
+                naming === null ? Effect.void : Fiber.join(naming),
+                prepared.completion.pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+                  ),
                 ),
-              ),
-            ],
-            { concurrency: "unbounded", discard: true },
-          );
+              ],
+              { concurrency: "unbounded", discard: true },
+            );
+            yield* setupTracker.markUncancellable(threadId);
+            yield* releaseRunAndWorkspace;
+          } else {
+            yield* setupTracker.markUncancellable(threadId);
+            yield* setupTracker.stageStatus(threadId, "agent", "running");
+            yield* releaseRunAndWorkspace;
+            yield* setupTracker.stageStatus(threadId, "agent", "done");
+            yield* Effect.all(
+              [
+                naming === null ? Effect.void : Fiber.join(naming),
+                prepared.completion.pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+                  ),
+                ),
+              ],
+              { concurrency: "unbounded", discard: true },
+            );
+          }
           yield* setupTracker.finish(threadId, "done");
         }).pipe(
           Effect.onInterrupt(() =>
@@ -1209,13 +1260,16 @@ const make = Effect.gen(function* () {
         }
       }
       let createdTaskBranch = false;
-      if (input.workspaceStrategy.type === "root") {
+      if (input.workspaceStrategy.type === "root" && !readOnlySharedWorkspace) {
         const uuid = yield* randomUuidV4;
         const prepared = yield* git
           .prepareTaskBranch({
             cwd: project.workspaceRoot,
             branch: buildTemporaryWorktreeBranchName(() => uuid.replaceAll("-", "")),
             startFromOrigin: settings.newWorktreesStartFromOrigin,
+            ...(canSwitchTaskBranch === undefined
+              ? {}
+              : { canSwitchBranch: canSwitchTaskBranch(project.workspaceRoot) }),
           })
           .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
         branch = prepared.branch;
@@ -1724,24 +1778,33 @@ const make = Effect.gen(function* () {
       }
       // The agent must start on the branch name the thread will show.
       if (branchRename !== null) yield* Fiber.join(branchRename);
-      yield* setupTracker.markUncancellable(threadId);
-      yield* setupTracker.stageStatus(threadId, "agent", "running");
-      yield* Effect.gen(function* () {
-        if (runId !== null) {
-          yield* threads
-            .dispatch({
-              type: "prepared-run.release",
-              commandId: CommandId.make(`${input.commandId}:release`),
-              threadId,
-              runId,
-            })
-            .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
-        }
-        workspaceReleased = true;
-        yield* releaseWorkspace;
-      }).pipe(Effect.uninterruptible);
-      yield* setupTracker.stageStatus(threadId, "agent", "done");
-      yield* awaitAsyncSetup;
+      if (runId === null && input.verificationRun !== undefined) {
+        // Keep verification setup cancellable until async setup scripts finish.
+        yield* awaitAsyncSetup;
+        yield* setupTracker.markUncancellable(threadId);
+        yield* Effect.sync(() => {
+          workspaceReleased = true;
+        }).pipe(Effect.andThen(releaseWorkspace), Effect.uninterruptible);
+      } else {
+        yield* setupTracker.markUncancellable(threadId);
+        yield* setupTracker.stageStatus(threadId, "agent", "running");
+        yield* Effect.gen(function* () {
+          if (runId !== null) {
+            yield* threads
+              .dispatch({
+                type: "prepared-run.release",
+                commandId: CommandId.make(`${input.commandId}:release`),
+                threadId,
+                runId,
+              })
+              .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
+          }
+          workspaceReleased = true;
+          yield* releaseWorkspace;
+        }).pipe(Effect.uninterruptible);
+        yield* setupTracker.stageStatus(threadId, "agent", "done");
+        yield* awaitAsyncSetup;
+      }
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
       Effect.scoped,
@@ -2152,6 +2215,11 @@ const make = Effect.gen(function* () {
               ...(input.initialMessage.scheduledTaskId === undefined
                 ? {}
                 : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+              ...(input.initialMessage.scheduledTaskSilentWhenNoOp === undefined
+                ? {}
+                : {
+                    scheduledTaskSilentWhenNoOp: input.initialMessage.scheduledTaskSilentWhenNoOp,
+                  }),
               ...(input.initialMessage.senderThreadId === undefined
                 ? {}
                 : { senderThreadId: input.initialMessage.senderThreadId }),
@@ -2216,6 +2284,9 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
+                ...(input.verificationRun === undefined
+                  ? {}
+                  : { verificationRun: input.verificationRun }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
@@ -2482,6 +2553,10 @@ const make = Effect.gen(function* () {
     // The message commits a preparing run that only this call schedules, so a
     // caller that goes away must not stop the launch between the two.
     Effect.uninterruptible,
+    (effect, input) =>
+      input.verificationRun === undefined
+        ? effect
+        : Effect.provideService(effect, VerificationDispatchRun, input.verificationRun.runId),
   );
 
   const prepareRun: ThreadLaunchService["Service"]["prepareRun"] = Effect.fn(
@@ -2579,6 +2654,9 @@ const make = Effect.gen(function* () {
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),
+                ...(message.scheduledTaskSilentWhenNoOp === undefined
+                  ? {}
+                  : { scheduledTaskSilentWhenNoOp: message.scheduledTaskSilentWhenNoOp }),
                 ...(message.context ? { context: message.context } : {}),
                 ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
               },

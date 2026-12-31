@@ -220,6 +220,7 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
     ),
   ],
   ["Path to the OpenCode binary.", msg("Path to the OpenCode binary.")],
+  ["Path to the GitHub Copilot CLI binary.", msg("Path to the GitHub Copilot CLI binary.")],
   [
     "Leave blank to let T3 Code spawn the server when needed.",
     msg("Leave blank to let T3 Code spawn the server when needed."),

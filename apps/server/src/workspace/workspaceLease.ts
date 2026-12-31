@@ -143,6 +143,12 @@ export const withTurnStartLease = <A, E, R>(
 ): Effect.Effect<A, E, R> =>
   withSharedWorkspaceLease(cwd, turnStartLease.acquire(cwd, EXCLUSIVE, effect));
 
+/** Caller already holds the shared workspace lease. */
+export const withTurnStartExclusive = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => turnStartLease.acquire(cwd, EXCLUSIVE, effect);
+
 export type WithLocalChanges = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 
 // Keep the branch stable and the directory alive through push and PR creation.
@@ -187,6 +193,14 @@ export const withWorkspaceLeases = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
   [...new Set(paths)].sort().reduceRight((next, cwd) => withWorkspaceLease(cwd, next), effect);
+
+export const withSharedWorkspaceLeases = <A, E, R>(
+  paths: ReadonlyArray<string>,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  [...new Set(paths)]
+    .sort()
+    .reduceRight((next, cwd) => withSharedWorkspaceLease(cwd, next), effect);
 
 export const withGitWorktreeRegistrationLeases = <A, E, R>(
   commonDirs: ReadonlyArray<string>,

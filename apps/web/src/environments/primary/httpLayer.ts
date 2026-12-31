@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 
-import { readDesktopPrimaryBearerToken } from "./desktopAuth";
+import { readDesktopPrimaryBearerToken, refreshDesktopPrimaryBearerToken } from "./desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "./target";
 
 function isSameOriginBrowserPrimary(): boolean {
@@ -19,20 +19,42 @@ function isSameOriginBrowserPrimary(): boolean {
 }
 
 function withPrimaryBearerToken(client: HttpClient.HttpClient): HttpClient.HttpClient {
-  return client.pipe(
-    HttpClient.mapRequestEffect((request) =>
-      Effect.tryPromise({
-        try: readDesktopPrimaryBearerToken,
-        catch: (cause) =>
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.TransportError({ request, cause }),
-          }),
-      }).pipe(
-        Effect.map((bearerToken) =>
-          bearerToken ? HttpClientRequest.bearerToken(request, bearerToken) : request,
-        ),
-      ),
-    ),
+  return HttpClient.makeWith<never, never, HttpClientError.HttpClientError, never>(
+    (request) =>
+      Effect.gen(function* () {
+        const baseRequest = yield* request;
+        const bearerToken = yield* Effect.tryPromise({
+          try: readDesktopPrimaryBearerToken,
+          catch: (cause) =>
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({ request: baseRequest, cause }),
+            }),
+        });
+        const token =
+          typeof bearerToken === "string" && bearerToken.length > 0 ? bearerToken : null;
+        const send = (authToken: string | null) =>
+          client.execute(
+            authToken === null
+              ? baseRequest
+              : HttpClientRequest.bearerToken(baseRequest, authToken),
+          );
+        const response = yield* send(token);
+        if (response.status !== 401 || token === null) {
+          return response;
+        }
+        if (baseRequest.body._tag === "Stream") {
+          // A reject means the cached token went stale; evict it without replaying the stream body.
+          yield* Effect.promise(() => refreshDesktopPrimaryBearerToken(token).catch(() => null));
+          return response;
+        }
+        const refreshed = yield* Effect.promise(() =>
+          refreshDesktopPrimaryBearerToken(token).catch(() => null),
+        );
+        if (refreshed === null || refreshed === token) return response;
+        yield* Effect.ignore(response.text);
+        return yield* send(refreshed);
+      }),
+    (request) => Effect.succeed(request),
   );
 }
 

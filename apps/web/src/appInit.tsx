@@ -79,6 +79,7 @@ import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPicke
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
 import { isPrivacyModeEnabled, subscribePrivacyMode } from "./privacy/privacyMode";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadRoutes";
+import { startUiTelemetry } from "./observability/uiTelemetry";
 
 /** Writes appearance settings onto the document, touching only the groups that changed. */
 function startClientAppearance(): void {
@@ -314,6 +315,7 @@ export function startAppServices(): AppRouter {
   const router = getRouter(
     skipEmbeddedPages(isElectron ? createHashHistory() : createBrowserHistory()),
   );
+  startUiTelemetry(router);
   // The desktop app sends these for macOS swipe gestures.
   registerMenuAction("navigation.back", () => navigateHistory("back"));
   registerMenuAction("navigation.forward", () => navigateHistory("forward"));

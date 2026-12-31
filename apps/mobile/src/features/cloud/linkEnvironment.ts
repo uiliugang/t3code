@@ -24,11 +24,7 @@ import { executeConnectedEnvironmentHttpRequest } from "@t3tools/client-runtime/
 import { type M, getMessages, msg } from "gt-react-native";
 
 import * as MobileStorage from "../../persistence/mobile-storage";
-import { resolveCloudPublicConfig } from "./publicConfig";
-
-function readRelayUrl(): string | null {
-  return resolveCloudPublicConfig().relay.url;
-}
+import { activeRelayConfig } from "./publicConfig";
 
 export class CloudEnvironmentLinkError extends Schema.TaggedError<CloudEnvironmentLinkError>()(
   "CloudEnvironmentLinkError",
@@ -121,15 +117,6 @@ function findEnvironmentCloudApiError(cause: unknown): { readonly message: strin
     return null;
   }
   return "cause" in cause ? findEnvironmentCloudApiError(cause.cause) : null;
-}
-
-function requireRelayUrl(m: M): Effect.Effect<string, CloudEnvironmentLinkError> {
-  const relayUrl = readRelayUrl();
-  return relayUrl
-    ? Effect.succeed(relayUrl)
-    : Effect.fail(
-        new CloudEnvironmentLinkError({ message: m(msg("Relay URL is not configured.")) }),
-      );
 }
 
 function endpointOrigin(httpBaseUrl: string) {
@@ -235,7 +222,46 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
     target._tag === "PrimaryConnectionTarget"
       ? target.wsBaseUrl
       : httpBaseUrl.replace(/^http/, "ws");
-  const relayUrl = yield* requireRelayUrl(m);
+  const { relayUrl, personalRelayUrl } = activeRelayConfig();
+  if (!relayUrl) {
+    return yield* new CloudEnvironmentLinkError({
+      message: m(msg("Relay URL is not configured.")),
+    });
+  }
+  const relayClient = yield* ManagedRelay.ManagedRelayClient;
+  if (relayClient.relayUrl !== relayUrl) {
+    return yield* new CloudEnvironmentLinkError({
+      message: m(msg("Relay URL must be a secure absolute HTTPS origin.")),
+    });
+  }
+  const personal = personalRelayUrl ? { personalRelayUrl } : {};
+  if (personalRelayUrl) {
+    const state = yield* executeConnectedEnvironmentHttpRequest({
+      group: "connect",
+      method: "GET",
+      url: (urls) => urls.linkState(),
+      timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
+      request: ({ client, headers }) => client.linkState({ headers }),
+    }).pipe(
+      Effect.mapError(
+        cloudEnvironmentLinkError(m(msg("Could not obtain environment link proof.")), (detail) =>
+          m(msg`Could not obtain environment link proof: ${{ detail }}`),
+        ),
+      ),
+    );
+    if (state.supportsPersonalRelay !== true) {
+      return yield* new CloudEnvironmentLinkError({
+        message: m(msg("Update the host to use a personal relay.")),
+      });
+    }
+    if (!state.linkableHere) {
+      return yield* new CloudEnvironmentLinkError({
+        message: m(
+          msg("This connection needs the relay configuration permission to configure T3 Connect."),
+        ),
+      });
+    }
+  }
   // Publishing is a host-local setting, so enable it before committing a link a retry would skip.
   yield* executeConnectedEnvironmentHttpRequest({
     group: "connect",
@@ -251,7 +277,6 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
       ),
     ),
   );
-  const relayClient = yield* ManagedRelay.ManagedRelayClient;
   const storage = yield* MobileStorage.MobileStorage;
   const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
     Effect.mapError(
@@ -284,6 +309,7 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
       client.linkProof({
         headers,
         payload: {
+          ...personal,
           challenge: challenge.challenge,
           relayIssuer: relayUrl,
           endpoint: { httpBaseUrl, wsBaseUrl, providerKind: PUBLISH_ONLY_PROVIDER_KIND },
@@ -329,6 +355,7 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
       client.relayConfig({
         headers,
         payload: {
+          ...personal,
           relayUrl,
           relayIssuer: link.relayIssuer,
           cloudUserId: link.cloudUserId,

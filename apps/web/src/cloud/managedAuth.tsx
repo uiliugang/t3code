@@ -22,10 +22,11 @@ import { useEffect, type ReactNode } from "react";
 import { environmentCatalog } from "../connection/catalog";
 import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { changeOfficialRelayAccount, primaryPersonalRelay } from "./personalRelay";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
 
 export function deactivateManagedRelayAuthentication(): void {
-  setManagedRelaySession(appAtomRegistry, null);
+  if (!primaryPersonalRelay) setManagedRelaySession(appAtomRegistry, null);
 }
 
 export function activateManagedRelayAuthentication(
@@ -81,8 +82,14 @@ async function cleanUpManagedRelayAccount(): Promise<void> {
 const managedRelayAccountService = createCloudAccountService<ClerkInstance>({
   deactivate: deactivateManagedRelayAuthentication,
   detach: deactivateManagedRelayAuthentication,
-  cleanUp: cleanUpManagedRelayAccount,
+  cleanUp: async () => {
+    if (primaryPersonalRelay) return;
+    await cleanUpManagedRelayAccount();
+    if (managedRelayAccountService.getState()._tag === "SignedOut")
+      changeOfficialRelayAccount(null);
+  },
   activate: ({ source, accountId }) => {
+    if (changeOfficialRelayAccount(accountId)) return;
     const lastClerkTokenFailure = observeClerkRelayTokenRequests(
       source,
       safeResolveRelayClerkTokenTemplate(),

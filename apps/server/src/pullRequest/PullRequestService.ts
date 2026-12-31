@@ -1,6 +1,7 @@
 import { routineSpan } from "@t3tools/shared/observability";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import { parseDiffFilePaths } from "@t3tools/source-control-core/server/diffFileRevisions";
+import { rollupCheckStatuses } from "@t3tools/source-control-core/server/pullRequestChecks";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -17,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import {
@@ -201,6 +203,9 @@ const isPullRequestProviderError = Schema.is(PullRequestProviderError);
 const LIST_CACHE_CAPACITY = 64;
 const LIST_STATS_CACHE_CAPACITY = 32;
 const DETAIL_CACHE_CAPACITY = 128;
+// A summary read from detail or a fresh host read is reused across consumers (e.g. a sync right
+// after a detail watch read) for this window instead of asking the host again.
+const FRESH_SUMMARY_TTL_MS = 90_000;
 const DIFF_CACHE_CAPACITY = 128;
 // Each holder stays within this UTF-16 patch budget as well as its entry-count bound.
 const DIFF_CACHE_PATCH_BUDGET_BYTES = 32 * 1024 * 1024;
@@ -349,6 +354,12 @@ export class PullRequestService extends Context.Service<
       projectId: ProjectId,
       workspaceRoot?: string,
     ) => Effect.Effect<OrchestrationProjectShell | undefined, PullRequestError>;
+    /** Credential scope, pause key and canonical project for cross-project sync grouping. */
+    readonly syncGroupIdentity: (input: PullRequestRef) => Effect.Effect<{
+      readonly credentialFingerprint: string;
+      readonly pauseKey: string;
+      readonly canonicalProjectId: ProjectId;
+    } | null>;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
       mode?: "conversation",
@@ -4514,8 +4525,177 @@ const make = Effect.gen(function* () {
   const lastGoodSummary = makeLastGoodRead<PullRequestSummary>(DETAIL_CACHE_CAPACITY);
   const lastGoodDetail = makeLastGoodRead<PullRequestDetail>(DETAIL_CACHE_CAPACITY);
 
+  type FreshSummaryEntry = {
+    readonly summary: PullRequestSummary;
+    readonly observedAtMs: number;
+    readonly projectId: ProjectId;
+    readonly host: string;
+    readonly repository: string;
+    readonly canonicalRepo: string;
+    readonly number: number;
+  };
+  const freshSummaries = new Map<string, FreshSummaryEntry>();
+  // Bumped whenever all fresh summaries are dropped, so a read already in flight cannot write
+  // its pre-invalidation answer back after the clear.
+  let freshSummaryGlobalGeneration = 0;
+  const canonicalRepoOf = (host: string, repository: string) =>
+    sourceControlDefinitions.canonicalRepositoryKey(
+      `${host.trim().toLowerCase()}/${repository.trim().toLowerCase()}`,
+    );
+  const credentialNamespaceOf = (input: PullRequestRef): string | undefined =>
+    (input as CredentialRef)[credentialNamespace];
+  const credentialFingerprintOfProject = (project: SupportedProject) =>
+    JSON.stringify([
+      project.api.kind,
+      project.origin,
+      project.inferredOrigin === true,
+      project.credentialScope,
+    ]);
+  const freshSummaryKeyOfProject = (
+    project: SupportedProject,
+    number: number,
+    credentialFingerprint?: string,
+    expectedAccountId?: string,
+  ): {
+    readonly key: string;
+    readonly host: string;
+    readonly canonicalRepo: string;
+  } => {
+    const host = project.host.trim().toLowerCase();
+    const canonicalRepo = project.repositoryKey ?? canonicalRepoOf(host, project.repository);
+    return {
+      key: JSON.stringify([
+        credentialFingerprintOfProject(project),
+        credentialFingerprint ?? project.credentialScope,
+        expectedAccountId ?? "",
+        host,
+        canonicalRepo,
+        number,
+      ]),
+      host,
+      canonicalRepo,
+    };
+  };
+  const recordFreshSummary = (
+    key: string,
+    summary: PullRequestSummary,
+    project: SupportedProject,
+    number: number,
+    credentialFingerprint?: string,
+    expectedAccountId?: string,
+    read?: { readonly ref: PullRequestRef; readonly refEpoch: number; readonly generation: number },
+  ) => {
+    if (
+      read !== undefined &&
+      (refEpoch(read.ref) !== read.refEpoch || freshSummaryGlobalGeneration !== read.generation)
+    ) {
+      return;
+    }
+    const existing = freshSummaries.get(key);
+    if (existing !== undefined && !supersedesReading(existing.summary, summary)) return;
+    const { host, canonicalRepo } = freshSummaryKeyOfProject(
+      project,
+      number,
+      credentialFingerprint,
+      expectedAccountId,
+    );
+    // Freshness follows the reading's own time, so re-reading a cached detail cannot slide the
+    // window forward. Without an observed time (test doubles) it falls back to the clock.
+    const observedAtMs = Math.max(
+      existing?.observedAtMs ?? Number.NEGATIVE_INFINITY,
+      summary.observedAt ?? clock.currentTimeMillisUnsafe(),
+    );
+    freshSummaries.delete(key);
+    if (freshSummaries.size >= DETAIL_CACHE_CAPACITY) {
+      const oldest = freshSummaries.keys().next().value;
+      if (oldest !== undefined) freshSummaries.delete(oldest);
+    }
+    freshSummaries.set(key, {
+      summary,
+      observedAtMs,
+      projectId: project.project.id,
+      host,
+      repository: project.repository.toLowerCase(),
+      canonicalRepo,
+      number,
+    });
+  };
+  const freshSummaryOf = (
+    project: SupportedProject,
+    number: number,
+    credentialFingerprint?: string,
+    expectedAccountId?: string,
+  ): PullRequestSummary | undefined => {
+    const { key } = freshSummaryKeyOfProject(
+      project,
+      number,
+      credentialFingerprint,
+      expectedAccountId,
+    );
+    const entry = freshSummaries.get(key);
+    if (entry === undefined) return undefined;
+    if (clock.currentTimeMillisUnsafe() - entry.observedAtMs >= FRESH_SUMMARY_TTL_MS) {
+      freshSummaries.delete(key);
+      return undefined;
+    }
+    return entry.summary;
+  };
+  const forgetFreshSummaries = (predicate: (entry: FreshSummaryEntry) => boolean) => {
+    for (const [key, entry] of freshSummaries) {
+      if (predicate(entry)) freshSummaries.delete(key);
+    }
+  };
+  const forgetFreshSummaryProject = (projectId: ProjectId) =>
+    forgetFreshSummaries((entry) => entry.projectId === projectId);
+  const forgetFreshSummaryRepo = (host: string, repository: string) => {
+    const normalizedHost = host.trim().toLowerCase();
+    const canonicalRepo = canonicalRepoOf(normalizedHost, repository);
+    forgetFreshSummaries(
+      (entry) => entry.host === normalizedHost && entry.canonicalRepo === canonicalRepo,
+    );
+  };
+  const forgetFreshSummaryRef = (
+    host: string,
+    repository: string,
+    number: number,
+    canonicalKey?: string | null,
+  ) => {
+    const normalizedHost = host.trim().toLowerCase();
+    const targetRepo = repository.trim().toLowerCase();
+    const targetCanonicalRepo = canonicalKey ?? canonicalRepoOf(normalizedHost, repository);
+    forgetFreshSummaries(
+      (entry) =>
+        entry.number === number &&
+        entry.host === normalizedHost &&
+        (entry.canonicalRepo === targetCanonicalRepo ||
+          entry.repository === targetRepo ||
+          entry.canonicalRepo.endsWith(`/${targetRepo}`)),
+    );
+  };
+  const syncGroupIdentity: PullRequestService["Service"]["syncGroupIdentity"] = (input) =>
+    requireProject(input).pipe(
+      Effect.map((project) => ({
+        credentialFingerprint: credentialFingerprintOfProject(project),
+        pauseKey: JSON.stringify([
+          project.api.kind,
+          project.origin,
+          project.host,
+          project.credentialScope,
+        ]),
+        canonicalProjectId: project.project.id,
+      })),
+      Effect.option,
+      Effect.map((identity) => (Option.isSome(identity) ? identity.value : null)),
+    );
+
   // A shared monotonic counter prevents evicted scopes reusing epochs held by old entries.
   let epochCounter = 0;
+  let refreshRequestCounter = 0;
+  let newestAppliedRefreshRequest = 0;
+  const newestAppliedRefreshByProject = new Map<ProjectId, number>();
+  let projectRefreshFloor = 0;
+  const newestAppliedRefreshByRepo = new Map<string, number>();
+  let repoRefreshFloor = 0;
   let listingsEpoch = 0;
   let everyRefEpoch = 0;
   const refEpochs = new Map<string, number>();
@@ -4709,6 +4889,34 @@ const make = Effect.gen(function* () {
       return repoEpochFloor;
     });
   };
+  const appliedProjectRefreshOf = (projectId: ProjectId) =>
+    Math.max(newestAppliedRefreshByProject.get(projectId) ?? 0, projectRefreshFloor);
+  const appliedRepoRefreshOf = (scope: string) =>
+    Math.max(newestAppliedRefreshByRepo.get(scope) ?? 0, repoRefreshFloor);
+  const markProjectRefreshApplied = (projectId: ProjectId, request: number) => {
+    setMonotonicBoundedEpoch(
+      newestAppliedRefreshByProject,
+      projectId,
+      request,
+      projectRefreshFloor,
+      (evicted) => {
+        projectRefreshFloor = Math.max(projectRefreshFloor, evicted);
+        return projectRefreshFloor;
+      },
+    );
+  };
+  const markRepoRefreshApplied = (scope: string, request: number) => {
+    setMonotonicBoundedEpoch(
+      newestAppliedRefreshByRepo,
+      scope,
+      request,
+      repoRefreshFloor,
+      (evicted) => {
+        repoRefreshFloor = Math.max(repoRefreshFloor, evicted);
+        return repoRefreshFloor;
+      },
+    );
+  };
   const filesViewedEpochs = new Map<string, number>();
   const filesViewedEpoch = (ref: PullRequestRef) => filesViewedEpochs.get(refScope(ref)) ?? 0;
   const bumpFilesViewedEpoch = (ref: PullRequestRef) => bumpEpoch(filesViewedEpochs, ref);
@@ -4807,27 +5015,54 @@ const make = Effect.gen(function* () {
       repository: input.repository,
       number: input.number,
     });
-  const putMeituanSummary = (value: PullRequestSummary) =>
-    Option.isSome(meituanCache) && value.provider === "meituan"
-      ? encodeSummaryJson(value).pipe(
-          Effect.option,
-          Effect.flatMap((encoded) =>
-            Option.isSome(encoded)
-              ? meituanCache.value.put({
-                  service: "sourceControl",
-                  kind: "pr",
-                  canonicalKey: meituanSummaryCacheKey({
-                    repository: value.repository,
-                    number: value.number,
-                  }),
-                  state: value.state,
-                  isTerminal: value.state === "merged",
-                  payloadJson: encoded.value,
-                })
-              : Effect.void,
-          ),
-        )
-      : Effect.void;
+  const meituanSummaryWriteLock = Semaphore.makeUnsafe(1);
+  const putMeituanSummary = Effect.fn("putMeituanSummary")(function* (
+    value: PullRequestSummary,
+    read?: {
+      readonly ref: PullRequestRef;
+      readonly refEpoch: number;
+      readonly generation: number;
+    },
+  ) {
+    if (Option.isNone(meituanCache) || value.provider !== "meituan") return;
+    const isStaleRead = () =>
+      read !== undefined &&
+      (refEpoch(read.ref) !== read.refEpoch || freshSummaryGlobalGeneration !== read.generation);
+    if (isStaleRead()) return;
+    const cache = meituanCache.value;
+    const canonicalKey = meituanSummaryCacheKey({
+      repository: value.repository,
+      number: value.number,
+    });
+    const encoded = yield* encodeSummaryJson(value).pipe(Effect.option);
+    if (Option.isNone(encoded)) return;
+    yield* meituanSummaryWriteLock.withPermits(1)(
+      Effect.gen(function* () {
+        if (isStaleRead()) return;
+        const existing = yield* cache.get({
+          service: "sourceControl",
+          kind: "pr",
+          canonicalKey,
+          ttlMs: (entry) =>
+            entry.state === "closed"
+              ? MeituanExternalStatusCache.MEITUAN_PR_CLOSED_TTL_MS
+              : MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+        });
+        if (Option.isSome(existing)) {
+          const decoded = yield* decodeSummaryJson(existing.value.payloadJson).pipe(Effect.option);
+          if (Option.isSome(decoded) && !supersedesReading(decoded.value, value)) return;
+        }
+        yield* cache.put({
+          service: "sourceControl",
+          kind: "pr",
+          canonicalKey,
+          state: value.state,
+          isTerminal: value.state === "merged",
+          payloadJson: encoded.value,
+        });
+      }),
+    );
+  });
 
   const summary: PullRequestService["Service"]["summary"] = Effect.fn("PullRequestService.summary")(
     function* (input, options) {
@@ -4840,36 +5075,105 @@ const make = Effect.gen(function* () {
         (options?.recoverTransientFailure !== false || held.state === "merged")
       )
         return held;
+      const project =
+        options?.bypassCache !== true && input.allowStale !== false
+          ? yield* requireProject(input).pipe(Effect.option)
+          : Option.none<SupportedProject>();
+      if (Option.isSome(project)) {
+        const fresh = freshSummaryOf(
+          project.value,
+          input.number,
+          credentialNamespaceOf(input),
+          input.expectedAccountId,
+        );
+        if (fresh !== undefined) return { ...fresh, projectId: input.projectId };
+      }
       if (
         options?.bypassCache !== true &&
         input.allowStale !== false &&
         Option.isSome(meituanCache) &&
         isMeituanPullRequestRef(input)
       ) {
-        const cached = yield* meituanCache.value.get({
-          service: "sourceControl",
-          kind: "pr",
-          canonicalKey: meituanSummaryCacheKey(input),
-          ttlMs: (entry) =>
-            entry.state === "closed"
-              ? MeituanExternalStatusCache.MEITUAN_PR_CLOSED_TTL_MS
-              : MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
-        });
-        if (Option.isSome(cached)) {
-          const decoded = yield* decodeSummaryJson(cached.value.payloadJson).pipe(Effect.option);
-          if (Option.isSome(decoded)) {
-            const value = { ...decoded.value, projectId: input.projectId };
-            if (shouldReplaceHeldSummary(key, value)) yield* lastGoodSummary.record(key, value);
-            return value;
-          }
-        }
+        const cache = meituanCache.value;
+        // Read the SQLite entry under the same lock that invalidations use to bump the epoch and
+        // delete the row, so a row deleted under a newer epoch can never repopulate lastGoodSummary.
+        const cachedHit = yield* meituanSummaryWriteLock.withPermits(1)(
+          Effect.gen(function* () {
+            const readKey = refCacheKey(input);
+            const cached = yield* cache.get({
+              service: "sourceControl",
+              kind: "pr",
+              canonicalKey: meituanSummaryCacheKey(input),
+              ttlMs: (entry) =>
+                entry.state === "closed"
+                  ? MeituanExternalStatusCache.MEITUAN_PR_CLOSED_TTL_MS
+                  : MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+            });
+            if (Option.isNone(cached)) return undefined;
+            const decoded = yield* decodeSummaryJson(cached.value.payloadJson).pipe(Effect.option);
+            if (Option.isNone(decoded)) return undefined;
+            const cachedValue = { ...decoded.value, projectId: input.projectId };
+            if (shouldReplaceHeldSummary(readKey, cachedValue)) {
+              yield* lastGoodSummary.record(readKey, cachedValue);
+            }
+            return cachedValue;
+          }),
+        );
+        if (cachedHit !== undefined) return cachedHit;
       }
-      const value = yield* options?.bypassCache === true
+      const forced = options?.bypassCache === true || input.allowStale === false;
+      // Capture the invalidation state before the host read starts: an answer that was in flight
+      // while this ref/repo/project or all summaries were invalidated must not be written back.
+      const hostReadKey = refCacheKey(input);
+      const readRefEpoch = refEpoch(input);
+      const readGeneration = freshSummaryGlobalGeneration;
+      const value = yield* forced
         ? summaryUncached(input)
         : persistedRead(input, "summary", summaryCodec, summaryUncached(input));
-      const replacesHeld = shouldReplaceHeldSummary(key, value);
-      if (options?.bypassCache === true || replacesHeld) yield* putMeituanSummary(value);
-      if (replacesHeld) yield* lastGoodSummary.record(key, value);
+      const readIsCurrent = () =>
+        refEpoch(input) === readRefEpoch && freshSummaryGlobalGeneration === readGeneration;
+      const replacesHeld = shouldReplaceHeldSummary(hostReadKey, value);
+      if ((replacesHeld || forced) && readIsCurrent())
+        yield* putMeituanSummary(value, {
+          ref: input,
+          refEpoch: readRefEpoch,
+          generation: readGeneration,
+        });
+      if (replacesHeld && readIsCurrent()) yield* lastGoodSummary.record(hostReadKey, value);
+      if (replacesHeld || forced) {
+        // A forced read skipped the fresh lookup above, so resolve the project now and update any
+        // older fresh entry when the new reading supersedes it instead of leaving it behind.
+        const resolvedProject = Option.isSome(project)
+          ? project
+          : yield* requireProject(input).pipe(Effect.option);
+        if (Option.isSome(resolvedProject)) {
+          const { key: freshKey } = freshSummaryKeyOfProject(
+            resolvedProject.value,
+            input.number,
+            credentialNamespaceOf(input),
+            input.expectedAccountId,
+          );
+          recordFreshSummary(
+            freshKey,
+            value,
+            resolvedProject.value,
+            input.number,
+            credentialNamespaceOf(input),
+            input.expectedAccountId,
+            { ref: input, refEpoch: readRefEpoch, generation: readGeneration },
+          );
+        } else if (forced) {
+          if (input.host !== undefined) {
+            forgetFreshSummaryRef(input.host, input.repository, input.number);
+          }
+          forgetFreshSummaries(
+            (entry) =>
+              entry.projectId === input.projectId &&
+              entry.number === input.number &&
+              entry.repository === input.repository.trim().toLowerCase(),
+          );
+        }
+      }
       return value;
     },
   );
@@ -5167,6 +5471,14 @@ const make = Effect.gen(function* () {
       previous === undefined || !headChanged
         ? previous
         : (({ checksState: _checksState, ...rest }) => rest)(previous);
+    // Detail reads carry checks for hosts where they are authoritative. Derive the rollup from
+    // them so a changed head or a missing last-good summary does not lose `checksState`.
+    const derivedChecksState = detailChecksAreAuthoritative(detail.provider, detail.checks)
+      ? (rollupCheckStatuses(
+          detail.checks.filter((check) => check.placeholder !== true).map((check) => check.status),
+        ) ?? undefined)
+      : undefined;
+    const checksState = derivedChecksState ?? (headChanged ? undefined : previous?.checksState);
     return {
       // Detail does not carry check summaries. Keep the last one while it belongs to this head.
       ...previousBase,
@@ -5193,6 +5505,7 @@ const make = Effect.gen(function* () {
       ...(headSha ? { headSha } : {}),
       ...(detail.mergeCommitSha?.trim() ? { mergeCommitSha: detail.mergeCommitSha.trim() } : {}),
       ...(detail.reviewDecision === undefined ? {} : { reviewDecision: detail.reviewDecision }),
+      ...(checksState === undefined ? {} : { checksState }),
     };
   };
   const shouldReplaceHeldSummary = (key: string, next: PullRequestSummary) =>
@@ -5201,6 +5514,8 @@ const make = Effect.gen(function* () {
     (key: string) => {
       const statsKey = statsCacheKey(key);
       const ref = refOfCacheKey(key);
+      const readRefEpoch = refEpoch(ref);
+      const readGeneration = freshSummaryGlobalGeneration;
       return detailUncached(ref, takeFreshChecksDetail(key)).pipe(
         Effect.tap(
           Effect.fn("PullRequestService.recordDetailStats")(function* (value: PullRequestDetail) {
@@ -5236,7 +5551,11 @@ const make = Effect.gen(function* () {
           Effect.suspend(() => {
             const summary = summaryFromDetail(value, lastGoodSummary.peek(key));
             return shouldReplaceHeldSummary(key, summary)
-              ? putMeituanSummary(summary)
+              ? putMeituanSummary(summary, {
+                  ref,
+                  refEpoch: readRefEpoch,
+                  generation: readGeneration,
+                })
               : Effect.void;
           }),
         ),
@@ -5324,19 +5643,40 @@ const make = Effect.gen(function* () {
     );
   const detail: PullRequestService["Service"]["detail"] = (input) => {
     const key = refCacheKey(input);
+    const readRefEpoch = refEpoch(input);
+    const readGeneration = freshSummaryGlobalGeneration;
     // Skip reads older than strict summaries; caching them would preserve regressions without asking the host again.
     const read = Cache.get(detailCache, key).pipe(
-      Effect.tap((value) => {
-        if (value.state === "merged") noteMerged(input);
-        const summary = summaryFromDetail(value, lastGoodSummary.peek(key));
-        return noteDetailReading(input, summary).pipe(
-          Effect.andThen(
-            shouldReplaceHeldSummary(key, summary)
-              ? lastGoodSummary.record(key, summary)
-              : Effect.void,
-          ),
-        );
-      }),
+      Effect.tap((value) =>
+        Effect.gen(function* () {
+          if (value.state === "merged") noteMerged(input);
+          const summary = summaryFromDetail(value, lastGoodSummary.peek(key));
+          yield* noteDetailReading(input, summary);
+          if (!shouldReplaceHeldSummary(key, summary)) return;
+          if (refEpoch(input) !== readRefEpoch || freshSummaryGlobalGeneration !== readGeneration) {
+            return;
+          }
+          yield* lastGoodSummary.record(key, summary);
+          const project = yield* requireProject(input).pipe(Effect.option);
+          if (Option.isSome(project)) {
+            const { key: freshKey } = freshSummaryKeyOfProject(
+              project.value,
+              input.number,
+              credentialNamespaceOf(input),
+              input.expectedAccountId,
+            );
+            recordFreshSummary(
+              freshKey,
+              summary,
+              project.value,
+              input.number,
+              credentialNamespaceOf(input),
+              input.expectedAccountId,
+              { ref: input, refEpoch: readRefEpoch, generation: readGeneration },
+            );
+          }
+        }),
+      ),
     );
     return input.allowStale === false
       ? read.pipe(Effect.tap((value) => lastGoodDetail.record(key, value)))
@@ -5621,8 +5961,11 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const invalidateRefCache = (ref: PullRequestRef) => {
+  const invalidateRefCache = (ref: PullRequestRef, project?: SupportedProject) => {
     const repoScope = repoRefScope(ref);
+    if (ref.host !== undefined) {
+      forgetFreshSummaryRef(ref.host, ref.repository, ref.number, project?.repositoryKey);
+    }
     return readCache.invalidateMany(
       repoScope === null ? [refScope(ref)] : [refScope(ref), repoScope],
     );
@@ -5795,20 +6138,47 @@ const make = Effect.gen(function* () {
         forgetKnownSummaryReviewers(affectedRef.host, affectedRef.repository, affectedRef.number);
       }
     }
+    // Bump epochs before clearing fresh summaries and invalidating SQLite so a reader that raced
+    // the epoch bump can never repopulate freshSummaries or the Meituan cache under the new epoch.
+    const bumpInvalidatedRefEpochs = () => {
+      const epoch = bumpRefEpoch(ref);
+      for (const aliasRef of aliasRefs) {
+        bumpRepoRefEpoch(aliasRef, epoch);
+      }
+      for (const affectedRef of siblingRefs) {
+        bumpSingleRefEpoch(affectedRef);
+      }
+    };
+    const forgetInvalidatedFreshSummaries = () => {
+      for (const repository of repositories) {
+        forgetFreshSummaryRef(repository.host, repository.repository, ref.number);
+      }
+      if (ref.host !== undefined) forgetFreshSummaryRef(ref.host, ref.repository, ref.number);
+      if (project !== undefined) {
+        forgetFreshSummaryRef(project.host, project.repository, ref.number, project.repositoryKey);
+      }
+      if (canonicalRepo !== null) {
+        forgetFreshSummaryRef(canonicalRepo.host, canonicalRepo.repository, ref.number);
+      }
+      if (options?.inputRef?.host !== undefined) {
+        forgetFreshSummaryRef(options.inputRef.host, options.inputRef.repository, ref.number);
+      }
+    };
     if (
       Option.isSome(meituanCache) &&
       (project?.kind === "meituan" || isMeituanPullRequestRef(ref))
     ) {
-      yield* meituanCache.value.invalidate([
-        { kind: "pr", canonicalKey: meituanSummaryCacheKey(ref) },
-      ]);
-    }
-    const epoch = bumpRefEpoch(ref);
-    for (const aliasRef of aliasRefs) {
-      bumpRepoRefEpoch(aliasRef, epoch);
-    }
-    for (const affectedRef of siblingRefs) {
-      bumpSingleRefEpoch(affectedRef);
+      const cache = meituanCache.value;
+      yield* meituanSummaryWriteLock.withPermits(1)(
+        Effect.gen(function* () {
+          bumpInvalidatedRefEpochs();
+          forgetInvalidatedFreshSummaries();
+          yield* cache.invalidate([{ kind: "pr", canonicalKey: meituanSummaryCacheKey(ref) }]);
+        }),
+      );
+    } else {
+      bumpInvalidatedRefEpochs();
+      forgetInvalidatedFreshSummaries();
     }
     if (options?.bumpListings === true) {
       listingsEpoch = ++epochCounter;
@@ -5890,13 +6260,27 @@ const make = Effect.gen(function* () {
     );
     yield* forgetProviderReads();
     yield* readCache.invalidate(EVERY_READ_SCOPE);
-    freshChecksDetails.clear();
-    knownSummaryHasReviewers.clear();
     if (Option.isSome(meituanCache)) {
-      yield* meituanCache.value.invalidateNonTerminal(["pr", "pr_branch"]);
+      const cache = meituanCache.value;
+      yield* meituanSummaryWriteLock.withPermits(1)(
+        Effect.gen(function* () {
+          freshSummaryGlobalGeneration += 1;
+          listingsEpoch = ++epochCounter;
+          everyRefEpoch = listingsEpoch;
+          freshChecksDetails.clear();
+          freshSummaries.clear();
+          knownSummaryHasReviewers.clear();
+          yield* cache.invalidateNonTerminal(["pr", "pr_branch"]);
+        }),
+      );
+    } else {
+      freshSummaryGlobalGeneration += 1;
+      listingsEpoch = ++epochCounter;
+      everyRefEpoch = listingsEpoch;
+      freshChecksDetails.clear();
+      freshSummaries.clear();
+      knownSummaryHasReviewers.clear();
     }
-    listingsEpoch = ++epochCounter;
-    everyRefEpoch = listingsEpoch;
     everyFileRevisionEpoch = ++epochCounter;
     clearFullWorkspaceRepoIndex();
     clearFallbackRouteProjects();
@@ -5918,15 +6302,9 @@ const make = Effect.gen(function* () {
       };
     },
   ) {
-    // Everything the provider holds, not just the project's repository: a turn can touch a
-    // change request reached through another repository, and no epoch may move until those
-    // reads are gone, or a reader in between keeps the old one under the new epoch.
-    // Keep cached auth probes warm: finishing a turn does not change host authentication.
-    yield* forgetProviderReads({ preserveAuth: true });
-    // The epochs below move only this project's repositories, and the pull request a turn
-    // edited with the host's CLI can be in any other, also one this project has no remote for.
-    yield* Cache.invalidateAll(detailCache);
-    freshChecksDetails.clear();
+    // Resolve project and repository discovery before touching any cache or epoch, so a
+    // concurrent reader cannot repopulate the old cache entries under the new epoch.
+    const refreshRequest = ++refreshRequestCounter;
     const indexFresh = yield* isWorkspaceRepoIndexFresh();
     const affectedProjectIds = new Set<ProjectId>([projectId]);
     const repositories: Array<PullRequestRefreshRepository> = [];
@@ -5991,22 +6369,108 @@ const make = Effect.gen(function* () {
         }
       }
     }
-    const epoch = ++epochCounter;
-    // A push can open or move a PR; a plain turn waits for the listing TTL to spare the API quota.
-    if (options?.pushed === true) listingsEpoch = Math.max(listingsEpoch, epoch);
-    const readCacheScopes: Array<string> = [];
-    for (const affectedProjectId of affectedProjectIds) {
-      bumpProjectEpoch(affectedProjectId, epoch);
-      readCacheScopes.push(`project:${affectedProjectId}`);
-    }
-    for (const repo of repositories) {
-      bumpRepoEpoch(repo, epoch);
+    const staleProjectIds = [...affectedProjectIds].filter(
+      (affectedProjectId) => refreshRequest >= appliedProjectRefreshOf(affectedProjectId),
+    );
+    const staleRepos = repositories.filter((repo) => {
       const repoScope = repoScopeKey(repo);
-      if (repoScope !== null) {
-        readCacheScopes.push(repoScope);
+      return repoScope === null || refreshRequest >= appliedRepoRefreshOf(repoScope);
+    });
+    if (
+      staleProjectIds.length > 0 ||
+      staleRepos.length > 0 ||
+      refreshRequest >= newestAppliedRefreshRequest
+    ) {
+      const staleReadCacheScopes: Array<string> = [];
+      for (const staleProjectId of staleProjectIds) {
+        staleReadCacheScopes.push(`project:${staleProjectId}`);
       }
+      for (const repo of staleRepos) {
+        const repoScope = repoScopeKey(repo);
+        if (repoScope !== null) {
+          staleReadCacheScopes.push(repoScope);
+        }
+      }
+      // Everything the provider holds, not just the project's repository: a turn can touch a
+      // change request reached through another repository, and no epoch may move until those
+      // reads are gone, or a reader in between keeps the old one under the new epoch.
+      // Keep cached auth probes warm: finishing a turn does not change host authentication.
+      yield* forgetProviderReads({ preserveAuth: true });
+      yield* readCache.invalidateMany(staleReadCacheScopes);
+      // The epochs below move only this project's repositories, and the pull request a turn
+      // edited with the host's CLI can be in any other, also one this project has no remote for.
+      yield* Cache.invalidateAll(detailCache);
     }
-    yield* readCache.invalidateMany(readCacheScopes);
+    const applyRefresh = Effect.gen(function* () {
+      const epoch = ++epochCounter;
+      // A push can open or move a PR; a plain turn waits for the listing TTL to spare the API quota.
+      if (options?.pushed === true) listingsEpoch = Math.max(listingsEpoch, epoch);
+      const appliedMeituanRepos: Array<PullRequestRefreshRepository> = [];
+      for (const affectedProjectId of affectedProjectIds) {
+        // A newer refresh already claimed this project; leave its epochs and fresh summaries alone.
+        if (refreshRequest < appliedProjectRefreshOf(affectedProjectId)) continue;
+        markProjectRefreshApplied(affectedProjectId, refreshRequest);
+        bumpProjectEpoch(affectedProjectId, epoch);
+        forgetFreshSummaryProject(affectedProjectId);
+      }
+      for (const repo of repositories) {
+        const repoScope = repoScopeKey(repo);
+        if (repoScope !== null) {
+          if (refreshRequest < appliedRepoRefreshOf(repoScope)) continue;
+          markRepoRefreshApplied(repoScope, refreshRequest);
+        }
+        bumpRepoEpoch(repo, epoch);
+        forgetFreshSummaryRepo(repo.host, repo.repository);
+        if (isMeituanPullRequestRef(repo)) {
+          appliedMeituanRepos.push(repo);
+        }
+      }
+      // An older refresh that finishes after a newer one already applied must not wipe the
+      // summaries the newer refresh just recorded, nor skip clearing the scopes it still owns.
+      if (refreshRequest >= newestAppliedRefreshRequest) {
+        newestAppliedRefreshRequest = refreshRequest;
+        freshSummaryGlobalGeneration += 1;
+        freshChecksDetails.clear();
+        freshSummaries.clear();
+        if (Option.isSome(meituanCache)) {
+          yield* meituanCache.value.invalidateNonTerminal(["pr", "pr_branch"]);
+        }
+      } else if (appliedMeituanRepos.length > 0 && Option.isSome(meituanCache)) {
+        // Only clear the Meituan SQLite rows of the repositories this refresh still owns; when it
+        // owns none (no remote or discovery failed), the newer refresh's rows stay untouched.
+        const prefixes = new Map<
+          string,
+          {
+            readonly kind: "pr" | "pr_branch";
+            readonly keyPrefix: string;
+          }
+        >();
+        const addPrefix = (kind: "pr" | "pr_branch", keyPrefix: string) => {
+          prefixes.set(`${kind}\0${keyPrefix}`, { kind, keyPrefix });
+        };
+        for (const repo of appliedMeituanRepos) {
+          const prPrefix = meituanSummaryCacheKey({
+            repository: repo.repository,
+            number: 0,
+          }).replace(/#0$/u, "#");
+          addPrefix("pr", prPrefix);
+          const normalizedRepository = repo.repository.trim().toLowerCase();
+          const branchRepositoryKeys = new Set([
+            canonicalRepoOf("git.sankuai.com", repo.repository),
+            `git.sankuai.com/${normalizedRepository}`,
+          ]);
+          for (const repositoryKey of branchRepositoryKeys) {
+            addPrefix("pr_branch", `${repositoryKey}\0`);
+          }
+        }
+        yield* meituanCache.value.invalidateNonTerminalByPrefixes([...prefixes.values()]);
+      }
+    });
+    if (Option.isSome(meituanCache)) {
+      yield* meituanSummaryWriteLock.withPermits(1)(applyRefresh);
+    } else {
+      yield* applyRefresh;
+    }
     // Without confirmed workspace membership, or after a push that can touch any repository, emit
     // an unscoped refresh so every affected reader sees the new epoch without workspace discovery.
     const scope: PullRequestRefreshScope | undefined =
@@ -6038,7 +6502,7 @@ const make = Effect.gen(function* () {
     (input) =>
       Effect.gen(function* () {
         const { project, ref } = yield* resolveCanonicalRef(input);
-        return yield* invalidateRefCache(ref).pipe(
+        return yield* invalidateRefCache(ref, project).pipe(
           Effect.andThen(method(input)),
           Effect.onExit((exit) =>
             mayHaveWritten(exit)
@@ -6047,7 +6511,7 @@ const make = Effect.gen(function* () {
                   project,
                   inputRef: input,
                 })
-              : invalidateRefCache(ref),
+              : invalidateRefCache(ref, project),
           ),
         );
       });
@@ -6171,10 +6635,10 @@ const make = Effect.gen(function* () {
     "PullRequestService.runActionAndInvalidate",
   )(function* (input) {
     const { project, ref } = yield* resolveCanonicalRef(input);
-    yield* invalidateRefCache(ref);
+    yield* invalidateRefCache(ref, project);
     // A refusal (e.g. a merge conflict) means readers hold stale state, so refresh them too.
     const { repository, summary } = yield* runAction(input).pipe(
-      Effect.ensuring(invalidateRefCache(ref)),
+      Effect.ensuring(invalidateRefCache(ref, project)),
       Effect.tapError(() =>
         invalidateRefAndEmit(ref, "mutation", {
           bumpListings: true,
@@ -6539,6 +7003,7 @@ const make = Effect.gen(function* () {
     changes,
     servesProject,
     addressedProject,
+    syncGroupIdentity,
     preview: credentialCached(preview),
     threadComments,
     diff: credentialCached(diff),

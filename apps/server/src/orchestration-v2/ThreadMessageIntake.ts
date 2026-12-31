@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "./managedExecutionThread.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
@@ -443,7 +444,7 @@ export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(functi
     input.initialMessage.scheduledTaskId === undefined &&
     input.initialMessage.senderThreadId === undefined &&
     input.delegatedFrom === undefined &&
-    input.workflowRun === undefined
+    !isManagedExecutionThread(input)
   ) {
     const botWatchReactor = yield* Effect.serviceOption(BotWatchReactor.BotWatchReactor);
     if (

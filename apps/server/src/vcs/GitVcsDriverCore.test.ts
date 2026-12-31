@@ -834,6 +834,94 @@ it.effect.each(["an existing"] as const)(
     ).pipe(Effect.provide(layerTest)),
 );
 
+// Holds one completed full ref read until released, like a slow remote scan.
+const makeGatedFullRefsSpawner = () =>
+  Effect.gen(function* () {
+    const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const captured = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>();
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.gen(function* () {
+        const handle = yield* delegate.spawn(command);
+        if (!ChildProcess.isStandardCommand(command)) return handle;
+        const args = command.args.map(String);
+        if (!args.includes("for-each-ref") || !args.includes("refs/remotes")) return handle;
+        yield* Deferred.done(exit, yield* Effect.exit(handle.exitCode));
+        yield* Deferred.succeed(captured, undefined);
+        yield* Deferred.await(release);
+        return ChildProcessSpawner.makeHandle({
+          ...handle,
+          exitCode: Deferred.await(exit),
+        });
+      }),
+    );
+    return { spawner, captured, release };
+  });
+
+it.effect(
+  "keeps status and local ref queries responsive while a full ref snapshot is loading",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { spawner, captured, release } = yield* makeGatedFullRefsSpawner();
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+
+        const fullRefs = yield* driver
+          .listRefs({ cwd })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(captured);
+
+        const status = yield* driver.statusDetailsLocal(cwd);
+        assert.equal(status.branch, initialBranch);
+        const localRefs = yield* driver.listRefs({ cwd, refKind: "local" });
+        assert.isTrue(localRefs.refs.find((ref) => ref.name === initialBranch)?.current);
+
+        yield* Deferred.succeed(release, undefined);
+        const complete = yield* Fiber.join(fullRefs);
+        assert.isTrue(complete.refs.find((ref) => ref.name === initialBranch)?.current);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("invalidates a loading ref snapshot after an outside checkout switches the branch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { spawner, captured, release } = yield* makeGatedFullRefsSpawner();
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const cwd = yield* makeTmpDir();
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+
+      assert.equal((yield* driver.statusDetailsLocal(cwd)).branch, initialBranch);
+
+      const pendingRefs = yield* driver
+        .listRefs({ cwd })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(captured);
+
+      yield* git(cwd, ["branch", "made-while-loading"]);
+      yield* git(cwd, ["switch", "-c", "feature/outside"]);
+      assert.equal((yield* driver.statusDetailsLocal(cwd)).branch, "feature/outside");
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pendingRefs);
+
+      const refs = (yield* driver.listRefs({ cwd })).refs;
+      assert.isTrue(refs.find((ref) => ref.name === "feature/outside")?.current);
+      assert.isFalse(refs.find((ref) => ref.name === initialBranch)?.current);
+      assert.isDefined(refs.find((ref) => ref.name === "made-while-loading"));
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(["on a branch", "detached", "unborn"] as const)(
   "reuses the cached repository layout for review requests when %s",
   (state) =>
@@ -3784,6 +3872,166 @@ it.effect("does not fetch for status when the automatic fetch interval is zero",
       assert.deepStrictEqual(fetches, []);
     }),
   ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "measures status upstream refresh freshness from fetch completion using the configured interval",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const intervalRef = yield* Ref.make(Duration.seconds(60));
+        const firstFetchStarted = yield* Deferred.make<void>();
+        const releaseFirstFetch = yield* Deferred.make<void>();
+        const firstFetchRecorded = yield* Deferred.make<void>();
+        let fetchCalls = 0;
+
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+              fetchCalls += 1;
+              if (fetchCalls === 1) {
+                yield* Deferred.succeed(firstFetchStarted, undefined);
+                yield* Deferred.await(releaseFirstFetch);
+              }
+            }
+            return yield* delegate.spawn(command);
+          }),
+        );
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.refreshRemoteHead") {
+              Deferred.doneUnsafe(firstFetchRecorded, Effect.void);
+            }
+            return span;
+          },
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(VcsAutomaticFetchInterval, Ref.get(intervalRef)),
+          Effect.withTracer(tracer),
+        );
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "--set-upstream", "origin", initialBranch]);
+
+        const firstCall = yield* driver
+          .statusDetailsRemote(cwd)
+          .pipe(Effect.withTracer(tracer), Effect.forkChild);
+        yield* Deferred.await(firstFetchStarted);
+        // Exceed the 5s waiter budget so the cache entry expires before the fetch finishes.
+        yield* TestClock.adjust("6 seconds");
+        yield* Fiber.join(firstCall);
+        yield* TestClock.adjust("10 seconds");
+        yield* Deferred.succeed(releaseFirstFetch, undefined);
+        yield* Deferred.await(firstFetchRecorded);
+        assert.equal(fetchCalls, 1);
+
+        // Past both the 5s waiter's 15s cache TTL and a 20s start interval, the 15s post-completion floor still holds.
+        yield* TestClock.adjust("10 seconds");
+        yield* Ref.set(intervalRef, Duration.seconds(20));
+        yield* driver.statusDetailsRemote(cwd);
+        assert.equal(fetchCalls, 1);
+
+        // Past the 15s post-completion floor, the 60s start interval still keeps the fetch fresh.
+        yield* Ref.set(intervalRef, Duration.seconds(60));
+        yield* TestClock.adjust("30 seconds");
+        yield* driver.statusDetailsRemote(cwd);
+        assert.equal(fetchCalls, 1);
+
+        // Lowering the configured interval takes effect immediately on the next refresh.
+        yield* Ref.set(intervalRef, Duration.seconds(30));
+        yield* driver
+          .statusDetailsRemote(cwd)
+          .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+        assert.equal(fetchCalls, 2);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "refreshes readStatusPoll on the next automaticFetchInterval tick even when the prior fetch finishes after poll return",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const firstFetchStarted = yield* Deferred.make<void>();
+        const releaseFirstFetch = yield* Deferred.make<void>();
+        const firstFetchRecorded = yield* Deferred.make<void>();
+        const secondFetchStarted = yield* Deferred.make<void>();
+        const secondFetchDone = yield* Deferred.make<void>();
+        let fetchCalls = 0;
+
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+              fetchCalls += 1;
+              if (fetchCalls === 1) {
+                yield* Deferred.succeed(firstFetchStarted, undefined);
+                yield* Deferred.await(releaseFirstFetch);
+              } else if (fetchCalls === 2) {
+                yield* Deferred.succeed(secondFetchStarted, undefined);
+                const handle = yield* delegate.spawn(command);
+                return ChildProcessSpawner.makeHandle({
+                  ...handle,
+                  exitCode: handle.exitCode.pipe(
+                    Effect.ensuring(Deferred.succeed(secondFetchDone, undefined)),
+                  ),
+                });
+              }
+            }
+            return yield* delegate.spawn(command);
+          }),
+        );
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.refreshRemoteHead") {
+              Deferred.doneUnsafe(firstFetchRecorded, Effect.void);
+            }
+            return span;
+          },
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(VcsAutomaticFetchInterval, Effect.succeed(Duration.seconds(30))),
+          Effect.withTracer(tracer),
+        );
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "--set-upstream", "origin", initialBranch]);
+
+        // Poll returns immediately while the forked fetch finishes 3s later.
+        const firstPoll = yield* driver
+          .readStatusPoll(cwd, initialBranch, true)
+          .pipe(Effect.withTracer(tracer));
+        assert.isNotNull(firstPoll);
+        yield* Deferred.await(firstFetchStarted);
+        yield* TestClock.adjust("3 seconds");
+        yield* Deferred.succeed(releaseFirstFetch, undefined);
+        yield* Deferred.await(firstFetchRecorded);
+        assert.equal(fetchCalls, 1);
+
+        // Inside the 30s interval from fetch start, another poll reuses the fresh state.
+        yield* TestClock.adjust("26 seconds");
+        yield* driver.readStatusPoll(cwd, initialBranch, true);
+        assert.equal(fetchCalls, 1);
+
+        // At t=30s (only 27s after completion, 30s after start), the next scheduled poll fetches.
+        yield* TestClock.adjust("1 second");
+        yield* driver.readStatusPoll(cwd, initialBranch, true);
+        yield* Deferred.await(secondFetchStarted);
+        yield* Deferred.await(secondFetchDone);
+        assert.equal(fetchCalls, 2);
+      }),
+    ).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("lets a worktree checkout that is still working run past five minutes", () =>
@@ -8566,7 +8814,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(yield* observed.inputStampAfterLookup, fresh.inputStamp);
         assert.notEqual(fresh.refsGeneration, observed.refsGeneration);
 
-        yield* TestClock.adjust("16 seconds");
+        yield* TestClock.adjust("31 seconds");
         yield* driver.statusDetailsRemote(cwd);
         const unchanged = yield* driver.readStatusPoll(linked, "feature", false);
         assert.equal(unchanged?.refsGeneration, fresh.refsGeneration);

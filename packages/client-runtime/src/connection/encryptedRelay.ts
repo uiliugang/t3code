@@ -149,13 +149,27 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
         return decoded.success;
       });
       const mint = Effect.fn("connectNoise.mint")(function* (environmentId: EnvironmentId) {
+        const identity = yield* cloud.identity;
         const bootstrap = yield* relay
           .connectEnvironment({
-            clerkToken: yield* cloud.clerkToken,
+            ...(Option.isSome(identity)
+              ? {
+                  accountId: identity.value.accountId,
+                  resolveClerkToken: cloud.clerkToken,
+                }
+              : {
+                  clerkToken: yield* cloud.clerkToken,
+                }),
             scopes: [RelayEnvironmentConnectScope],
             environmentId,
           })
-          .pipe(Effect.mapError(mapManagedRelayError));
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "ConnectionTransientError" || error._tag === "ConnectionBlockedError"
+                ? error
+                : mapManagedRelayError(error),
+            ),
+          );
         if (bootstrap.environmentId !== environmentId)
           return yield* environmentMismatchError({
             expected: environmentId,

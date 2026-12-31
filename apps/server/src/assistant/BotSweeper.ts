@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import {
   CommandId,
   MessageId,
@@ -8,6 +9,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type PullRequestListEntry,
+  type PullRequestListResult,
   type ServerSettings,
   type ThreadId,
   type ThreadPullRequestKey,
@@ -79,7 +81,8 @@ const MEMORY_EMBEDDING_BACKFILL_INTERVAL: Duration.Input = "5 minutes";
 const MEMORY_DREAM_SWEEP_INTERVAL: Duration.Input = "12 hours";
 const STALE_RUN_THRESHOLD_MS = 20 * 60_000;
 const PR_DISCOVERY_LIMIT = 20;
-const PR_DISCOVERY_PROJECT_CONCURRENCY = 4;
+const PR_DISCOVERY_PROJECT_CONCURRENCY = 2;
+const PR_DISCOVERY_MAX_BACKGROUND_TARGETS_PER_SWEEP = 6;
 const MAX_AUTO_ATTACHED_WATCHES = 500;
 const MAX_EMPTY_DISCOVERY_BACKOFF_ENTRIES = 1_000;
 /** Every run status for which `!isTerminalRunStatus(status)` holds, so the status index answers the read. */
@@ -110,8 +113,8 @@ type PullRequestWatchIdentity = Pick<
   "host" | "repository" | "number" | "target"
 >;
 
-interface EmptyDiscoveryBackoffEntry {
-  readonly emptySweeps: number;
+interface DiscoveryTargetState {
+  readonly sweeps: number;
   readonly recordedAtMs: number;
   readonly nextSweepAtMs: number;
   readonly activitySignature: string;
@@ -167,7 +170,7 @@ function isSupervisedTopLevelThread(
   if (settings.botThreadId === null) return false;
   // Supervision lanes are monitored by the watchdog as their own target kind.
   if (isBotLaneThreadId(shell.id)) return false;
-  if (shell.workflowRun !== undefined) return false;
+  if (isManagedExecutionThread(shell)) return false;
   if (!isTopLevelActiveThread(shell, settings.botThreadId)) return false;
   if (isSettledThreadShell(shell)) return false;
   if (settings.botExcludedThreadIds.includes(shell.id)) return false;
@@ -290,6 +293,7 @@ const make = Effect.gen(function* () {
     );
   type PullRequestThreadLinks = {
     readonly id: ThreadId;
+    readonly projectId: ProjectId;
     readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
   };
   const readPullRequestThreadLinks = (options?: { readonly watchedOnly?: boolean }) =>
@@ -336,15 +340,16 @@ const make = Effect.gen(function* () {
   );
   const alertedStaleRuns = new Set<string>();
   const unlinkingPullRequests = new Set<string>();
-  const emptyDiscoveryBackoff = new Map<string, EmptyDiscoveryBackoffEntry>();
-  const rememberEmptyDiscoveryBackoff = (targetKey: string, entry: EmptyDiscoveryBackoffEntry) => {
-    emptyDiscoveryBackoff.delete(targetKey);
-    if (emptyDiscoveryBackoff.size >= MAX_EMPTY_DISCOVERY_BACKOFF_ENTRIES) {
-      const oldest = emptyDiscoveryBackoff.keys().next().value;
-      if (oldest !== undefined) emptyDiscoveryBackoff.delete(oldest);
+  const discoveryStateByTarget = new Map<string, DiscoveryTargetState>();
+  const rememberDiscoveryTargetState = (targetKey: string, entry: DiscoveryTargetState) => {
+    discoveryStateByTarget.delete(targetKey);
+    if (discoveryStateByTarget.size >= MAX_EMPTY_DISCOVERY_BACKOFF_ENTRIES) {
+      const oldest = discoveryStateByTarget.keys().next().value;
+      if (oldest !== undefined) discoveryStateByTarget.delete(oldest);
     }
-    emptyDiscoveryBackoff.set(targetKey, entry);
+    discoveryStateByTarget.set(targetKey, entry);
   };
+  let backgroundDiscoveryCursor = 0;
   const charterSyncMutex = yield* Semaphore.make(1);
   let latestCharterSettings: ServerSettings | null = null;
   let lastSnapshot: SettingsSnapshot | null = null;
@@ -569,7 +574,7 @@ const make = Effect.gen(function* () {
       !settings.botEnabled ||
       (prevSnapshot !== null && prevSnapshot.botGlobalSupervision !== settings.botGlobalSupervision)
     ) {
-      emptyDiscoveryBackoff.clear();
+      discoveryStateByTarget.clear();
     }
 
     if (Option.isSome(issueTriage)) {
@@ -699,6 +704,12 @@ const make = Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
       if (settings === null || !settings.botEnabled || settings.botThreadId === null) {
         return;
+      }
+      if (
+        Option.isSome(laneService) &&
+        typeof laneService.value.pruneStaleInboxEntries === "function"
+      ) {
+        yield* laneService.value.pruneStaleInboxEntries().pipe(Effect.ignore);
       }
       if (!(yield* backgroundPolicy.shouldRunHostWork)) return;
 
@@ -859,7 +870,7 @@ const make = Effect.gen(function* () {
           )
         : candidateProjects.filter((project) => projectsWithBranchThreads.has(project.id));
       if (scopedProjects.length === 0) {
-        emptyDiscoveryBackoff.clear();
+        discoveryStateByTarget.clear();
         return;
       }
 
@@ -930,6 +941,16 @@ const make = Effect.gen(function* () {
           }
         }
         threadParts.sort();
+        const linkParts: Array<string> = [];
+        for (const thread of activeThreadLinkViews) {
+          if (!target.projectIds.has(thread.projectId)) continue;
+          for (const link of visibleThreadPullRequests(threadPullRequestsOf(thread))) {
+            linkParts.push(
+              `${threadPullRequestKeyOf(link)}:${link.snapshot?.state ?? ""}:${link.snapshot?.updatedAt ?? ""}`,
+            );
+          }
+        }
+        linkParts.sort();
         const rootParts = target.targetKey.startsWith("project:")
           ? [
               target.project.workspaceRoot,
@@ -939,33 +960,147 @@ const make = Effect.gen(function* () {
                 .toSorted(),
             ]
           : [];
-        return JSON.stringify([threadParts, rootParts]);
+        return JSON.stringify([threadParts, linkParts, rootParts]);
       };
 
+      type ClassifiedDiscoveryTarget = DiscoveryTarget & {
+        readonly activitySignature: string;
+      };
       const activeTargetKeys = new Set<string>();
-      const dueDiscoveryTargets: Array<DiscoveryTarget & { readonly activitySignature: string }> =
-        [];
+      const dirtyDiscoveryTargets: Array<ClassifiedDiscoveryTarget> = [];
+      const backgroundDiscoveryCandidates = new Map<string, ClassifiedDiscoveryTarget>();
       for (const target of discoveryTargets) {
         activeTargetKeys.add(target.targetKey);
         const activitySignature = activitySignatureOf(target);
-        const backoff = emptyDiscoveryBackoff.get(target.targetKey);
+        const hasActiveThreads = [...target.projectIds].some(
+          (projectId) => (supervisedThreadsByProject.get(projectId)?.length ?? 0) > 0,
+        );
+        const classified: ClassifiedDiscoveryTarget = {
+          ...target,
+          activitySignature,
+        };
+        const previous = discoveryStateByTarget.get(target.targetKey);
+        if (previous === undefined) {
+          if (hasActiveThreads) {
+            dirtyDiscoveryTargets.push(classified);
+          } else {
+            backgroundDiscoveryCandidates.set(target.targetKey, classified);
+          }
+          continue;
+        }
+        const watchLost = previous.watchedPrIdentities.some(
+          (identity) => !isPullRequestWatched(identity),
+        );
+        const signatureChanged = previous.activitySignature !== activitySignature;
+        if (signatureChanged || watchLost) {
+          dirtyDiscoveryTargets.push(classified);
+          continue;
+        }
         if (
-          backoff !== undefined &&
-          backoff.activitySignature === activitySignature &&
-          sweepStartedAtMs >= backoff.recordedAtMs &&
-          sweepStartedAtMs < backoff.nextSweepAtMs &&
-          backoff.watchedPrIdentities.every((identity) => isPullRequestWatched(identity))
+          sweepStartedAtMs >= previous.recordedAtMs &&
+          sweepStartedAtMs < previous.nextSweepAtMs
         ) {
           continue;
         }
-        dueDiscoveryTargets.push({ ...target, activitySignature });
+        backgroundDiscoveryCandidates.set(target.targetKey, classified);
       }
-      for (const key of emptyDiscoveryBackoff.keys()) {
-        if (!activeTargetKeys.has(key)) emptyDiscoveryBackoff.delete(key);
+      for (const key of discoveryStateByTarget.keys()) {
+        if (!activeTargetKeys.has(key)) discoveryStateByTarget.delete(key);
       }
+
+      const backgroundDiscoveryTargets: Array<ClassifiedDiscoveryTarget> = [];
+      if (backgroundDiscoveryCandidates.size > 0 && discoveryTargets.length > 0) {
+        const totalTargets = discoveryTargets.length;
+        const startIndex = backgroundDiscoveryCursor % totalTargets;
+        let lastPickedIndex = -1;
+        for (
+          let offset = 0;
+          offset < totalTargets &&
+          backgroundDiscoveryTargets.length < PR_DISCOVERY_MAX_BACKGROUND_TARGETS_PER_SWEEP;
+          offset += 1
+        ) {
+          const index = (startIndex + offset) % totalTargets;
+          const target = discoveryTargets[index];
+          if (target === undefined) continue;
+          const candidate = backgroundDiscoveryCandidates.get(target.targetKey);
+          if (candidate === undefined) continue;
+          backgroundDiscoveryTargets.push(candidate);
+          lastPickedIndex = index;
+        }
+        if (lastPickedIndex >= 0) {
+          backgroundDiscoveryCursor = (lastPickedIndex + 1) % totalTargets;
+        }
+      }
+
+      const dueDiscoveryTargets: Array<ClassifiedDiscoveryTarget> = [
+        ...dirtyDiscoveryTargets,
+        ...backgroundDiscoveryTargets,
+      ];
       if (dueDiscoveryTargets.length === 0) return;
 
       const actionableOrphanPrs: Array<ActionableOrphanPullRequest> = [];
+      const actionableDiscoveryTargetKeys = new Set<string>();
+      const watchedOpenPrIdentitiesOf = (listed: PullRequestListResult) => {
+        const identities: PullRequestWatchIdentity[] = [];
+        for (const entry of listed.entries) {
+          if (entry.state !== "open" || entry.isDraft === true) continue;
+          const identity: PullRequestWatchIdentity = {
+            host: entry.host,
+            repository: entry.repository,
+            number: entry.number,
+            ...(entry.target === undefined ? {} : { target: entry.target }),
+          };
+          if (isPullRequestWatched(identity)) identities.push(identity);
+        }
+        return identities;
+      };
+      const recordDiscoveryTargetState = (input: {
+        readonly targetKey: string;
+        readonly activitySignature: string;
+        readonly listed: PullRequestListResult | null;
+        readonly actionable: boolean;
+      }) => {
+        const { targetKey, activitySignature, listed, actionable } = input;
+        const previous = discoveryStateByTarget.get(targetKey);
+        const sameSignature =
+          previous !== undefined && previous.activitySignature === activitySignature;
+        const backoffState = (sweeps: number) => ({
+          sweeps,
+          recordedAtMs: sweepStartedAtMs,
+          nextSweepAtMs:
+            sweepStartedAtMs +
+            Math.min(PR_SWEEP_INTERVAL_MS * 2 ** Math.min(sweeps, 3), PR_DISCOVERY_MAX_BACKOFF_MS),
+          activitySignature,
+        });
+        if (listed === null || listed.errors.length > 0) {
+          const sweeps = sameSignature ? previous.sweeps + 1 : 1;
+          rememberDiscoveryTargetState(targetKey, {
+            ...backoffState(sweeps),
+            // A watch lost during a failed listing must not keep the target dirty forever: only
+            // identities still watched now survive, so normal backoff resumes after this failure.
+            watchedPrIdentities: sameSignature
+              ? previous.watchedPrIdentities.filter((identity) => isPullRequestWatched(identity))
+              : [],
+          });
+          return;
+        }
+        const watchedPrIdentities = watchedOpenPrIdentitiesOf(listed);
+        if (actionable) {
+          rememberDiscoveryTargetState(targetKey, {
+            sweeps: 0,
+            recordedAtMs: sweepStartedAtMs,
+            nextSweepAtMs: sweepStartedAtMs + PR_SWEEP_INTERVAL_MS,
+            activitySignature,
+            watchedPrIdentities,
+          });
+          return;
+        }
+        const sweeps = sameSignature ? previous.sweeps + 1 : 1;
+        rememberDiscoveryTargetState(targetKey, {
+          ...backoffState(sweeps),
+          watchedPrIdentities,
+        });
+      };
 
       yield* pullRequests.withSharedProjectReads(
         Effect.gen(function* () {
@@ -998,47 +1133,14 @@ const make = Effect.gen(function* () {
             listed,
           } of listedByTarget) {
             if (listed === null) {
-              emptyDiscoveryBackoff.delete(targetKey);
+              recordDiscoveryTargetState({
+                targetKey,
+                activitySignature,
+                listed,
+                actionable: false,
+              });
               continue;
             }
-            const watchedOpenPrIdentities: PullRequestWatchIdentity[] = [];
-            const quietSteadyState =
-              listed.errors.length === 0 &&
-              !listed.truncated &&
-              listed.entries.every((entry) => {
-                if (entry.state !== "open") return true;
-                if (entry.isDraft === true) return false;
-                const identity: PullRequestWatchIdentity = {
-                  host: entry.host,
-                  repository: entry.repository,
-                  number: entry.number,
-                  ...(entry.target === undefined ? {} : { target: entry.target }),
-                };
-                if (!isPullRequestWatched(identity)) return false;
-                watchedOpenPrIdentities.push(identity);
-                return true;
-              });
-            if (!quietSteadyState) {
-              emptyDiscoveryBackoff.delete(targetKey);
-            } else {
-              const previous = emptyDiscoveryBackoff.get(targetKey);
-              const emptySweeps =
-                previous !== undefined && previous.activitySignature === activitySignature
-                  ? previous.emptySweeps + 1
-                  : 1;
-              const delayMs = Math.min(
-                PR_SWEEP_INTERVAL_MS * 2 ** Math.min(emptySweeps, 3),
-                PR_DISCOVERY_MAX_BACKOFF_MS,
-              );
-              rememberEmptyDiscoveryBackoff(targetKey, {
-                emptySweeps,
-                recordedAtMs: sweepStartedAtMs,
-                nextSweepAtMs: sweepStartedAtMs + delayMs,
-                activitySignature,
-                watchedPrIdentities: watchedOpenPrIdentities,
-              });
-            }
-
             for (const pr of listed.entries) {
               if (pr.state !== "open" || pr.isDraft === true) continue;
               const prIdentity: PullRequestWatchIdentity = {
@@ -1254,6 +1356,7 @@ const make = Effect.gen(function* () {
                   if (!dispatched) {
                     const postDispatchState = yield* readEligibleFreshTarget();
                     if (postDispatchState !== null) {
+                      actionableDiscoveryTargetKeys.add(targetKey);
                       actionableOrphanPrs.push({
                         project,
                         pr,
@@ -1263,6 +1366,7 @@ const make = Effect.gen(function* () {
                     }
                   }
                 } else {
+                  actionableDiscoveryTargetKeys.add(targetKey);
                   actionableOrphanPrs.push({ project, pr, issues, thread: freshTarget });
                 }
                 continue;
@@ -1406,9 +1510,17 @@ const make = Effect.gen(function* () {
 
               const issues = actionableIssuesForPullRequest(pr);
               if (issues.length > 0) {
+                actionableDiscoveryTargetKeys.add(targetKey);
                 actionableOrphanPrs.push({ project, pr, issues });
               }
             }
+            recordDiscoveryTargetState({
+              targetKey,
+              activitySignature,
+              listed,
+              actionable:
+                listed.errors.length === 0 && actionableDiscoveryTargetKeys.has(targetKey),
+            });
           }
         }),
       );

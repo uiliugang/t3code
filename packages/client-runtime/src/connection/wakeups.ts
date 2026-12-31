@@ -56,12 +56,20 @@ export function shouldRetryCatalogHydrationAfterWakeup(reason: ConnectionWakeup)
   );
 }
 
+/** Whether the user can currently see the client, as its platform reports it. */
+export interface ClientVisibilitySource {
+  readonly current: () => boolean;
+  readonly onChange: (listener: (visible: boolean) => void) => () => void;
+}
+
 export class ConnectionWakeups extends Context.Service<
   ConnectionWakeups,
   {
     readonly changes: Stream.Stream<ConnectionWakeup>;
     /** Absent on web and desktop, which count as open for as long as they run. */
     readonly appState?: AppStateSource;
+    /** Absent on mobile, which reports lifecycle through `appState` instead. */
+    readonly visibility?: ClientVisibilitySource;
   }
 >()("@t3tools/client-runtime/connection/wakeups/ConnectionWakeups") {}
 

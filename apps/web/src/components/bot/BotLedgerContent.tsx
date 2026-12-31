@@ -5,6 +5,9 @@ import {
   DELIVERY_PROGRESS_LABELS,
   requirementTrackerLabel,
   shortCommitSha,
+  verificationBadge,
+  workItemBlockedByVerification,
+  workItemVerificationActive,
 } from "@t3tools/client-runtime/work-item";
 import {
   parseBranchIssueUrl,
@@ -39,6 +42,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { cn } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { markdownTextPreview } from "../chat/timelineMinimapItems";
 import { issueTrackerPresentation } from "../issue/issuePresentation";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Badge } from "../ui/badge";
@@ -233,6 +237,7 @@ function canFinish(p: Props, item: WorkItemSummary) {
   return (
     p.canComplete &&
     item.executionCount === 0 &&
+    !workItemVerificationActive(item) &&
     item.status !== "in_review" &&
     !item.archived &&
     item.status !== "done" &&
@@ -383,7 +388,15 @@ function TaskRow({
   time: string;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const verifying = workItemVerificationActive(item);
+  const blockedByVerification = workItemBlockedByVerification(item);
+  const vBadge = item.verification ? verificationBadge(item.verification) : null;
 
+  const description =
+    !item.issue && item.description
+      ? markdownTextPreview(item.description, { escapeHtml: true })
+      : null;
   const status = botLedgerItemDisplayStatus(item);
   const archived = item.archived;
   const canRestore = p.canCreate && (archived || (!item.issue && !item.deliverySummary));
@@ -396,7 +409,7 @@ function TaskRow({
       <MenuItem onClick={() => p.onOpen(item)}>{gt`View details`}</MenuItem>
       {p.canCreate && !closed ? (
         <MenuItem
-          disabled={p.busyId !== null || item.activeExecutionCount > 0}
+          disabled={p.busyId !== null || item.activeExecutionCount > 0 || verifying}
           onClick={() => p.onChangeTodo(item, "archive")}
         >
           <ArchiveIcon />
@@ -450,9 +463,9 @@ function TaskRow({
         ) : (
           title
         )}
-        {!item.issue && item.description ? (
-          <p data-privacy="message" className="line-clamp-2 whitespace-pre-wrap wrap-anywhere">
-            {item.description}
+        {description ? (
+          <p data-privacy="message" className="line-clamp-2 wrap-anywhere">
+            {description}
           </p>
         ) : null}
         {item.imageCount ? (
@@ -497,6 +510,11 @@ function TaskRow({
                 {project}
               </span>
             ) : null}
+            {vBadge ? (
+              <Badge variant={vBadge.variant} size="sm">
+                {m(vBadge.label)}
+              </Badge>
+            ) : null}
             {canFinish(p, item) ? (
               <Button
                 size="xs"
@@ -513,7 +531,7 @@ function TaskRow({
             <Button
               size="xs"
               variant="ghost"
-              disabled={p.busyId !== null}
+              disabled={p.busyId !== null || blockedByVerification}
               title={hand}
               aria-label={hand}
               onClick={() => p.onHandOff(item)}

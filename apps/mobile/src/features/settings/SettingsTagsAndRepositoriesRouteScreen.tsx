@@ -13,8 +13,6 @@ import {
   IsoDateTime,
   resolveEnvironmentMachineKind,
   resolveTagDraftScopeDefault,
-  resolveTagPreferredEnvironmentId,
-  resolveTagPreferredRepositoryKeys,
   type ProjectIconColor,
   type TagDraftScopeDefault,
   type TagEntity,
@@ -40,6 +38,7 @@ import { serverEnvironment } from "../../state/server";
 import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
+import { describeLastSelection } from "../tags/describeLastSelection";
 import { TagGlyph, tagColorBadgeBackgroundClassName } from "../tags/TagGlyph";
 import { TagEditorSheet } from "../tags/TagEditorSheet";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -255,43 +254,35 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
 
   const describeDraftScopeDefaults = (tag: TagEntity): ReadonlyArray<string> => {
     const config = resolveTagDraftScopeDefault(tag);
-    const preferredEnvId = resolveTagPreferredEnvironmentId(tag);
-    const preferredRepoKeys = resolveTagPreferredRepositoryKeys(tag);
     const parts: string[] = [];
-    if (preferredEnvId !== null) {
+    if (config.mode === "ask") parts.push(gt`Default: Always ask`);
+    if (config.mode === "scratch") parts.push(gt`Default: No repository`);
+    if (config.rememberLastSelection) {
       parts.push(
+        gt`Remember last selection`,
+        describeLastSelection(
+          gt,
+          config.mode,
+          config.lastSelection,
+          (id) => environmentLabelsById.get(id),
+          (key) => repoDisplayNameByKey.get(key),
+        ),
+      );
+      return parts;
+    }
+    const preferredEnvId = config.preferredEnvironmentId;
+    if (preferredEnvId) {
+      parts.unshift(
         gt`Server: ${{ environment: environmentLabelsById.get(preferredEnvId) ?? preferredEnvId }}`,
       );
     }
-    const formatPreferredRepos = (): string | null => {
-      if (preferredRepoKeys.length === 0) return null;
-      if (preferredRepoKeys.length === 1) {
-        const key = preferredRepoKeys[0]!;
-        const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
-        return gt`Default: ${{ repository: name }}`;
-      }
-      return gt`Default: ${{ count: preferredRepoKeys.length }} repositories`;
-    };
-    switch (config.mode) {
-      case "auto": {
-        const repoPart = formatPreferredRepos();
-        if (repoPart) parts.push(repoPart);
-        break;
-      }
-      case "ask": {
-        parts.push(gt`Default: Always ask`);
-        const repoPart = formatPreferredRepos();
-        if (repoPart) parts.push(repoPart);
-        break;
-      }
-      case "scratch":
-        parts.push(gt`Default: No repository`);
-        break;
-      case "repositories": {
-        const repoPart = formatPreferredRepos();
-        if (repoPart) parts.push(repoPart);
-        break;
-      }
+    const preferredRepoKeys = config.mode === "scratch" ? [] : (config.repositoryKeys ?? []);
+    if (preferredRepoKeys.length === 1) {
+      const key = preferredRepoKeys[0]!;
+      const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
+      parts.push(gt`Default: ${{ repository: name }}`);
+    } else if (preferredRepoKeys.length > 1) {
+      parts.push(gt`Default: ${{ count: preferredRepoKeys.length }} repositories`);
     }
     return parts;
   };
@@ -464,7 +455,10 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
                         />
                       ) : null}
                     </View>
-                    <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                    <Text
+                      className="text-xs text-foreground-muted"
+                      numberOfLines={tag.draftScopeDefault?.rememberLastSelection ? 3 : 1}
+                    >
                       {subtitle}
                     </Text>
                   </Pressable>

@@ -36,6 +36,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
@@ -45,6 +46,8 @@ import * as WorktreeRestore from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { withTurnStartExclusive } from "../workspace/workspaceLease.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
@@ -54,6 +57,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import { makeLayerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
+import * as ProviderTurnStartFixtures from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
@@ -109,6 +113,13 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
     readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
     readonly openSessionError?: ProviderAdapter.ProviderAdapterError;
     readonly resumeThreadError?: ProviderAdapter.ProviderAdapterError;
+    readonly realWorktree?: boolean;
+    readonly wrapTakeRecreated?: (
+      threadId: ThreadId,
+      action: Parameters<WorktreeRestore.ThreadWorktreeRestore["Service"]["takeRecreated"]>[1],
+      next: () => ReturnType<WorktreeRestore.ThreadWorktreeRestore["Service"]["takeRecreated"]>,
+    ) => ReturnType<WorktreeRestore.ThreadWorktreeRestore["Service"]["takeRecreated"]>;
+    readonly onStartTurn?: (turn: ProviderAdapter.ProviderAdapterTurnInput) => Effect.Effect<void>;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -122,7 +133,7 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
   const worktreePath = path.join(worktreesDir, "project", "restore");
   yield* fs.makeDirectory(stateDir, { recursive: true });
   yield* fs.makeDirectory(workspaceRoot, { recursive: true });
-  if (options.withWorktree !== false) {
+  if (options.realWorktree !== true && options.withWorktree !== false) {
     yield* fs.makeDirectory(path.join(worktreePath, ".git"), { recursive: true });
   }
   const pendingFile = path.join(stateDir, "recreated-worktree-setup.json");
@@ -179,6 +190,21 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
       updatedAt: at,
     },
   });
+  if (options.realWorktree === true) {
+    const gitDriver = yield* GitVcsDriver.GitVcsDriver.use(Effect.succeed).pipe(
+      Effect.provide(restoreRuntime),
+    );
+    const git = (cwd: string, args: ReadonlyArray<string>) =>
+      gitDriver
+        .execute({ operation: "setup.test", cwd, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+    yield* git(workspaceRoot, ["init", "-b", "main"]);
+    yield* git(workspaceRoot, ["config", "user.name", "Test"]);
+    yield* git(workspaceRoot, ["config", "user.email", "test@example.com"]);
+    yield* git(workspaceRoot, ["commit", "--allow-empty", "-m", "base"]);
+    yield* git(workspaceRoot, ["worktree", "add", "-b", "feature/restore", worktreePath]);
+    yield* fs.remove(worktreePath, { recursive: true });
+  }
 
   const takeCalls: Array<{
     readonly threadId: ThreadId;
@@ -278,6 +304,7 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
         startTurn: (turn) =>
           Effect.gen(function* () {
             startTurnCalls.push(turn);
+            if (options.onStartTurn !== undefined) yield* options.onStartTurn(turn);
             const providerTurnId = ProviderTurnId.make(`provider-turn:${++turnSeq}`);
             lastTurnMeta = {
               providerThreadId: turn.providerThread.id,
@@ -325,9 +352,16 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
     }),
   };
 
+  const layerServerConfig =
+    options.realWorktree === true
+      ? ServerConfig.layerTest(baseDir, baseDir).pipe(
+          Layer.provide(NodeServices.layer),
+          Layer.orDie,
+        )
+      : undefined;
   const layerDatabase = SqlitePersistence.layerMemory;
   const harnessRuntime = yield* Layer.build(
-    Layer.merge(
+    Layer.mergeAll(
       layerDatabase,
       ProviderReplayHarness.layerWithRegistry(
         { name: "setup-tests" },
@@ -335,20 +369,36 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
         {
           databaseLayer: layerDatabase,
           runEffectWorker: false,
+          ...(layerServerConfig === undefined ? {} : { serverConfigLayer: layerServerConfig }),
           settings: {
             providerInstances: { [instanceId]: { driver, enabled: true } },
           },
           worktreeSetup: {
             takeRecreated: (threadId, action) => {
               takeCalls.push({ threadId, action: action?.action });
-              return realRestore.takeRecreated(threadId, action);
+              const next = () => realRestore.takeRecreated(threadId, action);
+              return options.wrapTakeRecreated === undefined
+                ? next()
+                : options.wrapTakeRecreated(threadId, action, next);
             },
             ...(options.runSetup === undefined ? {} : { run: options.runSetup }),
           },
         },
       ),
+      ...(options.realWorktree === true ? [ProviderTurnStartFixtures.layer] : []),
     ),
   );
+  if (options.realWorktree === true) {
+    const projects = yield* ProjectService.ProjectService.use(Effect.succeed).pipe(
+      Effect.provide(harnessRuntime),
+    );
+    yield* projects.create({
+      commandId: CommandId.make(`cmd:project:${projectId}`),
+      projectId,
+      title: "Setup Project",
+      workspaceRoot,
+    });
+  }
 
   const orchestrator = yield* Orchestrator.OrchestratorV2.use(Effect.succeed).pipe(
     Effect.provide(harnessRuntime),
@@ -511,6 +561,7 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
     send,
     emitTurnCompleted,
     drainAll,
+    awaitRunStatus,
     takeCalls,
     openCalls,
     ensureCalls,
@@ -913,6 +964,151 @@ describe("ProviderTurnStartSetup & Recovery", () => {
         "running",
       );
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "serializes shared-read worktree recreation and still starts the siblings in parallel",
+    () =>
+      Effect.gen(function* () {
+        const sharedChildIds = new Set<ThreadId>();
+        const firstRecordEntered = yield* Deferred.make<void>();
+        const releaseRecord = yield* Deferred.make<void>();
+        const bothInStartTurn = yield* Deferred.make<void>();
+        const releaseStartTurn = yield* Deferred.make<void>();
+        let recordCount = 0;
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let startTurnCount = 0;
+        let startTurnInFlight = 0;
+        let maxStartTurnInFlight = 0;
+
+        const ctx = yield* setupRestoreContext({
+          realWorktree: true,
+          wrapTakeRecreated: (threadId, action, next) => {
+            if (action?.action !== "record" || !sharedChildIds.has(threadId)) return next();
+            return Effect.gen(function* () {
+              recordCount += 1;
+              inFlight += 1;
+              maxInFlight = Math.max(maxInFlight, inFlight);
+              if (recordCount === 1) {
+                yield* Deferred.succeed(firstRecordEntered, undefined);
+                yield* Deferred.await(releaseRecord);
+              }
+              inFlight -= 1;
+              return yield* next();
+            });
+          },
+          onStartTurn: (turn) =>
+            sharedChildIds.has(turn.threadId)
+              ? Effect.gen(function* () {
+                  startTurnCount += 1;
+                  startTurnInFlight += 1;
+                  maxStartTurnInFlight = Math.max(maxStartTurnInFlight, startTurnInFlight);
+                  if (startTurnCount === 2) {
+                    yield* Deferred.succeed(bothInStartTurn, undefined);
+                  }
+                  yield* Deferred.await(releaseStartTurn);
+                  startTurnInFlight -= 1;
+                })
+              : Effect.void,
+        });
+
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const parentThreadId = ThreadId.make("thread-shared-read-parent");
+        yield* ctx.createThread(parentThreadId);
+        yield* ctx.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:shared-read:parent"),
+          threadId: parentThreadId,
+          messageId: MessageId.make("msg:shared-read:parent"),
+          text: "Coordinate shared readers",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const parentRun = (yield* ctx.orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+        const delegate = (name: string) =>
+          Effect.gen(function* () {
+            const { storedEvents } = yield* ctx.orchestrator.dispatch({
+              type: "delegated_task.request",
+              commandId: CommandId.make(`cmd:shared-read:${name}`),
+              parentThreadId,
+              parentRunId: parentRun.id,
+              parentNodeId: parentRun.rootNodeId!,
+              task: `Shared reader ${name}`,
+              sharedReadOnly: true,
+              modelSelection: parentRun.modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              createdBy: "agent",
+              creationSource: "mcp",
+            });
+            const thread = storedEvents.flatMap(({ event }) =>
+              event.type === "thread.created" ? [event.payload] : [],
+            )[0]!;
+            const run = storedEvents.flatMap(({ event }) =>
+              event.type === "run.created" ? [event.payload] : [],
+            )[0]!;
+            return { threadId: thread.id, runId: run.id };
+          });
+        const childA = yield* delegate("a");
+        const childB = yield* delegate("b");
+        sharedChildIds.add(childA.threadId);
+        sharedChildIds.add(childB.threadId);
+        for (const childId of [childA.threadId, childB.threadId]) {
+          const projection = yield* ctx.orchestrator.getThreadProjection(childId);
+          assert.equal(projection.thread.lineage.sharedReadOnly, true);
+          assert.equal(projection.thread.worktreePath, ctx.worktreePath);
+          assert.equal(projection.thread.branch, "feature/restore");
+          assert.isUndefined(projection.thread.workspace);
+        }
+        assert.isFalse(yield* fs.exists(path.join(ctx.worktreePath, ".git")));
+
+        const startA = yield* ctx.worker.runOnce().pipe(Effect.forkChild);
+        const startB = yield* ctx.worker.runOnce().pipe(Effect.forkChild);
+        yield* Deferred.await(firstRecordEntered);
+        // The thread inside beforeRecreate holds the turn-start lock, so no second recreate can enter.
+        const probeAcquired = yield* Deferred.make<void>();
+        const probe = yield* withTurnStartExclusive(
+          path.resolve(ctx.worktreePath),
+          Deferred.succeed(probeAcquired, undefined),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        assert.isFalse(yield* Deferred.isDone(probeAcquired));
+
+        yield* Deferred.succeed(releaseRecord, undefined);
+        yield* Deferred.await(bothInStartTurn);
+        assert.equal(maxStartTurnInFlight, 2);
+        assert.equal(startTurnInFlight, 2);
+        yield* Deferred.succeed(releaseStartTurn, undefined);
+        yield* Effect.all([Fiber.join(startA), Fiber.join(startB)], {
+          concurrency: "unbounded",
+        });
+        yield* Fiber.join(probe);
+
+        assert.equal(recordCount, 1);
+        assert.equal(maxInFlight, 1);
+        assert.equal(startTurnCount, 2);
+        assert.deepEqual(
+          new Set(ctx.startTurnCalls.map((turn) => turn.threadId)),
+          new Set([childA.threadId, childB.threadId]),
+        );
+        assert.isTrue(yield* fs.exists(path.join(ctx.worktreePath, ".git")));
+        for (const childId of [childA.threadId, childB.threadId]) {
+          yield* ctx.awaitRunStatus(0, childId, "running");
+          const projection = yield* ctx.orchestrator.getThreadProjection(childId);
+          assert.equal(projection.runs.at(-1)?.status, "running");
+          assert.isUndefined(
+            projection.turnItems.find(
+              (item) =>
+                item.type === "error" &&
+                (item.title === "Couldn't recreate thread workspace" ||
+                  item.title === "Worktree needs inspection"),
+            ),
+          );
+        }
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect(

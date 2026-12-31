@@ -13,7 +13,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 
 /** Hard character limit enforced by `t3_thread_launch.message`. */
-const REMOTE_LAUNCH_MESSAGE_MAX_CHARS = 120_000;
+export const REMOTE_LAUNCH_MESSAGE_MAX_CHARS = 120_000;
 const DIFF_BLOCK_MAX_CHARS = 48_000;
 const DIFF_BLOCK_MAX_UTF8_BYTES = 64 * 1024;
 const MAX_SAMPLE_FILES = 12;
@@ -303,6 +303,7 @@ const buildDiffAttachment = Effect.fn("RemoteWorkspaceContextGuard.buildDiffAtta
   gitDriver: GitVcsDriver.GitVcsDriver["Service"],
   dirtyCheckouts: ReadonlyArray<DirtyCheckoutInfo>,
   basePromptLength: number,
+  reserveChars: number,
 ): Effect.fn.Return<
   { readonly block: string; readonly meta: DelegatedTaskAttachedLocalDiff },
   OrchestratorMcpFailure
@@ -383,7 +384,14 @@ const buildDiffAttachment = Effect.fn("RemoteWorkspaceContextGuard.buildDiffAtta
         'Prompt leaves no room within the 120,000-character remote message limit to attach local edits. Shorten the prompt, retry with workspaceContextMode: "remote-repo-only", or move the thread with t3_thread_handoff.',
     });
   }
-  const charBudget = Math.min(DIFF_BLOCK_MAX_CHARS, remainingChars);
+  const charBudget = Math.min(DIFF_BLOCK_MAX_CHARS, Math.max(0, remainingChars - reserveChars));
+  if (charBudget <= 0) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        'Prompt leaves no room within the 120,000-character remote message limit to attach local edits. Shorten the prompt, retry with workspaceContextMode: "remote-repo-only", or move the thread with t3_thread_handoff.',
+    });
+  }
   const clipped = truncateDiffByBoundary(combined, charBudget, DIFF_BLOCK_MAX_UTF8_BYTES);
   if (clipped.truncated) anyTruncated = true;
 
@@ -414,6 +422,7 @@ export const prepareRemoteWorkspaceContext = Effect.fn(
   readonly sourceProjectId: ProjectId;
   readonly targetEnvironmentLabel: string;
   readonly basePrompt: string;
+  readonly reserveChars?: number | undefined;
   readonly workspaceContextMode?: WorkspaceContextMode | undefined;
   readonly toolName?: "delegate_task" | "t3_thread_launch" | undefined;
 }): Effect.fn.Return<
@@ -455,6 +464,7 @@ export const prepareRemoteWorkspaceContext = Effect.fn(
       gitDriver,
       dirtyCheckouts,
       input.basePrompt.length,
+      input.reserveChars ?? 0,
     );
     return {
       remotePrompt: `${input.basePrompt}\n\n${attachment.block}`,

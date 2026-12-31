@@ -29,6 +29,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -997,6 +998,7 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  workspaceRoot = "/home/me/app",
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -1028,7 +1030,7 @@ const makeLaptop = (
     const laptopProject: Project = {
       id: ProjectId.make("project:laptop"),
       title: "app",
-      workspaceRoot: "/home/me/app",
+      workspaceRoot,
       // A cold enrichment cache: the project itself reports no identity yet.
       repositoryIdentity: null,
       defaultModelSelection: null,
@@ -1140,6 +1142,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  worktreePath: string | null = null,
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1156,7 +1159,7 @@ const seedParent = (
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
-      worktreePath: null,
+      worktreePath,
     });
     yield* laptopEnv.sink.write({
       commandId: CommandId.make("command:seed:laptop-parent"),
@@ -1237,6 +1240,248 @@ const seedParent = (
             completedAt: null,
             checkpointId: null,
             contextHandoffId: null,
+          },
+        },
+      ],
+    });
+  });
+
+const seedParentConversation = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  texts: {
+    readonly userText?: string;
+    readonly assistantText?: string;
+    readonly commandId?: string;
+    readonly eventPrefix?: string;
+  } = {},
+) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const providerThreadId = ProviderThreadId.make("provider-thread:laptop-parent");
+    const commandId = texts.commandId ?? "command:seed-parent-conversation";
+    const eventPrefix = texts.eventPrefix ?? "event:seed-parent";
+    const base = (id: string, ordinal: number) => ({
+      id: TurnItemId.make(`turn-item:${id}`),
+      threadId: parentThreadId,
+      runId: parentRunId,
+      nodeId: parentRootNode,
+      providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    });
+    yield* laptopEnv.sink.write({
+      commandId: CommandId.make(commandId),
+      events: [
+        {
+          id: EventId.make(`${eventPrefix}-user`),
+          type: "turn-item.updated",
+          threadId: parentThreadId,
+          runId: parentRunId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            ...base("parent-user", 1),
+            type: "user_message",
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("message:parent-user"),
+            inputIntent: "turn_start",
+            text: texts.userText ?? "Parent conversation context alpha.",
+            attachments: [],
+          },
+        },
+        {
+          id: EventId.make(`${eventPrefix}-assistant`),
+          type: "turn-item.updated",
+          threadId: parentThreadId,
+          runId: parentRunId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            ...base("parent-assistant", 2),
+            type: "assistant_message",
+            messageId: MessageId.make("message:parent-assistant"),
+            text: texts.assistantText ?? "Parent assistant decision beta.",
+            streaming: false,
+          },
+        },
+      ],
+    });
+  });
+
+const seedHistoryThread = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  input: {
+    readonly threadId: ThreadId;
+    readonly title: string;
+    readonly commandPrefix: string;
+    readonly text: string;
+  },
+) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const providerThreadId = ProviderThreadId.make(`provider-thread:${input.threadId}`);
+    const runId = RunId.make(`run:${input.threadId}`);
+    const rootNodeId = NodeId.make(`node:root:${input.threadId}`);
+    yield* laptopEnv.orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${input.commandPrefix}:create`),
+      threadId: input.threadId,
+      projectId: ProjectId.make("project:laptop"),
+      title: input.title,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    yield* laptopEnv.sink.write({
+      commandId: CommandId.make(`${input.commandPrefix}:seed`),
+      events: [
+        {
+          id: EventId.make(`${input.commandPrefix}:provider-thread`),
+          type: "provider-thread.updated",
+          threadId: input.threadId,
+          driver,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: providerThreadId,
+            driver,
+            providerInstanceId: instanceId,
+            providerSessionId: null,
+            appThreadId: input.threadId,
+            ownerNodeId: rootNodeId,
+            nativeThreadRef: { driver, nativeId: `native:${input.threadId}`, strength: "strong" },
+            nativeConversationHeadRef: null,
+            status: "active",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+        {
+          id: EventId.make(`${input.commandPrefix}:node`),
+          type: "node.updated",
+          threadId: input.threadId,
+          runId,
+          nodeId: rootNodeId,
+          driver,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: rootNodeId,
+            threadId: input.threadId,
+            runId,
+            parentNodeId: null,
+            rootNodeId,
+            kind: "root_turn",
+            status: "running",
+            countsForRun: true,
+            providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: null,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`${input.commandPrefix}:run`),
+          type: "run.updated",
+          threadId: input.threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId: input.threadId,
+            ordinal: 1,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId,
+            userMessageId: MessageId.make(`message:${input.commandPrefix}:user`),
+            rootNodeId,
+            activeAttemptId: null,
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+        {
+          id: EventId.make(`${input.commandPrefix}:user-turn`),
+          type: "turn-item.updated",
+          threadId: input.threadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`turn-item:${input.commandPrefix}:user`),
+            threadId: input.threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "user_message",
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make(`message:${input.commandPrefix}:user`),
+            inputIntent: "turn_start",
+            text: input.text,
+            attachments: [],
+          },
+        },
+        {
+          id: EventId.make(`${input.commandPrefix}:assistant-turn`),
+          type: "turn-item.updated",
+          threadId: input.threadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`turn-item:${input.commandPrefix}:assistant`),
+            threadId: input.threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "assistant_message",
+            messageId: MessageId.make(`message:${input.commandPrefix}:assistant`),
+            text: `${input.text} reply`,
+            streaming: false,
           },
         },
       ],
@@ -1330,6 +1575,7 @@ const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
+  readonly workspaceRoot?: string;
 }) =>
   Effect.gen(function* () {
     const thread = yield* makeBoxThread;
@@ -1338,10 +1584,10 @@ const setupDelegation = (options?: {
       ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
     >([]);
     const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-    const a = yield* makeLaptop(database, offers);
+    const a = yield* makeLaptop(database, offers, undefined, Effect.void, options?.workspaceRoot);
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection);
+    yield* seedParent(a, options?.parentModelSelection, options?.workspaceRoot ?? null);
     return { thread, b, offers, database, a };
   });
 
@@ -1472,6 +1718,373 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         state: "acknowledged",
         observedByRunId: parentRunId,
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "sends fork_parent context to the box as a bounded handoff block and records its source",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        yield* seedParentConversation(a);
+        const request = {
+          task: "Continue from the laptop context.",
+          contextMode: "fork_parent" as const,
+          contextMaxTokens: 2_048,
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async" as const,
+          clientRequestId: "fork-parent-on-box",
+        };
+        const result = yield* a.call("delegate_task", request);
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const message = yield* Ref.get(thread.message);
+        expect(message).toContain("<delegated_context_handoff");
+        expect(message).toContain('mode="fork_parent"');
+        expect(message).toContain('source_was_running="true"');
+        expect(message).toContain("Parent conversation context alpha.");
+        expect(message).toContain("Parent assistant decision beta.");
+        expect(message).toContain(`environmentId:"${laptop.environmentId}"`);
+        expect(message).toContain("read-only background context");
+
+        const taskId = (result.structuredContent as { taskId: NodeId }).taskId;
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const task = parent.subagents.find((candidate) => candidate.id === taskId);
+        expect(task?.contextSource).toMatchObject({
+          mode: "fork_parent",
+          sourceThreadId: parentThreadId,
+          sourceWasRunning: true,
+          tokenBudget: 2_048,
+        });
+        const status = yield* a.call("task_status", { taskId });
+        expect(
+          (status.structuredContent as { contextSource?: unknown }).contextSource,
+        ).toMatchObject({
+          mode: "fork_parent",
+          sourceThreadId: parentThreadId,
+        });
+
+        const retried = yield* a.call("delegate_task", request);
+        expect(retried.isError).toBe(false);
+        expect((retried.structuredContent as { taskId: NodeId }).taskId).toBe(taskId);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          1,
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "sends fork_thread context from another accessible laptop thread and replays it on retry",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        const sourceThreadId = ThreadId.make("thread:laptop-context-source");
+        yield* seedHistoryThread(a, {
+          threadId: sourceThreadId,
+          title: "Laptop source",
+          commandPrefix: "source-context",
+          text: "Source thread context gamma.",
+        });
+        const request = {
+          task: "Use the other thread context.",
+          contextMode: "fork_thread" as const,
+          contextSourceThreadId: sourceThreadId,
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async" as const,
+          clientRequestId: "fork-thread-on-box",
+        };
+        const result = yield* a.call("delegate_task", request);
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const message = yield* Ref.get(thread.message);
+        expect(message).toContain('mode="fork_thread"');
+        expect(message).toContain(`source_thread_id="${sourceThreadId}"`);
+        expect(message).toContain("Source thread context gamma.");
+        expect(message).toContain(`environmentId:"${laptop.environmentId}"`);
+        const taskId = (result.structuredContent as { taskId: NodeId }).taskId;
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(
+          parent.subagents.find((candidate) => candidate.id === taskId)?.contextSource,
+        ).toMatchObject({
+          mode: "fork_thread",
+          sourceThreadId,
+        });
+        expect(
+          parent.subagents.find((candidate) => candidate.id === taskId)?.contextSource?.tokenBudget,
+        ).toBe(8_000);
+
+        const retried = yield* a.call("delegate_task", request);
+        expect(retried.isError).toBe(false);
+        expect((retried.structuredContent as { taskId: NodeId }).taskId).toBe(taskId);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          1,
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "sends a recovery-pointer handoff to the box when every source item exceeds the byte budget",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        yield* seedParentConversation(a, {
+          userText: "u".repeat(9_000),
+          assistantText: "v".repeat(9_000),
+        });
+        const result = yield* a.call("delegate_task", {
+          task: "Continue from the large parent context.",
+          contextMode: "fork_parent",
+          contextMaxTokens: 2_048,
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "fork-parent-recovery-pointer",
+        });
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const message = yield* Ref.get(thread.message);
+        expect(message).toContain('<delegated_context_handoff mode="fork_parent"');
+        expect(message).toContain('selected_items="0"');
+        expect(message).toContain('omitted_items="2"');
+        expect(message).toContain("Selected 0 intact items; omitted 2 items.");
+        expect(message).toContain("Omitted item IDs");
+        expect(message).toContain("turn-item:parent-user");
+        const taskId = (result.structuredContent as { taskId: NodeId }).taskId;
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(
+          parent.subagents.find((candidate) => candidate.id === taskId)?.contextSource,
+        ).toMatchObject({
+          mode: "fork_parent",
+          sourceThreadId: parentThreadId,
+          selectedItems: 0,
+          omittedItems: 2,
+          tokenBudget: 2_048,
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "fails explicitly on the box route when contextMaxTokens cannot fit even the coverage header",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a } = yield* setupDelegation();
+        const longSourceThreadId = ThreadId.make(`thread:context-too-large-${"x".repeat(5_000)}`);
+        yield* seedHistoryThread(a, {
+          threadId: longSourceThreadId,
+          title: "Long source",
+          commandPrefix: "long-context",
+          text: "Source context.",
+        });
+        const result = yield* a.call("delegate_task", {
+          task: "Use the long context.",
+          contextMode: "fork_thread",
+          contextSourceThreadId: longSourceThreadId,
+          contextMaxTokens: 2_048,
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "fork-thread-budget-refusal",
+        });
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toContain("invalid_request");
+        expect(JSON.stringify(result.content)).toContain("contextMaxTokens budget");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps forked context for a long task on a clean checkout with attach-local-diff", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      yield* seedParentConversation(a);
+      const task = "x".repeat(75_000);
+      const result = yield* a.call("delegate_task", {
+        task,
+        contextMode: "fork_parent",
+        workspaceContextMode: "attach-local-diff",
+        target: {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+        },
+        mode: "async",
+        clientRequestId: "fork-context-long-clean",
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      const message = (yield* Ref.get(thread.message)) ?? "";
+      expect(message.length).toBeLessThanOrEqual(120_000);
+      expect(message).toContain(task);
+      expect(message).toContain("<delegated_context_handoff");
+      expect(message).toContain("Parent conversation context alpha.");
+      expect(message).not.toContain("<local_uncommitted_diff");
+      const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      expect(parent.subagents[0]?.contextSource).toMatchObject({
+        mode: "fork_parent",
+        sourceThreadId: parentThreadId,
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "fails explicitly when a non-empty forked context snapshot cannot fit in the remote prompt",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a } = yield* setupDelegation();
+        yield* seedParentConversation(a, {
+          userText: "/x ".repeat(800),
+          assistantText: "/x ".repeat(800),
+        });
+        const result = yield* a.call("delegate_task", {
+          task: "y".repeat(115_748),
+          contextMode: "fork_parent",
+          workspaceContextMode: "remote-repo-only",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "fork-context-no-room",
+        });
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toContain(
+          "leaves no room within the 120,000-character remote message limit to attach the requested forked context snapshot",
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "fails loudly instead of launching cold when ordinary-prose forked context has no room",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a } = yield* setupDelegation();
+        yield* seedParentConversation(a);
+        const result = yield* a.call("delegate_task", {
+          task: "y".repeat(119_500),
+          contextMode: "fork_parent",
+          workspaceContextMode: "remote-repo-only",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "fork-context-normal-prose-no-room",
+        });
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toContain("invalid_request");
+        expect(JSON.stringify(result.content)).toContain(
+          "leaves no room within the 120,000-character remote message limit to attach the requested forked context snapshot",
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "reserves the actual bounded snapshot size so a small dirty diff and forked context both fit",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const repo = yield* fs.makeTempDirectoryScoped({ prefix: "t3-remote-fork-diff-" });
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const runGit = (args: ReadonlyArray<string>) =>
+          git.execute({ operation: "test.setupRepo", cwd: repo, args });
+        yield* runGit(["init", "-b", "main"]);
+        yield* fs.writeFileString(`${repo}/app.ts`, "export const value = 1;\n");
+        yield* runGit(["add", "app.ts"]);
+        yield* runGit(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"]);
+        yield* fs.writeFileString(`${repo}/app.ts`, "export const value = 2;\n");
+
+        const { thread, a } = yield* setupDelegation({ workspaceRoot: repo });
+        yield* seedParentConversation(a, {
+          userText: "Parent context alpha.",
+          assistantText: "Parent decision beta.",
+        });
+        const task = "x".repeat(100_000);
+        const result = yield* a.call("delegate_task", {
+          task,
+          contextMode: "fork_parent",
+          workspaceContextMode: "attach-local-diff",
+          target: {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "fork-context-long-dirty",
+        });
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const message = (yield* Ref.get(thread.message)) ?? "";
+        expect(message.length).toBeLessThanOrEqual(120_000);
+        expect(message).toContain(task);
+        expect(message).toContain("<local_uncommitted_diff");
+        expect(message).toContain("+export const value = 2;");
+        expect(message).toContain("<delegated_context_handoff");
+        expect(message).toContain("Parent context alpha.");
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(parent.subagents[0]?.attachedLocalDiff).toMatchObject({
+          filesChanged: 1,
+          truncated: false,
+        });
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeHttpServer.layerTest,
+          GitVcsDriver.layer.pipe(
+            Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-remote-fork-git-" })),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
+    ),
+);
+
+it.effect("rejects an oversized remote task prompt instead of truncating it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupDelegation();
+      const result = yield* a.call("delegate_task", {
+        task: "z".repeat(120_000),
+        role: "implementation",
+        workspaceContextMode: "remote-repo-only",
+        target: {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+        },
+        mode: "async",
+        clientRequestId: "oversized-remote-prompt",
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain(
+        "leaves no room within the 120,000-character remote message limit",
+      );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -2401,6 +3014,151 @@ it.effect("a follow-up is still a task when an old run of its parent cannot be r
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "names remote follow-up task ids with a short digest free of nested percent-encoding",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "All green.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const remoteThreadId = delegated.remoteChild.threadId;
+        const send = (clientRequestId: string, message: string) =>
+          a
+            .call("t3_thread_send", {
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              message,
+              clientRequestId,
+            })
+            .pipe(
+              Effect.map((sent) => {
+                expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+                return sent.structuredContent as {
+                  readonly taskId?: NodeId;
+                  readonly messageId?: MessageId;
+                };
+              }),
+            );
+        const shortFollowUpId = /^node:delegated-task:command-remote-followup-[A-Za-z0-9_-]{22}$/;
+
+        const first = yield* send("follow-up-short-1", "Now run the slow suite too.");
+        expect(String(first.messageId)).toContain("%3A");
+        expect(first.taskId).toMatch(shortFollowUpId);
+        expect(first.taskId).not.toContain("%");
+
+        const beforeReplay = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents
+          .length;
+        const replayed = yield* send("follow-up-short-1", "Now run the slow suite too.");
+        expect(replayed.taskId).toBe(first.taskId);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.length).toBe(
+          beforeReplay,
+        );
+
+        const second = yield* send("follow-up-short-2", "Then run the e2e suite too.");
+        expect(second.taskId).toMatch(shortFollowUpId);
+        expect(second.taskId).not.toBe(first.taskId);
+
+        const status = yield* a.call("task_status", { taskId: first.taskId! });
+        expect(status.isError, JSON.stringify(status.content)).toBe(false);
+        expect(status.structuredContent).toMatchObject({ taskId: first.taskId });
+
+        const cancel = yield* a.call("task_cancel", {
+          taskId: first.taskId!,
+          clientRequestId: "cancel-short-1",
+        });
+        expect(cancel.isError, JSON.stringify(cancel.content)).toBe(false);
+        expect(cancel.structuredContent).toEqual({
+          taskId: first.taskId,
+          status: "cancel_requested",
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "keeps a historical percent-encoded remote follow-up task addressable and replayable",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: false });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "All green.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const finished = yield* taskResult(a, delegated.taskId);
+        expect(finished?.result).toBe("All green.");
+        yield* Ref.set(thread.status, "running");
+
+        const remoteThreadId = delegated.remoteChild.threadId;
+        const legacyMessageId = MessageId.make(
+          "message:mcp:remote-task%3Athread%3Alaptop-parent:send-thread:legacy-key",
+        );
+        const legacyCommandId = CommandId.make(
+          `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(box.environmentId)}:${encodeURIComponent(legacyMessageId)}`,
+        );
+        const legacyTaskId = IdAllocator.derive.delegatedTaskNode({
+          commandId: legacyCommandId,
+        });
+        expect(legacyTaskId).toContain("%25253A");
+
+        yield* a.orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: legacyCommandId,
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Historical follow-up",
+          driver: finished!.driver,
+          modelSelection: { instanceId: finished!.providerInstanceId, model: finished!.model! },
+          remoteChild: {
+            environmentId: box.environmentId,
+            threadId: remoteThreadId,
+            label: "Box",
+            runId: boxRunId,
+          },
+          completionWake: "always",
+        });
+        const beforeReplay = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents
+          .length;
+
+        const replayed = yield* a.remote.followUp(
+          parentScope,
+          box.environmentId,
+          { message: "Replay historical follow-up", clientRequestId: "legacy-replay" },
+          {
+            threadId: remoteThreadId,
+            messageId: legacyMessageId,
+            runId: boxRunId,
+            status: "running",
+            delivery: "started",
+          },
+        );
+        expect(replayed.taskId).toBe(legacyTaskId);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.length).toBe(
+          beforeReplay,
+        );
+
+        const status = yield* a.call("task_status", { taskId: legacyTaskId });
+        expect(status.isError, JSON.stringify(status.content)).toBe(false);
+        expect(status.structuredContent).toMatchObject({ taskId: legacyTaskId });
+
+        const cancel = yield* a.call("task_cancel", {
+          taskId: legacyTaskId,
+          clientRequestId: "cancel-legacy-1",
+        });
+        expect(cancel.isError, JSON.stringify(cancel.content)).toBe(false);
+        expect(cancel.structuredContent).toEqual({
+          taskId: legacyTaskId,
+          status: "cancel_requested",
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 /** A finished task there, then one follow-up that starts its run and, unless told not to, one queued behind it. */
 const followUpsBehindEachOther = Effect.fnUntraced(function* (
   queueBehind = true,
@@ -3025,6 +3783,65 @@ it.effect(
           true,
           undefined,
         ]);
+        expect(followSpans.every((span) => Option.isNone(span.parent))).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "RemoteDelegation.recoverParent forks detached followers without waiting for recovered tasks to finish",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+
+        const delegated = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            return yield* delegateToBox(before);
+          }),
+        );
+
+        const recoverEnded = yield* Deferred.make<void>();
+        const followEnded = yield* Deferred.make<void>();
+        const { ended, tracer } = makeSpanCollector((span) => {
+          if (span.name === "RemoteDelegation.recoverParent") {
+            Deferred.doneUnsafe(recoverEnded, Effect.void);
+          } else if (span.name === "RemoteDelegation.followOnce") {
+            Deferred.doneUnsafe(followEnded, Effect.void);
+          }
+        });
+
+        yield* Effect.gen(function* () {
+          const after = yield* makeLaptop(database, offers);
+          yield* linkTo(after.links, b, "full-access");
+          yield* after.remote.start();
+          // Recovery must finish before the remote task completes, rather than holding recoverParent open.
+          yield* Deferred.await(recoverEnded);
+          yield* Deferred.await(thread.waitStarted);
+
+          yield* Ref.set(thread.reply, "Finished after recovery.");
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+
+          const task = yield* taskResult(after, delegated.taskId);
+          expect(task).toMatchObject({ status: "completed", result: "Finished after recovery." });
+          yield* Deferred.await(followEnded);
+        }).pipe(Effect.provideService(Tracer.Tracer, tracer));
+
+        const recoverSpans = ended.filter((span) => span.name === "RemoteDelegation.recoverParent");
+        const followSpans = ended.filter((span) => span.name === "RemoteDelegation.followOnce");
+        expect(recoverSpans).toHaveLength(1);
+        expect(followSpans.length).toBeGreaterThanOrEqual(1);
+        expect(followSpans.every((span) => Option.isNone(span.parent))).toBe(true);
+        expect(followSpans.every((span) => span.traceId !== recoverSpans[0]!.traceId)).toBe(true);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -31,12 +31,14 @@ import {
   compareRepositoryUsageStats,
   isMultiRootProject,
   matchRepositoryOrTagSearch,
+  resolveDraftPreferences,
   resolveNewThreadTagIntent,
   resolveProjectRepositoryKeys,
   resolveScopedProjectUsage,
   type RepositoryUsageStat,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
+  buildTagSelectionUpdate,
   getTagsForRepositoryKeys,
   partitionFilterTags,
   resolveActiveCanonicalTagFilter,
@@ -45,7 +47,7 @@ import {
   AuthOrchestrationOperateScope,
   CommandId,
   ProjectId,
-  resolveTagPreferredEnvironmentId,
+  resolveTagDraftScopeDefault,
   type TagEntity,
   TagId,
 } from "@t3tools/contracts";
@@ -88,7 +90,7 @@ import {
   setComposerDraftInitialScratchTagIds,
   useComposerDraft,
 } from "../../state/use-composer-drafts";
-import { useMergedTagRegistry } from "../../state/tags";
+import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
 import type { WorkspaceState } from "../../state/workspaceModel";
 import type { MessageResolver } from "../../i18n/messages";
@@ -364,7 +366,9 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const activeTagScratchPreferredEnvId =
     lockedEnvironmentId === null && activeTag !== null
       ? (() => {
-          const prefEnvId = resolveTagPreferredEnvironmentId(activeTag);
+          const { preferredEnvironmentId: prefEnvId } = resolveDraftPreferences(
+            resolveTagDraftScopeDefault(activeTag),
+          );
           if (
             prefEnvId === null ||
             !connectedEnvironmentIds.has(prefEnvId) ||
@@ -550,6 +554,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         )
         .map(({ project }) => project)
     : [];
+  const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   // The server can commit before the app receives either the response or the updated project list.
   const groupAttempts = useRef(new Map<string, { projectId: ProjectId; commandId: CommandId }>());
@@ -601,6 +606,33 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       initialTagFilter: projectSupportsTags ? effectiveTagFilter : null,
       selectedRepoCount: options?.isScratch ? 0 : 1,
     });
+    const rememberSelection = () => {
+      if (
+        !activeTag?.draftScopeDefault?.rememberLastSelection ||
+        !projectSupportsTags ||
+        !permittedEnvironments.has(project.environmentId)
+      )
+        return;
+      const keys = options?.isScratch
+        ? []
+        : resolveProjectRepositoryKeys(project, projectRepositoryLookup);
+      if (
+        !options?.isScratch &&
+        (!keys.length ||
+          keys.some((key) => !tagRegistry.tagIdsByRepositoryKey.get(key)?.includes(activeTag.id)))
+      )
+        return;
+      const update = buildTagSelectionUpdate(activeTag, true, project.environmentId, keys);
+      if (!update) return;
+      void updateTag(update).then((saved) => {
+        if (saved._tag === "Failure" && !isAtomCommandInterrupted(saved)) {
+          Dialog.alert(
+            gt`Could not update tag`,
+            errorDisplayMessage(squashAtomCommandFailure(saved), m) ?? gt`Try again.`,
+          );
+        }
+      });
+    };
     const root = navigation.getState()?.routeNames.includes("NewTaskProject")
       ? navigation
       : navigation.getParent();
@@ -618,6 +650,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       } else {
         setProject(project);
       }
+      rememberSelection();
       root?.goBack();
       return;
     }
@@ -643,6 +676,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       Dialog.alert(gt`Could not change project`, gt`Saved drafts could not be loaded. Try again.`);
       return;
     }
+    rememberSelection();
     let draftId = retargeted ? routeDraftId : undefined;
     if (initialScratchTagIds !== null && initialScratchTagIds.length > 0 && options?.isScratch) {
       if (draftId !== undefined) {

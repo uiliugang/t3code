@@ -10,11 +10,43 @@ export function executionIsActive(execution: WorkItemExecution): boolean {
   return !["completed", "failed", "cancelled"].includes(execution.status);
 }
 
+export function verificationBlock(
+  item: WorkItem,
+  action: WorkItemCommandInput["type"] | "bot_todo",
+  active = item.verification !== undefined &&
+    !["passed", "failed", "cancelled"].includes(item.verification.status),
+) {
+  const replacesSubmission = [
+    "start",
+    "submit",
+    "complete_todo",
+    "link_issue",
+    "start_delivery",
+    "bot_todo",
+  ].includes(action);
+  if (
+    active &&
+    (replacesSubmission || action === "archive" || action === "review" || action === "move")
+  )
+    return new WorkItemError({
+      code: "invalid_state",
+      message: "Stop verification and wait for cleanup before changing this task.",
+    });
+  if (replacesSubmission && item.status === "in_review" && item.submission?.verificationEvidence)
+    return new WorkItemError({
+      code: "invalid_state",
+      message: "Request changes on the verified submission first.",
+    });
+  return undefined;
+}
+
 export function decideWorkItem(input: {
   item: WorkItem;
   command: Exclude<WorkItemCommandInput, { type: "create" | "start_delivery" }>;
   now: string;
   executions?: ReadonlyArray<WorkItemExecution>;
+  verificationActive?: boolean;
+  verifiedBundleSha?: string | undefined;
 }): WorkItem {
   const { item, command, now } = input;
   if ("expectedVersion" in command && command.expectedVersion !== item.version) {
@@ -26,6 +58,8 @@ export function decideWorkItem(input: {
   const invalid = (message: string): never => {
     throw new WorkItemError({ code: "invalid_state", message });
   };
+  const blocked = verificationBlock(item, command.type, input.verificationActive);
+  if (blocked) throw blocked;
   if (item.archived && command.type !== "archive") invalid("Restore this task before changing it.");
   switch (command.type) {
     case "reopen_delivery": {
@@ -411,20 +445,41 @@ export function decideWorkItem(input: {
         updatedAt: now,
       };
     }
-    case "review":
+    case "review": {
       if (item.status !== "in_review" || item.submission?.specRevision !== item.specRevision)
         invalid("Submit the current requirements for review first.");
       if (item.executions.some(executionIsActive))
         invalid("Agents are still working on this task.");
+      const submission = item.submission;
+      const evidence = submission?.verificationEvidence;
+      if (
+        command.decision === "accept" &&
+        evidence &&
+        evidence.manifest.candidateBundleSha !== input.verifiedBundleSha
+      )
+        return invalid("Workspace verification is stale. Run verification only before accepting.");
       return {
         ...item,
         status: command.decision === "accept" ? "done" : "in_progress",
         acceptedAt: command.decision === "accept" ? now : null,
-        submission: command.decision === "changes" ? null : item.submission,
+        submission:
+          command.decision === "changes"
+            ? null
+            : submission && evidence
+              ? {
+                  ...submission,
+                  verificationEvidence: {
+                    ...evidence,
+                    acceptedBundleSha: evidence.manifest.candidateBundleSha,
+                    acceptedVerifiedAt: now,
+                  },
+                }
+              : submission,
         reviewFeedback: command.decision === "changes" ? command.note : "",
         version: item.version + 1,
         updatedAt: now,
       };
+    }
     case "complete_todo":
       if (item.delivery !== undefined)
         invalid("This task tracks an external delivery, not a simple Todo.");

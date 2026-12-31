@@ -1,3 +1,4 @@
+import { isManagedExecutionThread, isVerificationThread } from "./managedExecutionThread.ts";
 import {
   CommandId,
   IDLE_COMPACTION_TEXT,
@@ -9,6 +10,7 @@ import {
   botLaneTargetThreadId,
   isBotLaneThreadId,
   type OrchestrationV2WorkflowOrigin,
+  type VerificationThreadOrigin,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -46,6 +48,7 @@ function isBotLaneTarget(
       readonly relationshipToParent: string | null;
       readonly sideChat?: boolean | undefined;
     };
+    readonly verificationRun?: VerificationThreadOrigin | undefined;
     readonly workflowRun?: OrchestrationV2WorkflowOrigin | undefined;
   },
 ): boolean {
@@ -58,7 +61,7 @@ function isBotLaneTarget(
     return false;
   }
   // Workflow runs supervise their own steps; the watchdog leaves their lanes alone.
-  if (thread.workflowRun !== undefined) return false;
+  if (isManagedExecutionThread(thread)) return false;
   return settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(thread.id);
 }
 
@@ -123,6 +126,7 @@ export const make = Effect.gen(function* () {
       while (true) {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
+        if (isVerificationThread(thread)) return;
         const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
           ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
           : thread.providerInstanceId === "claudeAgent";

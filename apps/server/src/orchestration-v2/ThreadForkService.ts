@@ -46,6 +46,11 @@ export function isForkableSourceRunStatus(status: OrchestrationV2Run["status"]):
   );
 }
 
+/** Runs whose conversation rows are stable enough for a read-only snapshot, including an active turn. */
+export function isSnapshotReadableSourceRunStatus(status: OrchestrationV2Run["status"]): boolean {
+  return isForkableSourceRunStatus(status) || status === "running" || status === "starting";
+}
+
 export function forkableSourceRunStatusError(
   run: Pick<OrchestrationV2Run, "id" | "status">,
 ): string {
@@ -135,8 +140,10 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       // Nor is a fork a step of the run its source was one of, or part of its move.
       const {
         delegatedFrom: _delegatedFrom,
+        delegatedContextSource: _delegatedContextSource,
         launchedFrom: _launchedFrom,
         workflowRun: _workflowRun,
+        verificationRun: _verificationRun,
         handoff: _handoff,
         movedFrom: _movedFrom,
         movedSubagentBranches: _movedSubagentBranches,

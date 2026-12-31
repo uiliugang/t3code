@@ -2,7 +2,6 @@ import { useNavigation } from "@react-navigation/native";
 
 import { rootNavigationRef } from "../../lib/rootNavigation";
 import { AccountView } from "../cloud/AccountView";
-import { hasCloudPublicConfig } from "../cloud/publicConfig";
 
 /** Opens sign-in, or the account profile when signed in. Android shows it as a route. */
 export function openAccount() {
@@ -15,5 +14,5 @@ export function AccountSheetHost() {
 
 export function AccountRouteScreen() {
   const navigation = useNavigation();
-  return hasCloudPublicConfig() ? <AccountView onClose={() => navigation.goBack()} /> : null;
+  return <AccountView onClose={() => navigation.goBack()} />;
 }

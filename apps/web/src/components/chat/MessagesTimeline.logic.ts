@@ -1266,18 +1266,21 @@ function groupTimelineEntriesByTurn(
     if (
       previousKey !== null &&
       wake?.runId != null &&
-      wake.runId !== previousKey &&
-      !separateWakeRunIds.has(wake.runId) &&
-      wakes.matches(wake.projectedItem?.item, previousKey)
+      wakes.matches(wake.projectedItem?.item, previousKey) &&
+      (wake.runId === previousKey || !separateWakeRunIds.has(wake.runId))
     ) {
-      wakeTargetByRunId.set(wake.runId, previousKey);
-      // The launching turn already shows the result for every matched task.
       const item = wake.projectedItem?.item;
-      if (
-        item?.type === "notification" &&
-        item.outcome === "completed" &&
-        item.source.kind === "delegated_task"
-      ) {
+      if (wake.runId !== previousKey) {
+        wakeTargetByRunId.set(wake.runId, previousKey);
+        // The launching turn already shows the result for every matched task.
+        if (
+          item?.type === "notification" &&
+          item.outcome === "completed" &&
+          item.source.kind === "delegated_task"
+        ) {
+          completedWakeIds.add(entry.id);
+        }
+      } else if (wakes.matchesSettledDelegatedTask(item, previousKey)) {
         completedWakeIds.add(entry.id);
       }
     } else if (timelineEntryStartsResponse(entry)) {

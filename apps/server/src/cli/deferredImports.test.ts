@@ -47,6 +47,8 @@ for (const args of [
   ["thread", "start", "--help"],
   ["workflow", "--help"],
   ["project", "--help"],
+  ["bot", "--help"],
+  ["bot", "status", "--help"],
 ]) {
   await Effect.runPromise(
     Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(layer)),

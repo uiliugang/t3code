@@ -615,6 +615,7 @@ function ItemFormSheet(props: {
   return (
     <Sheet title={gt`Show ${{ item: name }} as`} onClose={props.onClose}>
       <ScrollView
+        nestedScrollEnabled
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-4 px-5 pt-2 pb-8"
       >

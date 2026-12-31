@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
@@ -107,6 +108,8 @@ export const ServerProviderModel = Schema.Struct({
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),
   isLegacy: Schema.optional(Schema.Boolean),
+  /** What the provider wants users to know before they pick this model, in plain text. */
+  notice: Schema.optional(TrimmedNonEmptyString),
   // False when the provider can run this model in sessions but not for
   // application text generation. Absent means supported.
   supportsTextGeneration: Schema.optional(Schema.Boolean),
@@ -1357,6 +1360,266 @@ export const BotRouterOverviewSnapshot = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type BotRouterOverviewSnapshot = typeof BotRouterOverviewSnapshot.Type;
+
+/** Where a read-only Bot diagnostics summary was assembled from. */
+export const BotDiagnosticsSource = Schema.Literals(["live-server", "local-files"]);
+export type BotDiagnosticsSource = typeof BotDiagnosticsSource.Type;
+
+/** Strict ISO-8601 instant with calendar validation, normalized to a canonical UTC millisecond string. */
+const ISO_DATETIME_INSTANT_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function epochMillisFromUtcDate(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  millisecond: number,
+): number {
+  // Proleptic Gregorian civil-date conversion (Howard Hinnant's days-from-civil).
+  const adjustedYear = month <= 2 ? year - 1 : year;
+  const era = Math.floor(adjustedYear / 400);
+  const yearOfEra = adjustedYear - era * 400;
+  const monthIndex = month - 1;
+  const dayOfYear = Math.floor((153 * (monthIndex + (monthIndex > 1 ? -2 : 10)) + 2) / 5) + day - 1;
+  const dayOfEra =
+    yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear;
+  const days = era * 146097 + dayOfEra - 719468;
+  return (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millisecond;
+}
+
+export function sanitizeIsoDateTime(value: string | null | undefined): IsoDateTime | null {
+  if (typeof value !== "string") return null;
+  const match = ISO_DATETIME_INSTANT_PATTERN.exec(value);
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const fraction = match[7] ?? "";
+  const zone = match[8]!;
+  if (month < 1 || month > 12) return null;
+  if (day < 1 || day > daysInMonth(year, month)) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  let offsetMinutes = 0;
+  if (zone !== "Z") {
+    const offsetHour = Number(match[10]);
+    const offsetMinute = Number(match[11]);
+    if (offsetHour > 23 || offsetMinute > 59) return null;
+    offsetMinutes = (match[9] === "-" ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+  }
+  const milliseconds = fraction.length === 0 ? 0 : Number(fraction.padEnd(3, "0").slice(0, 3));
+  const utcMs =
+    epochMillisFromUtcDate(year, month, day, hour, minute, second, milliseconds) -
+    offsetMinutes * 60_000;
+  if (!Number.isFinite(utcMs)) return null;
+  const iso = DateTime.formatIso(DateTime.makeUnsafe(utcMs));
+  return iso.length === 24 && iso.endsWith("Z") ? IsoDateTime.make(iso) : null;
+}
+
+const BotDiagnosticsIsoDateTime = IsoDateTime.check(
+  Schema.makeFilter((value) => sanitizeIsoDateTime(value) === value, {
+    expected: "a canonical UTC ISO-8601 timestamp",
+  }),
+);
+
+/**
+ * Structured identifier accepted at the Bot diagnostics boundary. Only supported T3 identifier
+ * prefixes (or UUIDs) are allowed; credentials, whitespace, paths, URLs and free-form text are
+ * rejected.
+ */
+const BOT_DIAGNOSTICS_IDENTIFIER_MAX_LENGTH = 512;
+const BOT_DIAGNOSTICS_CREDENTIAL_PREFIX_PATTERN =
+  /(?:^|[:._+-])(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|npm_|bearer(?:$|[:._+-]))/i;
+const BOT_DIAGNOSTICS_CREDENTIAL_CASE_SENSITIVE_PATTERN =
+  /(?:^|[:._+-])(?:eyJ[A-Za-z0-9_-]{2,}|(?:AKIA|ASIA)[0-9A-Z]{8,})/;
+const BOT_DIAGNOSTICS_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BOT_DIAGNOSTICS_STRUCTURED_PATTERN =
+  /^(?:thread|bot|pending|mcp|import|inbox|delivery|approval|user_input|user-input|watchdog|triage|issue_create|lane|target|item|entry|msg|req|run|work|proj|env|runtime-request)[:._-](?:[A-Za-z0-9._:-]|%(?:25){0,4}3[Aa])+$/;
+const BOT_DIAGNOSTICS_PENDING_ID_PATTERN = /^pending:[^:]+:.+$/;
+const BOT_DIAGNOSTICS_ENCODED_COLON_PATTERN = /%(?:25){0,4}3[Aa]/g;
+export const isSafeBotDiagnosticsIdentifier = (value: unknown): value is string => {
+  if (typeof value !== "string") return false;
+  if (value.length > BOT_DIAGNOSTICS_IDENTIFIER_MAX_LENGTH) return false;
+  // Percent-encoded colons decode to separators, so credential prefixes must be checked both ways.
+  const normalizedForCredentialCheck = value.replace(BOT_DIAGNOSTICS_ENCODED_COLON_PATTERN, ":");
+  if (
+    BOT_DIAGNOSTICS_CREDENTIAL_PREFIX_PATTERN.test(value) ||
+    BOT_DIAGNOSTICS_CREDENTIAL_CASE_SENSITIVE_PATTERN.test(value) ||
+    BOT_DIAGNOSTICS_CREDENTIAL_PREFIX_PATTERN.test(normalizedForCredentialCheck) ||
+    BOT_DIAGNOSTICS_CREDENTIAL_CASE_SENSITIVE_PATTERN.test(normalizedForCredentialCheck)
+  ) {
+    return false;
+  }
+  if (BOT_DIAGNOSTICS_UUID_PATTERN.test(value)) return true;
+  if (!BOT_DIAGNOSTICS_STRUCTURED_PATTERN.test(value)) return false;
+  return !value.startsWith("pending:") || BOT_DIAGNOSTICS_PENDING_ID_PATTERN.test(value);
+};
+export const BotDiagnosticsIdentifier = Schema.String.check(
+  Schema.makeFilter(isSafeBotDiagnosticsIdentifier, { expected: "a safe identifier" }),
+);
+export type BotDiagnosticsIdentifier = typeof BotDiagnosticsIdentifier.Type;
+
+/** Server versions are reported only when they are strict SemVer 2.0 strings without credentials. */
+const SERVER_VERSION_CORE = "(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)";
+const SERVER_VERSION_PRERELEASE =
+  "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*";
+const SERVER_VERSION_BUILD = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*";
+const SERVER_VERSION_PATTERN = new RegExp(
+  `^${SERVER_VERSION_CORE}(?:-${SERVER_VERSION_PRERELEASE})?(?:\\+${SERVER_VERSION_BUILD})?$`,
+);
+const SERVER_VERSION_MAX_LENGTH = 64;
+export function sanitizeServerVersion(value: string | null | undefined): string | null {
+  if (
+    typeof value !== "string" ||
+    value.length > SERVER_VERSION_MAX_LENGTH ||
+    BOT_DIAGNOSTICS_CREDENTIAL_PREFIX_PATTERN.test(value) ||
+    BOT_DIAGNOSTICS_CREDENTIAL_CASE_SENSITIVE_PATTERN.test(value)
+  ) {
+    return null;
+  }
+  return SERVER_VERSION_PATTERN.test(value) ? value : null;
+}
+const BotDiagnosticsServerVersion = Schema.String.check(
+  Schema.makeFilter((value) => sanitizeServerVersion(value) === value, {
+    expected: "a semantic version string",
+  }),
+);
+
+/** A watchdog target stripped of titles, paths and free-form error text. */
+export const BotDiagnosticsWatchdogTarget = Schema.Struct({
+  threadId: BotDiagnosticsIdentifier,
+  targetKind: BotWatchdogTargetKind,
+  healthStatus: BotWatchdogHealthStatus,
+  circuitState: BotWatchdogCircuitState,
+  faultKind: Schema.NullOr(BotWatchdogFaultKind),
+  recoveryCount: NonNegativeInt,
+  maxRecoveryAttempts: Schema.NullOr(PositiveInt),
+  tier2Status: Schema.NullOr(BotWatchdogTier2Status),
+  muted: Schema.Boolean,
+  hasConfirmationReason: Schema.Boolean,
+  nextRetryAt: Schema.NullOr(BotDiagnosticsIsoDateTime),
+  mutedUntil: Schema.NullOr(BotDiagnosticsIsoDateTime),
+  lastCheckedAt: Schema.NullOr(BotDiagnosticsIsoDateTime),
+  lastRecoveredAt: Schema.NullOr(BotDiagnosticsIsoDateTime),
+});
+export type BotDiagnosticsWatchdogTarget = typeof BotDiagnosticsWatchdogTarget.Type;
+
+/** An inbox card reduced to safe metadata: no titles, summaries, prompts or message text. */
+export const BotDiagnosticsInboxItem = Schema.Struct({
+  id: BotDiagnosticsIdentifier,
+  kind: BotRouterInboxItemKind,
+  targetThreadId: Schema.NullOr(BotDiagnosticsIdentifier),
+  laneThreadId: Schema.NullOr(BotDiagnosticsIdentifier),
+  createdAt: Schema.NullOr(BotDiagnosticsIsoDateTime),
+  watchdogFaultKind: Schema.NullOr(BotWatchdogFaultKind),
+  laneAttentionReason: Schema.NullOr(BotLaneAttentionReason),
+});
+export type BotDiagnosticsInboxItem = typeof BotDiagnosticsInboxItem.Type;
+
+/** A supervision lane reduced to structured state: no titles, paths or event summaries. */
+export const BotDiagnosticsLaneItem = Schema.Struct({
+  targetThreadId: BotDiagnosticsIdentifier,
+  laneThreadId: Schema.NullOr(BotDiagnosticsIdentifier),
+  /** Null when diagnostics come from local files and cannot observe the live lane. */
+  laneExists: Schema.NullOr(Schema.Boolean),
+  laneStatus: Schema.NullOr(OrchestrationV2ShellThreadStatus),
+  targetStatus: Schema.NullOr(OrchestrationV2ShellThreadStatus),
+  bypassedEventCount: Schema.NullOr(NonNegativeInt),
+  escalatedEventCount: Schema.NullOr(NonNegativeInt),
+  lastEventAt: Schema.NullOr(BotDiagnosticsIsoDateTime),
+  fileUpdatedAt: Schema.NullOr(BotDiagnosticsIsoDateTime),
+});
+export type BotDiagnosticsLaneItem = typeof BotDiagnosticsLaneItem.Type;
+
+/**
+ * Read-only, redacted Bot diagnostics shared by `GET /api/bot/diagnostics` and
+ * `t3 bot status`. It carries only status enums, counts, timestamps and structured fault kinds.
+ */
+export const BotDiagnosticsSummary = Schema.Struct({
+  source: BotDiagnosticsSource,
+  generatedAt: BotDiagnosticsIsoDateTime,
+  server: Schema.Struct({
+    running: Schema.Boolean,
+    pid: Schema.NullOr(PositiveInt),
+    version: Schema.NullOr(BotDiagnosticsServerVersion),
+  }),
+  bot: Schema.Struct({
+    enabled: Schema.Boolean,
+    configured: Schema.Boolean,
+    botThreadId: Schema.NullOr(BotDiagnosticsIdentifier),
+    globalSupervision: Schema.Boolean,
+    autoRemediate: Schema.Boolean,
+    watchedThreadCount: NonNegativeInt,
+    excludedThreadCount: NonNegativeInt,
+    /** Null when local files cannot observe live supervised threads. */
+    supervisedThreadCount: Schema.NullOr(NonNegativeInt),
+    supervisedStatusCounts: Schema.NullOr(Schema.Record(Schema.String, NonNegativeInt)),
+    pendingApprovalCount: Schema.NullOr(NonNegativeInt),
+    pendingUserInputCount: Schema.NullOr(NonNegativeInt),
+    watchedPullRequestCount: Schema.NullOr(NonNegativeInt),
+    openDeliveryBlockerCount: Schema.NullOr(NonNegativeInt),
+    deliveryBlockerReasonCounts: Schema.NullOr(Schema.Record(Schema.String, NonNegativeInt)),
+    openTodoCount: Schema.NullOr(NonNegativeInt),
+    memory: Schema.Struct({
+      exists: Schema.Boolean,
+      totalActive: Schema.NullOr(NonNegativeInt),
+      pinnedCount: Schema.NullOr(NonNegativeInt),
+    }),
+  }),
+  watchdog: Schema.NullOr(
+    Schema.Struct({
+      enabled: Schema.Boolean,
+      tier1IntervalSeconds: Schema.NullOr(PositiveInt),
+      tier2Enabled: Schema.NullOr(Schema.Boolean),
+      updatedAt: Schema.NullOr(BotDiagnosticsIsoDateTime),
+      botTarget: Schema.NullOr(BotDiagnosticsWatchdogTarget),
+      targetCount: NonNegativeInt,
+      healthCounts: Schema.Record(Schema.String, NonNegativeInt),
+      openCircuitCount: NonNegativeInt,
+      mutedCount: NonNegativeInt,
+      unhealthyTargets: Schema.Array(BotDiagnosticsWatchdogTarget),
+      recentLogCount: Schema.NullOr(NonNegativeInt),
+      recentLogActionCounts: Schema.NullOr(Schema.Record(Schema.String, NonNegativeInt)),
+    }),
+  ),
+  inbox: Schema.NullOr(
+    Schema.Struct({
+      unresolvedCount: NonNegativeInt,
+      resolvedCount: Schema.NullOr(NonNegativeInt),
+      byKind: Schema.Record(Schema.String, NonNegativeInt),
+      items: Schema.Array(BotDiagnosticsInboxItem),
+    }),
+  ),
+  lanes: Schema.NullOr(
+    Schema.Struct({
+      routerContextTokens: Schema.NullOr(NonNegativeInt),
+      routerContextWindowTokens: Schema.NullOr(PositiveInt),
+      totalBypassedEventCount: Schema.NullOr(NonNegativeInt),
+      totalEscalatedEventCount: Schema.NullOr(NonNegativeInt),
+      totalLaneCount: NonNegativeInt,
+      activeLaneCount: Schema.NullOr(NonNegativeInt),
+      /** Null when local files cannot observe live lane state. */
+      failedLaneCount: Schema.NullOr(NonNegativeInt),
+      failedTargetCount: Schema.NullOr(NonNegativeInt),
+      byLaneStatus: Schema.NullOr(Schema.Record(Schema.String, NonNegativeInt)),
+      items: Schema.Array(BotDiagnosticsLaneItem),
+    }),
+  ),
+});
+export type BotDiagnosticsSummary = typeof BotDiagnosticsSummary.Type;
 
 export const BotLaneEnsureInput = Schema.Struct({
   targetThreadId: ThreadId,

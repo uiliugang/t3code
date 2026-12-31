@@ -288,6 +288,30 @@ function makeBlockUnitVector(
 }
 
 describe("BotMemoryService & BotMemoryEvolutionService", () => {
+  it.effect("refreshes cached lexical matches after summary and detail edits", () =>
+    Effect.gen(function* () {
+      const memory = yield* BotMemoryService.BotMemoryService;
+      const created = yield* memory.mutate({
+        action: "create",
+        scopeKind: "global",
+        kind: "fact",
+        summary: "quartz",
+        detail: "basalt",
+      });
+      const id = created.item!.id;
+      const hits = (query: string) =>
+        memory.search({ query }).pipe(Effect.map(({ items }) => items.map((item) => item.id)));
+      assert.deepStrictEqual(yield* hits("quartz"), [id]);
+      yield* memory.mutate({ action: "update", id, summary: "granite" });
+      assert.deepStrictEqual(yield* hits("quartz"), []);
+      assert.deepStrictEqual(yield* hits("granite"), [id]);
+      assert.deepStrictEqual(yield* hits("basalt"), [id]);
+      yield* memory.mutate({ action: "update", id, detail: "slate" });
+      assert.deepStrictEqual(yield* hits("basalt"), []);
+      assert.deepStrictEqual(yield* hits("slate"), [id]);
+    }).pipe(Effect.provide(makeTestLayers())),
+  );
+
   it.effect(
     "isolates repo/tag scopes with 0% cross-repo leakage and supports CJK 2-char + short ASCII queries",
     () =>
@@ -1417,6 +1441,37 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
             },
           });
           assert.strictEqual(recalledSupper[0]?.item.id, supperPrefItem.id);
+
+          const nearbyScopes = [
+            ["tag", 1.186, 0.866],
+            ["env", 1.341, 0.865],
+            ["global", 1.032, 0.861],
+            ["repo", 1.29, 0.852],
+          ] as const;
+          const nearby = fuseHybridMemories({
+            candidates: nearbyScopes.map(([scopeKind, sparseScore, precomputedCosine]) => ({
+              item: { ...isoCandidates[0]!.item, scopeKind, id: BotMemoryId.make(scopeKind) },
+              sparseScore,
+              precomputedCosine,
+              embedding: null,
+            })),
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 28,
+              mean: 0.8,
+              median: 0.8,
+              std: 0.022,
+              topCosine: 0.866,
+            },
+          });
+          assert.deepStrictEqual(
+            nearby.map(({ item }) => item.scopeKind),
+            ["env", "repo", "tag", "global"],
+          );
 
           // Assert 6 (Finding 3 & 4): Transitive cosine tie-breaking is order-independent, and
           // rejected anisotropic noise cannot flip a stronger env lexical hit.

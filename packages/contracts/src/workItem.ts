@@ -13,9 +13,8 @@ import {
   WorkItemId,
 } from "./baseSchemas.ts";
 import { ChatImageAttachment, PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "./chatAttachment.ts";
-import { ModelSelection } from "./modelSelection.ts";
-import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "./orchestrationV2.ts";
-import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
+import { WorkItemParticipant } from "./workItemParticipant.ts";
+import { WorkItemVerificationEvidence, WorkItemVerificationSummary } from "./verification.ts";
 import { WorkItemDelivery, DeliveryScope, DeliverySummary } from "./workItemDelivery.ts";
 import { BranchIssueRef } from "./branchIssues.ts";
 import {
@@ -25,7 +24,7 @@ import {
   IssueMetadata,
 } from "./issues.ts";
 
-export { WorkItemId };
+export { WorkItemId, WorkItemParticipant };
 export const WorkItemExecutionId = TrimmedNonEmptyString.pipe(Schema.brand("WorkItemExecutionId"));
 export type WorkItemExecutionId = typeof WorkItemExecutionId.Type;
 export const WorkItemStatus = Schema.Literals(["todo", "in_progress", "in_review", "done"]);
@@ -65,14 +64,8 @@ export const WorkItemExecution = Schema.Struct({
   workItemId: WorkItemId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
-  assignment: Text,
+  ...WorkItemParticipant.fields,
   prompt: Schema.String,
-  modelSelection: ModelSelection,
-  runtimeMode: RuntimeMode,
-  interactionMode: ProviderInteractionMode,
-  workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  sideChatOf: Schema.optional(ThreadId),
-  readOnlyWorkspace: Schema.optional(Schema.Boolean),
   specRevision: Revision,
   specSnapshot: WorkItemSpecification,
   deliveryRevision: Schema.optional(Revision),
@@ -117,6 +110,7 @@ export const WorkItemSubmission = Schema.Struct({
   summary: Text,
   artifacts: Lines,
   executionEvidence: Schema.optional(Schema.Array(WorkItemExecutionEvidence)),
+  verificationEvidence: Schema.optionalKey(WorkItemVerificationEvidence),
   createdAt: IsoDateTime,
 });
 export type WorkItemSubmission = typeof WorkItemSubmission.Type;
@@ -141,6 +135,7 @@ export const WorkItem = Schema.Struct({
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   delivery: Schema.optional(WorkItemDelivery),
+  verification: Schema.optionalKey(WorkItemVerificationSummary),
 });
 export type WorkItem = typeof WorkItem.Type;
 export const WorkItemCursor = Schema.Struct({ updatedAt: IsoDateTime, id: WorkItemId });
@@ -172,6 +167,8 @@ export const WorkItemSummary = Schema.Struct({
   imageCount: Schema.optionalKey(NonNegativeInt),
   issue: Schema.optional(BranchIssueRef),
   deliverySummary: Schema.optional(DeliverySummary),
+  verification: Schema.optionalKey(WorkItemVerificationSummary),
+  hasVerificationEvidence: Schema.optionalKey(Schema.Boolean),
   canDeferDelivery: Schema.optionalKey(Schema.Boolean),
 });
 export type WorkItemSummary = typeof WorkItemSummary.Type;
@@ -185,16 +182,6 @@ export const WorkItemListResult = Schema.Struct({
 export type WorkItemListResult = typeof WorkItemListResult.Type;
 const Command = { commandId: CommandId };
 const Existing = { ...Command, id: WorkItemId };
-export const WorkItemParticipant = Schema.Struct({
-  assignment: Text,
-  modelSelection: ModelSelection,
-  runtimeMode: RuntimeMode,
-  interactionMode: ProviderInteractionMode,
-  workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  sideChatOf: Schema.optional(ThreadId),
-  readOnlyWorkspace: Schema.optional(Schema.Boolean),
-});
-export type WorkItemParticipant = typeof WorkItemParticipant.Type;
 export const WorkItemIssueInput = Schema.Struct({
   id: WorkItemId,
   action: Schema.Union([

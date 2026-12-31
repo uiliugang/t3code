@@ -39,6 +39,13 @@ it("keeps recovery keys stable and separates new attempts, roots and provider th
   for (const id of ids) assert.isAtMost(id.length, 40);
 });
 
+it("exports a stable 22-character base64url compact digest", () => {
+  const digest = IdAllocator.compactDigest("remote-followup-key");
+  assert.match(digest, /^[A-Za-z0-9_-]{22}$/);
+  assert.equal(digest, IdAllocator.compactDigest("remote-followup-key"));
+  assert.notEqual(digest, IdAllocator.compactDigest("another-key"));
+});
+
 it.effect("allocates compact monotonic UUIDv7 event ids across contexts", () =>
   Effect.gen(function* () {
     const ids = yield* IdAllocator.IdAllocatorV2;

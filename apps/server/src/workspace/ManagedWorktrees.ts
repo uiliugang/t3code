@@ -300,6 +300,18 @@ const make = Effect.gen(function* () {
     }
     return results;
   });
+  const decodeSnapshotForGroup = Effect.fnUntraced(function* (
+    groupId: string,
+    payloadJson: string,
+  ) {
+    const snapshot = yield* decodeSnapshot(payloadJson);
+    if (snapshot.id !== groupId) {
+      return yield* new ManagedWorktreeError({
+        detail: `Saved worktree snapshot ${snapshot.id} does not match group ${groupId}.`,
+      });
+    }
+    return snapshot;
+  });
   const findSnapshotByGroupId = Effect.fn("ManagedWorktrees.findSnapshotByGroupId")(function* (
     groupId: string,
   ) {
@@ -309,22 +321,102 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
     );
     const row = rows[0];
-    return row === undefined ? undefined : yield* decodeSnapshot(row.payload_json);
+    return row === undefined ? undefined : yield* decodeSnapshotForGroup(groupId, row.payload_json);
   });
   const findSnapshotForThread = Effect.fn("ManagedWorktrees.findSnapshotForThread")(function* (
     threadId: ThreadId,
   ) {
     const rows = yield* sql<{
-      payload_json: string;
+      readonly group_id: string;
+      readonly payload_json: string;
     }>`
-      SELECT s.payload_json
+      SELECT s.group_id, s.payload_json
       FROM managed_worktree_snapshot_threads AS st
       JOIN managed_worktree_snapshots AS s ON s.group_id = st.group_id
       WHERE st.thread_id = ${threadId}
       LIMIT 1
     `.pipe(NodeSqliteClient.readOnly);
     const row = rows[0];
-    return row === undefined ? undefined : yield* decodeSnapshot(row.payload_json);
+    return row === undefined
+      ? undefined
+      : yield* decodeSnapshotForGroup(row.group_id, row.payload_json);
+  });
+  const snapshotCheckoutRoots = Effect.fn("ManagedWorktrees.snapshotCheckoutRoots")(function* () {
+    const rows = yield* sql<{
+      readonly checkout_root: string | null;
+      readonly invalid: number;
+    }>`
+      SELECT DISTINCT
+        json_extract(r.value, '$.identity.checkoutRoot') AS checkout_root,
+        0 AS invalid
+      FROM managed_worktree_snapshots AS s,
+        json_each(
+          CASE WHEN json_valid(s.payload_json) = 1 THEN s.payload_json ELSE '{}' END,
+          '$.resources'
+        ) AS r
+      WHERE json_valid(s.payload_json) = 1
+        AND json_type(s.payload_json, '$.resources') = 'array'
+        AND r.type = 'object'
+        AND json_type(r.value, '$.identity') = 'object'
+        AND json_type(r.value, '$.identity.checkoutRoot') = 'text'
+      UNION ALL
+      SELECT DISTINCT
+        json_extract(r.value, '$.restoredIdentity.checkoutRoot') AS checkout_root,
+        0 AS invalid
+      FROM managed_worktree_snapshots AS s,
+        json_each(
+          CASE WHEN json_valid(s.payload_json) = 1 THEN s.payload_json ELSE '{}' END,
+          '$.resources'
+        ) AS r
+      WHERE json_valid(s.payload_json) = 1
+        AND json_type(s.payload_json, '$.resources') = 'array'
+        AND r.type = 'object'
+        AND json_type(r.value, '$.restoredIdentity') = 'object'
+        AND json_type(r.value, '$.restoredIdentity.checkoutRoot') = 'text'
+      UNION ALL
+      SELECT NULL AS checkout_root, 1 AS invalid
+      WHERE EXISTS (
+        SELECT 1
+        FROM managed_worktree_snapshots AS s
+        WHERE json_valid(s.payload_json) IS NOT 1
+          OR json_type(s.payload_json, '$.resources') IS NOT 'array'
+          OR json_array_length(s.payload_json, '$.resources') = 0
+          OR EXISTS (
+            SELECT 1
+            FROM json_each(
+              CASE
+                WHEN json_valid(s.payload_json) = 1
+                  AND json_type(s.payload_json, '$.resources') = 'array'
+                THEN s.payload_json
+                ELSE '{"resources":[]}'
+              END,
+              '$.resources'
+            ) AS r
+            WHERE r.type IS NOT 'object'
+              OR json_type(r.value, '$.identity') IS NOT 'object'
+              OR json_type(r.value, '$.identity.checkoutRoot') IS NOT 'text'
+              OR (
+                json_type(r.value, '$.restoredIdentity') IS NOT NULL
+                AND (
+                  json_type(r.value, '$.restoredIdentity') IS NOT 'object'
+                  OR json_type(r.value, '$.restoredIdentity.checkoutRoot') IS NOT 'text'
+                )
+              )
+          )
+      )
+    `.pipe(NodeSqliteClient.readOnly);
+    const roots: string[] = [];
+    let hasInvalid = false;
+    for (const row of rows) {
+      if (row.invalid !== 0) {
+        hasInvalid = true;
+      } else if (row.checkout_root !== null) {
+        const trimmed = row.checkout_root.trim();
+        if (trimmed.length === 0) hasInvalid = true;
+        else roots.push(trimmed);
+      }
+    }
+    return { roots, hasInvalid };
   });
   const readThreads = Effect.fn("ManagedWorktrees.readThreads")(function* (options?: {
     readonly includeProjectThreads?: boolean;
@@ -411,10 +503,19 @@ const make = Effect.gen(function* () {
           WHEN json_type(t.payload_json, '$.id') IS NOT 'text'
             OR json_extract(t.payload_json, '$.id') IS NOT t.thread_id THEN 1
           WHEN json_type(t.payload_json, '$.projectId') IS NOT 'text' THEN 1
+          WHEN json_type(t.payload_json, '$.worktreePath') IS NOT NULL
+            AND (
+              json_type(t.payload_json, '$.worktreePath') NOT IN ('text', 'null')
+              OR (
+                json_type(t.payload_json, '$.worktreePath') = 'text'
+                AND trim(json_extract(t.payload_json, '$.worktreePath'), char(9, 10, 13, 32)) = ''
+              )
+            ) THEN 1
           WHEN json_type(t.payload_json, '$.workspace') IS NOT NULL
             AND (
               json_type(t.payload_json, '$.workspace') IS NOT 'object'
               OR json_type(t.payload_json, '$.workspace.resources') IS NOT 'array'
+              OR json_array_length(t.payload_json, '$.workspace.resources') NOT BETWEEN 1 AND 16
               OR EXISTS (
                 SELECT 1
                 FROM json_each(t.payload_json, '$.workspace.resources') AS r
@@ -433,14 +534,18 @@ const make = Effect.gen(function* () {
     const invalidIds = new Set<ThreadId>();
     const entries: Array<ThreadPathIndexEntry> = [];
     for (const row of rows) {
-      if (row.invalid !== 0 || row.project_id === null) {
+      if (
+        row.invalid !== 0 ||
+        row.project_id === null ||
+        (row.worktree_path !== null && row.worktree_path.trim().length === 0)
+      ) {
         invalidIds.add(ThreadId.make(row.thread_id));
         continue;
       }
       let paths: string[];
       if (row.workspace_roots_json !== null) {
         const parsed = decodeWorkspaceRoots(row.workspace_roots_json);
-        if (Option.isNone(parsed)) {
+        if (Option.isNone(parsed) || parsed.value.some((root) => root.trim().length === 0)) {
           invalidIds.add(ThreadId.make(row.thread_id));
           continue;
         }
@@ -466,6 +571,83 @@ const make = Effect.gen(function* () {
       }
     }
     return entries;
+  });
+  const readThreadPaths = Effect.fn("ManagedWorktrees.readThreadPaths")(function* (
+    threadId: ThreadId,
+  ) {
+    const rows = yield* sql<{
+      readonly worktree_path: string | null;
+      readonly workspace_roots_json: string | null;
+      readonly invalid: number;
+    }>`
+      SELECT
+        CASE
+          WHEN json_valid(t.payload_json) = 1 AND json_type(t.payload_json, '$.worktreePath') = 'text'
+          THEN json_extract(t.payload_json, '$.worktreePath')
+          ELSE NULL
+        END AS worktree_path,
+        CASE
+          WHEN json_valid(t.payload_json) = 1
+            AND json_type(t.payload_json, '$.workspace') = 'object'
+            AND json_type(t.payload_json, '$.workspace.resources') = 'array'
+          THEN (
+            SELECT json_group_array(
+              CASE WHEN r.type = 'object' THEN json_extract(r.value, '$.checkoutRoot') END
+            )
+            FROM json_each(t.payload_json, '$.workspace.resources') AS r
+          )
+          ELSE NULL
+        END AS workspace_roots_json,
+        CASE
+          WHEN json_valid(t.payload_json) IS NOT 1 THEN 1
+          WHEN json_type(t.payload_json) IS NOT 'object' THEN 1
+          WHEN json_type(t.payload_json, '$.worktreePath') IS NOT NULL
+            AND (
+              json_type(t.payload_json, '$.worktreePath') NOT IN ('text', 'null')
+              OR (
+                json_type(t.payload_json, '$.worktreePath') = 'text'
+                AND trim(json_extract(t.payload_json, '$.worktreePath'), char(9, 10, 13, 32)) = ''
+              )
+            ) THEN 1
+          WHEN json_type(t.payload_json, '$.workspace') IS NOT NULL
+            AND (
+              json_type(t.payload_json, '$.workspace') IS NOT 'object'
+              OR json_type(t.payload_json, '$.workspace.resources') IS NOT 'array'
+              OR json_array_length(t.payload_json, '$.workspace.resources') NOT BETWEEN 1 AND 16
+              OR EXISTS (
+                SELECT 1
+                FROM json_each(t.payload_json, '$.workspace.resources') AS r
+                WHERE r.type IS NOT 'object'
+                  OR json_type(r.value, '$.checkoutRoot') IS NOT 'text'
+                  OR trim(json_extract(r.value, '$.checkoutRoot')) = ''
+              )
+            ) THEN 1
+          ELSE 0
+        END AS invalid
+      FROM orchestration_v2_projection_threads AS t
+      WHERE t.thread_id = ${threadId}
+    `.pipe(NodeSqliteClient.readOnly);
+    const row = rows[0];
+    if (row === undefined) return [] as ReadonlyArray<string>;
+    const fallback = () =>
+      readThreadsByIds(new Set([threadId])).pipe(
+        Effect.map(([thread]) => (thread ? threadPaths(thread) : [])),
+      );
+    if (
+      row.invalid !== 0 ||
+      (row.worktree_path !== null && row.worktree_path.trim().length === 0)
+    ) {
+      return yield* fallback();
+    }
+    if (row.workspace_roots_json !== null) {
+      const parsed = decodeWorkspaceRoots(row.workspace_roots_json);
+      if (Option.isNone(parsed) || parsed.value.some((root) => root.trim().length === 0)) {
+        return yield* fallback();
+      }
+      return [...parsed.value];
+    }
+    if (row.worktree_path !== null && row.worktree_path.length > 0) return [row.worktree_path];
+    return [] as ReadonlyArray<string>;
   });
   // Builds worktree groups from lightweight SQLite path projections and hydrates full thread
   // payloads only for surviving groups, avoiding repeated multi-megabyte JSON decodes per sweep.
@@ -610,6 +792,7 @@ const make = Effect.gen(function* () {
     readonly busyThreadIds: ReadonlySet<string>;
     readonly pendingRestoreThreadIds: ReadonlySet<string>;
     readonly pendingBackgroundTaskThreadIds: ReadonlySet<string>;
+    readonly verificationProtectedThreadIds: ReadonlySet<string>;
   }
   // One read-only snapshot per listing pass: `inspect` runs for every group, so the live queries
   // below must not be repeated per group. Removal and recovery re-check with `assertIdle` instead.
@@ -658,6 +841,27 @@ const make = Effect.gen(function* () {
     }>`SELECT DISTINCT thread_id FROM workspace_restores WHERE stage != 'complete'`.pipe(
       NodeSqliteClient.readOnly,
     );
+    const verificationProtected = yield* sql<{
+      thread_id: string;
+    }>`
+      SELECT DISTINCT executor_thread_id AS thread_id FROM verification_runs
+      WHERE executor_thread_id IS NOT NULL
+        AND (
+          status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
+          OR (
+            status = 'passed'
+            AND EXISTS (
+              SELECT 1 FROM work_items w
+              WHERE w.id = verification_runs.work_item_id
+                AND CASE WHEN json_valid(w.item_json)
+                  THEN json_extract(w.item_json, '$.status') = 'in_review'
+                    AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
+                    AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
+                  ELSE 0 END
+            )
+          )
+        )
+    `.pipe(NodeSqliteClient.readOnly);
     const busyThreadIds = new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id));
     const pendingBackgroundTaskThreadIds = new Set<string>();
     for (const thread of threads) {
@@ -724,6 +928,7 @@ const make = Effect.gen(function* () {
       busyThreadIds,
       pendingRestoreThreadIds: new Set(restoring.map((row) => row.thread_id)),
       pendingBackgroundTaskThreadIds,
+      verificationProtectedThreadIds: new Set(verificationProtected.map((row) => row.thread_id)),
     };
   });
   const owedDelegatedTaskIds = (
@@ -847,6 +1052,28 @@ const make = Effect.gen(function* () {
       const pending =
         yield* sql`SELECT 1 FROM workspace_restores WHERE thread_id = ${thread.id} AND stage != 'complete' LIMIT 1`;
       if (pending.length > 0) return "Finish group recovery before cleaning these worktrees.";
+      const protectedVerification = yield* sql`
+        SELECT 1 FROM verification_runs
+        WHERE executor_thread_id = ${thread.id}
+          AND (
+            status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
+            OR (
+              status = 'passed'
+              AND EXISTS (
+                SELECT 1 FROM work_items w
+                WHERE w.id = verification_runs.work_item_id
+                  AND CASE WHEN json_valid(w.item_json)
+                    THEN json_extract(w.item_json, '$.status') = 'in_review'
+                      AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
+                      AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
+                    ELSE 0 END
+              )
+            )
+          )
+        LIMIT 1
+      `.pipe(NodeSqliteClient.readOnly);
+      if (protectedVerification.length > 0)
+        return "This worktree is protected by an active or unreviewed verification run.";
     }
     return null;
   });
@@ -884,6 +1111,8 @@ const make = Effect.gen(function* () {
       return "A provider session is still using this worktree.";
     if (group.threads.some((thread) => snapshot.pendingRestoreThreadIds.has(thread.id)))
       return "Finish group recovery before cleaning these worktrees.";
+    if (group.threads.some((thread) => snapshot.verificationProtectedThreadIds.has(thread.id)))
+      return "This worktree is protected by an active or unreviewed verification run.";
     return null;
   };
   const loadCommitRefs = Effect.fn("ManagedWorktrees.loadCommitRefs")(function* (
@@ -2060,19 +2289,64 @@ const make = Effect.gen(function* () {
     input: ManagedWorktreesRestoreInput,
   ) {
     let saved = yield* findSnapshotForThread(input.threadId);
+    let group: Group | undefined;
     if (!saved) {
+      const { roots: snapshotRoots, hasInvalid } = yield* snapshotCheckoutRoots();
+      if (!hasInvalid && snapshotRoots.length === 0) return;
+      const targetPaths = yield* readThreadPaths(input.threadId);
+      if (targetPaths.length === 0) return;
+      let mayShareGroup = hasInvalid;
+      if (!hasInvalid) {
+        const canonicalTargetPaths = yield* Effect.forEach(targetPaths, canonical, {
+          concurrency: 16,
+        });
+        let snapshotRootResolutionFailed = false;
+        const uniqueSnapshotRoots = [...new Set(snapshotRoots)];
+        const resolvedSnapshotRoots = yield* Effect.forEach(
+          uniqueSnapshotRoots,
+          (root) =>
+            canonical(root).pipe(
+              Effect.catch(() => {
+                snapshotRootResolutionFailed = true;
+                return Effect.succeed<string | undefined>(undefined);
+              }),
+            ),
+          { concurrency: 16 },
+        );
+        if (snapshotRootResolutionFailed) {
+          mayShareGroup = true;
+        } else {
+          const canonicalSnapshotRoots = resolvedSnapshotRoots.filter(
+            (root): root is string => root !== undefined,
+          );
+          mayShareGroup = canonicalTargetPaths.some((targetPath) =>
+            canonicalSnapshotRoots.some(
+              (root) =>
+                targetPath === root || contains(root, targetPath) || contains(targetPath, root),
+            ),
+          );
+        }
+      }
+      if (!mayShareGroup) return;
       const candidateGroups = yield* inventory({
         include: (entry) => entry.threads.some((thread) => thread.id === input.threadId),
       });
+      let matchingGroup: Group | undefined;
       for (const candidate of candidateGroups) {
-        saved = yield* findSnapshotByGroupId(candidate.id);
-        if (saved) break;
+        const candidateSnapshot = yield* findSnapshotByGroupId(candidate.id);
+        if (candidateSnapshot === undefined) continue;
+        saved = candidateSnapshot;
+        matchingGroup = candidate;
+        break;
       }
+      if (!saved || matchingGroup === undefined) return;
+      group = matchingGroup;
     }
-    if (!saved) return;
-    const group = (yield* inventory({ groupIds: new Set([saved.id]) })).find(
-      (entry) => entry.id === saved.id,
-    );
+    if (group === undefined) {
+      group = (yield* inventory({ groupIds: new Set([saved.id]) })).find(
+        (entry) => entry.id === saved.id,
+      );
+    }
     if (!group)
       return yield* new ManagedWorktreeError({
         detail: "The saved worktree group no longer matches its threads.",

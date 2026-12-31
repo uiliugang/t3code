@@ -13,6 +13,8 @@ export class RemoteDpopAccessToken extends Schema.Class<
 >("@t3tools/client-runtime/authorization/RemoteDpopAccessToken")({
   environmentId: EnvironmentId,
   accountId: Schema.optionalKey(Schema.String),
+  /** In a multi-relay catalog, the issuer and subject that authorized this endpoint. */
+  relaySource: Schema.optionalKey(Schema.String),
   label: Schema.String,
   endpoint: RelayManagedEndpoint,
   endpointNeedsDiscovery: Schema.optionalKey(Schema.Literal(true)),

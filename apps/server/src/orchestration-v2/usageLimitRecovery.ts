@@ -1,3 +1,4 @@
+import { isVerificationThread } from "./managedExecutionThread.ts";
 import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
@@ -11,6 +12,7 @@ export function limitRecoveryCommand(
   snooze = false,
 ): OrchestrationV2Command | null {
   if (
+    isVerificationThread(thread) ||
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.latestRunId ||

@@ -18,6 +18,7 @@ import { HttpClient } from "effect/http";
 
 import * as MobileStorage from "../../persistence/mobile-storage";
 
+import * as MobileRelay from "./mobileRelay";
 import { linkEnvironmentToCloudWithPreference } from "./linkEnvironment";
 
 vi.mock("expo-constants", () => ({
@@ -223,6 +224,21 @@ describe("mobile cloud link environment client", () => {
         });
         expect(fetchMock).toHaveBeenCalledTimes(4);
       }),
+  );
+
+  it.effect("refuses a personal credential when the relay client belongs to another origin", () =>
+    Effect.gen(function* () {
+      vi.spyOn(MobileRelay, "personalRelaySession").mockReturnValue({
+        accountId: "personal",
+        relayUrl: "https://private.example.test",
+        refreshToken: "unused",
+        fcmProjectId: null,
+      });
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      expect(yield* Effect.isFailure(linkPreparedEnvironment(false))).toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+    }),
   );
 
   it.effect("rejects relay link credentials for a different managed endpoint provider", () =>

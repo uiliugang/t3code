@@ -1,0 +1,351 @@
+import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  CommandId,
+  type EnvironmentId,
+  type WorkItem,
+  type WorkItemVerificationSummary,
+  type VerificationAttemptId,
+  type VerificationCheckResult,
+} from "@t3tools/contracts";
+import {
+  supportsVerifiedRuns,
+  verificationBadge,
+  verificationProgress,
+  verificationActions,
+  verificationActionLabels,
+  verificationReason,
+  verificationReview,
+  verificationCheckStatus,
+} from "@t3tools/client-runtime/work-item";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { useGT, useMessages } from "gt-react";
+import { useState } from "react";
+import { randomUUID } from "../../lib/utils";
+import { serverEnvironment as rpc } from "../../state/server";
+import { useEnvironmentQuery } from "../../state/query";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Button } from "../ui/button";
+import { Badge } from "../ui/badge";
+import { ConfigureVerification } from "./VerificationForm";
+
+export function VerifiedRuns({
+  environmentId,
+  item,
+}: {
+  environmentId: EnvironmentId;
+  item: WorkItem;
+}) {
+  const config = useAtomValue(rpc.configValueAtom(environmentId));
+  const gt = useGT();
+  if (!supportsVerifiedRuns(config?.environment?.capabilities)) return null;
+  const review = verificationReview(item);
+  const evidence = item.submission?.verificationEvidence;
+  return (
+    <section className="space-y-3 border-t border-border/60 pt-3 text-xs">
+      <h3 className="text-sm font-medium">{gt`Verified Runs`}</h3>
+      {item.delivery ? (
+        <p className="text-muted-foreground">{gt`Verified Runs are available only for local tasks without external delivery.`}</p>
+      ) : (
+        <>
+          {item.verification ? (
+            <RunDetails
+              key={item.verification.runId}
+              environmentId={environmentId}
+              summary={item.verification}
+              parent={review.reverifyParent}
+            />
+          ) : null}
+          {evidence ? (
+            <div className="space-y-1 rounded-md bg-muted/50 p-3 break-all">
+              <p className="font-medium">
+                {gt`Host verification`} · {new Date(evidence.verifiedAt).toLocaleString()}
+              </p>
+              <p data-privacy="title">
+                {gt`Specification`} <code>{evidence.specHash.slice(0, 12)}</code> · {gt`Candidate`}{" "}
+                <code>{evidence.manifest.candidateBundleSha.slice(0, 12)}</code>
+              </p>
+              {evidence.manifest.repoSnapshots.map((repo) => (
+                <p data-privacy="title" key={repo.repoKey}>
+                  <code>{repo.checkpointRef}</code>
+                </p>
+              ))}
+            </div>
+          ) : null}
+          {review.canStart ? (
+            <ConfigureVerification
+              key={item.specRevision}
+              environmentId={environmentId}
+              item={item}
+            />
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
+function RunDetails({
+  environmentId,
+  summary,
+  parent,
+}: {
+  environmentId: EnvironmentId;
+  summary: WorkItemVerificationSummary;
+  parent: WorkItemVerificationSummary["runId"] | undefined;
+}) {
+  const m = useMessages();
+  const gt = useGT();
+  const navigate = useNavigate();
+  const target = { environmentId, input: { runId: summary.runId } };
+  const live = useEnvironmentQuery(rpc.verificationRun(target));
+  const run = live.data?.run;
+  const attempts = useEnvironmentQuery(run ? rpc.verificationAttempts(target) : null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [revoked, setRevoked] = useState(false);
+  const pause = useAtomCommand(rpc.verificationPause);
+  const resume = useAtomCommand(rpc.verificationResume);
+  const stop = useAtomCommand(rpc.verificationCancel);
+  const reverify = useAtomCommand(rpc.verificationReverify);
+  const revoke = useAtomCommand(rpc.verificationRevokeSpec);
+  const allowed = useAtomValue(rpc.verificationPermissions(environmentId));
+  const canRevoke = useAtomValue(rpc.verificationRevokeSpec.permissionAtom(environmentId));
+  const perform = async (request: ReturnType<typeof pause>) => {
+    setBusy(true);
+    const response = await request;
+    setBusy(false);
+    setError(response._tag === "Failure" ? String(squashAtomCommandFailure(response)) : "");
+    if (response._tag === "Failure") live.refresh();
+  };
+  const { status, attemptCount, threadId, reason, stale } = verificationProgress(summary, run);
+  const badge = verificationBadge({ ...summary, status, stale: Boolean(stale) });
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={badge.variant}>{m(badge.label)}</Badge>
+        <span className="tabular-nums">
+          {attemptCount} / {summary.maxAttempts}
+        </span>
+        {reason ? (
+          <span>
+            {m(verificationReason[reason])} · <code>{reason}</code>
+          </span>
+        ) : null}
+      </div>
+      {run?.pauseMessage ? <p data-privacy="message">{run.pauseMessage}</p> : null}
+      {stale ? (
+        <p role="alert" className="font-medium text-destructive">
+          {m(verificationReason[stale])}
+        </p>
+      ) : null}
+      {error || live.error || attempts.error ? (
+        <p data-privacy="message" role="alert">
+          {error || live.error || attempts.error}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        {run
+          ? verificationActions(run).map((input) => (
+              <Button
+                key={input.action}
+                size="sm"
+                variant="outline"
+                disabled={busy || !allowed[input.action]}
+                onClick={() =>
+                  void perform({ pause, resume, stop }[input.action]({ environmentId, input }))
+                }
+              >
+                {m(verificationActionLabels[input.action])}
+              </Button>
+            ))
+          : null}
+        {parent ? (
+          <Button
+            size="sm"
+            disabled={busy || !allowed.reverify}
+            onClick={() =>
+              void perform(
+                reverify({
+                  environmentId,
+                  input: { commandId: CommandId.make(randomUUID()), parentRunId: parent },
+                }),
+              )
+            }
+          >{gt`Rerun verification only`}</Button>
+        ) : null}
+        {threadId ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: { environmentId, threadId },
+              })
+            }
+          >{gt`Open execution chat`}</Button>
+        ) : null}
+        {run && canRevoke && !revoked ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              const response = await revoke({
+                environmentId,
+                input: {
+                  projectId: run.projectId,
+                  repoIdentitiesHash: run.repoIdentitiesHash,
+                  digestVersion: run.digestVersion,
+                  specHash: run.specHash,
+                },
+              });
+              setBusy(false);
+              if (response._tag === "Success") setRevoked(true);
+              else setError(String(squashAtomCommandFailure(response)));
+            }}
+          >{gt`Revoke approval`}</Button>
+        ) : null}
+      </div>
+      {revoked ? <p className="text-muted-foreground">{gt`Command approval revoked.`}</p> : null}
+      {attempts.data?.attempts.map((attempt) => (
+        <div key={attempt.id} className="space-y-1 border-l-2 border-border pl-3">
+          <p className="font-medium">
+            {gt`Attempt ${{ number: attempt.sequence }}`}{" "}
+            {attempt.reasonCode ? m(verificationReason[attempt.reasonCode]) : null}
+          </p>
+          {attempt.checks.map((check) => (
+            <div key={check.checkId}>
+              <div className="flex flex-wrap items-center gap-2">
+                <span data-privacy="message" className="break-all">
+                  {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ??
+                    check.checkId}
+                </span>
+                <span
+                  className={
+                    check.passed
+                      ? "text-success"
+                      : check.skipped
+                        ? "text-muted-foreground"
+                        : "text-destructive"
+                  }
+                >
+                  {m(verificationCheckStatus(check))}
+                </span>
+              </div>
+              {!check.skipped ? (
+                <CheckLog environmentId={environmentId} attemptId={attempt.id} check={check} />
+              ) : null}
+            </div>
+          ))}
+          {attempt.violatedPaths.length ? (
+            <p className="break-all text-destructive">
+              {gt`Protected paths changed`}{" "}
+              <span data-privacy="message">
+                {attempt.violatedPaths.map((entry) => entry.path).join(", ")}
+              </span>
+            </p>
+          ) : null}
+          {attempt.changedPaths.length ? (
+            <details>
+              <summary className="cursor-pointer">
+                {gt`Changed paths`} ({attempt.changedPaths.length})
+              </summary>
+              <pre data-privacy="message" className="max-h-40 overflow-auto">
+                {attempt.changedPaths.map((entry) => entry.path).join("\n")}
+              </pre>
+            </details>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CheckLog({
+  environmentId,
+  attemptId,
+  check,
+}: {
+  environmentId: EnvironmentId;
+  attemptId: VerificationAttemptId;
+  check: VerificationCheckResult;
+}) {
+  const gt = useGT();
+  const [offsets, setOffsets] = useState<number[]>([]);
+  const open = offsets.length > 0;
+  return (
+    <div>
+      <Button size="sm" variant="ghost" onClick={() => setOffsets(open ? [] : [0])}>
+        {open ? gt`Hide log` : gt`Show log`}
+      </Button>
+      {open ? (
+        <div className="space-y-1">
+          <div
+            data-privacy="message"
+            className="max-h-56 overflow-auto rounded-md bg-muted p-2 font-mono text-xs"
+          >
+            {offsets.map((offset, index) => (
+              <CheckLogPage
+                key={offset}
+                environmentId={environmentId}
+                attemptId={attemptId}
+                checkId={check.checkId}
+                offset={offset}
+                fallback={index === 0 ? check.logTail : ""}
+                isLast={index === offsets.length - 1}
+                onLoadMore={(next) =>
+                  setOffsets((current) => (current.includes(next) ? current : [...current, next]))
+                }
+              />
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function CheckLogPage({
+  environmentId,
+  attemptId,
+  checkId,
+  offset,
+  fallback,
+  isLast,
+  onLoadMore,
+}: {
+  environmentId: EnvironmentId;
+  attemptId: VerificationAttemptId;
+  checkId: VerificationCheckResult["checkId"];
+  offset: number;
+  fallback: string;
+  isLast: boolean;
+  onLoadMore: (next: number) => void;
+}) {
+  const gt = useGT();
+  const log = useEnvironmentQuery(
+    rpc.verificationLog({
+      environmentId,
+      input: { attemptId, checkId, offset, limit: 16384 },
+    }),
+  );
+  const next = log.data?.nextOffset;
+  return (
+    <>
+      <pre className="whitespace-pre-wrap break-all">{log.error ?? log.data?.text ?? fallback}</pre>
+      {isLast && next != null ? (
+        <div className="pt-1">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => onLoadMore(next)}
+          >{gt`Load more`}</Button>
+        </div>
+      ) : null}
+    </>
+  );
+}

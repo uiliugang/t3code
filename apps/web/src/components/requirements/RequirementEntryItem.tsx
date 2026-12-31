@@ -1,5 +1,10 @@
+import { useAtomValue } from "@effect/atom-react";
+import { useMessages } from "gt-react";
+import { serverEnvironment } from "../../state/server";
 import type { EnvironmentRequirementEntry } from "@t3tools/client-runtime/state/requirement-board";
 import {
+  supportsVerifiedRuns,
+  verificationBadge,
   DELIVERY_PROGRESS_LABELS,
   requirementTrackerLabel,
 } from "@t3tools/client-runtime/work-item";
@@ -26,6 +31,22 @@ import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ProjectTag } from "./ProjectTag";
 
+function VerificationBadge({
+  entry,
+}: {
+  entry: Extract<EnvironmentRequirementEntry, { kind: "local" }>;
+}) {
+  const config = useAtomValue(serverEnvironment.configValueAtom(entry.environmentId));
+  const m = useMessages();
+  if (!entry.item.verification || !supportsVerifiedRuns(config?.environment?.capabilities))
+    return null;
+  const badge = verificationBadge(entry.item.verification);
+  return (
+    <Badge variant={badge.variant} size="sm">
+      {m(badge.label)}
+    </Badge>
+  );
+}
 function LocalStatusGlyph({
   entry,
 }: {
@@ -176,6 +197,7 @@ export function RequirementEntryItem({
         <ProjectTag title={projectTitle} />
         {entry.kind === "local" ? (
           <>
+            {entry.item.verification ? <VerificationBadge entry={entry} /> : null}
             <span>{t("Local work item")}</span>
             <span className="inline-flex items-center gap-1 tabular-nums">
               <BotIcon aria-hidden className="size-3" />

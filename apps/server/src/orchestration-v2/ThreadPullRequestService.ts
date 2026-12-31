@@ -163,6 +163,8 @@ const KNOWN_THREAD_CHECKOUT_LIMIT = 4_096;
 const OPEN_PR_SWEEP_BASE_INTERVAL_MS = 5 * 60_000;
 const OPEN_PR_SWEEP_MAX_INTERVAL_MS = 15 * 60_000;
 const OPEN_BRANCH_PR_LIMIT = 2_048;
+const NO_PR_UNCHANGED_HEAD_REFRESH_TTL_MS = 15 * 60_000;
+const NO_PR_UNCHANGED_HEAD_SWEEP_TTL_MS = 60 * 60_000;
 
 interface OpenBranchPullRequestThreadState {
   readonly branchPullRequest: ThreadLinkedPullRequest | null;
@@ -207,6 +209,7 @@ interface RefreshRequest {
   readonly backfill?: boolean;
   /** Checks only the thread's tracked repositories, not its own branch. */
   readonly repositoriesOnly?: boolean;
+  readonly bypassNoPrHeadCache?: boolean;
 }
 
 export const make = Effect.gen(function* () {
@@ -220,6 +223,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+  const gitVcs = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
   const pendingBackfill = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
   // Branches whose per-thread branchPullRequest was verified terminal (including threads kept null
@@ -251,6 +255,128 @@ export const make = Effect.gen(function* () {
     }
     knownThreadCheckouts.set(threadId, signature);
   };
+  const noPullRequestHeadCache = new Map<
+    string,
+    { readonly headFingerprint: string; readonly checkedAtMs: number }
+  >();
+  const rememberNoPullRequestHead = (
+    key: string,
+    entry: { readonly headFingerprint: string; readonly checkedAtMs: number },
+  ) => {
+    noPullRequestHeadCache.delete(key);
+    if (noPullRequestHeadCache.size >= OPEN_BRANCH_PR_LIMIT) {
+      const oldest = noPullRequestHeadCache.keys().next().value;
+      if (oldest !== undefined) noPullRequestHeadCache.delete(oldest);
+    }
+    noPullRequestHeadCache.set(key, entry);
+  };
+  const readBranchHeadFingerprint = Effect.fnUntraced(function* (
+    cwd: string,
+    branch: string,
+  ): Effect.fn.Return<{
+    readonly fingerprint: string;
+    readonly hasRemoteTrackingRef: boolean;
+  } | null> {
+    if (Option.isNone(gitVcs)) return null;
+    const remotesResult = yield* gitVcs.value
+      .execute({
+        operation: "ThreadPullRequestServiceV2.readBranchRemotes",
+        cwd,
+        args: ["remote"],
+        allowNonZeroExit: true,
+        routine: true,
+      })
+      .pipe(Effect.option);
+    if (
+      Option.isNone(remotesResult) ||
+      remotesResult.value.exitCode !== 0 ||
+      remotesResult.value.stdoutTruncated
+    ) {
+      return null;
+    }
+    const remoteNames = remotesResult.value.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const expectedRemoteRefs = new Set(remoteNames.map((name) => `refs/remotes/${name}/${branch}`));
+    const hasGlobChars = /[*?[\]]/.test(branch) || remoteNames.some((name) => /[*?[\]]/.test(name));
+    const candidateLength = remoteNames.reduce(
+      (sum, name) => sum + name.length + branch.length + 15,
+      0,
+    );
+    const refPatterns =
+      hasGlobChars || candidateLength > 16_000
+        ? ["refs/heads", "refs/remotes"]
+        : [`refs/heads/${branch}`, ...expectedRemoteRefs];
+    const result = yield* gitVcs.value
+      .execute({
+        operation: "ThreadPullRequestServiceV2.readBranchHeadFingerprint",
+        cwd,
+        args: ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)", ...refPatterns],
+        allowNonZeroExit: true,
+        routine: true,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(result) || result.value.exitCode !== 0 || result.value.stdoutTruncated) {
+      return null;
+    }
+    const localRef = `refs/heads/${branch}`;
+    let localSha: string | null = null;
+    let localUpstreamRef = "";
+    const remoteEntries: Array<string> = [];
+    for (const line of result.value.stdout.split("\n")) {
+      const fields = line.split("\0");
+      const ref = fields[0] ?? "";
+      const sha = fields[1]?.trim() ?? "";
+      if (sha.length === 0) continue;
+      if (ref === localRef) {
+        localSha = sha;
+        localUpstreamRef = fields[2]?.trim() ?? "";
+        continue;
+      }
+      if (!expectedRemoteRefs.has(ref)) continue;
+      remoteEntries.push(`${ref}=${sha}`);
+    }
+    if (localSha === null) return null;
+    if (localUpstreamRef.length > 0) {
+      const upstreamPrefix = `${localUpstreamRef}=`;
+      if (!remoteEntries.some((entry) => entry.startsWith(upstreamPrefix))) {
+        const upstreamPattern = /[*?[\]]/.test(localUpstreamRef)
+          ? localUpstreamRef.startsWith("refs/heads/")
+            ? "refs/heads"
+            : "refs/remotes"
+          : localUpstreamRef;
+        const upstreamResult = yield* gitVcs.value
+          .execute({
+            operation: "ThreadPullRequestServiceV2.readBranchUpstreamRef",
+            cwd,
+            args: ["for-each-ref", "--format=%(refname)%00%(objectname)", upstreamPattern],
+            allowNonZeroExit: true,
+            routine: true,
+          })
+          .pipe(Effect.option);
+        let upstreamSha = "";
+        if (
+          Option.isSome(upstreamResult) &&
+          upstreamResult.value.exitCode === 0 &&
+          !upstreamResult.value.stdoutTruncated
+        ) {
+          for (const line of upstreamResult.value.stdout.split("\n")) {
+            const fields = line.split("\0");
+            if (fields[0] !== localUpstreamRef) continue;
+            upstreamSha = fields[1]?.trim() ?? "";
+            break;
+          }
+        }
+        remoteEntries.push(`${localUpstreamRef}=${upstreamSha}`);
+      }
+    }
+    remoteEntries.sort();
+    return {
+      fingerprint: `${localSha}\0${localUpstreamRef}\0${remoteEntries.join("\0")}`,
+      hasRemoteTrackingRef: remoteEntries.length > 0 || localUpstreamRef.length > 0,
+    };
+  });
 
   const finishBackfill = (threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) => {
     for (const thread of threads) pendingBackfill.delete(thread.id);
@@ -490,13 +616,55 @@ export const make = Effect.gen(function* () {
           );
           if (first.branch !== null && repository === null) return finishBackfill(group);
           const cwd = lookupCwds.get(first.id) ?? project.workspaceRoot;
+          let headFingerprint: string | null = null;
+          const cachedNoPr = noPullRequestHeadCache.get(key);
+          if (first.branch !== null) {
+            const hasNoLinkedBranchPr =
+              group.every((thread) => thread.branchPullRequest == null) &&
+              !group.some((thread) => pendingBackfill.has(thread.id));
+            if (hasNoLinkedBranchPr) {
+              const headInfo = yield* readBranchHeadFingerprint(cwd, first.branch);
+              headFingerprint = headInfo?.fingerprint ?? null;
+              if (
+                request.bypassNoPrHeadCache !== true &&
+                headInfo !== null &&
+                !(request.refresh && headInfo.hasRemoteTrackingRef)
+              ) {
+                const negativeTtlMs =
+                  request.threadId === null
+                    ? NO_PR_UNCHANGED_HEAD_SWEEP_TTL_MS
+                    : NO_PR_UNCHANGED_HEAD_REFRESH_TTL_MS;
+                if (
+                  cachedNoPr !== undefined &&
+                  cachedNoPr.headFingerprint === headFingerprint &&
+                  nowMs >= cachedNoPr.checkedAtMs &&
+                  nowMs - cachedNoPr.checkedAtMs < negativeTtlMs
+                ) {
+                  noPullRequestRechecks.record(key, nowMs, false);
+                  return;
+                }
+              }
+            }
+          }
+          // A changed commit/upstream fingerprint must bypass GitManager's outer lookup cache,
+          // otherwise a stale negative result would be re-cached under the new fingerprint.
+          const fingerprintChanged =
+            cachedNoPr !== undefined &&
+            headFingerprint !== null &&
+            cachedNoPr.headFingerprint !== headFingerprint;
+          const freshGitState =
+            cachedNoPr === undefined && headFingerprint !== null && request.threadId !== null;
           // A detected PR is confirmed against fresh git state before it is saved.
           const detected =
             first.branch === null
               ? null
               : yield* git.branchPullRequest(
                   { cwd, branch: first.branch },
-                  { refresh: request.refresh, confirmTerminal: false },
+                  {
+                    refresh: request.refresh || fingerprintChanged,
+                    ...(freshGitState ? { freshGitState: true } : {}),
+                    confirmTerminal: false,
+                  },
                 );
           if (
             detected !== null &&
@@ -508,6 +676,7 @@ export const make = Effect.gen(function* () {
             if (first.branch !== null) {
               terminalBranchPullRequests.delete(key);
               openBranchPullRequests.delete(key);
+              noPullRequestHeadCache.delete(key);
               noPullRequestRechecks.record(key, nowMs, false);
             }
             return finishBackfill(group);
@@ -600,6 +769,18 @@ export const make = Effect.gen(function* () {
           );
           const updates = plans.filter((plan) => plan !== null);
           if (first.branch !== null) {
+            if (
+              !planFailed &&
+              updates.length === 0 &&
+              detected === null &&
+              group.every((thread) => thread.branchPullRequest == null)
+            ) {
+              if (headFingerprint !== null) {
+                rememberNoPullRequestHead(key, { headFingerprint, checkedAtMs: nowMs });
+              }
+            } else if (detected !== null || planFailed || updates.length > 0) {
+              noPullRequestHeadCache.delete(key);
+            }
             const alreadySettledTerminal =
               !planFailed &&
               updates.length === 0 &&
@@ -733,6 +914,7 @@ export const make = Effect.gen(function* () {
                 Effect.tap(() =>
                   Effect.sync(() => {
                     openBranchPullRequests.delete(key);
+                    noPullRequestHeadCache.delete(key);
                     failBackfill(group);
                   }),
                 ),
@@ -772,7 +954,12 @@ export const make = Effect.gen(function* () {
   // A request after that lookup starts queues another, so later host changes are still read.
   const queuedThreadRequests = new Map<
     ThreadId,
-    { threadId: ThreadId; refresh: boolean; repositoriesOnly: boolean }
+    {
+      threadId: ThreadId;
+      refresh: boolean;
+      repositoriesOnly: boolean;
+      bypassNoPrHeadCache: boolean;
+    }
   >();
 
   const worker = yield* makeDrainableWorker((request: RefreshRequest) =>
@@ -792,15 +979,21 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  const enqueueThread = (threadId: ThreadId, refresh: boolean, repositoriesOnly = false) =>
+  const enqueueThread = (
+    threadId: ThreadId,
+    refresh: boolean,
+    repositoriesOnly = false,
+    bypassNoPrHeadCache = false,
+  ) =>
     Effect.suspend(() => {
       const queued = queuedThreadRequests.get(threadId);
       if (queued !== undefined) {
         queued.refresh ||= refresh;
         queued.repositoriesOnly &&= repositoriesOnly;
+        queued.bypassNoPrHeadCache ||= bypassNoPrHeadCache;
         return Effect.void;
       }
-      const request = { threadId, refresh, repositoriesOnly };
+      const request = { threadId, refresh, repositoriesOnly, bypassNoPrHeadCache };
       queuedThreadRequests.set(threadId, request);
       return worker.enqueue(request);
     });
@@ -886,10 +1079,12 @@ export const make = Effect.gen(function* () {
         }
         return enqueueThread(event.threadId, false);
       case "thread.unsettled":
-        return enqueueThread(event.threadId, true);
+        return enqueueThread(event.threadId, true, false, true);
       case "checkpoint.captured":
         // A rollback marks checkpoints stale; a turn's own capture follows its run's lookup.
-        if (event.payload.status === "stale") return enqueueThread(event.threadId, true);
+        if (event.payload.status === "stale") {
+          return enqueueThread(event.threadId, true, false, true);
+        }
         break;
       case "checkpoint-scope.created":
         // Capture records a tracked repository after the run's own lookup could have read it.

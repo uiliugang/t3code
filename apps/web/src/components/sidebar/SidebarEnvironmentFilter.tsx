@@ -1,15 +1,66 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { part, plural, useGT } from "gt-react";
-import { ServerIcon } from "lucide-react";
+import { CircleDashedIcon, ServerIcon } from "lucide-react";
 import { useId, useState } from "react";
 
 import { cn } from "~/lib/utils";
+import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
+import { environmentShell } from "~/state/shell";
+import { environmentThreadShells } from "~/state/threads";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Checkbox } from "../ui/checkbox";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
+
+const runningAgentCountAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    if (get(environmentShell.statusAtom(environmentId)) !== "live") return null;
+    let count = 0;
+    for (const thread of get(environmentThreadShells.environmentThreadsAtom(environmentId))) {
+      if (thread.archivedAt !== null) continue;
+      count += thread.runningInlineSubagentCount ?? 0;
+      if (thread.blockedOnThreadWait) continue;
+      // Native child threads can report activity without a run.
+      const status = thread.activityRunStatus ?? thread.status;
+      if (status === "preparing" || status === "starting" || status === "running") count++;
+    }
+    return count;
+  }).pipe(Atom.withLabel(`environment-running-agents:${environmentId}`)),
+);
+
+const runningAgentCountsAtom = environmentAtomList("running-agent-counts", runningAgentCountAtom);
+
+function RunningAgentCount(props: {
+  readonly id: string;
+  readonly environmentIds: readonly EnvironmentId[];
+  readonly total?: boolean;
+}) {
+  const gt = useGT();
+  const counts = useAtomValue(runningAgentCountsAtom(environmentIdsKey(props.environmentIds)));
+  const known = counts.filter((count) => count !== null);
+  const count = known.length > 0 ? known.reduce((sum, value) => sum + value, 0) : null;
+  return (
+    <span id={props.id} className="inline-flex shrink-0 items-center gap-2 text-muted-foreground">
+      {props.total ? (
+        <span aria-hidden className="inline-flex items-center gap-1 text-2xs">
+          {gt({ context: "Environment running agent count" })`Agent`}
+          <CircleDashedIcon className="size-3.5 text-info-foreground" />
+        </span>
+      ) : null}
+      {count !== null ? <span className="sr-only">{gt`Running agents`}</span> : null}
+      <span
+        aria-hidden={count === null}
+        className="min-w-7 px-1 text-center text-xs leading-5 font-medium tabular-nums"
+      >
+        {count ?? "–"}
+      </span>
+    </span>
+  );
+}
 
 export function useEnvironmentFilterLabel(
   environments: readonly { readonly environmentId: EnvironmentId; readonly label: string }[],
@@ -165,7 +216,8 @@ export function SidebarEnvironmentRailSwitcher(props: {
           sideOffset={8}
           padding="none"
           radius="xl"
-          className="w-62 overflow-hidden"
+          width="md"
+          className="overflow-hidden"
           finalFocus={(closeType) => closeType === "keyboard"}
         >
           <div className="flex flex-col gap-1 p-1.5">
@@ -195,6 +247,7 @@ export function SidebarEnvironmentRailSwitcher(props: {
               <label className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-base transition-colors hover:bg-accent sm:min-h-7 sm:text-sm">
                 <Checkbox
                   aria-label={gt`All environments`}
+                  aria-describedby={`${listId}-total`}
                   checked={allSelected}
                   indeterminate={!allSelected && selectedCount > 0}
                   onCheckedChange={(checked) =>
@@ -208,13 +261,15 @@ export function SidebarEnvironmentRailSwitcher(props: {
                   }
                 />
                 <span className="min-w-0 flex-1 truncate">{gt`All environments`}</span>
-                <span
-                  aria-hidden="true"
-                  className="shrink-0 text-2xs font-medium text-muted-foreground tabular-nums"
-                >
-                  {totalCount}
-                </span>
+                <RunningAgentCount
+                  id={`${listId}-total`}
+                  total
+                  environmentIds={props.environments
+                    .map((environment) => environment.environmentId)
+                    .filter((id) => props.connectedEnvironmentIds.has(id))}
+                />
               </label>
+              <div className="mx-2 my-0.5 border-t" />
               {props.environments.map((environment, index) => {
                 const connected = props.connectedEnvironmentIds.has(environment.environmentId);
                 const checked = !props.excludedEnvironmentIds.has(environment.environmentId);
@@ -230,7 +285,7 @@ export function SidebarEnvironmentRailSwitcher(props: {
                     <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
                       <Checkbox
                         aria-label={environment.label}
-                        aria-describedby={statusId}
+                        aria-describedby={connected ? `${statusId} ${statusId}-agents` : statusId}
                         checked={checked}
                         onCheckedChange={(nextChecked) => {
                           const liveIds = new Set(
@@ -296,6 +351,10 @@ export function SidebarEnvironmentRailSwitcher(props: {
                       </div>
                       <ConnectionStatusDot
                         dotClassName={connected ? "bg-success" : "bg-destructive"}
+                      />
+                      <RunningAgentCount
+                        id={`${statusId}-agents`}
+                        environmentIds={connected ? [environment.environmentId] : []}
                       />
                     </div>
                   </div>

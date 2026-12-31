@@ -19,6 +19,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
+  buildTagSelectionUpdate,
+  getSelectionTags,
   resolveActiveCanonicalTagFilter,
   type MergedTagRegistry,
 } from "@t3tools/client-runtime/state/tags";
@@ -41,6 +43,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { Menu } from "../../components/ui/Menu";
 import { SearchField } from "../../components/ui/SearchField";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
@@ -51,6 +54,7 @@ import { useRepositoryUsage, waitForProject } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
+import { tagEnvironment } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { TagGlyph, tagColorBadgeBackgroundClassName } from "./TagGlyph";
 
@@ -77,8 +81,9 @@ export function resolvePickerTargetEnvironmentId(input: {
   const connectedIds = new Set(
     input.environments.filter((env) => env.connected).map((env) => env.environmentId),
   );
+  if (input.environmentScope !== "all" && !connectedIds.has(input.environmentScope)) return null;
   if (input.selectedEntries.length === 0) {
-    if (input.environmentScope !== "all" && connectedIds.has(input.environmentScope)) {
+    if (input.environmentScope !== "all") {
       return input.environmentScope;
     }
     if (input.preferredEnvironmentId !== null && connectedIds.has(input.preferredEnvironmentId)) {
@@ -92,12 +97,8 @@ export function resolvePickerTargetEnvironmentId(input: {
     input.selectedEntries.map((entry) => entry.key),
   );
   if (intersection === null || intersection.size === 0) return null;
-  if (
-    input.environmentScope !== "all" &&
-    intersection.has(input.environmentScope) &&
-    connectedIds.has(input.environmentScope)
-  ) {
-    return input.environmentScope;
+  if (input.environmentScope !== "all") {
+    return intersection.has(input.environmentScope) ? input.environmentScope : null;
   }
   if (
     input.preferredEnvironmentId !== null &&
@@ -200,6 +201,11 @@ export function RepositoryScopePickerSheet(props: {
   const [userChangedEnvironmentScope, setUserChangedEnvironmentScope] = useState(false);
   const [userModifiedSelection, setUserModifiedSelection] = useState(false);
   const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(props.initialTagFilter);
+  const [chosenTagId, setChosenTagId] = useState<TagId | null>(null);
+  const [rememberOverride, setRememberOverride] = useState<{
+    readonly tagId: TagId;
+    readonly remember: boolean;
+  } | null>(null);
   const [showAllRepositories, setShowAllRepositories] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<ReadonlyArray<string>>(
     () => resolvedInitialSelectedKeys,
@@ -210,6 +216,7 @@ export function RepositoryScopePickerSheet(props: {
   const searchInputRef = useRef<TextInputInstance>(null);
   const groupAttempts = useRef(new Map<string, { projectId: ProjectId; commandId: CommandId }>());
 
+  const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
 
@@ -247,14 +254,10 @@ export function RepositoryScopePickerSheet(props: {
   });
 
   const selectedEntries = allEligibleEntries.filter((entry) => selectedKeys.includes(entry.key));
-  const canonicalInitialTagFilter = resolveActiveCanonicalTagFilter(
-    props.initialTagFilter,
-    props.tagRegistry,
-  );
-  const initialTag =
-    canonicalInitialTagFilter === null
-      ? null
-      : (props.tagRegistry.activeTagsById.get(canonicalInitialTagFilter) ?? null);
+  const activeTagId = resolveActiveCanonicalTagFilter(activeTagFilter, props.tagRegistry);
+  const activeTag =
+    activeTagId === null ? null : (props.tagRegistry.activeTagsById.get(activeTagId) ?? null);
+  const initialTag = props.initialTagFilter === null ? null : activeTag;
 
   const environmentSupportsMultiRepo = (envId: EnvironmentId): boolean => {
     const config = appAtomRegistry.get(serverEnvironment.configValueAtom(envId));
@@ -295,7 +298,26 @@ export function RepositoryScopePickerSheet(props: {
     resolvedTargetServerConfig == null
       ? true
       : resolvedTargetServerConfig.environment.capabilities.repositoryTags === true;
-  const effectiveScratchTag = targetSupportsRepositoryTags ? initialTag : null;
+  const effectiveScratchTag = targetSupportsRepositoryTags ? activeTag : null;
+
+  const selectionTags =
+    targetSupportsRepositoryTags &&
+    resolvedTargetEnvironmentId !== null &&
+    readEnvironmentScope(resolvedTargetEnvironmentId, AuthOrchestrationOperateScope)
+      ? getSelectionTags(props.tagRegistry, activeTagId, selectedEntries)
+      : [];
+  const selectionTag =
+    selectionTags.length === 1
+      ? selectionTags[0]
+      : selectionTags.find((tag) => tag.id === chosenTagId);
+  const remember =
+    rememberOverride && rememberOverride.tagId === selectionTag?.id
+      ? rememberOverride.remember
+      : selectionTag?.draftScopeDefault?.rememberLastSelection === true;
+  const showTarget =
+    environmentScope === "all" &&
+    orderedEnvironments.length > 1 &&
+    resolvedTargetEnvironmentId !== null;
 
   const toggleEntry = (entry: PickerRepositoryEntry<EnvironmentProject>) => {
     if (submitting || entry.disabledByEnvironmentIntersection) return;
@@ -318,6 +340,8 @@ export function RepositoryScopePickerSheet(props: {
   const handleSelectTagFilter = (nextTagId: TagId | null) => {
     setError(null);
     setActiveTagFilter(nextTagId);
+    setChosenTagId(null);
+    setRememberOverride(null);
     const keepSelection = userModifiedSelection && selectedKeys.length > 0;
     const keepEnvironmentScope = userChangedEnvironmentScope || keepSelection;
     if (nextTagId === null) {
@@ -360,12 +384,36 @@ export function RepositoryScopePickerSheet(props: {
     }
 
     const { initialScratchTagIds } = resolveNewThreadTagIntent({
-      initialTagFilter: targetSupportsRepositoryTags ? canonicalInitialTagFilter : null,
+      initialTagFilter: effectiveScratchTag?.id ?? null,
       selectedRepoCount: selectedEntries.length,
     });
 
     setSubmitting(true);
     setError(null);
+
+    const finish = (result: PickerSubmissionResult) => {
+      if (selectionTag) {
+        const update = buildTagSelectionUpdate(
+          selectionTag,
+          remember,
+          result.environmentId,
+          selectedEntries.map((entry) => entry.repositoryKey),
+        );
+        if (update) {
+          void updateTag(update).then((saved) => {
+            if (saved._tag === "Failure" && !isAtomCommandInterrupted(saved)) {
+              Dialog.alert(
+                gt`Could not update tag`,
+                errorDisplayMessage(squashAtomCommandFailure(saved), m) ?? gt`Try again.`,
+              );
+            }
+          });
+        }
+      }
+      setSubmitting(false);
+      props.onResolved(result);
+      props.onClose();
+    };
 
     const submitSelection = async () => {
       if (selectedEntries.length === 0) {
@@ -380,15 +428,12 @@ export function RepositoryScopePickerSheet(props: {
           setSubmitting(false);
           return;
         }
-        setSubmitting(false);
-        props.onResolved({
+        return finish({
           kind: "scratch",
           environmentId: targetEnvironmentId,
           project: result.value,
           initialScratchTagIds,
         });
-        props.onClose();
-        return;
       }
 
       if (selectedEntries.length === 1) {
@@ -401,15 +446,12 @@ export function RepositoryScopePickerSheet(props: {
           setSubmitting(false);
           return;
         }
-        setSubmitting(false);
-        props.onResolved({
+        return finish({
           kind: "single-repo",
           environmentId: project.environmentId,
           project,
           initialScratchTagIds: null,
         });
-        props.onClose();
-        return;
       }
 
       const targetServerConfig = appAtomRegistry.get(
@@ -499,14 +541,12 @@ export function RepositoryScopePickerSheet(props: {
         setSubmitting(false);
         return;
       }
-      setSubmitting(false);
-      props.onResolved({
+      return finish({
         kind: "multi-repo",
         environmentId: targetEnvironmentId,
         project: created,
         initialScratchTagIds: null,
       });
-      props.onClose();
     };
 
     await submitSelection().catch((cause) => {
@@ -538,7 +578,7 @@ export function RepositoryScopePickerSheet(props: {
 
   const confirmLabel =
     selectedEntries.length === 0
-      ? effectiveScratchTag !== null
+      ? effectiveScratchTag
         ? gt`Start in #${{ tag: effectiveScratchTag.name }}`
         : gt`Start without repository`
       : selectedEntries.length === 1
@@ -845,6 +885,86 @@ export function RepositoryScopePickerSheet(props: {
           <Text accessibilityLiveRegion="polite" className="text-xs text-danger-foreground">
             {error}
           </Text>
+        ) : null}
+
+        {selectionTags.length > 0 || showTarget ? (
+          <View className="gap-1">
+            {showTarget ? (
+              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                {gt`Run on ${{ server: environmentLabelsById.get(resolvedTargetEnvironmentId) ?? resolvedTargetEnvironmentId }}`}
+              </Text>
+            ) : null}
+            <View className="flex-row items-center gap-2">
+              {selectionTags.length > 0 ? (
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: remember, disabled: submitting || !selectionTag }}
+                  disabled={submitting || !selectionTag}
+                  onPress={() => {
+                    if (!selectionTag) return;
+                    setRememberOverride({ tagId: selectionTag.id, remember: !remember });
+                  }}
+                  className="min-h-10 flex-1 flex-row items-center gap-2"
+                >
+                  <View
+                    className={cn(
+                      "size-5 items-center justify-center rounded-md border",
+                      remember ? "border-primary bg-primary" : "border-foreground-muted",
+                    )}
+                  >
+                    {remember ? (
+                      <SymbolView
+                        name="checkmark"
+                        size={12}
+                        tintColorClassName="accent-primary-foreground"
+                        weight="bold"
+                      />
+                    ) : null}
+                  </View>
+                  <Text
+                    className={cn(
+                      "shrink text-sm",
+                      selectionTag ? "text-foreground" : "text-foreground-muted",
+                    )}
+                    numberOfLines={2}
+                  >
+                    {selectionTag && selectionTags.length === 1
+                      ? gt`Remember last selection for #${{ tag: selectionTag.name }}`
+                      : gt`Remember last selection`}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {selectionTags.length > 1 ? (
+                <Menu
+                  accessibilityLabel={selectionTag ? `#${selectionTag.name}` : gt`Choose a tag`}
+                  style={{ maxWidth: "45%" }}
+                  actions={selectionTags.map((tag) => ({
+                    id: tag.id,
+                    title: `#${tag.name}`,
+                    state: tag.id === selectionTag?.id ? "on" : "off",
+                  }))}
+                  onPressAction={({ nativeEvent }) => {
+                    const chosen = selectionTags.find((tag) => tag.id === nativeEvent.event);
+                    if (chosen && !submitting) setChosenTagId(chosen.id);
+                  }}
+                >
+                  <View className="min-h-10 flex-row items-center gap-1">
+                    <Text
+                      className="shrink text-sm font-t3-medium text-foreground"
+                      numberOfLines={1}
+                    >
+                      {selectionTag ? `#${selectionTag.name}` : gt`Choose a tag`}
+                    </Text>
+                    <SymbolView
+                      name="chevron.down"
+                      size={12}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                  </View>
+                </Menu>
+              ) : null}
+            </View>
+          </View>
         ) : null}
 
         <View className="flex-row gap-2">

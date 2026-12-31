@@ -13,6 +13,7 @@ import {
   canonicalJsonDigest,
   type ChatAttachment,
   CommandId,
+  type EnvironmentId,
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
@@ -82,6 +83,11 @@ import * as Stream from "effect/Stream";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
+import * as ContextHandoffService from "./ContextHandoffService.ts";
+import {
+  DEFAULT_HANDOFF_TOKEN_CAP,
+  handoffTokenCapConfig,
+} from "@t3tools/provider-core/server/handoffBudget";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -155,6 +161,7 @@ export function withCreationProvenance(
         launchedFrom: _launchedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
+        verificationRun: _verificationRun,
         scratchTags: _scratchTags,
         ...rest
       } = command;
@@ -164,8 +171,13 @@ export function withCreationProvenance(
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
-    case "delegated_task.request":
       return { ...command, ...provenance };
+    case "delegated_task.request": {
+      // Only the MCP server (which authorizes the source itself) stamps contextFork; external
+      // clients dispatching directly must not be able to spoof it.
+      const { contextFork: _contextFork, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     default:
       return command;
   }
@@ -194,6 +206,10 @@ function existingThreadIdsForCommand(
         ? [command.sourceThreadId]
         : [command.sourceThreadId, command.targetThreadId];
     case "delegated_task.request":
+      return command.contextFork === undefined ||
+        command.contextFork.sourceThreadId === command.parentThreadId
+        ? [command.parentThreadId]
+        : [command.parentThreadId, command.contextFork.sourceThreadId];
     case "delegated_task.wake-policy":
     case "delegated_task.completion-delivery.acknowledge":
     case "delegated_task.completion-delivery.dispose":
@@ -222,6 +238,7 @@ export interface ThreadManagementSendInput {
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
+  readonly scheduledTaskSilentWhenNoOp?: boolean;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
@@ -537,6 +554,16 @@ export interface ThreadManagementServiceShape {
     readonly itemId: TurnItemId;
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
+  readonly prepareDelegatedContextSnapshot: (input: {
+    readonly mode: "fork_parent" | "fork_thread";
+    readonly sourceThreadId: ThreadId;
+    readonly projectId?: ProjectId | undefined;
+    readonly requestedMaxTokens?: number | undefined;
+    readonly remoteEnvironmentId?: EnvironmentId | undefined;
+  }) => Effect.Effect<
+    ContextHandoffService.DelegatedContextSnapshot,
+    Orchestrator.OrchestratorV2Error | ThreadManagementThreadNotFoundError
+  >;
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
   readonly hasUnreadSteer: Orchestrator.OrchestratorV2["Service"]["hasUnreadSteer"];
@@ -1192,6 +1219,9 @@ const make = Effect.gen(function* () {
       threadId: input.threadId,
       messageId: input.messageId,
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
+      ...(input.scheduledTaskSilentWhenNoOp === undefined
+        ? {}
+        : { scheduledTaskSilentWhenNoOp: input.scheduledTaskSilentWhenNoOp }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
       text: input.text,
@@ -2900,8 +2930,44 @@ const make = Effect.gen(function* () {
     if (walk.failures[0] !== undefined) return yield* walk.failures[0];
   });
 
+  const prepareDelegatedContextSnapshot = Effect.fn(
+    "ThreadManagementService.prepareDelegatedContextSnapshot",
+  )(function* (input: {
+    readonly mode: "fork_parent" | "fork_thread";
+    readonly sourceThreadId: ThreadId;
+    readonly projectId?: ProjectId | undefined;
+    readonly requestedMaxTokens?: number | undefined;
+    readonly remoteEnvironmentId?: EnvironmentId | undefined;
+  }) {
+    yield* ensureProjectionTranscript(input.sourceThreadId);
+    const source = yield* orchestrator.readDelegatedSnapshotSource(input.sourceThreadId);
+    if (source === null || source.sourceThread.deletedAt !== null) {
+      return yield* new ThreadManagementThreadNotFoundError({
+        projectId: source?.sourceThread.projectId ?? input.projectId ?? ProjectId.make("unknown"),
+        threadId: input.sourceThreadId,
+      });
+    }
+    const serverTokenCap = yield* handoffTokenCapConfig.pipe(
+      Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
+    );
+    return ContextHandoffService.buildDelegatedContextSnapshot({
+      mode: input.mode,
+      sourceThreadId: input.sourceThreadId,
+      items: source.items,
+      sourceThreadTitle: source.sourceThread.title,
+      sourceWasRunning: source.sourceWasRunning,
+      coveredRunOrdinals: source.coveredRunOrdinals,
+      sourceProviderThreadIds: source.sourceProviderThreadIds,
+      sourceProviderInstanceId: source.sourceProviderInstanceId,
+      requestedMaxTokens: input.requestedMaxTokens,
+      serverTokenCap,
+      remoteEnvironmentId: input.remoteEnvironmentId,
+    });
+  });
+
   return ThreadManagementService.of({
     ensureLegacyTranscript,
+    prepareDelegatedContextSnapshot,
     searchThreadStream: (input) =>
       Stream.unwrap(
         ensureProjectionTranscript(input.threadId).pipe(

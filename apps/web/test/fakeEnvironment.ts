@@ -20,12 +20,14 @@ import {
   WsRpcGroup,
   type VcsStatusStreamEvent,
   type ModelSelection,
+  type DelegatedTaskContextSource,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
@@ -257,7 +259,12 @@ export interface FakeThread {
   readonly pendingBackgroundTasks?: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
   readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"];
+  readonly verificationRun?: OrchestrationV2ThreadShell["verificationRun"];
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
+  /** The read-only snapshot a delegated child was warm-started with. */
+  readonly delegatedContextSource?: DelegatedTaskContextSource;
+  /** Subagent records this thread's projection reports. */
+  readonly subagents?: ReadonlyArray<OrchestrationV2Subagent>;
   readonly workspace?: OrchestrationV2ThreadShell["workspace"];
   readonly worktreePath?: string | null;
   readonly branch?: string | null;
@@ -316,6 +323,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
       ? {}
       : { pendingBackgroundTasks: thread.pendingBackgroundTasks }),
     ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
+    ...(thread.verificationRun === undefined ? {} : { verificationRun: thread.verificationRun }),
     ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
     lineage: {
       rootThreadId: parentOf(thread) ?? thread.id,
@@ -374,7 +382,11 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       lineage: shell.lineage,
       forkedFrom: null,
       ...(shell.linkOrigin === undefined ? {} : { linkOrigin: shell.linkOrigin }),
+      ...(shell.verificationRun === undefined ? {} : { verificationRun: shell.verificationRun }),
       ...(shell.delegatedFrom === undefined ? {} : { delegatedFrom: shell.delegatedFrom }),
+      ...(thread.delegatedContextSource === undefined
+        ? {}
+        : { delegatedContextSource: thread.delegatedContextSource }),
       createdBy: shell.createdBy,
       creationSource: shell.creationSource,
       createdAt: AT,
@@ -388,7 +400,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     runs: [...thread.runs],
     attempts: [],
     nodes: [],
-    subagents: [],
+    subagents: [...(thread.subagents ?? [])],
     providerSessions: [],
     providerThreads: [...(thread.providerThreads ?? [])],
     providerTurns: [],

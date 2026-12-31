@@ -210,8 +210,9 @@ const make = Effect.gen(function* () {
     const normalized = normalizeTagDraftScopeDefault(value);
     if (
       normalized !== null &&
-      normalized.mode !== "scratch" &&
-      (normalized.repositoryKeys?.length ?? 0) > MAX_TAG_DRAFT_SCOPE_REPOSITORIES
+      ((normalized.mode !== "scratch" &&
+        (normalized.repositoryKeys?.length ?? 0) > MAX_TAG_DRAFT_SCOPE_REPOSITORIES) ||
+        (normalized.lastSelection?.repositoryKeys.length ?? 0) > MAX_TAG_DRAFT_SCOPE_REPOSITORIES)
     ) {
       return Effect.fail(
         new TagError({

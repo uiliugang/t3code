@@ -16,11 +16,13 @@ import {
   ServerProviderUpdatedPayload,
   ServerSelfUpdateError,
   UsageLimitSourceId,
+  WorkItemId,
   WS_METHODS,
   type ServerConfig,
   type ServerLifecycleLegacyThreadMigrationPayload,
   type ServerSelfUpdateOutcome,
   type ServerSettings,
+  type WorkItemSummary,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -1043,6 +1045,181 @@ describe("Spec: Server Lifecycle Stream and Host Resources", () => {
           predicate: (v) => v.totalBypassedEventCount === 2,
         }),
         Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 2 }),
+        Server.unmountAtom(host, "botRouterOverview"),
+      );
+    },
+  );
+
+  it.effect(
+    "skips botRouterOverview refetches on workItems hydration, non-delivery tasks, and updatedAt-only ticks",
+    () => {
+      const host = Server.host("env-bot-router-work-items", {
+        label: "Bot Router Work Items Host",
+        httpBaseUrl: "https://bot-router-work-items.example.test",
+        serverConfig: { workItems: true },
+      });
+      const projectId = ProjectId.make("project-1");
+      const deliveryItem = (
+        id: string,
+        overrides: Partial<WorkItemSummary> = {},
+      ): WorkItemSummary => ({
+        id: WorkItemId.make(id),
+        projectId,
+        title: `Task ${id}`,
+        description: "",
+        specRevision: 1,
+        version: 1,
+        status: "in_progress",
+        priority: "P1",
+        archived: false,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        executionCount: 1,
+        activeExecutionCount: 1,
+        issue: {
+          provider: "github",
+          url: `https://github.com/acme/repo/issues/${id}`,
+          repository: "acme/repo",
+          id,
+        },
+        deliverySummary: {
+          revision: 1,
+          progress: "awaiting_merge",
+          mergedPullRequests: 0,
+          requiredPullRequests: 1,
+          releasedServices: 0,
+          changedServices: 0,
+          synced: false,
+          error: null,
+        },
+        ...overrides,
+      });
+      const todoItem = (updatedAt: string): WorkItemSummary => ({
+        id: WorkItemId.make("todo-1"),
+        projectId,
+        title: "Personal todo",
+        description: "",
+        specRevision: 1,
+        version: 1,
+        status: "in_progress",
+        priority: "P2",
+        archived: false,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt,
+        executionCount: 1,
+        activeExecutionCount: 1,
+      });
+
+      const deliveryA = deliveryItem("1");
+      const deliveryB = deliveryItem("2");
+
+      return Story.make({ name: "bot-router-overview-work-items-filter", hosts: [host] })(
+        Server.connect(host, { mountLiveConfig: false, microtaskScheduler: true }),
+        Server.recordBotRefreshes(host),
+        Server.recordWorkItems(host),
+        Server.replyRpc(
+          host,
+          WS_METHODS.botRouterGetOverview,
+          BotRouterOverviewSnapshot,
+          ({ count }) => ({
+            enabled: true,
+            botThreadId: null,
+            routerContextTokens: null,
+            routerContextWindowTokens: null,
+            totalBypassedEventCount: count,
+            totalEscalatedEventCount: 0,
+            inboxItems: [],
+            lanes: [],
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          }),
+        ),
+        Server.mountAtom(host, "botRouterOverview", undefined, { await: true }),
+        Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 1 }),
+        // Late config hydration enabling `workItems` must not fire a duplicate overview RPC.
+        Server.mountLiveConfig(host),
+        Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 1 }),
+        // Initial workItems hydration establishes the baseline without firing a duplicate RPC.
+        Server.pushWorkItems(host, { items: [deliveryA, deliveryB], candidates: [] }),
+        Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 1 }),
+        // Non-delivery tasks and updatedAt-only ticks/reordering must not trigger overview refetches.
+        Server.pushWorkItems(
+          host,
+          {
+            items: [
+              todoItem("2026-01-01T00:01:00.000Z"),
+              { ...deliveryB, updatedAt: "2026-01-01T00:01:00.000Z" },
+              deliveryA,
+            ],
+            candidates: [],
+          },
+          (value) => value.items.length === 3,
+        ),
+        Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 1 }),
+        // A delivery-relevant state transition refreshes the overview immediately.
+        Server.pushWorkItems(
+          host,
+          {
+            items: [
+              {
+                ...deliveryA,
+                deliverySummary: {
+                  ...deliveryA.deliverySummary!,
+                  progress: "awaiting_plan",
+                  mergedPullRequests: 1,
+                },
+              },
+              deliveryB,
+            ],
+            candidates: [],
+          },
+          (value) =>
+            value.items.some(
+              (item) =>
+                item.id === deliveryA.id && item.deliverySummary?.progress === "awaiting_plan",
+            ),
+        ),
+        Server.expectAtom(host, "botRouterOverview", {
+          predicate: (v) => v.totalBypassedEventCount === 2,
+        }),
+        Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 2 }),
+        // Unmounting and remounting after a delivery bump keeps the work-items version warm so no
+        // spurious refetch fires when nothing changed while unmounted.
+        Server.unmountAtom(host, "botRouterOverview"),
+        Story.settle(1),
+        Server.mountAtom(host, "botRouterOverview", undefined, { await: true }),
+        Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 2 }),
+        // A delivery transition pushed while unmounted stays quiet until remount, then refreshes once.
+        Server.unmountAtom(host, "botRouterOverview"),
+        Story.settle(1),
+        Server.pushWorkItems(
+          host,
+          {
+            items: [
+              {
+                ...deliveryA,
+                deliverySummary: {
+                  ...deliveryA.deliverySummary!,
+                  progress: "awaiting_release",
+                  mergedPullRequests: 1,
+                },
+              },
+              deliveryB,
+            ],
+            candidates: [],
+          },
+          (value) =>
+            value.items.some(
+              (item) =>
+                item.id === deliveryA.id && item.deliverySummary?.progress === "awaiting_release",
+            ),
+        ),
+        Story.settle(1),
+        Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 2 }),
+        Server.mountAtom(host, "botRouterOverview", undefined, { await: true }),
+        Server.expectAtom(host, "botRouterOverview", {
+          predicate: (v) => v.totalBypassedEventCount === 3,
+        }),
+        Server.expectRpc(host, { [WS_METHODS.botRouterGetOverview]: 3 }),
         Server.unmountAtom(host, "botRouterOverview"),
       );
     },

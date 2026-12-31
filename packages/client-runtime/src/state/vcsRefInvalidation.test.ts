@@ -10,11 +10,20 @@ import {
   invalidateCachedVcsRefsIfChanged,
   invalidateVcsRefs,
   recordVcsCwdRepository,
+  recordVcsRefsCached,
   vcsRefsCacheStateAtom,
 } from "./vcsRefInvalidation.ts";
 
-function makeCacheLayer() {
+function makeCacheLayer(
+  options: {
+    readonly batch?: boolean;
+    readonly listKeys?: boolean;
+    readonly diskCwds?: ReadonlyArray<string>;
+    readonly listFails?: boolean;
+  } = {},
+) {
   const removed: Array<readonly [EnvironmentId, string]> = [];
+  const batchRemoved: Array<readonly [EnvironmentId, ReadonlyArray<string>]> = [];
   const cleared: Array<EnvironmentId> = [];
   const layer = Layer.succeed(Persistence.EnvironmentCacheStore, {
     loadShell: () => Effect.succeedNone,
@@ -32,68 +41,197 @@ function makeCacheLayer() {
       Effect.sync(() => {
         removed.push([environmentId, cwd]);
       }),
+    ...(options.batch === false
+      ? {}
+      : {
+          removeVcsRefsBatch: (environmentId: EnvironmentId, cwds: ReadonlyArray<string>) =>
+            Effect.sync(() => {
+              batchRemoved.push([environmentId, [...cwds]]);
+            }),
+        }),
     clearVcsRefs: (environmentId) =>
       Effect.sync(() => {
         cleared.push(environmentId);
       }),
+    ...(options.listKeys === false
+      ? {}
+      : {
+          listVcsRefsCwds: (environmentId: EnvironmentId) =>
+            options.listFails === true
+              ? Effect.fail(
+                  new Persistence.ConnectionPersistenceError({
+                    operation: "load-vcs-refs",
+                    message: `Could not list cached checkouts for ${environmentId}.`,
+                  }),
+                )
+              : Effect.succeed(options.diskCwds ?? []),
+        }),
     clear: () => Effect.void,
   });
-  return { layer, removed, cleared };
+  return { layer, removed, batchRemoved, cleared };
 }
 
 describe("vcsRefInvalidation", () => {
+  it.effect("invalidates only cached linked worktrees of the same repository in one batch", () =>
+    Effect.gen(function* () {
+      const envId = EnvironmentId.make("env-1");
+      const registry = AtomRegistry.make();
+      const { layer, removed, batchRemoved, cleared } = makeCacheLayer();
+
+      recordVcsCwdRepository(registry, {
+        environmentId: envId,
+        cwd: "/repo-a",
+        repositoryId: "/repo-a/.git",
+      });
+      recordVcsCwdRepository(registry, {
+        environmentId: envId,
+        cwd: "/repo-a-wt",
+        repositoryId: "/repo-a/.git",
+      });
+      recordVcsCwdRepository(registry, {
+        environmentId: envId,
+        cwd: "/repo-b",
+        repositoryId: "/repo-b/.git",
+      });
+      recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-a" });
+      recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-a-wt" });
+      recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-b" });
+
+      yield* invalidateCachedVcsRefs(registry, {
+        environmentId: envId,
+        cwd: "/repo-a-wt",
+      }).pipe(Effect.provide(layer));
+
+      expect(cleared).toEqual([]);
+      expect(removed).toEqual([]);
+      expect(batchRemoved).toEqual([[envId, ["/repo-a", "/repo-a-wt"]]]);
+      expect(
+        registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" })).revision,
+      ).toBe(1);
+      expect(
+        registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a-wt" })).revision,
+      ).toBe(1);
+      expect(
+        registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-b" })).revision,
+      ).toBe(0);
+      expect(registry.get(vcsRefsCacheStateAtom({ environmentId: envId })).revision).toBe(0);
+      expect(
+        registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" }))
+          .persistedCacheReadable,
+      ).toBe(true);
+    }),
+  );
+
+  it.effect("falls back to per-cwd removals when the cache store has no batch method", () =>
+    Effect.gen(function* () {
+      const envId = EnvironmentId.make("env-fallback");
+      const registry = AtomRegistry.make();
+      const { layer, removed, batchRemoved } = makeCacheLayer({ batch: false });
+
+      recordVcsCwdRepository(registry, {
+        environmentId: envId,
+        cwd: "/repo-a",
+        repositoryId: "/repo-a/.git",
+      });
+      recordVcsCwdRepository(registry, {
+        environmentId: envId,
+        cwd: "/repo-a-wt",
+        repositoryId: "/repo-a/.git",
+      });
+      recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-a" });
+      recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-a-wt" });
+
+      yield* invalidateCachedVcsRefs(registry, {
+        environmentId: envId,
+        cwd: "/repo-a",
+      }).pipe(Effect.provide(layer));
+
+      expect(batchRemoved).toEqual([]);
+      expect(removed).toEqual([
+        [envId, "/repo-a"],
+        [envId, "/repo-a-wt"],
+      ]);
+      expect(
+        registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" }))
+          .persistedCacheReadable,
+      ).toBe(true);
+    }),
+  );
+
+  it.effect("skips IDB delete for affected checkouts that were never cached", () =>
+    Effect.gen(function* () {
+      const envId = EnvironmentId.make("env-uncached");
+      const registry = AtomRegistry.make();
+      const { layer, removed, batchRemoved, cleared } = makeCacheLayer();
+
+      recordVcsCwdRepository(registry, {
+        environmentId: envId,
+        cwd: "/repo-a",
+        repositoryId: "/repo-a/.git",
+      });
+      recordVcsCwdRepository(registry, {
+        environmentId: envId,
+        cwd: "/repo-a-wt",
+        repositoryId: "/repo-a/.git",
+      });
+      recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-a" });
+
+      yield* invalidateCachedVcsRefs(registry, {
+        environmentId: envId,
+        cwd: "/repo-a",
+      }).pipe(Effect.provide(layer));
+
+      // Only the cached checkout is removed; the uncached linked worktree never hit IDB.
+      expect(cleared).toEqual([]);
+      expect(removed).toEqual([]);
+      expect(batchRemoved).toEqual([[envId, ["/repo-a"]]]);
+      expect(
+        registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" }))
+          .persistedCacheReadable,
+      ).toBe(true);
+      expect(
+        registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a-wt" }))
+          .persistedCacheReadable,
+      ).toBe(true);
+      expect(
+        registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a-wt" })).revision,
+      ).toBe(1);
+    }),
+  );
+
   it.effect(
-    "invalidates only linked worktrees of the same repository while leaving unrelated repositories intact",
+    "still updates digests and bumps revisions without deleting when no affected checkout is cached",
     () =>
       Effect.gen(function* () {
-        const envId = EnvironmentId.make("env-1");
+        const envId = EnvironmentId.make("env-none-cached");
         const registry = AtomRegistry.make();
-        const { layer, removed, cleared } = makeCacheLayer();
+        const { layer, removed, batchRemoved, cleared } = makeCacheLayer();
 
         recordVcsCwdRepository(registry, {
           environmentId: envId,
           cwd: "/repo-a",
           repositoryId: "/repo-a/.git",
         });
-        recordVcsCwdRepository(registry, {
-          environmentId: envId,
-          cwd: "/repo-a-wt",
-          repositoryId: "/repo-a/.git",
-        });
-        recordVcsCwdRepository(registry, {
-          environmentId: envId,
-          cwd: "/repo-b",
-          repositoryId: "/repo-b/.git",
-        });
 
         yield* invalidateCachedVcsRefs(registry, {
           environmentId: envId,
-          cwd: "/repo-a-wt",
+          cwd: "/repo-a",
         }).pipe(Effect.provide(layer));
 
         expect(cleared).toEqual([]);
-        expect(removed).toEqual([
-          [envId, "/repo-a"],
-          [envId, "/repo-a-wt"],
-        ]);
+        expect(removed).toEqual([]);
+        expect(batchRemoved).toEqual([]);
         expect(
-          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" })).revision,
-        ).toBe(1);
-        expect(
-          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a-wt" })).revision,
-        ).toBe(1);
-        expect(
-          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-b" })).revision,
-        ).toBe(0);
-        expect(registry.get(vcsRefsCacheStateAtom({ environmentId: envId })).revision).toBe(0);
+          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" })),
+        ).toMatchObject({ revision: 1, persistedCacheReadable: true });
       }),
   );
 
-  it.effect("falls back to environment-wide clear when a checkout's repositoryId is unknown", () =>
+  it.effect("skips environment-wide clear when hydration confirms nothing is cached", () =>
     Effect.gen(function* () {
       const envId = EnvironmentId.make("env-2");
       const registry = AtomRegistry.make();
-      const { layer, removed, cleared } = makeCacheLayer();
+      const { layer, removed, batchRemoved, cleared } = makeCacheLayer();
 
       recordVcsCwdRepository(registry, {
         environmentId: envId,
@@ -106,12 +244,203 @@ describe("vcsRefInvalidation", () => {
         cwd: "/unknown-wt",
       }).pipe(Effect.provide(layer));
 
-      expect(cleared).toEqual([envId]);
+      expect(cleared).toEqual([]);
       expect(removed).toEqual([]);
-      expect(registry.get(vcsRefsCacheStateAtom({ environmentId: envId })).revision).toBe(1);
+      expect(batchRemoved).toEqual([]);
+      expect(registry.get(vcsRefsCacheStateAtom({ environmentId: envId }))).toMatchObject({
+        revision: 1,
+        persistedCacheReadable: true,
+      });
       expect(
         registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" })).revision,
       ).toBe(1);
+    }),
+  );
+
+  it.effect("clears environment-wide cache once when cached checkouts exist", () =>
+    Effect.gen(function* () {
+      const envId = EnvironmentId.make("env-clear");
+      const registry = AtomRegistry.make();
+      const { layer, cleared } = makeCacheLayer();
+
+      recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-a" });
+      yield* invalidateCachedVcsRefs(registry, {
+        environmentId: envId,
+        cwd: "/unknown-wt",
+      }).pipe(Effect.provide(layer));
+
+      expect(cleared).toEqual([envId]);
+      expect(registry.get(vcsRefsCacheStateAtom({ environmentId: envId }))).toMatchObject({
+        revision: 1,
+        persistedCacheReadable: true,
+      });
+
+      // The cleared rows are forgotten, so a second unknown checkout skips IDB as well.
+      yield* invalidateCachedVcsRefs(registry, {
+        environmentId: envId,
+        cwd: "/unknown-wt",
+      }).pipe(Effect.provide(layer));
+
+      expect(cleared).toEqual([envId]);
+      expect(registry.get(vcsRefsCacheStateAtom({ environmentId: envId }))).toMatchObject({
+        revision: 2,
+        persistedCacheReadable: true,
+      });
+    }),
+  );
+
+  it.effect(
+    "hydrates persisted checkouts from the cache before invalidating in a new session",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-hydrate");
+        const registry = AtomRegistry.make();
+        const { layer, removed, batchRemoved, cleared } = makeCacheLayer({
+          diskCwds: ["/repo-a"],
+        });
+
+        // An earlier session persisted /repo-a; this session has not touched it in memory yet.
+        recordVcsCwdRepository(registry, {
+          environmentId: envId,
+          cwd: "/repo-a",
+          repositoryId: "/repo-a/.git",
+        });
+
+        yield* invalidateCachedVcsRefs(registry, {
+          environmentId: envId,
+          cwd: "/repo-a",
+        }).pipe(Effect.provide(layer));
+
+        expect(cleared).toEqual([]);
+        expect(removed).toEqual([]);
+        expect(batchRemoved).toEqual([[envId, ["/repo-a"]]]);
+        expect(
+          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" }))
+            .persistedCacheReadable,
+        ).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "triggers no readwrite delete for a checkout the hydrated cache confirms is absent",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-hydrated-absent");
+        const registry = AtomRegistry.make();
+        const { layer, removed, batchRemoved, cleared } = makeCacheLayer({ diskCwds: [] });
+
+        recordVcsCwdRepository(registry, {
+          environmentId: envId,
+          cwd: "/repo-a",
+          repositoryId: "/repo-a/.git",
+        });
+
+        yield* invalidateCachedVcsRefs(registry, {
+          environmentId: envId,
+          cwd: "/repo-a",
+        }).pipe(Effect.provide(layer));
+
+        expect(cleared).toEqual([]);
+        expect(removed).toEqual([]);
+        expect(batchRemoved).toEqual([]);
+        expect(
+          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" })),
+        ).toMatchObject({ revision: 1, persistedCacheReadable: true });
+      }),
+  );
+
+  it.effect(
+    "conservatively deletes affected worktrees when hydration listing fails for a known repository",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-known-repo-list-fail");
+        const registry = AtomRegistry.make();
+        const { layer, removed, batchRemoved, cleared } = makeCacheLayer({ listFails: true });
+
+        recordVcsCwdRepository(registry, {
+          environmentId: envId,
+          cwd: "/repo-a",
+          repositoryId: "/repo-a/.git",
+        });
+        recordVcsCwdRepository(registry, {
+          environmentId: envId,
+          cwd: "/repo-a-wt",
+          repositoryId: "/repo-a/.git",
+        });
+
+        yield* invalidateCachedVcsRefs(registry, {
+          environmentId: envId,
+          cwd: "/repo-a",
+        }).pipe(Effect.provide(layer));
+
+        expect(cleared).toEqual([]);
+        expect(removed).toEqual([]);
+        expect(batchRemoved).toEqual([[envId, ["/repo-a", "/repo-a-wt"]]]);
+        expect(
+          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" }))
+            .persistedCacheReadable,
+        ).toBe(true);
+        expect(
+          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a-wt" }))
+            .persistedCacheReadable,
+        ).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "conservatively deletes affected worktrees when listVcsRefsCwds is unavailable for a known repository",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-known-repo-no-list");
+        const registry = AtomRegistry.make();
+        const { layer, removed, batchRemoved, cleared } = makeCacheLayer({ listKeys: false });
+
+        recordVcsCwdRepository(registry, {
+          environmentId: envId,
+          cwd: "/repo-a",
+          repositoryId: "/repo-a/.git",
+        });
+        recordVcsCwdRepository(registry, {
+          environmentId: envId,
+          cwd: "/repo-a-wt",
+          repositoryId: "/repo-a/.git",
+        });
+
+        yield* invalidateCachedVcsRefs(registry, {
+          environmentId: envId,
+          cwd: "/repo-a",
+        }).pipe(Effect.provide(layer));
+
+        expect(cleared).toEqual([]);
+        expect(removed).toEqual([]);
+        expect(batchRemoved).toEqual([[envId, ["/repo-a", "/repo-a-wt"]]]);
+        expect(
+          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" }))
+            .persistedCacheReadable,
+        ).toBe(true);
+        expect(
+          registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a-wt" }))
+            .persistedCacheReadable,
+        ).toBe(true);
+      }),
+  );
+
+  it.effect("falls back to clearing disk rows when listing persisted checkouts fails", () =>
+    Effect.gen(function* () {
+      const envId = EnvironmentId.make("env-hydrate-fail");
+      const registry = AtomRegistry.make();
+      const { layer, cleared } = makeCacheLayer({ listFails: true });
+
+      yield* invalidateCachedVcsRefs(registry, {
+        environmentId: envId,
+        cwd: "/unknown-wt",
+      }).pipe(Effect.provide(layer));
+
+      expect(cleared).toEqual([envId]);
+      expect(registry.get(vcsRefsCacheStateAtom({ environmentId: envId }))).toMatchObject({
+        revision: 1,
+        persistedCacheReadable: true,
+      });
     }),
   );
 
@@ -121,7 +450,7 @@ describe("vcsRefInvalidation", () => {
       Effect.gen(function* () {
         const envId = EnvironmentId.make("env-3");
         const registry = AtomRegistry.make();
-        const { layer, removed, cleared } = makeCacheLayer();
+        const { layer, removed, batchRemoved, cleared } = makeCacheLayer();
 
         recordVcsCwdRepository(registry, {
           environmentId: envId,
@@ -133,6 +462,8 @@ describe("vcsRefInvalidation", () => {
           cwd: "/repo-b",
           repositoryId: "/repo-b/.git",
         });
+        recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-a" });
+        recordVcsRefsCached(registry, { environmentId: envId, cwd: "/repo-b" });
 
         yield* invalidateCachedVcsRefsIfChanged(
           registry,
@@ -157,10 +488,10 @@ describe("vcsRefInvalidation", () => {
         ).pipe(Effect.provide(layer));
 
         expect(cleared).toEqual([]);
-        expect(removed).toEqual([
-          [envId, "/repo-a"],
-          [envId, "/repo-b"],
-          [envId, "/repo-a"],
+        expect(removed).toEqual([]);
+        expect(batchRemoved).toEqual([
+          [envId, ["/repo-a"]],
+          [envId, ["/repo-b"]],
         ]);
         expect(
           registry.get(vcsRefsCacheStateAtom({ environmentId: envId, cwd: "/repo-a" })).revision,

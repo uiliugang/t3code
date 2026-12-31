@@ -195,6 +195,7 @@ export function MarkdownTableSheet(props: {
           </View>
         </View>
         <ScrollView
+          nestedScrollEnabled
           className="flex-1"
           contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "automatic" : "never"}
           contentContainerStyle={{

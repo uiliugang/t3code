@@ -214,7 +214,10 @@ function streamedThreadId(event: ProviderAdapter.ProviderAdapterEvent): ThreadId
 }
 
 function childTurnsContinue(terminal: ProviderTerminalEvent): boolean {
-  return terminal.status === "failed" && terminal.childTurnsContinue === true;
+  return (
+    (terminal.status === "failed" || terminal.status === "interrupted") &&
+    terminal.childTurnsContinue === true
+  );
 }
 
 function emptyOpenRunOwnedSubagentProjection(): OpenRunOwnedSubagentProjection {
@@ -1312,7 +1315,8 @@ export const layer: Layer.Layer<
       // Side chats and read-only shared delegations share the parent's worktree; a snapshot would capture the parent's edits.
       if (
         input.appThread.lineage.sideChat === true ||
-        input.appThread.lineage.readOnlyWorkspace === true
+        input.appThread.lineage.readOnlyWorkspace === true ||
+        input.appThread.lineage.sharedReadOnly === true
       )
         return;
       yield* checkpointService

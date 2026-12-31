@@ -36,7 +36,9 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import { makeWsRpcProtocolClient, type WsRpcProtocolClient } from "../rpc/protocol.ts";
 import {
+  RpcPermissionGuard,
   request,
+  requestGuarded,
   runStream,
   subscribe,
   refreshVcsBranch,
@@ -728,6 +730,16 @@ it.effect(
                 ),
               );
             }
+            if (message.tag === WS_METHODS.vcsCreateWorktree) {
+              return writeResponse(clientId, {
+                _tag: "Exit",
+                requestId: message.id,
+                exit: {
+                  _tag: "Success",
+                  value: { worktree: { path: "/tmp/wt", refName: "main" } },
+                },
+              });
+            }
             return Effect.void;
           },
           supportsAck: false,
@@ -765,6 +777,28 @@ it.effect(
       yield* Deferred.await(searchSent);
       yield* Fiber.interrupt(searchFiber);
 
+      yield* requestGuarded(WS_METHODS.vcsCreateWorktree, {
+        cwd: "/repo",
+        refName: "main",
+        path: null,
+        ahead: true,
+      }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+        Effect.withTracer(tracer),
+        Effect.withTracerEnabled(true),
+      );
+      yield* requestGuarded(WS_METHODS.vcsCreateWorktree, {
+        cwd: "/repo",
+        refName: "main",
+        path: null,
+      }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+        Effect.withTracer(tracer),
+        Effect.withTracerEnabled(true),
+      );
+
       const commandRpcSpan = spans.find(
         (span) => span.name === ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput,
       );
@@ -782,6 +816,14 @@ it.effect(
           span.name === "EnvironmentRpc.subscribe" &&
           span.attributes.get("rpc.method") === ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
       );
+      const createWorktreeRpcSpans = spans.filter(
+        (span) => span.name === WS_METHODS.vcsCreateWorktree,
+      );
+      const createWorktreeWrapperSpans = spans.filter(
+        (span) =>
+          span.name === "EnvironmentRpc.request" &&
+          span.attributes.get("rpc.method") === WS_METHODS.vcsCreateWorktree,
+      );
 
       expect(commandRpcSpan?.attributes.get("t3.trace.long_lived")).toBe(true);
       expect(commandWrapperSpan?.attributes.get("t3.trace.long_lived")).toBe(true);
@@ -790,5 +832,11 @@ it.effect(
       expect(searchRpcSpan?.attributes.has("t3.trace.long_lived")).toBe(false);
       expect(searchWrapperSpan).toBeDefined();
       expect(searchWrapperSpan?.attributes.has("t3.trace.long_lived")).toBe(false);
+      expect(createWorktreeRpcSpans).toHaveLength(2);
+      expect(createWorktreeWrapperSpans).toHaveLength(2);
+      expect(createWorktreeRpcSpans[0]?.attributes.get("t3.trace.long_lived")).toBe(true);
+      expect(createWorktreeWrapperSpans[0]?.attributes.get("t3.trace.long_lived")).toBe(true);
+      expect(createWorktreeRpcSpans[1]?.attributes.has("t3.trace.long_lived")).toBe(false);
+      expect(createWorktreeWrapperSpans[1]?.attributes.has("t3.trace.long_lived")).toBe(false);
     }),
 );

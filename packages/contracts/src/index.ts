@@ -108,4 +108,5 @@ export * from "./wechat.ts";
 export * from "./speech.ts";
 
 export * from "./workItem.ts";
+export * from "./verification.ts";
 export * from "./noiseGuest.ts";

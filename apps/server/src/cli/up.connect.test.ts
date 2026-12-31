@@ -18,11 +18,64 @@ import * as BootService from "../cloud/bootService.ts";
 import * as CliState from "../cloud/CliState.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveCliAuthConfig } from "./config.ts";
-import { UpConnectHooks, upCommand } from "./up.ts";
+import { UpConnectHooks, connectCommand, upCommand } from "./up.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
   "t3 up with T3 Connect",
   (it) => {
+    it.effect(
+      "allows --relay without Clerk configuration and keeps the key out of the service environment",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-up-personal-" });
+          const relayUrl = "https://my-relay.example.test";
+          const selected: string[] = [];
+          const service = BootService.BootService.of({
+            status: Effect.succeed({
+              supported: false,
+              installed: false,
+              current: false,
+              unitPath: "",
+              logPath: "",
+            }),
+            withStopped: (operation) => operation,
+            restart: Effect.succeed("skipped"),
+            install: () => Effect.die("unexpected service install"),
+            uninstall: Effect.succeed(false),
+          });
+          yield* Command.runWith(connectCommand, { version: packageJson.version })([
+            "--base-dir",
+            baseDir,
+            "--relay",
+            relayUrl,
+          ]).pipe(
+            Effect.provideService(BootService.BootService, service),
+            Effect.provideService(UpConnectHooks, {
+              hasCloudPublicConfig: false,
+              linkEnvironmentForConnect: (options) =>
+                Effect.sync(() => {
+                  selected.push(Option.getOrThrow(options.relay!));
+                  return { identity: "personal" };
+                }),
+              disconnectCloud: () => Effect.die("unexpected disconnect"),
+            }),
+            Effect.provideService(HostProcess.Environment, {}),
+            Effect.provide(
+              Layer.mergeAll(
+                ConfigProvider.layer(
+                  ConfigProvider.fromEnv({ env: { T3CODE_RELAY_TOKEN: "test-master-key" } }),
+                ),
+                Layer.fresh(TestConsole.layer),
+                FetchHttpClient.layer,
+              ),
+            ),
+          );
+          expect(selected).toEqual([relayUrl]);
+          expect(yield* fs.readFileString(`${baseDir}/service.env`)).toBe("T3CODE_LAN=false\n");
+        }),
+    );
+
     it.effect("a failed restart after --connect undoes it, then restarts", () =>
       Effect.gen(function* () {
         const events: Array<string> = [];

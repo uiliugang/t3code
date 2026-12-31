@@ -163,6 +163,18 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverRefreshUsageRates]: "server",
   [WS_METHODS.serverSignalProcess]: "server",
   [WS_METHODS.serverReportClientActivity]: "server",
+  [WS_METHODS.verificationApproveSpec]: "verification",
+  [WS_METHODS.verificationRevokeSpec]: "verification",
+  [WS_METHODS.verificationStart]: "verification",
+  [WS_METHODS.verificationReverify]: "verification",
+  [WS_METHODS.verificationPause]: "verification",
+  [WS_METHODS.verificationResume]: "verification",
+  [WS_METHODS.verificationCancel]: "verification",
+  [WS_METHODS.verificationInspectProject]: "verification",
+  [WS_METHODS.verificationGetRun]: "verification",
+  [WS_METHODS.verificationListAttempts]: "verification",
+  [WS_METHODS.verificationGetAttemptLog]: "verification",
+  [WS_METHODS.verificationSubscribeRun]: "verification",
   [WS_METHODS.workItemsSubscribe]: "workItems",
   [WS_METHODS.workItemsMutate]: "workItems",
   [WS_METHODS.workItemsGenerateDraft]: "workItems",
@@ -467,11 +479,19 @@ export const makeRpcInstrumentationLayer = (client: {
   };
   return Layer.succeed(RpcInstrumentation)((effect, { rpc, payload }) => {
     const method = rpc._tag;
-    // Open for minutes by design, so it would only skew the timings.
-    if ((payload as { ahead?: boolean } | undefined)?.ahead) return effect;
-    const measured = effect.pipe(
-      withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
-    );
+    const isAheadWorktree =
+      method === WS_METHODS.vcsCreateWorktree &&
+      (payload as { ahead?: boolean } | undefined)?.ahead === true;
+    // Open for minutes by design, so exclude it from RPC latency histograms while keeping a detached root span.
+    const measured = isAheadWorktree
+      ? effect
+      : effect.pipe(
+          withMetrics({
+            counter: rpcRequestsTotal,
+            timer: rpcRequestDuration,
+            attributes: { method },
+          }),
+        );
 
     if (RPC_METHODS_WITH_TRACING_DISABLED.has(method)) {
       return measured.pipe(Effect.provideService(References.TracerEnabled, false));
@@ -495,7 +515,7 @@ export const makeRpcInstrumentationLayer = (client: {
               "rpc.method": method,
               "rpc.aggregate": RPC_AGGREGATES[method as WsRpcMethod],
               ...(ROUTINE_RPC_METHODS.has(method) ? routineSpan : {}),
-              ...(isLongLivedStream ? LONG_LIVED_SPAN_ATTRIBUTES : {}),
+              ...(isLongLivedStream || isAheadWorktree ? LONG_LIVED_SPAN_ATTRIBUTES : {}),
             },
           }),
         ),

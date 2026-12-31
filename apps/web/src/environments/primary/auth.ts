@@ -24,7 +24,7 @@ import {
 } from "@t3tools/shared/remote";
 
 import { PrimaryEnvironmentHttpClient } from "./httpClient";
-import { readDesktopPrimaryBearerToken } from "./desktopAuth";
+import { readDesktopPrimaryBearerToken, refreshDesktopPrimaryBearerToken } from "./desktopAuth";
 import { runPrimaryHttp } from "../../lib/runtime";
 import { getMessages, msg } from "gt-react";
 
@@ -208,11 +208,7 @@ export const requestSessionStateEffect = Effect.gen(function* () {
   const token = yield* Effect.promise(() => readDesktopPrimaryBearerToken().catch(() => null));
   const session = yield* request;
   if (session.authenticated || !token) return session;
-  yield* Effect.promise(
-    () =>
-      window.desktopBridge?.getLocalEnvironmentBearerToken(token).catch(() => null) ??
-      Promise.resolve(null),
-  );
+  yield* Effect.promise(() => refreshDesktopPrimaryBearerToken(token).catch(() => null));
   return yield* request;
 });
 

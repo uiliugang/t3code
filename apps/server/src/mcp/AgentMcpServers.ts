@@ -260,6 +260,12 @@ const configFiles = Effect.gen(function* () {
       parse: parseMcpServersJson,
     },
     {
+      agent: "GitHub Copilot",
+      driver: ProviderDriverKind.make("githubCopilot"),
+      path: path.join(dir("COPILOT_HOME", ".copilot"), "mcp-config.json"),
+      parse: parseMcpServersJson,
+    },
+    {
       agent: "Antigravity",
       driver: ProviderDriverKind.make("antigravity"),
       path: path.join(home, ".gemini", "antigravity", "mcp_config.json"),

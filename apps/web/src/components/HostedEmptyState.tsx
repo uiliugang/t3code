@@ -1,11 +1,13 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useAuth } from "@clerk/react";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { T } from "gt-react";
 import { Link } from "@tanstack/react-router";
 import { CheckIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { APP_DISPLAY_NAME, DESKTOP_DOWNLOAD_URL } from "~/branding";
+import { personalRelays } from "~/cloud/personalRelay";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "../env";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
@@ -49,7 +51,7 @@ export function HostedEmptyState() {
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            {localEnvironmentOff ? (
+            {localEnvironmentOff || personalRelays.length > 0 ? (
               <Button render={<Link to="/settings/connections" />} size="sm">
                 {t("Open Environments")}
               </Button>
@@ -58,6 +60,13 @@ export function HostedEmptyState() {
                 {cloudEnabled ? <T3ConnectSteps /> : <PairingSteps />}
               </ol>
             )}
+            <Button
+              render={<Link to="/settings/access" hash="relay-mode" />}
+              variant="ghost"
+              size="sm"
+            >
+              {personalRelays.length > 0 ? <T>Relay accounts</T> : <T>Use a personal relay</T>}
+            </Button>
           </EmptyContent>
         </Empty>
       </div>

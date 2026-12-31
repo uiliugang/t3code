@@ -1,0 +1,233 @@
+{
+  "schemaVersion": "1.0.0",
+  "suite": "agent-memory-cloudide-benchmark",
+  "description": "Portable CloudIDE-ready Agent Memory benchmark comparing T3 Code Bot Memory (Lexical & Hybrid local_onnx) against mainstream open-source memory frameworks with strict write-cost track separation.",
+  "cloudIdeDefaults": {
+    "benchHome": "${HOME}/.cache/t3-bench/memory",
+    "t3IsolatedStateDir": "${HOME}/.cache/t3-bench/memory/t3-state",
+    "forbiddenCleanupPaths": ["${HOME}/.t3/userdata", "${HOME}/.t3/secrets", "${HOME}/.ssh"],
+    "requiredDiskFreeMB": 3000,
+    "recommendedRamMB": 4096
+  },
+  "exitCodes": {
+    "0": "SUCCESS: All runnable arms in requested tracks completed and reports were emitted.",
+    "2": "INVALID_ARGS: Bad CLI arguments or missing required flags.",
+    "10": "ENV_PROBE_FAILED: Missing baseline Python3/curl or unsupported OS.",
+    "11": "MISSING_T3_REPO: T3 Code arm selected but --t3-repo path is invalid.",
+    "20": "PARTIAL_SUCCESS: At least one arm passed and at least one arm was skipped/failed.",
+    "30": "ALL_ARMS_FAILED: No arm produced valid results."
+  },
+  "fairnessInvariants": [
+    "Track A ($0 write-time LLM extraction) and Track B (write-time LLM/graph extraction) are always reported in separate sections with explicit write-cost annotations.",
+    "All arms ingest the exact same corpus JSON (same timestamps/ageDays, scopes, updates, and governance payloads) and are evaluated with Top-K=5 by the same grader.",
+    "T3 Code Bot Memory arms run real BotMemoryService + BotMemoryStore + BotMemoryEmbeddingService over isolated in-memory/temp SQLite with zero mocks and never touch ~/.t3/userdata.",
+    "Each Python memory framework installs into its own isolated uv virtualenv ($BENCH_HOME/venvs/<arm>) to prevent pydantic/numpy/lancedb dependency conflicts.",
+    "No synthetic placeholder scores: if OPENAI_API_KEY (or local Ollama base URL) is missing, Track B arms are marked skipped with explicit reason."
+  ],
+  "tracks": {
+    "track_a_zero_write_llm": {
+      "label": "Track A: Zero Write-Time LLM Cost ($0 extraction, runs fully offline/local on CloudIDE)",
+      "requiresLlmKey": false
+    },
+    "track_b_llm_frameworks": {
+      "label": "Track B: Mainstream LLM/Graph Memory Frameworks (requires LLM API key or local OpenAI-compatible endpoint)",
+      "requiresLlmKey": true
+    },
+    "track_c_public_e2e": {
+      "label": "Track C: Optional Large Public Datasets (LongMemEval-S / PerLTQA-zh / LoCoMo + Full-Context bound)",
+      "requiresLlmKey": true
+    }
+  },
+  "arms": [
+    {
+      "id": "t3code-lexical",
+      "displayName": "T3 Code Bot Memory (Lexical, mode=off)",
+      "track": "track_a_zero_write_llm",
+      "role": "subject",
+      "runtime": "node",
+      "storage": "sqlite-fts5-trigram-cjk",
+      "writeLlmCost": "zero",
+      "requiresDocker": false,
+      "requiresLlmKey": false,
+      "requiresEmbeddingModel": false,
+      "cloudIdeSupport": "full",
+      "notes": "Real BotMemoryService + SQLite Migrations (FTS5 trigram + unicode61 CJK/2-char ASCII + 4-layer scope + conflict guard + 12-rule redaction + hard context budget)."
+    },
+    {
+      "id": "t3code-hybrid",
+      "displayName": "T3 Code Bot Memory (Hybrid, mode=local_onnx)",
+      "track": "track_a_zero_write_llm",
+      "role": "subject",
+      "runtime": "node",
+      "storage": "sqlite-fts5-plus-int8-onnx",
+      "embeddingModel": "Xenova/multilingual-e5-small (q8, Int8 384-dim)",
+      "writeLlmCost": "zero",
+      "requiresDocker": false,
+      "requiresLlmKey": false,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "full",
+      "notes": "Real BotMemoryService + BotMemoryEmbeddingService with two-stage Int8 scan and calibrated router/auto gating."
+    },
+    {
+      "id": "legacy-memory-md",
+      "displayName": "Legacy Flat MEMORY.md (4 KB truncation)",
+      "track": "track_a_zero_write_llm",
+      "role": "baseline",
+      "runtime": "python-stdlib",
+      "storage": "flat-markdown-4kb",
+      "writeLlmCost": "zero",
+      "requiresDocker": false,
+      "requiresLlmKey": false,
+      "requiresEmbeddingModel": false,
+      "cloudIdeSupport": "full"
+    },
+    {
+      "id": "bm25-fts5",
+      "displayName": "Plain SQLite FTS5 BM25",
+      "track": "track_a_zero_write_llm",
+      "role": "baseline",
+      "runtime": "python-stdlib",
+      "storage": "sqlite-fts5",
+      "writeLlmCost": "zero",
+      "requiresDocker": false,
+      "requiresLlmKey": false,
+      "requiresEmbeddingModel": false,
+      "cloudIdeSupport": "full"
+    },
+    {
+      "id": "dense-rag-e5",
+      "displayName": "Dense RAG Only (multilingual-e5-small)",
+      "track": "track_a_zero_write_llm",
+      "role": "baseline",
+      "runtime": "python-venv",
+      "venv": "dense-rag",
+      "packages": ["fastembed", "numpy"],
+      "storage": "in-memory-cosine",
+      "embeddingModel": "intfloat/multilingual-e5-small",
+      "writeLlmCost": "zero",
+      "requiresDocker": false,
+      "requiresLlmKey": false,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "full"
+    },
+    {
+      "id": "openclaw-style",
+      "displayName": "OpenClaw-Style (Markdown + SQLite Hybrid + 30d Decay)",
+      "track": "track_a_zero_write_llm",
+      "role": "competitor-paradigm",
+      "runtime": "python-venv",
+      "venv": "dense-rag",
+      "storage": "markdown-plus-sqlite-hybrid",
+      "writeLlmCost": "zero",
+      "requiresDocker": false,
+      "requiresLlmKey": false,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "full",
+      "notes": "Models file-first Markdown + SQLite FTS5 + 0.7v/0.3t fusion + 30-day half-life decay + MMR (falls back to lexical+decay if dense venv absent)."
+    },
+    {
+      "id": "mem0-local",
+      "displayName": "Mem0 (mem0ai + embedded LanceDB/Qdrant)",
+      "track": "track_b_llm_frameworks",
+      "role": "competitor",
+      "runtime": "python-venv",
+      "venv": "mem0",
+      "packages": ["mem0ai", "lancedb"],
+      "storage": "embedded-lancedb",
+      "writeLlmCost": "high-per-turn-extraction",
+      "requiresDocker": false,
+      "requiresLlmKey": true,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "with-api-key"
+    },
+    {
+      "id": "graphiti-relate",
+      "displayName": "Zep / Graphiti (graphiti-core[relate], zero-Docker)",
+      "track": "track_b_llm_frameworks",
+      "role": "competitor",
+      "runtime": "python-venv",
+      "venv": "graphiti",
+      "packages": ["graphiti-core[relate]"],
+      "storage": "embedded-relate-temporal-kg",
+      "writeLlmCost": "high-temporal-kg-extraction",
+      "requiresDocker": false,
+      "requiresLlmKey": true,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "with-api-key",
+      "notes": "Uses RelateDriver embedded storage instead of deprecated Kuzu driver."
+    },
+    {
+      "id": "cognee-local",
+      "displayName": "Cognee (local SQLite + LanceDB + Ladybug)",
+      "track": "track_b_llm_frameworks",
+      "role": "competitor",
+      "runtime": "python-venv",
+      "venv": "cognee",
+      "packages": ["cognee"],
+      "storage": "sqlite-lancedb-ladybug",
+      "writeLlmCost": "high-cognify-kg-extraction",
+      "requiresDocker": false,
+      "requiresLlmKey": true,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "with-api-key"
+    },
+    {
+      "id": "letta-local",
+      "displayName": "Letta (formerly MemGPT, local runtime)",
+      "track": "track_b_llm_frameworks",
+      "role": "competitor",
+      "runtime": "python-venv",
+      "venv": "letta",
+      "packages": ["letta"],
+      "storage": "local-sqlite-blocks",
+      "writeLlmCost": "query-and-self-edit-turns",
+      "requiresDocker": false,
+      "requiresLlmKey": true,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "with-api-key"
+    },
+    {
+      "id": "langmem-local",
+      "displayName": "LangMem (LangGraph InMemoryStore)",
+      "track": "track_b_llm_frameworks",
+      "role": "competitor",
+      "runtime": "python-venv",
+      "venv": "langmem",
+      "packages": ["langmem", "langgraph"],
+      "storage": "langgraph-inmemory-store",
+      "writeLlmCost": "medium-manager-extraction",
+      "requiresDocker": false,
+      "requiresLlmKey": true,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "with-api-key"
+    },
+    {
+      "id": "hindsight-local",
+      "displayName": "Hindsight (hindsight-all embedded PG+pgvector)",
+      "track": "track_b_llm_frameworks",
+      "role": "competitor-optional-heavy",
+      "runtime": "python-venv",
+      "venv": "hindsight",
+      "packages": ["hindsight-all"],
+      "storage": "embedded-postgres-pgvector",
+      "writeLlmCost": "high-retain-reflect",
+      "requiresDocker": false,
+      "requiresLlmKey": true,
+      "requiresEmbeddingModel": true,
+      "cloudIdeSupport": "conditional-heavy",
+      "notes": "Requires >=4 GB RAM for embedded PostgreSQL + pgvector."
+    }
+  ],
+  "evaluationDimensions": [
+    "single_hop_recall",
+    "cjk_and_code_tokens",
+    "scope_isolation",
+    "knowledge_update",
+    "abstention_negative",
+    "ood_zero_overlap",
+    "temporal_and_pinned_decay",
+    "governance_secret_redaction",
+    "governance_conflict_guard",
+    "scale_latency_p50_p95"
+  ]
+}

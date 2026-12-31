@@ -1131,7 +1131,10 @@ function AgentMcpServerRows({
       <SettingsRow
         title={<T>No MCP servers found</T>}
         description={
-          <T>None of Claude, Codex, Grok Build or Antigravity names one in its config.</T>
+          <T>
+            None of Claude, Codex, Grok Build, GitHub Copilot or Antigravity names one in its
+            config.
+          </T>
         }
       />,
     );

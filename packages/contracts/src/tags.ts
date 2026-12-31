@@ -1,3 +1,4 @@
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -89,6 +90,13 @@ const TagDraftScopeRepositoryKeys = Schema.Array(TrimmedNonEmptyString).check(
 
 const TagDraftScopePreferenceFields = {
   preferredEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
+  rememberLastSelection: Schema.optionalKey(Schema.Boolean),
+  lastSelection: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      repositoryKeys: TagDraftScopeRepositoryKeys,
+    }),
+  ),
 };
 
 export const TagDraftScopeDefault = Schema.Union([
@@ -136,34 +144,36 @@ export function normalizeTagDraftScopeDefault(
 ): TagDraftScopeDefault | null {
   if (value == null) return null;
   const preferredEnvironmentId = normalizePreferredEnvironmentId(value.preferredEnvironmentId);
-  const envField = preferredEnvironmentId === null ? {} : { preferredEnvironmentId };
+  const lastEnvironmentId = normalizePreferredEnvironmentId(value.lastSelection?.environmentId);
+  const preferences = {
+    ...(preferredEnvironmentId === null ? {} : { preferredEnvironmentId }),
+    ...(value.rememberLastSelection ? { rememberLastSelection: true } : {}),
+    ...(lastEnvironmentId === null
+      ? {}
+      : {
+          lastSelection: {
+            environmentId: lastEnvironmentId,
+            repositoryKeys: normalizeDraftScopeRepositoryKeys(value.lastSelection?.repositoryKeys),
+          },
+        }),
+  };
   if (value.mode === "scratch") {
-    return { mode: "scratch", ...envField };
+    return { mode: "scratch", ...preferences };
   }
   const repositoryKeys = normalizeDraftScopeRepositoryKeys(value.repositoryKeys);
-  if (value.mode === "repositories") {
-    if (repositoryKeys.length === 0) {
-      return preferredEnvironmentId === null ? null : { mode: "auto", preferredEnvironmentId };
-    }
-    return {
-      mode: "repositories",
-      ...envField,
-      repositoryKeys,
-    };
+  if (value.mode === "repositories" && (repositoryKeys.length > 0 || value.rememberLastSelection)) {
+    return { mode: "repositories", ...preferences, repositoryKeys };
   }
-  if (value.mode === "ask") {
-    return {
-      mode: "ask",
-      ...envField,
-      ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
-    };
-  }
-  if (preferredEnvironmentId === null && repositoryKeys.length === 0) {
+  if (
+    value.mode !== "ask" &&
+    repositoryKeys.length === 0 &&
+    Object.keys(preferences).length === 0
+  ) {
     return null;
   }
   return {
-    mode: "auto",
-    ...envField,
+    mode: value.mode === "ask" ? "ask" : "auto",
+    ...preferences,
     ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
   };
 }
@@ -188,29 +198,11 @@ export function resolveTagPreferredRepositoryKeys(
   return resolved.repositoryKeys ?? [];
 }
 
-function tagDraftScopeDefaultsEqual(
+export function tagDraftScopeDefaultsEqual(
   left: TagDraftScopeDefault | null | undefined,
   right: TagDraftScopeDefault | null | undefined,
 ): boolean {
-  const normalizedLeft = normalizeTagDraftScopeDefault(left);
-  const normalizedRight = normalizeTagDraftScopeDefault(right);
-  if (normalizedLeft === null || normalizedRight === null) {
-    return normalizedLeft === normalizedRight;
-  }
-  if (normalizedLeft.mode !== normalizedRight.mode) return false;
-  if (
-    (normalizedLeft.preferredEnvironmentId ?? null) !==
-    (normalizedRight.preferredEnvironmentId ?? null)
-  ) {
-    return false;
-  }
-  const leftKeys = normalizedLeft.mode === "scratch" ? [] : (normalizedLeft.repositoryKeys ?? []);
-  const rightKeys =
-    normalizedRight.mode === "scratch" ? [] : (normalizedRight.repositoryKeys ?? []);
-  if (leftKeys.length !== rightKeys.length) {
-    return false;
-  }
-  return leftKeys.every((key, index) => key === rightKeys[index]);
+  return Equal.equals(normalizeTagDraftScopeDefault(left), normalizeTagDraftScopeDefault(right));
 }
 
 export const TagId = TrimmedNonEmptyString.check(Schema.isMaxLength(TAG_ID_MAX_LENGTH)).pipe(

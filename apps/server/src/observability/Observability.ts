@@ -64,6 +64,21 @@ export const layer = Layer.unwrap(
                 resource,
               }).pipe(Effect.provide(OtlpExportFailures.layer("traces")));
 
+        const clientSink = yield* makeTraceSink({
+          filePath: config.clientTracePath,
+          maxBytes: config.traceMaxBytes,
+          maxFiles: config.traceMaxFiles,
+          batchWindowMs: config.traceBatchWindowMs,
+          onFlush: (stats) =>
+            attribution.record({
+              component: "client-trace",
+              operation: "append",
+              logicalWriteBytes: stats.logicalWriteBytes,
+              count: stats.count,
+              durationMs: stats.durationMs,
+            }),
+        });
+
         const sampleRoutineSpans = ServerConfig.sampleRoutineSpans(config);
         const tracer = yield* makeLocalFileTracer({
           filePath: config.serverTracePath,
@@ -80,7 +95,7 @@ export const layer = Layer.unwrap(
 
         return Layer.mergeAll(
           Layer.succeed(Tracer.Tracer, heapAttribution.tracer),
-          BrowserTraceCollector.layer(sink, { sampleRoutineSpans }),
+          BrowserTraceCollector.layer(clientSink, { sampleRoutineSpans }),
         );
       }),
     ).pipe(Layer.provide(OtlpExporter.layerFlusher), Layer.provideMerge(layerSerialization));

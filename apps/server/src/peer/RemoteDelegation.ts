@@ -2,6 +2,7 @@ import {
   canonicalJsonDigest,
   CommandId,
   type DelegatedTaskAttachedLocalDiff,
+  type DelegatedTaskContextSource,
   type DelegatedTaskFallbackAttribution,
   type EnvironmentId,
   MessageId,
@@ -30,9 +31,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -43,6 +42,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
@@ -62,7 +62,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
-import { forkParked } from "../serverActivation.ts";
+import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import { remoteQuestionNotice } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -114,6 +114,7 @@ export interface RemoteDelegationExtra {
   readonly remotePrompt?: string | undefined;
   readonly fallbackAttribution?: DelegatedTaskFallbackAttribution | undefined;
   readonly attachedLocalDiff?: DelegatedTaskAttachedLocalDiff | undefined;
+  readonly contextSource?: DelegatedTaskContextSource | undefined;
 }
 
 /**
@@ -205,7 +206,6 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-  const crypto = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
@@ -598,6 +598,7 @@ const make = Effect.gen(function* () {
           ...(extra?.attachedLocalDiff === undefined
             ? {}
             : { attachedLocalDiff: extra.attachedLocalDiff }),
+          ...(extra?.contextSource === undefined ? {} : { contextSource: extra.contextSource }),
         })
         .pipe(
           // The cause goes to the log; the caller learns only that recording failed.
@@ -643,7 +644,7 @@ const make = Effect.gen(function* () {
           message: "The delegated task was not recorded.",
         });
       }
-      yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
+      yield* forkFollower(scope.thread.threadId, taskId);
       return { taskId, initialRunStatus: launched.status };
     },
   );
@@ -674,17 +675,18 @@ const make = Effect.gen(function* () {
       )
         return sent;
       // The message id there is the send's, so a retry that reached the same send records once.
-      // Hash the tuple so nested percent-encoded message/thread IDs do not inflate taskId.
-      const followUpDigest = yield* crypto
-        .digest(
-          Digest.sha256,
-          new TextEncoder().encode(`${parentThreadId}\0${environmentId}\0${sent.messageId}`),
-        )
-        .pipe(
-          Effect.map((digest) => Hex.encode(digest).slice(0, 32)),
-          Effect.orDie,
-        );
-      const commandId = CommandId.make(`command:remote-followup:${followUpDigest}`);
+      const legacyCommandId = CommandId.make(
+        `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
+      );
+      const legacyTaskId = IdAllocator.derive.delegatedTaskNode({ commandId: legacyCommandId });
+      const existingLegacyTask = parent?.subagents.find(
+        (task) => task.id === legacyTaskId && isThere(task),
+      );
+      const commandId =
+        existingLegacyTask !== undefined
+          ? legacyCommandId
+          : CommandId.make(`command-remote-followup-${IdAllocator.compactDigest(legacyCommandId)}`);
+      const expectedTaskId = IdAllocator.derive.delegatedTaskNode({ commandId });
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
@@ -733,13 +735,14 @@ const make = Effect.gen(function* () {
             yield* threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
               Effect.map(
                 ({ subagents }) =>
+                  subagents.find((task) => task.id === expectedTaskId)?.id ??
                   subagents.find((task) => isThere(task) && task.remoteChild?.runId === sent.runId)
                     ?.id,
               ),
               Effect.orElseSucceed(() => undefined),
             );
       if (taskId === undefined) return sent;
-      yield* followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers));
+      yield* forkFollower(parentThreadId, taskId);
       return { ...sent, taskId };
     },
   );
@@ -1431,6 +1434,17 @@ const make = Effect.gen(function* () {
       );
     });
 
+  const forkFollower = (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    questions?: Set<RuntimeRequestId>,
+  ) =>
+    followOne(parentThreadId, taskId, questions).pipe(
+      withoutParentSpan,
+      Effect.forkIn(followers),
+      Effect.asVoid,
+    );
+
   const cancel: RemoteDelegation["Service"]["cancel"] = Effect.fn("RemoteDelegation.cancel")(
     function* (scope, task, input) {
       const remote = task.remoteChild;
@@ -1526,7 +1540,7 @@ const make = Effect.gen(function* () {
         // a Stop that slips between the two stays owed for the next start.
         yield* Stream.runForEach(threads.streamDomainEvents, (event) =>
           event.type === "subagent.updated" && event.payload.remoteChild?.stoppedThere === false
-            ? followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers))
+            ? forkFollower(event.threadId, event.payload.id)
             : Effect.void,
         ).pipe(
           Effect.ignoreCause({ log: true }),
@@ -1555,12 +1569,9 @@ const make = Effect.gen(function* () {
               ids.add(RuntimeRequestId.make(id));
               queued.set(key, ids);
             }
-            yield* Effect.forEach(
-              tasks,
-              ({ taskId }) =>
-                followOne(parentThreadId, taskId, queued.get(encodeURIComponent(taskId))),
-              { concurrency: "unbounded", discard: true },
-            );
+            for (const { taskId } of tasks) {
+              yield* forkFollower(parentThreadId, taskId, queued.get(encodeURIComponent(taskId)));
+            }
           }),
           {
             concurrency: "unbounded",

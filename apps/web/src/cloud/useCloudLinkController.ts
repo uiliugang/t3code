@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useAuth } from "@clerk/react";
+import * as Effect from "effect/Effect";
 import { findErrorTraceId, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { type CloudLinkDesiredState, reconcileCloudLink } from "@t3tools/client-runtime/cloud-link";
@@ -9,7 +9,7 @@ import { useMessages, msg } from "gt-react";
 import { toastManager } from "../components/ui/toast";
 
 import { stackedThreadToast } from "../components/ui/toastHelpers";
-import { relayFailureReason } from "@t3tools/client-runtime/relay";
+import { managedRelaySessionAtom, relayFailureReason } from "@t3tools/client-runtime/relay";
 import { relayEnvironmentDiscovery } from "../state/relay";
 import {
   readEnvironmentCanConfigureRelay,
@@ -28,11 +28,10 @@ import {
   cloudChangeReplacesLink,
   isManagedTunnelActive,
 } from "@t3tools/client-runtime/t3-connect-state";
-import { resolveRelayClerkTokenOptions } from "./publicConfig";
 
 export function useCloudLinkController(environmentId: EnvironmentId | null) {
   const m = useMessages();
-  const { getToken, isSignedIn } = useAuth();
+  const session = useAtomValue(managedRelaySessionAtom);
   const refreshRelayEnvironments = useAtomCommand(relayEnvironmentDiscovery.refresh, {
     reportFailure: false,
   });
@@ -111,7 +110,8 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
         canConfigureRelay: () => readEnvironmentCanConfigureRelay(target.environmentId),
         readState: () => readCachedCloudLinkState(target),
         refreshState: cloudLinkState.refresh,
-        readClerkToken: () => getToken(resolveRelayClerkTokenOptions()),
+        readClerkToken: async () =>
+          session === null ? null : Effect.runPromise(session.readClerkToken()),
         link: linkEnvironment,
         unlink: unlinkEnvironment,
         updatePreferences: updateEnvironmentPreferences,
@@ -128,7 +128,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
   };
 
   return {
-    isSignedIn,
+    isSignedIn: session !== null,
     linkState: cloudLinkState,
     linked,
     linkRevoked,

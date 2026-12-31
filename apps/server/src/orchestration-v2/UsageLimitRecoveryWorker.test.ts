@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  VerificationRunId,
+  WorkItemId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -205,6 +207,25 @@ describe("limitRecoveryCommand arming", () => {
     const thread = failedThread(6 * HOUR_MS, HOUR_MS);
     const arm = limitRecoveryCommand(thread, true, nowMs);
     assert.equal(arm?.type, "thread.metadata.update");
+    const managed = {
+      ...thread,
+      verificationRun: {
+        runId: VerificationRunId.make("verification"),
+        workItemId: WorkItemId.make("item"),
+      },
+    };
+    assert.isNull(limitRecoveryCommand(managed, true, nowMs));
+    if (arm?.type === "thread.metadata.update")
+      assert.isNull(
+        limitRecoveryCommand(
+          {
+            ...managed,
+            limitRecovery: arm.limitRecovery ? { ...arm.limitRecovery, autoResume: true } : null,
+          },
+          true,
+          nowMs,
+        ),
+      );
   });
 
   it.effect.each([

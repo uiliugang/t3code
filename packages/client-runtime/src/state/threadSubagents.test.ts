@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  EnvironmentId,
   NodeId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -15,6 +16,8 @@ import {
   deriveThreadTurnSubagents,
   hasAnyThreadSubagents,
   hasFailedFamilySubagents,
+  reconcileProjectedSubagentWithShell,
+  resolveOverviewSubagentStopTarget,
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
@@ -588,5 +591,77 @@ describe("hasFailedFamilySubagents", () => {
         reopenedRemoteTaskIds: new Set([nativeFailed.id]),
       }),
     ).toBe(false);
+  });
+});
+
+describe("reconcileProjectedSubagentWithShell", () => {
+  it("compensates for cross-environment clock skew when comparing parent and remote child timestamps", () => {
+    const completed = subagent({
+      id: "remote-done",
+      status: "completed",
+      startedAt: at("2026-06-20T10:00:00.000Z"),
+      completedAt: at("2026-06-20T10:01:00.000Z"),
+      updatedAt: at("2026-06-20T10:01:00.000Z"),
+    });
+    // Remote host clock runs 5 minutes ahead of parent host: same finished run must not override status.
+    const aheadShell = {
+      status: "completed" as const,
+      activityRunStatus: null,
+      activityRunStartedAt: null,
+      latestRunRequestedAt: at("2026-06-20T10:05:00.000Z"),
+      latestRunStartedAt: at("2026-06-20T10:05:00.000Z"),
+      latestRunCompletedAt: at("2026-06-20T10:06:00.000Z"),
+      updatedAt: at("2026-06-20T10:06:00.000Z"),
+    };
+    expect(reconcileProjectedSubagentWithShell(completed, aheadShell, 0)).not.toBe(completed);
+    expect(reconcileProjectedSubagentWithShell(completed, aheadShell, 5 * 60_000)).toBe(completed);
+
+    // Remote host clock runs 5 minutes behind parent host: a genuine follow-up run still reconciles.
+    const behindFollowUp = {
+      status: "completed" as const,
+      activityRunStatus: null,
+      activityRunStartedAt: null,
+      latestRunRequestedAt: at("2026-06-20T09:57:00.000Z"),
+      latestRunStartedAt: at("2026-06-20T09:57:00.000Z"),
+      latestRunCompletedAt: at("2026-06-20T09:58:00.000Z"),
+      updatedAt: at("2026-06-20T09:58:00.000Z"),
+    };
+    expect(reconcileProjectedSubagentWithShell(completed, behindFollowUp, 0)).toBe(completed);
+    expect(
+      reconcileProjectedSubagentWithShell(completed, behindFollowUp, -5 * 60_000),
+    ).toMatchObject({
+      status: "completed",
+      startedAt: at("2026-06-20T09:57:00.000Z"),
+      completedAt: at("2026-06-20T09:58:00.000Z"),
+    });
+  });
+});
+
+describe("resolveOverviewSubagentStopTarget", () => {
+  it("falls back to thread-level stop for an active cross-environment delegated child", () => {
+    const childThreadId = ThreadId.make("remote-child");
+    expect(
+      resolveOverviewSubagentStopTarget({
+        subagent: null,
+        childThreadId,
+        childShell: {
+          lineage: {
+            rootThreadId: childThreadId,
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+          creationSource: "mcp",
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("parent-env"),
+            threadId: ThreadId.make("parent-thread"),
+            title: "Parent",
+          },
+        },
+        active: true,
+      }),
+    ).toEqual({
+      kind: "thread",
+      input: { threadId: childThreadId },
+    });
   });
 });

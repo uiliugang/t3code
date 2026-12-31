@@ -189,6 +189,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadStop: Schema.optionalKey(Schema.Boolean),
   /** Settling closes every terminal; older servers require per-action stopOnSettle. */
   threadTerminalCleanup: Schema.optionalKey(Schema.Boolean),
+  verifiedRuns: Schema.optionalKey(Schema.Boolean),
   meituanRelease: Schema.optionalKey(Schema.Boolean),
   meituanIntegration: Schema.optionalKey(Schema.Boolean),
   meituanOidcAuth: Schema.optionalKey(Schema.Boolean),

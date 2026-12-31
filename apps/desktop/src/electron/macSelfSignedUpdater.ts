@@ -123,6 +123,7 @@ export const MAC_SELF_SIGNED_REPLACE_SCRIPT = [
   "relaunch_app() {",
   '  if [ "$relaunch" = "1" ] && [ -d "$target_app" ] && [ ! -L "$target_app" ]; then',
   "    sleep 0.2",
+  "    unset ELECTRON_RUN_AS_NODE",
   '    open "$target_app" || (sleep 1 && open -n "$target_app") || true',
   "  fi",
   "}",

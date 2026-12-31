@@ -57,6 +57,7 @@ import { resolveBotWorkspaceDir } from "./botCharter.ts";
 import {
   applyMmr,
   buildCorpusTermStats,
+  createMemoryTextCache,
   extractHandoffSearchQuery,
   formatHandoffBlock,
   hasNearDuplicateConflict,
@@ -132,6 +133,11 @@ export class BotMemoryService extends Context.Service<
       readonly handoffId?: string | undefined;
     }) => Effect.Effect<void>;
     readonly getL0Summary: () => Effect.Effect<BotMemorySummarySnapshot, BotMemoryError>;
+    /** Read-only active/pinned counts for diagnostics without triggering legacy markdown import. */
+    readonly getScopeCountsReadOnly: () => Effect.Effect<
+      { readonly totalActive: number; readonly pinnedCount: number } | null,
+      BotMemoryError
+    >;
     readonly exportMarkdown: () => Effect.Effect<string, BotMemoryError>;
     readonly replaceFromMarkdown: (
       input:
@@ -661,6 +667,7 @@ const make = Effect.gen(function* () {
     return scopes;
   });
 
+  const prepare = createMemoryTextCache();
   const search: BotMemoryService["Service"]["search"] = Effect.fn("BotMemoryService.search")(
     function* (input) {
       yield* requireBotEnabled();
@@ -684,7 +691,7 @@ const make = Effect.gen(function* () {
 
       // Combine FTS5 candidates with bounded in-scope scan so short tokens (<3 chars, e.g. "PR", "CI", "vp") never miss.
       const ftsCandidates = yield* store.searchFtsCandidates({
-        query: input.query,
+        terms,
         scopes,
         kinds: input.kinds,
         limit: limit * 4,
@@ -753,10 +760,11 @@ const make = Effect.gen(function* () {
           }
 
           const mergedCandidates = Array.from(candidateMap.values());
-          const corpusStats = buildCorpusTermStats(mergedCandidates, terms);
+          const corpusStats = buildCorpusTermStats(mergedCandidates, terms, prepare);
           const hybridCandidates: ReadonlyArray<HybridFusionCandidate> = mergedCandidates.map(
             (item) => {
               const lexical = scoreMemoryItemDetailed({
+                prepare,
                 item,
                 terms,
                 nowMs,
@@ -815,10 +823,11 @@ const make = Effect.gen(function* () {
       }
 
       const candidates = Array.from(candidateMap.values());
-      const corpusStats = buildCorpusTermStats(candidates, terms);
+      const corpusStats = buildCorpusTermStats(candidates, terms, prepare);
       const scored: Array<ScoredMemoryCandidate> = [];
       for (const item of candidates) {
         const score = scoreMemoryItem({
+          prepare,
           item,
           terms,
           nowMs,
@@ -1261,6 +1270,17 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const getScopeCountsReadOnly: BotMemoryService["Service"]["getScopeCountsReadOnly"] = Effect.fn(
+    "BotMemoryService.getScopeCountsReadOnly",
+  )(function* () {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((cause) => new BotMemoryError({ reason: "io_failed", cause })),
+    );
+    if (!settings.botEnabled) return null;
+    const counts = yield* store.getScopeCounts();
+    return { totalActive: counts.totalActive, pinnedCount: counts.pinnedCount };
+  });
+
   const exportMarkdown: BotMemoryService["Service"]["exportMarkdown"] = Effect.fn(
     "BotMemoryService.exportMarkdown",
   )(function* () {
@@ -1492,6 +1512,7 @@ const make = Effect.gen(function* () {
     packForHandoff,
     recordHandoffRecall,
     getL0Summary,
+    getScopeCountsReadOnly,
     exportMarkdown,
     replaceFromMarkdown,
     exportSyncSnapshot,

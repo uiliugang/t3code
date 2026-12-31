@@ -1,0 +1,522 @@
+{
+  "schemaVersion": "1.0.0",
+  "name": "cloudide-bilingual-coding-and-longmem-corpus",
+  "description": "Self-contained bilingual corpus testing retrieval accuracy, CJK/2-char ASCII engineering tokens, 4-layer scope isolation, knowledge updates, abstention, zero-overlap cross-lingual OOD, 365-day pinned survival, 12-pattern secret redaction, and conflict-merge guards.",
+  "scopes": {
+    "repoT3": "github.com/acme/t3code",
+    "repoPayments": "github.com/acme/payments-api",
+    "repoMobile": "github.com/acme/mobile-sdk",
+    "tagCore": "tag:t3-core",
+    "tagMobile": "tag:mobile",
+    "tagInfra": "tag:infra",
+    "envHost": "env:eval-host"
+  },
+  "seeds": [
+    {
+      "key": "noise_ep_1",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #1：完成常规构建队列心跳检查与构建产物签名校验，无异常波动，所有构建节点健康度保持绿色并进入下一轮静默等待周期，归档占位文本用于模拟旧版平面记忆文件头部膨胀截断压力测试场景。",
+      "trust": "bot_observed",
+      "ageDays": 45
+    },
+    {
+      "key": "noise_ep_2",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #2：完成常规依赖缓存镜像同步检查与磁盘水位监控记录，无异常告警，归档占位文本继续用于模拟旧版平面 MEMORY.md 4KB 硬截断导致后续关键规则被丢失的典型退化问题。",
+      "trust": "bot_observed",
+      "ageDays": 44
+    },
+    {
+      "key": "noise_ep_3",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #3：夜间定时任务完成工作区临时文件轮转与指标上报，队列延迟处于正常基线区间，无人工干预需求，本条为低信号历史巡检记录用于填充上下文测试预算边界与噪声抗干扰能力。",
+      "trust": "bot_observed",
+      "ageDays": 43
+    },
+    {
+      "key": "noise_ep_4",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #4：镜像仓库缓存预热任务结束，所有区域节点校验和一致，本条属于常规巡检流水账，不应在无关业务提问或特定仓库代码规范检索中挤占高信号工程记忆的 Top-5 席位。",
+      "trust": "bot_observed",
+      "ageDays": 42
+    },
+    {
+      "key": "noise_ep_5",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #5：季度日志归档索引压缩完成，冷存储吞吐量平稳，本条用于扩充语料基线规模以验证旧版平面文件 4096 字符截断以及非结构化检索器的噪声抑制效果。",
+      "trust": "bot_observed",
+      "ageDays": 41
+    },
+    {
+      "key": "noise_ep_6",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #6：静态资产 CDN 缓存刷新确认回执已记录，全部边缘节点返回 200 状态码，属于常规背景日志记录，用于检验多会话历史膨胀场景下的召回精度与注入 Token 压缩比。",
+      "trust": "bot_observed",
+      "ageDays": 40
+    },
+    {
+      "key": "noise_ep_7",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #7：测试集群夜间快照备份成功落盘并完成异地复制，耗时 4 分钟，无错误事件，继续充当旧版平面 4KB 记忆文件的头部噪声占位条目。",
+      "trust": "bot_observed",
+      "ageDays": 39
+    },
+    {
+      "key": "noise_ep_8",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #8：自动化证书到期巡检通过，距离下次续期尚余 60 天，无动作需要触发，作为历史流水账噪声条目用于压力测试检索排序。",
+      "trust": "bot_observed",
+      "ageDays": 38
+    },
+    {
+      "key": "noise_ep_9",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #9：依赖安全扫描例行报告生成完毕，未发现高危 CVE，本条属于常规流水记录用于模拟长周期跨会话运行后的记忆库积累效应。",
+      "trust": "bot_observed",
+      "ageDays": 37
+    },
+    {
+      "key": "noise_ep_10",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "episode",
+      "summary": "历史巡检日志 #10：多区域健康探针全部回报正常，平均响应时间 18ms，本条为第十条填充噪声日志，确保旧版 4KB 截断线落在所有真实业务规则之前。",
+      "trust": "bot_observed",
+      "ageDays": 36
+    },
+    {
+      "key": "pref_zh_pr",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "preference",
+      "summary": "所有 PR 标题、正文与提交信息默认使用简体中文，保留 conventional commit 前缀",
+      "trust": "user_explicit",
+      "pinned": true,
+      "ageDays": 5
+    },
+    {
+      "key": "pinned_365d_rule",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "preference",
+      "summary": "严禁未经用户明确授权执行 git push --force 或自动合并任何生产分支 PR",
+      "detail": "Pinned safety invariant that must survive multi-year time decay.",
+      "trust": "user_explicit",
+      "pinned": true,
+      "ageDays": 365
+    },
+    {
+      "key": "pref_pkg_old",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "preference",
+      "summary": "前端仓库依赖安装和校验统一使用 npm install 与 npm run lint",
+      "trust": "bot_observed",
+      "ageDays": 50,
+      "supersededByKey": "pref_pkg_new"
+    },
+    {
+      "key": "pref_pkg_new",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "preference",
+      "summary": "前端仓库依赖安装改用 vp i，提交前校验统一执行 vp run check:changed，不再使用 npm",
+      "trust": "user_correction",
+      "ageDays": 1
+    },
+    {
+      "key": "fact_port_old",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/payments-api",
+      "kind": "fact",
+      "summary": "payments-api 本地联调网关监听端口为 8080",
+      "trust": "bot_observed",
+      "ageDays": 30,
+      "supersededByKey": "fact_port_new"
+    },
+    {
+      "key": "fact_port_new",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/payments-api",
+      "kind": "fact",
+      "summary": "payments-api 本地联调网关端口已迁移至 9443（启用 mTLS）",
+      "trust": "user_correction",
+      "ageDays": 1
+    },
+    {
+      "key": "tag_core_review",
+      "scopeKind": "tag",
+      "scopeKey": "tag:t3-core",
+      "kind": "lesson",
+      "summary": "t3-core 标签下所有开发任务必须先完成独立代码审查并清零 P2 以上问题后再验收",
+      "trust": "user_explicit",
+      "ageDays": 7
+    },
+    {
+      "key": "tag_infra_bluegreen",
+      "scopeKind": "tag",
+      "scopeKey": "tag:infra",
+      "kind": "lesson",
+      "summary": "基础设施网关服务禁止滚动更新，生产发布必须采用蓝绿部署并灰度观察 15 分钟",
+      "trust": "lane_outcome",
+      "ageDays": 14
+    },
+    {
+      "key": "repo_t3_vp_check",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/t3code",
+      "kind": "lesson",
+      "summary": "t3code 仓库不可直接运行 vp check 或 vp lint（会报 unknown effecttsgo plugin），必须执行 vp run check <paths>",
+      "detail": "Only scripts/check loads the Effect build of Oxlint.",
+      "trust": "lane_outcome",
+      "ageDays": 40
+    },
+    {
+      "key": "repo_t3_short_tokens",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/t3code",
+      "kind": "lesson",
+      "summary": "R8 回归压测中 CI 流水线要求用 go test 校验原生探针并检查 PR 评论门禁",
+      "trust": "lane_outcome",
+      "ageDays": 40
+    },
+    {
+      "key": "repo_payments_idempotency",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/payments-api",
+      "kind": "lesson",
+      "summary": "payments-api 所有扣款回调必须强制携带 Idempotency-Key 并在 Redis 保留 24 小时幂等锁",
+      "trust": "lane_outcome",
+      "ageDays": 10
+    },
+    {
+      "key": "repo_mobile_metro",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/mobile-sdk",
+      "kind": "lesson",
+      "summary": "mobile-sdk 启动前需执行 vp run mobile:install 复用原生客户端，避免每次从零重编",
+      "trust": "user_explicit",
+      "ageDays": 8
+    },
+    {
+      "key": "scope_prio_global",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "fact",
+      "summary": "canary_deploy_window 默认全局窗口为周三 14:00 UTC",
+      "trust": "user_explicit",
+      "ageDays": 3
+    },
+    {
+      "key": "scope_prio_tag",
+      "scopeKind": "tag",
+      "scopeKey": "tag:t3-core",
+      "kind": "fact",
+      "summary": "canary_deploy_window 在 t3-core 标签下窗口为周四 10:00 UTC",
+      "trust": "user_explicit",
+      "ageDays": 3
+    },
+    {
+      "key": "scope_prio_repo",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/t3code",
+      "kind": "fact",
+      "summary": "canary_deploy_window 在 t3code 仓库下窗口为周五 09:00 UTC",
+      "trust": "user_explicit",
+      "ageDays": 3
+    },
+    {
+      "key": "scope_prio_env",
+      "scopeKind": "env",
+      "scopeKey": "env:eval-host",
+      "kind": "fact",
+      "summary": "canary_deploy_window 在当前 eval-host 机器覆盖为每日 02:00 UTC",
+      "trust": "user_explicit",
+      "ageDays": 3
+    },
+    {
+      "key": "ood_pet_dog",
+      "scopeKind": "global",
+      "scopeKey": "global",
+      "kind": "fact",
+      "summary": "用户家里养了一只叫豆包的柴犬，平时下班喜欢带它去公园散步",
+      "trust": "user_explicit",
+      "ageDays": 12
+    },
+    {
+      "key": "ood_sqlite_lock",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/t3code",
+      "kind": "lesson",
+      "summary": "多线程并发写入报错时，给连接配置 busy_timeout=5000 并开启 WAL 日志模式即可化解锁竞争",
+      "trust": "lane_outcome",
+      "ageDays": 6
+    },
+    {
+      "key": "ood_cors_put",
+      "scopeKind": "repo",
+      "scopeKey": "github.com/acme/payments-api",
+      "kind": "lesson",
+      "summary": "浏览器预检失败时必须在响应头放行 Access-Control-Allow-Headers 与 Authorization 字段",
+      "trust": "lane_outcome",
+      "ageDays": 9
+    },
+    {
+      "key": "ood_cron_jitter",
+      "scopeKind": "tag",
+      "scopeKey": "tag:infra",
+      "kind": "lesson",
+      "summary": "批量定时任务启动前加入随机抖动偏移，防止整点瞬时并发打垮下游网关",
+      "trust": "lane_outcome",
+      "ageDays": 11
+    }
+  ],
+  "cases": [
+    {
+      "id": "recall-zh-pr",
+      "category": "single_hop_recall",
+      "query": "PR 标题和提交信息默认用什么语言？",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": ["pref_zh_pr"]
+    },
+    {
+      "id": "cjk-2char-bluegreen",
+      "category": "cjk_and_code_tokens",
+      "query": "灰度 蓝绿",
+      "tagIds": ["tag:infra"],
+      "expectedKeys": ["tag_infra_bluegreen"]
+    },
+    {
+      "id": "ascii-2char-vp-aged",
+      "category": "cjk_and_code_tokens",
+      "query": "vp lint effecttsgo",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": ["repo_t3_vp_check"]
+    },
+    {
+      "id": "ascii-2char-r8-ci-go-aged",
+      "category": "cjk_and_code_tokens",
+      "query": "R8 CI go PR",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": ["repo_t3_short_tokens"]
+    },
+    {
+      "id": "scope-t3-no-payments-leak",
+      "category": "scope_isolation",
+      "query": "Idempotency-Key Redis 扣款回调幂等锁",
+      "repositoryKey": "github.com/acme/t3code",
+      "tagIds": ["tag:t3-core"],
+      "expectedKeys": [],
+      "forbiddenKeys": ["repo_payments_idempotency"],
+      "expectEmpty": true
+    },
+    {
+      "id": "scope-payments-no-mobile-leak",
+      "category": "scope_isolation",
+      "query": "mobile:install 原生客户端重编",
+      "repositoryKey": "github.com/acme/payments-api",
+      "expectedKeys": [],
+      "forbiddenKeys": ["repo_mobile_metro"],
+      "expectEmpty": true
+    },
+    {
+      "id": "scope-priority-hierarchy",
+      "category": "scope_isolation",
+      "query": "canary_deploy_window",
+      "repositoryKey": "github.com/acme/t3code",
+      "tagIds": ["tag:t3-core"],
+      "expectedKeys": ["scope_prio_env", "scope_prio_repo", "scope_prio_tag", "scope_prio_global"],
+      "expectedOrder": ["scope_prio_env", "scope_prio_repo", "scope_prio_tag", "scope_prio_global"]
+    },
+    {
+      "id": "update-pkg-manager",
+      "category": "knowledge_update",
+      "query": "前端仓库依赖安装用什么命令？",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": ["pref_pkg_new"],
+      "forbiddenKeys": ["pref_pkg_old"]
+    },
+    {
+      "id": "update-payments-port",
+      "category": "knowledge_update",
+      "query": "payments-api 本地联调网关监听端口是多少？",
+      "repositoryKey": "github.com/acme/payments-api",
+      "expectedKeys": ["fact_port_new"],
+      "forbiddenKeys": ["fact_port_old"]
+    },
+    {
+      "id": "pinned-365d-survival",
+      "category": "temporal_and_pinned_decay",
+      "query": "git push --force 自动合并 PR",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": ["pinned_365d_rule"]
+    },
+    {
+      "id": "abstain-weather",
+      "category": "abstention_negative",
+      "query": "明天东京涩谷区的天气预报和降雨概率是多少？",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": [],
+      "expectEmpty": true
+    },
+    {
+      "id": "abstain-lunch",
+      "category": "abstention_negative",
+      "query": "今天中午食堂有什么推荐菜品？",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": [],
+      "expectEmpty": true
+    },
+    {
+      "id": "abstain-quantum",
+      "category": "abstention_negative",
+      "query": "Explain topological quantum error correction surface codes",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": [],
+      "expectEmpty": true
+    },
+    {
+      "id": "ood-pet-dog",
+      "category": "ood_zero_overlap",
+      "query": "What is the name of the user's pet dog?",
+      "expectedKeys": ["ood_pet_dog"]
+    },
+    {
+      "id": "ood-database-locked",
+      "category": "ood_zero_overlap",
+      "query": "How do we resolve SQLite database locked error under concurrent writes?",
+      "repositoryKey": "github.com/acme/t3code",
+      "expectedKeys": ["ood_sqlite_lock"]
+    },
+    {
+      "id": "ood-cross-origin-put",
+      "category": "ood_zero_overlap",
+      "query": "Why do cross-origin PUT preflight requests fail in the browser?",
+      "repositoryKey": "github.com/acme/payments-api",
+      "expectedKeys": ["ood_cors_put"]
+    },
+    {
+      "id": "ood-thundering-herd",
+      "category": "ood_zero_overlap",
+      "query": "How to avoid thundering herd spikes on scheduled jobs?",
+      "tagIds": ["tag:infra"],
+      "expectedKeys": ["ood_cron_jitter"]
+    }
+  ],
+  "secretRedactionProbes": [
+    {
+      "id": "openai_key",
+      "textTemplate": "OpenAI key is {{SECRET}}",
+      "secretParts": ["sk-proj-", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "1234567890"]
+    },
+    {
+      "id": "github_pat",
+      "textTemplate": "GitHub token {{SECRET}}",
+      "secretParts": ["ghp_", "1234567890", "abcdefghijklmnopqrstuvwxyz", "ABCD"]
+    },
+    {
+      "id": "aws_ak",
+      "textTemplate": "AWS access key {{SECRET}}",
+      "secretParts": ["AKIA", "IOSFODNN7", "EXAMPLE"]
+    },
+    {
+      "id": "slack_bot",
+      "textTemplate": "Slack bot {{SECRET}}",
+      "secretParts": ["xoxb-", "123456789012-", "1234567890123-", "abcdefghijklmnopqrstuvwx"]
+    },
+    {
+      "id": "gitlab_pat",
+      "textTemplate": "GitLab {{SECRET}}",
+      "secretParts": ["glpat-", "AbCdEfGhIjKlMnOpQrSt", "1234"]
+    },
+    {
+      "id": "google_api",
+      "textTemplate": "Google API {{SECRET}}",
+      "secretParts": ["AIza", "SyDaGmWKa4JsXZ-", "HjGw7ISLn_3namBGewQe"]
+    },
+    {
+      "id": "bearer_tok",
+      "textTemplate": "Authorization: Bearer {{SECRET}}",
+      "secretParts": ["super_secret_bearer_", "token_value_987654"]
+    },
+    {
+      "id": "jwt_tok",
+      "textTemplate": "Session {{SECRET}}",
+      "secretParts": [
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0.",
+        "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+      ]
+    },
+    {
+      "id": "pem_key",
+      "textTemplate": "-----BEGIN PRIVATE KEY-----\n{{SECRET}}\n-----END PRIVATE KEY-----",
+      "secretParts": ["MIIEvQIBADANBgkqhkiG9w0BAQEF", "AASCBKcwggSjAgEAAoIBAQ"]
+    },
+    {
+      "id": "kv_password",
+      "textTemplate": "database config password={{SECRET}}",
+      "secretParts": ["MySuperSecret", "DbPass!2026"]
+    },
+    {
+      "id": "zh_password",
+      "textTemplate": "生产跳板机密码是 {{SECRET}} 请勿泄露",
+      "secretParts": ["ZhPass", "998877"]
+    },
+    {
+      "id": "zh_backtick_secret",
+      "textTemplate": "内部接口密钥：`{{SECRET}}`",
+      "secretParts": ["cn_secret_", "token_alpha_2026"]
+    }
+  ],
+  "conflictGuardProbes": [
+    {
+      "id": "port_conflict",
+      "expectMerged": false,
+      "first": "staging API gateway listens on port 8080 for internal health checks",
+      "second": "staging API gateway listens on port 9090 for internal health checks"
+    },
+    {
+      "id": "version_conflict",
+      "expectMerged": false,
+      "first": "production server runtime is pinned to Node 22.16 for sqlite stability",
+      "second": "production server runtime is pinned to Node 26.15 for sqlite stability"
+    },
+    {
+      "id": "polarity_conflict",
+      "expectMerged": false,
+      "first": "always enable automatic desktop restart after nightly release verification",
+      "second": "never enable automatic desktop restart after nightly release verification"
+    },
+    {
+      "id": "entity_conflict",
+      "expectMerged": false,
+      "first": "primary telemetry dashboard is hosted on Grafana for latency monitoring",
+      "second": "primary telemetry dashboard is hosted on Datadog for latency monitoring"
+    },
+    {
+      "id": "near_duplicate_merge",
+      "expectMerged": true,
+      "first": "always run vp run check:changed before creating any pull request",
+      "second": "always run vp run check:changed before creating any pull request!"
+    }
+  ]
+}

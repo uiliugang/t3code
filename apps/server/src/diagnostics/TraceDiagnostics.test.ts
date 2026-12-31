@@ -153,6 +153,32 @@ describe("TraceDiagnostics", () => {
     }),
   );
 
+  it.effect("counts a legacy interrupted span with an OTLP error status only as interrupted", () =>
+    Effect.sync(() => {
+      const diagnostics = aggregateLines([
+        record({
+          name: "legacy.interrupted",
+          traceId: "trace-interrupted",
+          spanId: "span-interrupted",
+          startMs: 1_000,
+          durationMs: 50,
+          attributes: { "effect.fiber.interrupted": true },
+          status: { code: "2", message: "otlp error" },
+        }),
+        record({
+          name: "legacy.status-interrupted",
+          traceId: "trace-status-interrupted",
+          spanId: "span-status-interrupted",
+          startMs: 2_000,
+          durationMs: 50,
+          status: { code: "1", message: "Interrupted" },
+        }),
+      ]);
+      assert.equal(diagnostics.interruptionCount, 2);
+      assert.equal(diagnostics.failureCount, 0);
+    }),
+  );
+
   it.effect("counts a cascaded failure once under its root cause", () =>
     Effect.sync(() => {
       const diagnostics = aggregateLines([
@@ -938,9 +964,25 @@ describe("TraceDiagnostics", () => {
             startMs: 20_000,
             durationMs: 420_020,
           }),
+          // Pre-created worktree residency waits up to 5 minutes, while slow git prep inside stays visible.
+          record({
+            name: "fetchWorktreeBaseCommit",
+            traceId: "trace-worktree-ahead",
+            spanId: "span-worktree-ahead-fetch",
+            parentSpanId: "span-worktree-ahead-root",
+            startMs: 30_000,
+            durationMs: 2_300,
+          }),
+          record({
+            name: "createWorktreeAhead",
+            traceId: "trace-worktree-ahead",
+            spanId: "span-worktree-ahead-root",
+            startMs: 30_000,
+            durationMs: 105_000,
+          }),
         ]);
 
-        assert.equal(diagnostics.slowSpanCount, 9);
+        assert.equal(diagnostics.slowSpanCount, 10);
         assert.deepEqual(
           diagnostics.slowestSpans.map((span) => ({
             name: span.name,
@@ -982,6 +1024,11 @@ describe("TraceDiagnostics", () => {
               name: "SshBridgeProxy.handle",
               traceId: "trace-ssh-http-handle-only",
               durationMs: 2_500,
+            },
+            {
+              name: "fetchWorktreeBaseCommit",
+              traceId: "trace-worktree-ahead",
+              durationMs: 2_300,
             },
             {
               name: "ThreadManagementService.getThreadRecords",
@@ -1184,6 +1231,20 @@ describe("TraceDiagnostics", () => {
             name: "mcp.notifyWhenLaunchEnds",
             traceId: "trace-notify-launch",
             spanId: "span-notify-launch",
+            startMs: 110_000,
+            durationMs: 120_000,
+          }),
+          record({
+            name: "LaunchNotices.deliver",
+            traceId: "trace-notify-launch",
+            spanId: "span-notice-deliver",
+            startMs: 110_000,
+            durationMs: 120_000,
+          }),
+          record({
+            name: "LaunchNotices.awaitEnd",
+            traceId: "trace-notify-launch",
+            spanId: "span-notice-await-end",
             startMs: 110_000,
             durationMs: 120_000,
           }),
@@ -2420,6 +2481,82 @@ describe("TraceDiagnostics", () => {
           [{ name: "POST", traceId: "trace-async-task", durationMs: 2_615 }],
         );
       }),
+  );
+
+  it.effect("treats a canonical exit as authoritative over legacy status and attributes", () =>
+    Effect.sync(() => {
+      const rawLine = (input: {
+        readonly name: string;
+        readonly spanId: string;
+        readonly exit?: unknown;
+        readonly status?: unknown;
+        readonly attributes?: Readonly<Record<string, unknown>>;
+      }) =>
+        JSON.stringify({
+          type: "otlp-span",
+          name: input.name,
+          traceId: "trace-exit",
+          spanId: input.spanId,
+          startTimeUnixNano: ns(1_000),
+          endTimeUnixNano: ns(1_010),
+          durationMs: 10,
+          ...(input.exit === undefined ? {} : { exit: input.exit }),
+          ...(input.status === undefined ? {} : { status: input.status }),
+          attributes: input.attributes ?? {},
+          events: [],
+          links: [],
+        });
+      const diagnostics = aggregateLines([
+        // Canonical Success wins over a legacy OTLP error status.
+        rawLine({
+          name: "normalized-success",
+          spanId: "span-a",
+          exit: { _tag: "Success" },
+          status: { code: "2", message: "boom" },
+        }),
+        // Canonical Failure wins over a non-error status.
+        rawLine({
+          name: "normalized-failure",
+          spanId: "span-b",
+          exit: { _tag: "Failure", cause: "canonical cause" },
+          status: { code: "0" },
+        }),
+        // Canonical Interrupted wins over a non-interrupt legacy signal.
+        rawLine({
+          name: "normalized-interrupted",
+          spanId: "span-c",
+          exit: { _tag: "Interrupted", cause: "cancelled" },
+          status: { code: "0" },
+        }),
+        // Legacy records without exit still fall back to status and attributes.
+        rawLine({
+          name: "legacy-status-success",
+          spanId: "span-d",
+          status: {
+            code: "2",
+            message: '{"~effect/Cause/Done":"~effect/Cause/Done","_tag":"Done"}',
+          },
+        }),
+        rawLine({
+          name: "legacy-status-interrupted",
+          spanId: "span-e",
+          status: { code: "1", message: "Interrupted" },
+        }),
+        rawLine({
+          name: "legacy-attribute-interrupted",
+          spanId: "span-f",
+          attributes: { "effect.fiber.interrupted": true },
+        }),
+      ]);
+
+      assert.equal(diagnostics.recordCount, 6);
+      assert.equal(diagnostics.failureCount, 1);
+      assert.equal(diagnostics.interruptionCount, 3);
+      assert.deepEqual(
+        diagnostics.latestFailures.map((failure) => [failure.name, failure.cause]),
+        [["normalized-failure", "canonical cause"]],
+      );
+    }),
   );
 });
 

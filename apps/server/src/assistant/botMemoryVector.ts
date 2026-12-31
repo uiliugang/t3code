@@ -9,6 +9,7 @@ import {
 import { applyMmr, computeScopeWeight, type ScoredMemoryCandidate } from "./botMemoryScoring.ts";
 
 const VECTOR_RRF_K = 12;
+const NEAR_TIE_RRF_K = 60;
 const VECTOR_FUSION_WEIGHT = 0.78;
 const ROUTER_MIN_COSINE = 0.28;
 const ROUTER_MIN_ZSCORE = 1.65;
@@ -465,7 +466,12 @@ export function fuseHybridMemories(input: {
       const hasPositiveSignal =
         effectiveZ !== null ? std > 1e-4 && effectiveZ > 0 : cosine >= ROUTER_MIN_COSINE;
       if (hasPositiveSignal) {
-        const rankSignal = (VECTOR_RRF_K + 1) / (VECTOR_RRF_K + rankB + 1);
+        const nearTie =
+          passesSparse &&
+          isAnisotropic &&
+          distribution.topCosine - cosine < ANISOTROPIC_MIN_EFFECTIVE_STD;
+        const rankConstant = nearTie ? NEAR_TIE_RRF_K : VECTOR_RRF_K;
+        const rankSignal = (rankConstant + 1) / (rankConstant + rankB + 1);
         const prominence =
           effectiveZ !== null
             ? Math.min(1, Math.max(0, effectiveZ / 3.5))

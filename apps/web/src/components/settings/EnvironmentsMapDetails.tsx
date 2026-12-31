@@ -714,7 +714,7 @@ function NodeDetails({
   readonly onSelect: (focus: FleetFocus) => void;
 }) {
   const gt = useGT();
-  const m = useMessages();
+  const t = useUiTranslation();
   const labelOf = (id: string) => graph.nodes.find((entry) => entry.id === id)?.label ?? "";
   if (node.kind === "client") {
     const hosts = graph.nodes.filter((entry) => entry.kind === "environment");
@@ -816,7 +816,7 @@ function NodeDetails({
               <>
                 <EnvironmentTransportLabel environment={environment} />
                 {" · "}
-                {connectionStatusTitle(environment.connection, m)}
+                {connectionStatusTitle(environment.connection, t)}
                 {environment.serverConfig
                   ? ` · ${
                       environment.connection.phase === "connected"

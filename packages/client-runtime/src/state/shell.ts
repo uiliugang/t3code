@@ -158,7 +158,9 @@ const CACHE_RESUME_MAX_AGE_MILLIS = 12 * 60 * 60 * 1000;
  * reloading. Bounds stalls where the socket's ping/pong stays alive while `subscribeShell` hangs.
  */
 const SHELL_SYNC_COMPLETION_TIMEOUT = "30 seconds";
-const SHELL_CACHE_PERSIST_INTERVAL = "30 seconds";
+const PRIMARY_SHELL_CACHE_PERSIST_INTERVAL = "60 seconds";
+const REMOTE_SHELL_CACHE_PERSIST_INTERVAL = "120 seconds";
+const SHELL_CACHE_PERSIST_DEBOUNCE = "1 second";
 
 type ShellOriginIdentity = Omit<Persistence.ShellCacheOrigin, "snapshotAt">;
 
@@ -378,9 +380,16 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       }),
     );
 
-    yield* runCachePersistence(persistence, persist, SHELL_CACHE_PERSIST_INTERVAL).pipe(
-      Effect.forkScoped,
-    );
+    const shellPersistInterval =
+      supervisor.target._tag === "PrimaryConnectionTarget"
+        ? PRIMARY_SHELL_CACHE_PERSIST_INTERVAL
+        : REMOTE_SHELL_CACHE_PERSIST_INTERVAL;
+    yield* runCachePersistence(
+      persistence,
+      persist,
+      shellPersistInterval,
+      SHELL_CACHE_PERSIST_DEBOUNCE,
+    ).pipe(Effect.forkScoped);
 
     // Server items and deferred link fills both read the snapshot and write it back; one at a
     // time, so neither can overwrite what the other wrote in between.

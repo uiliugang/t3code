@@ -50,6 +50,8 @@ export function createVcsStatusRevalidationAtomFamily<
     unknown
   >;
   readonly makeInput?: (cwd: string) => TInput;
+  /** Optional lighter input used when a wake fires during `wakeCooldownMs` without resetting it. */
+  readonly makeCooldownInput?: (cwd: string) => TInput;
   readonly connected?: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
   /** Defaults to true when `connected` is provided; set false to only gate wake refreshes. */
   readonly refreshOnConnect?: boolean;
@@ -102,7 +104,7 @@ export function createVcsStatusRevalidationAtomFamily<
     state: CoordinatorState,
     registry: AtomRegistry.AtomRegistry,
     key: string,
-    options: { readonly force?: boolean } = {},
+    options: { readonly force?: boolean; readonly cooledDown?: boolean } = {},
   ): Promise<void> => {
     const inFlight = state.inFlight.get(key) ?? 0;
     if (inFlight > 0 && options.force !== true) return;
@@ -112,10 +114,17 @@ export function createVcsStatusRevalidationAtomFamily<
     // refresh. Counting runs per checkout keeps the in-flight state until the last one
     // settles, so no overlap clears another's dedupe slot.
     state.inFlight.set(key, inFlight + 1);
-    state.lastRefreshedAt.set(key, Date.now());
+    const cooldownInputBuilder = options.cooledDown === true ? input.makeCooldownInput : undefined;
+    if (cooldownInputBuilder === undefined) {
+      state.lastRefreshedAt.set(key, Date.now());
+    }
     try {
       const { environmentId, cwd } = entry.target;
-      const refreshInput = (input.makeInput?.(cwd) ?? { cwd }) as TInput;
+      const refreshInput = (
+        cooldownInputBuilder !== undefined
+          ? cooldownInputBuilder(cwd)
+          : (input.makeInput?.(cwd) ?? { cwd })
+      ) as TInput;
       const result = await runAtomCommand(
         registry,
         input.refreshStatus,
@@ -127,7 +136,9 @@ export function createVcsStatusRevalidationAtomFamily<
       const remaining = (state.inFlight.get(key) ?? 1) - 1;
       if (remaining <= 0) state.inFlight.delete(key);
       else state.inFlight.set(key, remaining);
-      state.lastRefreshedAt.set(key, Date.now());
+      if (cooldownInputBuilder === undefined) {
+        state.lastRefreshedAt.set(key, Date.now());
+      }
     }
   };
 
@@ -151,9 +162,12 @@ export function createVcsStatusRevalidationAtomFamily<
           continue;
         }
         const last = state.lastRefreshedAt.get(key);
-        if (wakeCooldownMs > 0 && last !== undefined && Date.now() - last < wakeCooldownMs)
-          continue;
-        await refreshTarget(state, registry, key).catch(() => undefined);
+        const inCooldown =
+          wakeCooldownMs > 0 && last !== undefined && Date.now() - last < wakeCooldownMs;
+        if (inCooldown && input.makeCooldownInput === undefined) continue;
+        await refreshTarget(state, registry, key, { cooledDown: inCooldown }).catch(
+          () => undefined,
+        );
       }
     } finally {
       state.activeWakeWorkers -= 1;
@@ -178,7 +192,8 @@ export function createVcsStatusRevalidationAtomFamily<
         continue;
       }
       const last = state.lastRefreshedAt.get(key);
-      if (wakeCooldownMs > 0 && last !== undefined && now - last < wakeCooldownMs) continue;
+      const inCooldown = wakeCooldownMs > 0 && last !== undefined && now - last < wakeCooldownMs;
+      if (inCooldown && input.makeCooldownInput === undefined) continue;
       state.pendingWakeKeys.add(key);
     }
     const cap = Number.isFinite(wakeMaxConcurrency)

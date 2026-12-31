@@ -156,7 +156,7 @@ describe("createAccessSettingWriter", () => {
         linkStateAtom: () => linkState,
         commands: {
           link: command("link", () => undefined),
-          unlink: command("unlink", () => current),
+          unlink: command("unlink", () => undefined),
           updatePreferences: command("preferences", ({ target: _, ...changed }) => {
             if (preferencesFail) throw new Error("Refused");
             current = { ...current, ...changed };
@@ -265,7 +265,7 @@ describe("createAccessSettingWriter", () => {
           }),
           unlink: command("unlink", () => {
             calls.push("unlink");
-            return current;
+            return undefined;
           }),
           updatePreferences: command("preferences", () => {
             calls.push("updatePreferences");

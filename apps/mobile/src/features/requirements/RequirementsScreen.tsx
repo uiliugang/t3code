@@ -38,6 +38,8 @@ import {
   trackerCreateTargetKey,
   trackerCreateTargetLabel,
   trackerCreateTargets,
+  verificationBadge,
+  workItemBlockedByVerification,
   type RequirementSource,
   type TrackerCreateTarget,
 } from "@t3tools/client-runtime/work-item";
@@ -168,6 +170,20 @@ const decodeEnvironmentIds = Schema.decodeUnknownSync(Schema.Array(EnvironmentId
 
 const isBranchIssueError = Schema.is(BranchIssueError);
 const isIssueError = Schema.is(RequirementIssueError);
+
+const VERIFICATION_PILL_SURFACE = {
+  success: "bg-adaptive-emerald-500-a12-a16",
+  warning: "bg-warning",
+  error: "bg-danger",
+  info: "bg-subtle",
+} as const;
+
+const VERIFICATION_PILL_TEXT = {
+  success: "text-adaptive-emerald-700-300",
+  warning: "text-warning-foreground",
+  error: "text-danger-foreground",
+  info: "text-foreground-muted",
+} as const;
 
 const DELIVERY_STAGE_MESSAGES: Readonly<Record<DeliverySummary["progress"], string>> = {
   needs_confirmation: msg("Needs confirmation"),
@@ -629,6 +645,7 @@ function UnifiedRequirementBoard({
       setBusy(false);
     });
     if (response._tag === "Failure") {
+      if (input.type === "review" && input.decision === "accept") detail.refresh();
       if (!isAtomCommandInterrupted(response)) {
         Dialog.alert(
           gt`Could not update task`,
@@ -1264,12 +1281,15 @@ function UnifiedRequirementBoard({
       const { item } = entry;
       const displayStatus = botLedgerItemDisplayStatus(item);
       const closed = activeStage === "closed" || item.archived || displayStatus === "done";
+      const blockedByVerification = workItemBlockedByVerification(item);
+      const vBadge = item.verification ? verificationBadge(item.verification) : null;
       const canComplete =
         !closed &&
         caps?.canCompleteTodo === true &&
         caps.ledgerActions &&
         item.executionCount === 0 &&
         item.status !== "in_review" &&
+        !blockedByVerification &&
         !item.issue &&
         !item.deliverySummary;
       const canRestore =
@@ -1335,6 +1355,17 @@ function UnifiedRequirementBoard({
                   </Text>
                 </View>
               ) : null}
+              {vBadge ? (
+                <View
+                  className={`rounded-md px-1.5 py-0.5 ${VERIFICATION_PILL_SURFACE[vBadge.variant]}`}
+                >
+                  <Text
+                    className={`text-[11px] font-t3-medium ${VERIFICATION_PILL_TEXT[vBadge.variant]}`}
+                  >
+                    {m(vBadge.label)}
+                  </Text>
+                </View>
+              ) : null}
               {(item.imageCount ?? 0) > 0 ? (
                 <View className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5">
                   <SymbolView
@@ -1388,7 +1419,7 @@ function UnifiedRequirementBoard({
                     label: gt`Hand to ${{ name: caps.botName }}`,
                     icon: "robot",
                     busy: rowBusyKey === botKey,
-                    disabled: rowBusyKey !== null,
+                    disabled: rowBusyKey !== null || blockedByVerification,
                     onPress: () => handOffWorkItemToBot(entry.environmentId, item),
                   })
                 : null}
@@ -1730,6 +1761,11 @@ function UnifiedRequirementBoard({
           ? deliveryProgressFraction(entry.provider, summary)
           : null;
 
+    const vBadge =
+      entry.kind === "local" && entry.item.verification
+        ? verificationBadge(entry.item.verification)
+        : null;
+
     return (
       <Pressable
         key={entry.key}
@@ -1761,6 +1797,17 @@ function UnifiedRequirementBoard({
                 : `${requirementTrackerLabel[entry.provider]} ${entry.provider === "linear" ? "" : "#"}${entry.issue.id}`}
             </Text>
           </View>
+          {vBadge ? (
+            <View
+              className={`rounded-md px-1.5 py-0.5 ${VERIFICATION_PILL_SURFACE[vBadge.variant]}`}
+            >
+              <Text
+                className={`text-[11px] font-t3-medium ${VERIFICATION_PILL_TEXT[vBadge.variant]}`}
+              >
+                {m(vBadge.label)}
+              </Text>
+            </View>
+          ) : null}
           {entry.kind === "local" && (entry.item.imageCount ?? 0) > 0 ? (
             <View className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5">
               <SymbolView

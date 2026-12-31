@@ -56,6 +56,7 @@ import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import {
   buildSubagentProviderLookup,
+  SubagentContextSourceLabel,
   SubagentMetadataSegments,
   type SubagentProviderLookup,
 } from "./SubagentRow";
@@ -719,6 +720,7 @@ function AgentRowBody(props: {
           status: row.status,
           result: null,
           delegationProfileName: undefined,
+          contextSource: undefined,
         }
       : null);
   if (displaySubagent === null) return null;
@@ -775,6 +777,12 @@ function AgentRowBody(props: {
               </Text>
             </>
           ) : null}
+          {displaySubagent.contextSource === undefined ? null : (
+            <>
+              <MetaSeparator />
+              <SubagentContextSourceLabel contextSource={displaySubagent.contextSource} />
+            </>
+          )}
           <MetaSeparator />
           <SubagentMetadataSegments
             environmentId={tree.environmentId}

@@ -37,7 +37,11 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { isFileQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { MessageCircleIcon, MousePointerClickIcon, PaintbrushIcon } from "lucide-react";
-import type { ComposerContextId, KnownComposerContextRecord } from "@t3tools/contracts";
+import type {
+  ComposerContextId,
+  KnownComposerContextRecord,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
 import { buildExpandedImagePreview } from "./ExpandedImagePreview";
 import { WorkspaceEntryIcon, WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
 import { TerminalContextInlineChip } from "./TerminalContextInlineChip";
@@ -360,6 +364,7 @@ function UserMessageElementDetails({
 
 interface UserMessageContextRenderContext {
   reference: ChatMarkdownContextReference;
+  panelRef: ScopedThreadRef | null;
   annotationImage: ChatImageAttachment | null;
   attachment: ChatImageAttachment | ChatFileAttachment | null;
   copyMarkdown: string;
@@ -413,7 +418,11 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
       canRender: (record) => record.kind === "thread",
       render: (record, context) =>
         record.kind === "thread" ? (
-          <ThreadContextChip record={record} copyMarkdown={context.copyMarkdown} />
+          <ThreadContextChip
+            record={record}
+            panelRef={context.panelRef}
+            copyMarkdown={context.copyMarkdown}
+          />
         ) : (
           <UnavailableUserMessageContextChip {...context} />
         ),
@@ -641,6 +650,7 @@ export function UserMessageContextReferenceChip(props: {
   const t = useUiTranslation();
   const m = useMessages();
   const locale = useFormattingLocale();
+  const timelineCtx = use(TimelineRowCtx);
   const copyMarkdown = formatComposerContextReference({
     kind: props.reference.kind,
     contextId: props.reference.contextId as ComposerContextId,
@@ -648,6 +658,7 @@ export function UserMessageContextReferenceChip(props: {
   });
   return userMessageContextPresentationRegistry.render(props.reference.kind, props.record, {
     reference: props.reference,
+    panelRef: timelineCtx?.threadRef ?? null,
     annotationImage: props.annotationImage,
     attachment: props.attachment,
     copyMarkdown,

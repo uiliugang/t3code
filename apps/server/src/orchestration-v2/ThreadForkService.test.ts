@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  VerificationRunId,
+  WorkItemId,
   ContextTransferId,
   EnvironmentId,
   MessageId,
@@ -157,10 +159,22 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       pinOrderKey: "a0",
       activeOrderKey: "a1",
       autoSettleDisabledAt: snoozedAt,
+      verificationRun: {
+        runId: VerificationRunId.make("verification"),
+        workItemId: WorkItemId.make("item"),
+      },
       delegatedFrom: {
         environmentId: EnvironmentId.make("linked-environment"),
         threadId: ThreadId.make("linked-parent"),
         title: "Linked parent",
+      },
+      delegatedContextSource: {
+        mode: "fork_parent",
+        sourceThreadId: ThreadId.make("linked-parent"),
+        selectedItems: 3,
+        omittedItems: 0,
+        tokenBudget: 8_000,
+        sourceWasRunning: false,
       },
       launchedFrom: { threadId: ThreadId.make("launching-thread") },
       handoff: {
@@ -206,6 +220,8 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isNull(result.targetThread.activeOrderKey);
     assert.isNull(result.targetThread.autoSettleDisabledAt);
     assert.isUndefined(result.targetThread.delegatedFrom);
+    assert.isUndefined(result.targetThread.verificationRun);
+    assert.isUndefined(result.targetThread.delegatedContextSource);
     assert.isUndefined(result.targetThread.launchedFrom);
     assert.isUndefined(result.targetThread.handoff);
     assert.isUndefined(result.targetThread.movedFrom);
@@ -573,3 +589,30 @@ it.effect(
       assert.equal(uninherited.cause, "Workspace thread must inherit from the fork source thread.");
     }).pipe(Effect.provide(ThreadForkService.layer)),
 );
+
+it("snapshot-readable run statuses include active turns while forkable statuses stay unchanged", () => {
+  for (const status of [
+    "completed",
+    "waiting",
+    "failed",
+    "interrupted",
+    "cancelled",
+    "running",
+    "starting",
+  ] as const) {
+    assert.isTrue(
+      ThreadForkService.isSnapshotReadableSourceRunStatus(status),
+      `${status} should be snapshot-readable`,
+    );
+  }
+  for (const status of ["queued", "preparing", "rolled_back"] as const) {
+    assert.isFalse(
+      ThreadForkService.isSnapshotReadableSourceRunStatus(status),
+      `${status} should not be snapshot-readable`,
+    );
+  }
+  assert.isTrue(ThreadForkService.isForkableSourceRunStatus("completed"));
+  assert.isFalse(ThreadForkService.isForkableSourceRunStatus("running"));
+  assert.isFalse(ThreadForkService.isForkableSourceRunStatus("starting"));
+  assert.isFalse(ThreadForkService.isForkableSourceRunStatus("rolled_back"));
+});

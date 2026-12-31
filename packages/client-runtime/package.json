@@ -107,6 +107,10 @@
       "types": "./src/chatGptAccounts.ts",
       "default": "./src/chatGptAccounts.ts"
     },
+    "./provider-sign-in": {
+      "types": "./src/providerSignIn.ts",
+      "default": "./src/providerSignIn.ts"
+    },
     "./text-generators": {
       "types": "./src/textGenerators.ts",
       "default": "./src/textGenerators.ts"
@@ -1097,6 +1101,7 @@
     "@t3tools/contracts": "workspace:*",
     "@t3tools/issue-tracker-linear": "workspace:*",
     "@t3tools/provider-acp-registry": "workspace:*",
+    "@t3tools/provider-copilot": "workspace:*",
     "@t3tools/provider-core": "workspace:*",
     "@t3tools/provider-cursor": "workspace:*",
     "@t3tools/provider-opencode": "workspace:*",

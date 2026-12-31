@@ -453,6 +453,37 @@ export function matchesServerUpdateReadyEvent(
     : event.payload.updateOutcome?.id === result.updateId;
 }
 
+function botRouterDeliveryFingerprint(items: ReadonlyArray<WorkItemSummary>): string {
+  return items
+    .filter((item) => !item.archived && item.deliverySummary !== undefined)
+    .sort((left, right) => String(left.id).localeCompare(String(right.id)))
+    .map((item) => {
+      const delivery = item.deliverySummary!;
+      return [
+        item.id,
+        item.version,
+        item.status,
+        item.title,
+        item.issue?.url ?? "",
+        delivery.revision,
+        delivery.progress,
+        delivery.mergedPullRequests,
+        delivery.requiredPullRequests,
+        delivery.releasedServices,
+        delivery.changedServices,
+        delivery.synced,
+        delivery.error ?? "",
+        delivery.releaseSkipped ?? "",
+        delivery.activeMcmThreadId ?? "",
+        delivery.releaseVerificationSource ?? "",
+        delivery.stalePlanCount ?? "",
+        delivery.verifiedCommitSha ?? "",
+        delivery.supersededByPlanIds?.join(",") ?? "",
+      ].join("\u001f");
+    })
+    .join("\u001e");
+}
+
 /**
  * `acceptedAt` is the `ready.at` of the process that accepted the update. A launcher host
  * that comes back as any other process ends the wait, so validation can reject a missing
@@ -2159,6 +2190,26 @@ export function createServerEnvironmentAtoms<R, E>(
         ? bumpBotMemoryRefresh(registry, environmentId)
         : Effect.void,
   });
+  const verificationReverify = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:verification:reverify",
+    tag: WS_METHODS.verificationReverify,
+  });
+  const verificationPause = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:verification:pause",
+    tag: WS_METHODS.verificationPause,
+  });
+  const verificationResume = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:verification:resume",
+    tag: WS_METHODS.verificationResume,
+  });
+  const verificationCancel = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:verification:cancel",
+    tag: WS_METHODS.verificationCancel,
+  });
+  const verificationRun = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:verification:run",
+    tag: WS_METHODS.verificationSubscribeRun,
+  });
   const workItemsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:work-items:live",
     tag: WS_METHODS.workItemsSubscribe,
@@ -2254,28 +2305,42 @@ export function createServerEnvironmentAtoms<R, E>(
       AsyncResult.getOrElse(result, () => null),
     ).pipe(Atom.withLabel(`environment-data:bot:router-refresh-revision:${environmentId}`)),
   );
-  // A compact fingerprint of the live task list, so a new or changed item re-derives delivery
-  // blockers; skipped entirely unless this server advertises the work-items feature.
-  const botRouterRefreshInputs = Atom.family((environmentId: EnvironmentId) =>
+  const botRouterWorkItemsRefreshVersion = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
-      const version = get(botRouterRefreshVersion(environmentId));
-      const serverRevision = get(botRouterServerRefreshRevision(environmentId));
-      if (get(configValueAtom(environmentId))?.workItems !== true)
-        return `v:${version}:s:${String(serverRevision)}`;
+      const previous = Option.getOrElse(
+        get.self<{ readonly baseline: string | null; readonly version: number }>(),
+        () => ({ baseline: null, version: 0 }),
+      );
+      if (get(configValueAtom(environmentId))?.workItems !== true) {
+        return previous.baseline === null
+          ? previous
+          : { baseline: null, version: previous.version };
+      }
       const result = AsyncResult.getOrElse(
         get(workItemsLive({ environmentId, input: { limit: 50 } })),
         () => null,
       );
-      const fingerprint =
-        result === null
-          ? ""
-          : result.items
-              .map(
-                (item) =>
-                  `${item.id}:${item.version}:${item.updatedAt}:${item.issue?.url ?? ""}:${item.deliverySummary?.progress ?? ""}:${item.deliverySummary?.error ?? ""}:${item.deliverySummary?.releaseSkipped ?? ""}:${item.deliverySummary?.activeMcmThreadId ?? ""}:${item.deliverySummary?.releaseVerificationSource ?? ""}:${item.deliverySummary?.stalePlanCount ?? ""}:${item.deliverySummary?.supersededByPlanIds?.join(",") ?? ""}`,
-              )
-              .join("|");
-      return `${version}:${String(serverRevision)}:${fingerprint}`;
+      if (result === null) return previous;
+      const nextFingerprint = botRouterDeliveryFingerprint(result.items);
+      if (previous.baseline === null) {
+        return { baseline: nextFingerprint, version: previous.version };
+      }
+      return nextFingerprint === previous.baseline
+        ? previous
+        : { baseline: nextFingerprint, version: previous.version + 1 };
+    }).pipe(
+      Atom.setIdleTTL(5 * 60_000),
+      Atom.withLabel(`environment-data:bot:router-work-items-refresh:${environmentId}`),
+    ),
+  );
+  // First config/work-items hydration sets a baseline without cancelling the initial overview fetch;
+  // only subsequent delivery-relevant changes bump the trigger.
+  const botRouterRefreshInputs = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const version = get(botRouterRefreshVersion(environmentId));
+      const serverRevision = get(botRouterServerRefreshRevision(environmentId));
+      const workItemsVersion = get(botRouterWorkItemsRefreshVersion(environmentId)).version;
+      return `${version}:${String(serverRevision)}:${workItemsVersion}`;
     }).pipe(Atom.withLabel(`environment-data:bot:router-refresh-inputs:${environmentId}`)),
   );
 
@@ -2724,6 +2789,50 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
+    verificationRun,
+    verificationAttempts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:verification:attempts",
+      tag: WS_METHODS.verificationListAttempts,
+      refreshTrigger: (target) =>
+        Atom.map(
+          verificationRun(target),
+          (result) => AsyncResult.getOrElse(result, () => null)?.run.version,
+        ),
+      idleTtlMs: 0,
+    }),
+    verificationLog: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:verification:log",
+      tag: WS_METHODS.verificationGetAttemptLog,
+      idleTtlMs: 0,
+    }),
+    verificationInspectProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:inspect-project",
+      tag: WS_METHODS.verificationInspectProject,
+    }),
+    verificationApproveSpec: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:approve-spec",
+      tag: WS_METHODS.verificationApproveSpec,
+    }),
+    verificationRevokeSpec: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:revoke-spec",
+      tag: WS_METHODS.verificationRevokeSpec,
+    }),
+    verificationStart: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:start",
+      tag: WS_METHODS.verificationStart,
+    }),
+    verificationReverify,
+    verificationPause,
+    verificationResume,
+    verificationCancel,
+    verificationPermissions: Atom.family((environmentId: EnvironmentId) =>
+      Atom.make((get) => ({
+        pause: get(verificationPause.permissionAtom(environmentId)),
+        resume: get(verificationResume.permissionAtom(environmentId)),
+        stop: get(verificationCancel.permissionAtom(environmentId)),
+        reverify: get(verificationReverify.permissionAtom(environmentId)),
+      })),
+    ),
     workItemsLive,
     workflowsLive,
     workflowsLiveAcross,

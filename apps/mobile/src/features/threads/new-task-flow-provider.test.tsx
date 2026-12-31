@@ -1066,3 +1066,158 @@ it("lists and switches multi-repo tasks across machines by reusing or composing 
   expect(mocks.createProject).toHaveBeenCalledTimes(2);
   expect(screen.current.selectedProject?.id).toBe(cGroup.id);
 });
+
+it("surfaces other connected environments without the selected project and switches to their project or scratch workspace", async () => {
+  using screen = setup();
+  const gm3 = EnvironmentId.make("gm3pro");
+  const gm5 = EnvironmentId.make("gm5pro");
+  const cloudIde = EnvironmentId.make("cloud-ide");
+  const emptyCloud = EnvironmentId.make("empty-cloud");
+  const disabledEnv = EnvironmentId.make("disabled-env");
+  const makeRepo = (slug: string, rootPath: string) => {
+    const [owner = "org", name = slug] = slug.split("/");
+    return {
+      canonicalKey: `github.com/${owner}/${name}`,
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: `https://github.com/${owner}/${name}.git`,
+      },
+      displayName: `${owner}/${name}`,
+      provider: SourceControlProviderKind.make("github"),
+      owner,
+      name,
+      rootPath,
+    };
+  };
+  const gm3T3: EnvironmentProject = {
+    ...project(gm3, "gm3-t3"),
+    title: "T3code",
+    workspaceRoot: "/gm3/t3code",
+    repositoryIdentity: makeRepo("uiliugang/t3code", "/gm3/t3code"),
+  };
+  const gm5T3: EnvironmentProject = {
+    ...project(gm5, "gm5-t3"),
+    title: "T3code",
+    workspaceRoot: "/gm5/t3code",
+    repositoryIdentity: makeRepo("uiliugang/t3code", "/gm5/t3code"),
+  };
+  const cloudScratch: EnvironmentProject = {
+    ...project(cloudIde, "cloud-scratch"),
+    title: "No project",
+    workspaceRoot: "/root/.t3/scratch",
+    isScratch: true,
+  };
+  const cloudRepo: EnvironmentProject = {
+    ...project(cloudIde, "cloud-beidou"),
+    title: "beidou-dcim",
+    workspaceRoot: "/root/beidou-dcim",
+    repositoryIdentity: makeRepo("sa/beidou-dcim", "/root/beidou-dcim"),
+  };
+  const emptyCloudScratch: EnvironmentProject = {
+    ...project(emptyCloud, "empty-scratch"),
+    title: "No project",
+    workspaceRoot: "/empty/.t3/scratch",
+    isScratch: true,
+  };
+
+  mocks.projects.mockReturnValue([gm3T3, gm5T3, cloudScratch, cloudRepo]);
+  mocks.savedConnections.mockReturnValue({
+    [gm3]: { environmentId: gm3, environmentLabel: "GM3Pro" },
+    [gm5]: { environmentId: gm5, environmentLabel: "GM5pro" },
+    [cloudIde]: { environmentId: cloudIde, environmentLabel: "Cloud IDE" },
+    [emptyCloud]: { environmentId: emptyCloud, environmentLabel: "Empty Cloud" },
+    [disabledEnv]: { environmentId: disabledEnv, environmentLabel: "Disabled" },
+  });
+  mocks.connectedEnvironments.mockReturnValue([
+    {
+      environmentId: gm3,
+      environmentLabel: "GM3Pro",
+      isEnabled: true,
+      isPinned: true,
+      connectionState: "connected",
+    },
+    {
+      environmentId: gm5,
+      environmentLabel: "GM5pro",
+      isEnabled: true,
+      isPinned: true,
+      connectionState: "connected",
+    },
+    {
+      environmentId: cloudIde,
+      environmentLabel: "Cloud IDE",
+      isEnabled: true,
+      isPinned: false,
+      connectionState: "connected",
+    },
+    {
+      environmentId: emptyCloud,
+      environmentLabel: "Empty Cloud",
+      isEnabled: true,
+      isPinned: false,
+      connectionState: "connected",
+    },
+    {
+      environmentId: disabledEnv,
+      environmentLabel: "Disabled",
+      isEnabled: false,
+      isPinned: false,
+      connectionState: "available",
+    },
+  ]);
+  mocks.serverConfigs.mockReturnValue(
+    new Map([
+      [
+        cloudIde,
+        {
+          settings: DEFAULT_SERVER_SETTINGS,
+          scratchWorkspaceRoot: "/root/.t3/scratch",
+          environment: { capabilities: { repositoryTags: true } },
+        },
+      ],
+      [
+        emptyCloud,
+        {
+          settings: DEFAULT_SERVER_SETTINGS,
+          scratchWorkspaceRoot: "/empty/.t3/scratch",
+          environment: { capabilities: { repositoryTags: true } },
+        },
+      ],
+    ]),
+  );
+  mocks.openScratch.mockImplementation(async () => {
+    mocks.projects.mockReturnValue([gm3T3, gm5T3, cloudScratch, cloudRepo, emptyCloudScratch]);
+    return { _tag: "Success", value: emptyCloudScratch };
+  });
+
+  await screen.render(true, gm5T3);
+  expect(screen.current.environments.map((env) => env.environmentId)).toEqual([gm3, gm5]);
+  expect(screen.current.otherConnectedEnvironments.map((env) => env.environmentId)).toEqual([
+    cloudIde,
+    emptyCloud,
+  ]);
+
+  // Switching to an environment without T3code selects its non-scratch project and drops the old repo's base branch.
+  act(() => {
+    screen.current.setWorkspaceMode("worktree");
+    screen.current.selectBranch({
+      name: "t3code-feature",
+      current: false,
+      isDefault: false,
+      worktreePath: null,
+    });
+  });
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(cloudIde)).toBe(true);
+  });
+  expect(screen.current.selectedProject?.id).toBe(cloudRepo.id);
+  expect(screen.snapshot(screen.current.draftKey).workspaceSelection).toBeUndefined();
+
+  // Switching to a connected environment with no projects yet falls back to opening its scratch workspace.
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(emptyCloud)).toBe(true);
+  });
+  expect(mocks.openScratch).toHaveBeenCalledWith({ environmentId: emptyCloud, input: {} });
+  expect(screen.current.selectedProject?.id).toBe(emptyCloudScratch.id);
+});
