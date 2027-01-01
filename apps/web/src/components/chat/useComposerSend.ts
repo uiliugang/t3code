@@ -1,3 +1,10 @@
+import {
+  canReadSource,
+  provenanceEnabled,
+  setQuotes,
+  useProvenance,
+  useValidateProvenance,
+} from "~/codeProvenance";
 import { checkPresetSend } from "./developmentPresetDraft";
 import type { ServerProviderSkill } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
@@ -438,6 +445,9 @@ export function useComposerSend(input: ComposerSendInput) {
     linkCheckoutPullRequest,
   } = input;
   const t = useUiTranslation();
+  const validateProvenance = useValidateProvenance(
+    typeof composerDraftTarget === "string" ? null : composerDraftTarget,
+  );
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
@@ -1116,6 +1126,15 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
+    const quotes =
+      !directAnnotation &&
+      !detachedOverride &&
+      !startsSideChat &&
+      !isLocalDraftThread &&
+      typeof composerDraftTarget !== "string" &&
+      composerDraftTarget.threadId === activeThread.id
+        ? useProvenance.getState().quotes[routeThreadKey]
+        : undefined;
     const {
       trimmedPrompt: trimmed,
       sendableTerminalContexts: sendableComposerTerminalContexts,
@@ -1126,12 +1145,14 @@ export function useComposerSend(input: ComposerSendInput) {
       imageCount: composerImages.length + composerFiles.length,
       terminalContexts: composerTerminalContexts,
       elementContextCount:
+        (quotes?.length ?? 0) +
         composerPreviewAnnotations.length +
         composerReviewComments.length +
         composerThreadContexts.length +
         composerEnvironmentContexts.length,
     });
     const feedbackCommand =
+      !quotes?.length &&
       ctxSelectedProvider === "codex" &&
       composerImages.length === 0 &&
       composerFiles.length === 0 &&
@@ -1195,6 +1216,7 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const composerHoldsOnlyText =
+      !quotes?.length &&
       composerImages.length === 0 &&
       composerFiles.length === 0 &&
       sendableComposerTerminalContexts.length === 0 &&
@@ -1237,6 +1259,21 @@ export function useComposerSend(input: ComposerSendInput) {
         }),
       );
       return;
+    }
+    if (quotes?.length) {
+      const checked = await waitBeforeSend(validateProvenance(quotes));
+      if (!checked.draftReady || !checked.sameRoute) return;
+      if (!checked.result) {
+        setThreadError(
+          activeThread.id,
+          m(
+            msg(
+              "Check the code sources in your draft. Remove unavailable quotes or enable code provenance and try again.",
+            ),
+          ),
+        );
+        return;
+      }
     }
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
@@ -1402,7 +1439,9 @@ export function useComposerSend(input: ComposerSendInput) {
       model: ctxSelectedModel,
       models: ctxSelectedProviderModels,
       effort: ctxSelectedPromptEffort,
-      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+      text: quotes?.length
+        ? [messageTextForSend, ...quotes.map((item) => item.text)].join("\n\n")
+        : messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
     });
     if (
       isCurrentRouteThread() &&
@@ -1500,6 +1539,16 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      (quotes?.length &&
+        (!provenanceEnabled() ||
+          useProvenance.getState().quotes[routeThreadKey] !== quotes ||
+          quotes.some(
+            (item) =>
+              !canReadSource(
+                scopeThreadRef(environmentId, threadIdForSend),
+                "runId" in item.source,
+              ),
+          ))) ||
       attachmentCapabilitiesBeforeDispatch.fileBlockReason !== null
     ) {
       sendInFlightRef.current = false;
@@ -1816,6 +1865,11 @@ export function useComposerSend(input: ComposerSendInput) {
     const messageSent = new Promise<void>((resolve) => {
       markMessageSent = resolve;
     });
+    if (quotes?.length)
+      void messageSent.then(() => {
+        if (useProvenance.getState().quotes[routeThreadKey] === quotes)
+          setQuotes(routeThreadKey, []);
+      });
     clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: messageSent });
     writeToEditor("");
 

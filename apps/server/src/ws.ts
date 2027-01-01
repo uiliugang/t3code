@@ -76,6 +76,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
@@ -5570,6 +5571,25 @@ const layerWsRpc = (
             messageBookmarks.execute(currentSessionId, input),
           [WS_METHODS.reviewSelectiveUndo]: (input) =>
             selectiveUndo.execute(currentSessionId, input),
+          [WS_METHODS.reviewCodeProvenanceSummary]: (input) =>
+            workspaceAccess
+              .validate(input.selection, false)
+              .pipe(
+                Effect.andThen(review.summarizeCode(input)),
+                Effect.provideService(TextGenerators.TextGenerators, textGenerators),
+                Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+              ),
+          [WS_METHODS.reviewCodeProvenance]: (input) =>
+            workspaceAccess
+              .validate(input, false)
+              .pipe(
+                Effect.andThen(
+                  review.codeProvenance(
+                    input,
+                    currentSession.scopes.includes(AuthOrchestrationReadScope),
+                  ),
+                ),
+              ),
           [WS_METHODS.reviewGetDiffFileContents]: (input) =>
             workspaceAccess
               .validate(input, false)

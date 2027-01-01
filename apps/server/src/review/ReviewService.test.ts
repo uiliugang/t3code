@@ -5,7 +5,17 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { EventId, ProjectId, WorkspaceRootId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import {
+  EventId,
+  ProjectId,
+  WorkspaceRootId,
+  ProviderInstanceId,
+  CodeProvenanceResult,
+} from "@t3tools/contracts";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
@@ -17,6 +27,8 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import * as ReviewService from "./ReviewService.ts";
+
+const decodeEvidence = Schema.decodeEffect(CodeProvenanceResult);
 
 function layer(input: {
   readonly workspaceRoot: string;
@@ -108,7 +120,7 @@ function layer(input: {
   );
   return ReviewService.layer.pipe(
     Layer.provide(KnownWorkspaces.layer),
-    Layer.provide(
+    Layer.provideMerge(
       Layer.effectDiscard(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
@@ -162,6 +174,167 @@ function layer(input: {
 }
 
 describe("ReviewService", () => {
+  it.effect(
+    "pins old and new lines, separates uncommitted changes and rejects a moved workspace selection",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-provenance-" });
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-provenance-base-" });
+        const path = "retry.ts";
+        const [first, second] = yield* Effect.gen(function* () {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const run = (...args: string[]) =>
+            git.execute({ operation: "ReviewService.test", cwd, args });
+          yield* run("init", "-b", "main");
+          const commit = Effect.fn("test.commit")(function* (count: number) {
+            yield* fs.writeFileString(cwd + "/" + path, "limit=" + count + "\nwait()\n");
+            yield* run("add", path);
+            yield* run(
+              "-c",
+              "user.name=Proof",
+              "-c",
+              "user.email=test@example.com",
+              "commit",
+              "-m",
+              "limit " + count,
+            );
+            return (yield* run("rev-parse", "HEAD")).stdout.trim();
+          });
+          const first = yield* commit(5);
+          const second = yield* commit(3);
+          yield* run("update-ref", "refs/t3/orchestration-v2/checkpoints/test/ordinal/0", first);
+          yield* run("update-ref", "refs/t3/orchestration-v2/checkpoints/test/ordinal/1", second);
+          return [first, second] as const;
+        }).pipe(
+          Effect.provide(
+            GitVcsDriver.layer.pipe(
+              Layer.provide(ServerConfig.layerTest(cwd, baseDir)),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        );
+        const contents = "limit=3\nwait()\nlog()\n";
+        yield* fs.writeFileString(cwd + "/" + path, contents);
+        yield* Effect.gen(function* () {
+          const service = yield* ReviewService.ReviewService;
+          const source = {
+            cwd,
+            path,
+            startLine: 1,
+            version: { kind: "commit", sha: second },
+          } as const;
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes
+            (scope_id,thread_id,node_id,kind,ordinal_within_parent,advances_app_run_count,created_at,payload_json)
+            VALUES ('scope','thread-0','node','root',0,1,'2026-01-01',json_object('cwd',${cwd}))`;
+          for (const ordinal of [0, 1]) {
+            yield* sql`INSERT INTO orchestration_v2_projection_checkpoints
+              (checkpoint_id,thread_id,scope_id,run_id,node_id,ordinal_within_scope,app_run_ordinal,status,captured_at,payload_json)
+              VALUES (${String(ordinal)},'thread-0','scope',${ordinal === 0 ? null : "run-1"},'node',${ordinal},${ordinal},'ready','2026-01-01',
+                json_object('ref',${"refs/t3/orchestration-v2/checkpoints/test/ordinal/" + ordinal},'files',json_array(json_object('path',${path}))))`;
+          }
+          yield* sql`INSERT INTO orchestration_v2_projection_messages
+            (message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+            VALUES ('m1','thread-0','run-1','assistant',0,'2026-01-01','2026-01-01',json_object('text','Avoid retry amplification.'))`;
+          const before = yield* service.codeProvenance(
+            { ...source, side: "old", lines: ["limit=5"] },
+            false,
+          );
+          assert.strictEqual(before.segments[0]?.sha, first);
+          const after = yield* service.codeProvenance(
+            { ...source, side: "new", lines: ["limit=3", "wait()"] },
+            true,
+          );
+          assert.deepEqual(
+            after.segments.map((segment) => segment.sha),
+            [second, first],
+          );
+          assert.isFalse(after.incomplete);
+          assert.deepEqual(
+            after.turns.map((turn) => turn.lines),
+            [[1]],
+          );
+          assert.strictEqual(after.turns[0]?.messages[0]?.id, "m1");
+          assert.deepEqual(
+            (yield* service.codeProvenance({ ...source, side: "new", lines: ["limit=3"] }, false))
+              .turns,
+            [],
+          );
+          const [candidate] = (yield* decodeEvidence(after)).turns;
+          assert.isDefined(candidate);
+          const prompts: string[] = [];
+          const instanceId = ProviderInstanceId.make("test-generator");
+          const generate = service
+            .summarizeCode({
+              selection: { ...source, side: "new", lines: ["limit=3", "wait()"] },
+              revision: after.revision,
+              threadId: candidate!.threadId,
+              runId: candidate!.runId,
+              digest: fileContentRevision(JSON.stringify(candidate)),
+              instanceId,
+              model: "test",
+            })
+            .pipe(
+              Effect.provideService(
+                TextGenerators.TextGenerators,
+                TextGenerators.TextGenerators.of({
+                  listModels: () => Effect.die("unexpected model list"),
+                  runner: () =>
+                    Effect.succeed((request) => {
+                      prompts.push(request.prompt);
+                      return TextGenerationOperations.decodeJsonReply(
+                        request,
+                        "test",
+                        '{"summary":"test summary"}',
+                      );
+                    }),
+                }),
+              ),
+              Effect.provide(
+                ServerSettings.ServerSettingsService.layerTest({
+                  textGenerators: {
+                    [instanceId]: {
+                      kind: "openaiCompatible",
+                      baseUrl: "https://example.invalid",
+                      enabled: true,
+                      model: "test",
+                    },
+                  },
+                }),
+              ),
+            );
+          assert.strictEqual(yield* generate, "test summary");
+          assert.include(prompts[0]!, "Avoid retry amplification.");
+          assert.notInclude(prompts[0]!, "wait()");
+          yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE message_id='m1'`;
+          assert.strictEqual((yield* generate.pipe(Effect.flip))._tag, "TextGeneratorError");
+          assert.lengthOf(prompts, 1);
+          const workspace = {
+            ...source,
+            side: "file",
+            version: { kind: "workspace", fingerprint: fileContentRevision(contents) },
+            lines: ["limit=3", "wait()", "log()"],
+          } as const;
+          const result = yield* service.codeProvenance(workspace, false);
+          assert.deepEqual(
+            result.segments.map((segment) => segment.sha),
+            [second, first, null],
+          );
+          yield* fs.writeFileString(cwd + "/" + path, contents + "extra");
+          assert.isTrue((yield* service.codeProvenance(workspace, false)).stale);
+          const rejected = yield* service
+            .codeProvenance({ ...workspace, path: "../other" }, true)
+            .pipe(Effect.flip);
+          assert.strictEqual(rejected._tag, "VcsRepositoryDetectionError");
+        }).pipe(
+          Effect.provide(
+            layer({ workspaceRoot: cwd, baseDir, threadWorktrees: [{ worktreePath: cwd }] }),
+          ),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("rejects diff preview cwd outside the configured workspace roots", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

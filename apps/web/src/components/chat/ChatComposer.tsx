@@ -345,6 +345,8 @@ import {
   assistantCitationLabel,
   expandAssistantCitationsForProvider,
 } from "@t3tools/shared/assistantCitations";
+import { useProvenance } from "~/codeProvenance";
+import { ProvenanceDock } from "../CodeProvenance";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
@@ -1624,12 +1626,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     };
   }, [backgroundThread, view]);
 
+  const sourceCount = useProvenance((state) =>
+    typeof composerDraftTarget === "string"
+      ? 0
+      : (state.quotes[scopedThreadKey(composerDraftTarget)]?.length ?? 0),
+  );
   const composerSendState = deriveComposerSendState({
     prompt,
     imageCount: composerImages.length + composerFiles.length,
     existingAttachmentCount: editingQueuedAttachments?.length ?? 0,
     terminalContexts: composerTerminalContexts,
     elementContextCount:
+      sourceCount +
       composerPreviewAnnotations.length +
       composerReviewComments.length +
       composerThreadContexts.length +
@@ -1774,6 +1782,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const hasMessageToSend = composerSendState.hasSendableContent || messageHasPreparingImages;
   const showResumeAction =
     canResume &&
+    sourceCount === 0 &&
     !composerDraftHasUserContent(composerDraft) &&
     !messageHasPreparingImages &&
     !isEditingQueuedMessage;
@@ -5330,6 +5339,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       )}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
+          {typeof composerDraftTarget !== "string" &&
+          scopedThreadKey(composerDraftTarget) === scopedThreadKey(routeThreadRef) ? (
+            <ProvenanceDock
+              thread={routeThreadRef}
+              editable={canOperateThread && !activePendingProgress && !speechInput.freezesEditor}
+            />
+          ) : null}
           <ComposerBannerStack items={shelfItems} />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
