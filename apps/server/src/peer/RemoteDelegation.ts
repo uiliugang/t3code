@@ -1321,7 +1321,7 @@ const make = Effect.gen(function* () {
     if ("endedHere" in waited) return false;
     if (budgets && waited.linkedTaskUsage) {
       yield* budgets
-        .reportRemote(parentThreadId, taskId, waited.linkedTaskUsage)
+        .reportRemote(parentThreadId, remote, waited.linkedTaskUsage)
         .pipe(
           Effect.catch((cause) =>
             Effect.logWarning("Could not reconcile remote task usage", { cause }),

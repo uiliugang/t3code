@@ -32,6 +32,7 @@ import {
   unavailable,
   validateThreadWaitTimeoutMs,
 } from "../mcp/threadAccess.ts";
+import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -126,6 +127,7 @@ const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function
 
 const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
+  const budgets = yield* Effect.serviceOption(TaskBudgets.TaskBudgets);
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -214,6 +216,11 @@ const make = Effect.gen(function* () {
           };
     if (toolName === "t3_thread_wait") {
       yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+    }
+    if (toolName === "t3_thread_send" && caller && Option.isSome(budgets)) {
+      const blocked = yield* budgets.value.check(caller.id).pipe(Effect.mapError(unavailable));
+      if (blocked)
+        return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: blocked });
     }
     return yield* peers.call({
       environmentId,

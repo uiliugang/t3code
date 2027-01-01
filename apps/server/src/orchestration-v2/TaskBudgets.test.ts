@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   EventId,
   NodeId,
   ProviderThreadId,
@@ -60,6 +61,7 @@ function request(name: string, id = root, parent?: ThreadId) {
     inputTokens: number,
     outputTokens = 0,
     reportedCostUsd?: number,
+    ordinal = 1,
   ): OrchestrationV2StoredEvent => ({
     ...done,
     event: {
@@ -67,12 +69,12 @@ function request(name: string, id = root, parent?: ThreadId) {
       type: "provider-turn.updated",
       id: EventId.make("usage:" + name),
       payload: {
-        id: ProviderTurnId.make("turn:" + name),
+        id: ProviderTurnId.make("turn:" + name + ":" + ordinal),
         nodeId,
         providerThreadId: ProviderThreadId.make("provider:" + name),
         runAttemptId: attempt.id,
         nativeTurnRef: null,
-        ordinal: 1,
+        ordinal,
         status: "running",
         startedAt: now,
         completedAt: null,
@@ -217,6 +219,46 @@ it.effect(
     }).pipe(Effect.provide(layerWith({ agents: 1, retries: 1 }))),
 );
 
+it.effect("meters each automatic retry of an active attempt once, including late reports", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const a = request("a");
+    assert.isNull(yield* budgets.begin(a.admission));
+    const retry = { ...a.admission, retryOrdinal: 2 };
+    assert.isNull(yield* budgets.begin(retry));
+    assert.isNotNull(yield* budgets.begin(retry));
+    assert.isNotNull(yield* budgets.begin({ ...retry, retryOrdinal: 3 }));
+    yield* budgets.record([
+      a.report(50, 0, 0.05, 2),
+      a.report(100, 0, 0.1),
+      a.report(50, 0, 0.05, 2),
+    ]);
+    const view = yield* read(budgets);
+    assert.equal(view.inFlight, 1);
+    assert.equal(view.used.retries, 1);
+    assert.equal(view.used.tokens, 150);
+    assert.equal(view.used.usd, 0.15);
+    yield* budgets.record([a.done]);
+    assert.isNull(yield* budgets.begin(request("manual").admission));
+  }).pipe(Effect.provide(layerWith({ retries: 1 }))),
+);
+
+it.effect("warns at eight and blocks at ten payments of ten cents", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    for (let i = 1; i <= 10; i++) {
+      const turn = request(String(i));
+      assert.isNull(yield* budgets.begin(turn.admission));
+      yield* budgets.record([turn.report(1, 0, 0.1), turn.done]);
+      if (i === 8) assert.deepEqual((yield* read(budgets)).warning, ["usd"]);
+    }
+    assert.isNotNull(yield* budgets.begin(request("blocked").admission));
+    const final = yield* readFromRestart();
+    assert.equal(final.used.usd, 1);
+    assert.equal(final.members[0]?.usd, 1);
+  }).pipe(Effect.provide(layerWith({ usd: 1 }))),
+);
+
 it.effect(
   "uses unrounded reported cost over model rates and keeps ended tasks closed after late usage",
   () =>
@@ -322,15 +364,26 @@ it.effect(
       assert.equal((yield* readFromRestart()).remotePending, true);
       yield* budgets.reserveRemote(root, "remote", true);
       assert.isNull(yield* budgets.reserveRemote(root, "another"));
+      const child = { environmentId: EnvironmentId.make("box"), threadId: ThreadId.make("child") };
       for (const tokens of [100, 250, 400, 100, 400]) {
-        yield* budgets.reportRemote(root, "another", {
+        yield* budgets.reportRemote(root, child, {
           tokens,
           usd: tokens / 1000,
           incompleteTokens: false,
           incompleteCost: false,
         });
       }
+      yield* budgets.reserveRemote(root, "another", true);
+      yield* budgets.reportRemote(root, child, {
+        tokens: 400,
+        usd: 0.4,
+        incompleteTokens: true,
+        incompleteCost: true,
+      });
       const result = yield* read(budgets);
+      assert.equal(result.used.agents, 1);
+      assert.isTrue(result.incompleteTokens);
+      assert.isTrue(result.incompleteCost);
       assert.equal(result.used.tokens, 1000);
       assert.equal(result.used.usd, 1);
       assert.equal(result.status, "draining");

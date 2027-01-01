@@ -2880,20 +2880,22 @@ export const layer: Layer.Layer<
         );
         if (prepared === null) return;
         const { providerEventFiber, appContext, providerThread, shouldStart } = prepared;
-        const admit = Option.isNone(budgets)
-          ? Effect.void
-          : budgets.value
-              .begin({
-                thread: input.appThread,
-                run: input.run,
-                attempt: input.attempt,
-                automaticRetry: input.run.automaticRetry === true,
-              })
-              .pipe(
-                Effect.flatMap((reason) =>
-                  reason === null ? Effect.void : Effect.fail(new TaskBudgetBlocked({ reason })),
-                ),
-              );
+        const admit = (retryOrdinal?: number) =>
+          Option.isNone(budgets)
+            ? Effect.void
+            : budgets.value
+                .begin({
+                  thread: input.appThread,
+                  run: input.run,
+                  attempt: input.attempt,
+                  automaticRetry: input.run.automaticRetry === true,
+                  ...(retryOrdinal === undefined ? {} : { retryOrdinal }),
+                })
+                .pipe(
+                  Effect.flatMap((reason) =>
+                    reason === null ? Effect.void : Effect.fail(new TaskBudgetBlocked({ reason })),
+                  ),
+                );
         const metered =
           Option.isSome(budgets) && (yield* budgets.value.metered(input.run.threadId));
         const deferAdmission =
@@ -2901,21 +2903,22 @@ export const layer: Layer.Layer<
           input.session.offersPromptBeforeSend &&
           !input.resume &&
           input.message.text.trim().toLowerCase() !== "/compact";
-        const offer = admit.pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProviderAdapter.ProviderAdapterTurnStartError({
-                driver: input.session.driver,
-                threadId: input.run.threadId,
-                providerThreadId: input.providerThread.id,
-                runId: input.run.id,
-                cause,
-              }),
-          ),
-        );
+        const offer = (ordinal?: number) =>
+          admit(ordinal).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: input.session.driver,
+                  threadId: input.run.threadId,
+                  providerThreadId: input.providerThread.id,
+                  runId: input.run.id,
+                  cause,
+                }),
+            ),
+          );
         const turnInput = {
-          ...(metered ? { meterTurnUsage: true as const } : {}),
-          ...(deferAdmission ? { onPromptOffer: offer } : {}),
+          ...(metered ? { meterTurnUsage: true as const, onRetryOffer: offer } : {}),
+          ...(deferAdmission ? { onPromptOffer: offer() } : {}),
           appThread: input.appThread,
           threadId: input.run.threadId,
           runId: input.run.id,
@@ -2993,7 +2996,7 @@ export const layer: Layer.Layer<
                   );
         yield* Effect.andThen(
           shouldStart,
-          deferAdmission ? startTurn : Effect.andThen(admit, startTurn),
+          deferAdmission ? startTurn : Effect.andThen(admit(), startTurn),
         ).pipe(
           // An interrupted send may have arrived, so only an error counts as a refusal.
           Effect.onExit((exit) =>
