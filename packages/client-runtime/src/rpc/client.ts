@@ -659,6 +659,37 @@ const sessionCapabilities = (session: RpcSession) =>
     ),
   );
 
+export const subscribeVerificationRun = (
+  input: EnvironmentRpcInput<typeof WS_METHODS.verificationSubscribeRun>,
+) =>
+  subscribeDynamicMapped(
+    WS_METHODS.verificationSubscribeRun,
+    () => Effect.succeed(input),
+    (session, _input, stream) =>
+      Stream.unwrap(
+        sessionCapabilities(session).pipe(
+          Effect.map((capabilities) =>
+            capabilities.verifiedRuns === true ? stream : Stream.empty,
+          ),
+        ),
+      ),
+  ).pipe(
+    // Each replacement session begins with the host's current getRun snapshot.
+    Stream.changesWith((next, previous) => next.run.version <= previous.run.version),
+  );
+
+export const readVerification = Effect.fn("EnvironmentRpc.readVerification")(function* <
+  TTag extends
+    | typeof WS_METHODS.verificationGetRun
+    | typeof WS_METHODS.verificationListAttempts
+    | typeof WS_METHODS.verificationGetAttemptLog,
+>(tag: TTag, input: EnvironmentRpcInput<TTag>) {
+  const session = yield* currentSession();
+  // A mounted query can outlive a server downgrade. Wait for unmount or a capable session.
+  if ((yield* sessionCapabilities(session)).verifiedRuns !== true) return yield* Effect.never;
+  return yield* requestInSession(session, tag, input);
+});
+
 const toolStreamFor =
   (capability: "meituanTools" | "sourceControlToolMaintenance") =>
   <Tool, E>(session: RpcSession, _input: unknown, stream: Stream.Stream<readonly Tool[], E>) =>

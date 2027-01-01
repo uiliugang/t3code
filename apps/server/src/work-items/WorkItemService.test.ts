@@ -5540,7 +5540,7 @@ it.live(
                   blocked) exit 127 ;;
                   drift) echo changed > "${agent}/new.test.ts"; echo OK ;;
                   passed) echo OK ;;
-                  *) echo '0 tests'; head -c 2300000 /dev/zero; echo OK ;;
+                  *) echo '0 tests验证🚀'; head -c 2300000 /dev/zero; echo OK ;;
                 esac`,
               outputGuards: { mustContain: ["OK"], mustNotContain: ["0 tests"] },
             },
@@ -5566,6 +5566,18 @@ it.live(
           limit: 7,
         });
         assert.deepEqual(log, { text: "0 tests", nextOffset: 7 });
+        const page = (offset: number, limit: number) =>
+          verification.getAttemptLog({
+            attemptId: attempts[0]!.id,
+            checkId: "test",
+            offset,
+            limit,
+          });
+        const first = yield* page(log.nextOffset!, 4);
+        const second = yield* page(first.nextOffset!, 4);
+        const third = yield* page(second.nextOffset!, 3);
+        assert.equal(first.text + second.text + third.text, "验证🚀\n");
+        assert.equal(third.nextOffset, 18);
         assert.isFalse(yield* fs.exists(agent + "/artifact"));
         assert.equal((yield* service.get(item.id)).status, "in_review");
         const again = yield* verification.reverify({
@@ -5905,6 +5917,17 @@ it.live(
           ],
           checks: [{ id: "ok", name: "OK", repoKey: ".", command: "echo ok", timeoutSeconds: 10 }],
         };
+        const unapproved = (yield* create(service, "unapproved")).item;
+        const rejected = yield* Effect.flip(
+          verification.start({
+            commandId: command("unapproved"),
+            workItemId: unapproved.id,
+            specRevision: unapproved.specRevision,
+            spec,
+            participant: verificationInput(unapproved, "unapproved").participant!,
+          }),
+        );
+        assert.equal(rejected.code, "approval_required");
         const approved = yield* Approvals.approvalIdentity({ projectId, spec });
         const approvedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
         yield* sql`

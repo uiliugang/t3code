@@ -3,6 +3,8 @@ import {
   DEFAULT_VERIFICATION_BUDGET,
   DEFAULT_VERIFICATION_PROTECTED_PATHS,
   VerificationSpec,
+  type EnvironmentId,
+  type VerificationThreadOrigin,
   type VerificationRepoTarget,
   type VerificationRun,
   type VerificationRunStatus,
@@ -600,6 +602,21 @@ export function prepareWorkItemCommandRetry(
 
 export function supportsVerifiedRuns(capabilities?: { readonly verifiedRuns?: boolean }) {
   return capabilities?.verifiedRuns === true;
+}
+
+export function verificationTaskLink(
+  thread:
+    | {
+        readonly environmentId: EnvironmentId;
+        readonly verificationRun?: VerificationThreadOrigin | undefined;
+      }
+    | null
+    | undefined,
+  capabilities: { readonly verifiedRuns?: boolean } | undefined,
+) {
+  return thread?.verificationRun && supportsVerifiedRuns(capabilities)
+    ? { detailEnvironmentId: thread.environmentId, workItemId: thread.verificationRun.workItemId }
+    : null;
 }
 
 const verificationStatus = {

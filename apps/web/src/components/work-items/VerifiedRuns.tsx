@@ -50,7 +50,7 @@ export function VerifiedRuns({
         <>
           {item.verification ? (
             <RunDetails
-              key={item.verification.runId}
+              key={JSON.stringify([environmentId, item.verification.runId])}
               environmentId={environmentId}
               summary={item.verification}
               parent={review.reverifyParent}
@@ -74,7 +74,7 @@ export function VerifiedRuns({
           ) : null}
           {review.canStart ? (
             <ConfigureVerification
-              key={item.specRevision}
+              key={JSON.stringify([environmentId, item.projectId, item.id, item.specRevision])}
               environmentId={environmentId}
               item={item}
             />
@@ -265,6 +265,19 @@ function RunDetails({
   );
 }
 
+const logPageSize = 16384;
+
+function restoreLogPosition(key: string) {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    const offset = Number(raw);
+    if (raw !== null && Number.isSafeInteger(offset) && offset >= 0) return [offset];
+  } catch {
+    // Session storage is optional in private windows.
+  }
+  return [];
+}
+
 function CheckLog({
   environmentId,
   attemptId,
@@ -275,15 +288,34 @@ function CheckLog({
   check: VerificationCheckResult;
 }) {
   const gt = useGT();
-  const [offsets, setOffsets] = useState<number[]>([]);
+  const key = "t3:verification-log:" + JSON.stringify([environmentId, attemptId, check.checkId]);
+  const [offsets, setOffsets] = useState(() => restoreLogPosition(key));
   const open = offsets.length > 0;
+  const first = offsets[0] ?? 0;
+  const show = (pages: number[]) => {
+    setOffsets(pages);
+    try {
+      // Persist only the cursor. Reloading a long log should fetch just the visible page.
+      if (pages.length) window.sessionStorage.setItem(key, String(pages.at(-1)));
+      else window.sessionStorage.removeItem(key);
+    } catch {
+      // The in-memory cursor still survives socket replacements.
+    }
+  };
   return (
     <div>
-      <Button size="sm" variant="ghost" onClick={() => setOffsets(open ? [] : [0])}>
+      <Button size="sm" variant="ghost" onClick={() => show(open ? [] : [0])}>
         {open ? gt`Hide log` : gt`Show log`}
       </Button>
       {open ? (
         <div className="space-y-1">
+          {first > 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => show([Math.max(0, first - logPageSize), ...offsets])}
+            >{gt`Previous page`}</Button>
+          ) : null}
           <div
             data-privacy="message"
             className="max-h-56 overflow-auto rounded-md bg-muted p-2 font-mono text-xs"
@@ -295,11 +327,10 @@ function CheckLog({
                 attemptId={attemptId}
                 checkId={check.checkId}
                 offset={offset}
-                fallback={index === 0 ? check.logTail : ""}
+                limit={(offsets[index + 1] ?? offset + logPageSize) - offset}
+                fallback={offset === 0 ? check.logTail : ""}
                 isLast={index === offsets.length - 1}
-                onLoadMore={(next) =>
-                  setOffsets((current) => (current.includes(next) ? current : [...current, next]))
-                }
+                onLoadMore={(next) => show([...offsets, next])}
               />
             ))}
           </div>
@@ -314,6 +345,7 @@ function CheckLogPage({
   attemptId,
   checkId,
   offset,
+  limit,
   fallback,
   isLast,
   onLoadMore,
@@ -322,6 +354,7 @@ function CheckLogPage({
   attemptId: VerificationAttemptId;
   checkId: VerificationCheckResult["checkId"];
   offset: number;
+  limit: number;
   fallback: string;
   isLast: boolean;
   onLoadMore: (next: number) => void;
@@ -330,14 +363,19 @@ function CheckLogPage({
   const log = useEnvironmentQuery(
     rpc.verificationLog({
       environmentId,
-      input: { attemptId, checkId, offset, limit: 16384 },
+      input: { attemptId, checkId, offset, limit },
     }),
   );
   const next = log.data?.nextOffset;
   return (
     <>
-      <pre className="whitespace-pre-wrap break-all">{log.error ?? log.data?.text ?? fallback}</pre>
-      {isLast && next != null ? (
+      <span className="whitespace-pre-wrap break-all">
+        {log.data?.text ?? log.error ?? fallback}
+      </span>
+      {log.error && !log.data ? (
+        <Button size="sm" variant="outline" onClick={log.refresh}>{gt`Retry`}</Button>
+      ) : null}
+      {isLast && next != null && next > offset ? (
         <div className="pt-1">
           <Button
             size="sm"

@@ -183,25 +183,40 @@ function LogTail({
   check: VerificationCheckResult;
 }) {
   const gt = useGT();
-  const [open, setOpen] = useState(false);
+  const [pages, setPages] = useState<number[] | null>(null);
+  const offset = pages?.at(-1);
   const log = useEnvironmentQuery(
-    open && !check.logTail
+    offset !== undefined
       ? rpc.verificationLog({
           environmentId,
-          input: { attemptId, checkId: check.checkId, limit: 4096 },
+          input: { attemptId, checkId: check.checkId, offset, limit: 4096 },
         })
       : null,
   );
+  const next = log.data?.nextOffset;
   return (
     <View className="gap-2">
       <View className="self-start">
-        <Button label={open ? gt`Hide log` : gt`Show log tail`} onPress={() => setOpen(!open)} />
+        <Button
+          label={pages ? gt`Hide log` : gt`Show log tail`}
+          onPress={() => setPages(pages ? null : check.logTail ? [] : [0])}
+        />
       </View>
-      {open ? (
-        <View className="rounded-xl bg-subtle p-3">
+      {pages ? (
+        <View className="gap-2 rounded-xl bg-subtle p-3">
+          {offset !== 0 ? (
+            <Button
+              label={gt`Load earlier`}
+              onPress={() => setPages(offset === undefined ? [0] : pages.slice(0, -1))}
+            />
+          ) : null}
           <Text selectable className="font-mono text-xs text-foreground">
-            {check.logTail || log.data?.text || log.error}
+            {offset === undefined ? check.logTail : (log.data?.text ?? log.error)}
           </Text>
+          {log.error && !log.data ? <Button label={gt`Retry`} onPress={log.refresh} /> : null}
+          {next != null && offset !== undefined && next > offset ? (
+            <Button label={gt`Load more`} onPress={() => setPages([...pages, next])} />
+          ) : null}
         </View>
       ) : null}
     </View>

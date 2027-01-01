@@ -141,11 +141,17 @@ export const make = Effect.gen(function* () {
       const size = Number((yield* handle.stat).size);
       if (size > maxLog) return yield* invalidLog;
       if (offset >= size) return { text: "", nextOffset: null };
-      yield* handle.seek(BigInt(offset), "start");
-      const page = yield* handle.readAlloc(Math.min(limit, 65536));
-      if (page._tag === "None") return { text: "", nextOffset: null };
-      const end = offset + page.value.length;
-      return { text: new TextDecoder().decode(page.value), nextOffset: end < size ? end : null };
+      // Prime the decoder with up to three bytes so a split UTF-8 character is
+      // emitted only on the page containing its last byte, even after reconnect.
+      const prefix = Math.min(offset, 3);
+      yield* handle.seek(BigInt(offset - prefix), "start");
+      const page = yield* handle.readAlloc(Math.min(limit + prefix, 65536));
+      if (page._tag === "None" || page.value.length <= prefix) return yield* invalidLog;
+      const end = offset + page.value.length - prefix;
+      const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+      decoder.decode(page.value.subarray(0, prefix), { stream: true });
+      const text = decoder.decode(page.value.subarray(prefix), { stream: end < size });
+      return { text, nextOffset: end < size ? end : null };
     },
     Effect.scoped,
     Effect.mapError(blocked),

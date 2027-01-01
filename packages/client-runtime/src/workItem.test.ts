@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   VerificationAttemptId,
   VerificationRunId,
   CommandId,
@@ -15,6 +16,7 @@ import {
   verificationDefaults,
   verificationDraftFromSpec,
   verificationProgress,
+  verificationTaskLink,
   verificationReview,
   workItemBlockedByVerification,
   workItemVerificationActive,
@@ -267,6 +269,20 @@ it("binds checks and protection to the inspected repository and rejects unsafe c
     expect(
       buildVerificationSpec(target, { ...draft, checks: [{ ...check, ...patch }] }),
     ).toBeNull();
+});
+
+it("keeps a verification backlink on its execution host and hides it on older hosts", () => {
+  const workItemId = WorkItemId.make("same-item");
+  const thread = {
+    environmentId: EnvironmentId.make("linked"),
+    verificationRun: { runId: VerificationRunId.make("run"), workItemId },
+  };
+  expect(verificationTaskLink(thread, { verifiedRuns: true })).toEqual({
+    detailEnvironmentId: thread.environmentId,
+    workItemId,
+  });
+  expect(verificationTaskLink(thread, {})).toBeNull();
+  expect(verificationTaskLink(thread, { verifiedRuns: false })).toBeNull();
 });
 
 it("rechecks the original evidence after a failed retry but never accepts stale, paused or superseded work", () => {

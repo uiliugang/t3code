@@ -7,6 +7,11 @@ import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import * as Reads from "./VerificationCommandApprovals.ts";
 import * as Writes from "./VerificationCommandApprovalWrites.ts";
 
+const host = () =>
+  Layer.merge(Reads.layer, Writes.layer).pipe(
+    Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+  );
+
 it.effect("approves only the normalized command and repository mapping until revoked", () =>
   Effect.gen(function* () {
     yield* migration;
@@ -36,6 +41,17 @@ it.effect("approves only the normalized command and repository mapping until rev
       reads.isApproved({ projectId, spec: { ...spec, ...changes } });
     expect(yield* approved()).toBe(false);
     const identity = yield* writes.approve({ projectId, spec });
+    yield* Effect.gen(function* () {
+      yield* migration;
+      const otherReads = yield* Reads.VerificationCommandApprovals;
+      const otherWrites = yield* Writes.VerificationCommandApprovalWrites;
+      expect(yield* otherReads.listApprovedForProject(projectId)).toEqual([]);
+      expect(yield* otherReads.isApproved({ projectId, spec })).toBe(false);
+      yield* otherWrites.approve({ projectId, spec });
+      yield* otherWrites.revoke(identity);
+      expect(yield* otherReads.isApproved({ projectId, spec })).toBe(false);
+      expect(yield* approved()).toBe(true);
+    }).pipe(Effect.provide(Layer.fresh(host())));
     expect(
       yield* approved({ checks: [{ ...check, name: "Renamed" }], repositories: [web, api] }),
     ).toBe(true);
@@ -59,11 +75,5 @@ it.effect("approves only the normalized command and repository mapping until rev
     expect((yield* reads.listApprovedForProject(projectId)).map((row) => row.specHash)).toEqual([
       identity.specHash,
     ]);
-  }).pipe(
-    Effect.provide(
-      Layer.merge(Reads.layer, Writes.layer).pipe(
-        Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(host())),
 );
