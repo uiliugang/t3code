@@ -6,6 +6,9 @@ import * as NodeChildProcess from "node:child_process";
 import * as Schema from "effect/Schema";
 import {
   CommandId,
+  ProviderSessionId,
+  ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
+  type OrchestrationV2ThreadProjection,
   ThreadId,
   VerificationRunId,
   type ProjectId,
@@ -14,9 +17,13 @@ import {
   VerificationError,
   type VerificationRepoKey,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -27,7 +34,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
+import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
+import { managedWorktreesDirectories } from "../worktreesDirectory.ts";
 import { worktreeDependencyEnvironment } from "../workspace/worktreeDependencyEnvironment.ts";
 import { computeRepoKeyHash } from "./hash.ts";
 import { verificationGit } from "./git.ts";
@@ -39,6 +51,9 @@ const CleanupWorktrees = Schema.fromJsonString(
       name: Schema.NonEmptyString,
     }),
   ).check(Schema.isMaxLength(32)),
+);
+const decodeProviderSessionCwd = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ cwd: Schema.NonEmptyString })),
 );
 const decodeWorktrees = Schema.decodeUnknownEffect(CleanupWorktrees);
 const encodeWorktrees = Schema.encodeSync(CleanupWorktrees);
@@ -56,6 +71,15 @@ type Cleanup = {
   target_path: string | null;
   ref_name: string | null;
 };
+const activeStatuses = new Set<string>(ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES);
+const hasActiveProjectionWork = (
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "subagents" | "providerThreads">,
+) =>
+  projection.runs.some((run) => activeStatuses.has(run.status)) ||
+  projection.subagents.some(subagentHoldsCompletion) ||
+  projection.providerThreads.some((thread) =>
+    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
+  );
 export type VerificationResourceCleanupEntry =
   | { readonly kind: "git_ref"; readonly targetPath: string; readonly refName: string }
   | { readonly kind: "log_dir"; readonly targetPath?: string };
@@ -110,8 +134,14 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const vcs = yield* VcsProcess.VcsProcess;
   const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+  const workspaceCleanup = yield* Effect.serviceOption(WorkspaceCleanup.WorkspaceCleanup);
+  const terminals = yield* TerminalManager.TerminalManager;
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const pendingSettleScripts = yield* PendingSettleScripts.PendingSettleScripts;
+  const home = yield* HostProcess.HomeDirectory;
   const parent = path.join(config.stateDir, "verification", "checks");
   const live = new Set<string>();
+  const retries = yield* FiberMap.make<string, void, never>();
   const failure = (cause: unknown) =>
     isVerificationError(cause)
       ? cause
@@ -193,11 +223,24 @@ const make = Effect.gen(function* () {
     const target = row.target_path;
     if (!target) return yield* invalid;
     if (row.kind === "track_thread") {
-      if (Option.isNone(threads)) return yield* invalid;
+      if (Option.isNone(threads) || Option.isNone(workspaceCleanup)) return yield* invalid;
       const threadId = ThreadId.make(target);
-      const shell = yield* threads.value.getThreadShell(threadId);
-      if (shell && !shell.deletedAt) {
-        if (shell.verificationRun?.runId !== row.run_id) return yield* invalid;
+      const readTrack = threads.value.getThreadRecords(threadId, [
+        "runs",
+        "subagents",
+        "providerThreads",
+      ]);
+      const readIdleTrack = Effect.gen(function* () {
+        const records = yield* readTrack;
+        if (
+          records.thread.verificationRun?.runId !== row.run_id ||
+          hasActiveProjectionWork(records)
+        )
+          return yield* invalid;
+        return records.thread;
+      });
+      let thread = yield* readIdleTrack;
+      if (thread.deletedAt === null) {
         yield* threads.value
           .dispatch({
             type: "thread.delete",
@@ -205,7 +248,94 @@ const make = Effect.gen(function* () {
             commandId: CommandId.make("verification:retire:" + row.id),
           })
           .pipe(Effect.provideService(VerificationDispatchRun, VerificationRunId.make(row.run_id)));
+        thread = yield* readIdleTrack;
+        if (thread.deletedAt === null) return yield* invalid;
       }
+      const workspace = thread.workspace;
+      if (
+        !workspace ||
+        workspace.resources.length === 0 ||
+        workspace.mode !== "isolated" ||
+        workspace.resources.some((resource) => resource.ownership !== "managed")
+      )
+        return yield* invalid;
+      const managedRoots = yield* Effect.forEach(
+        managedWorktreesDirectories(yield* settings.getSettings, config.worktreesDir, path, home),
+        (root) => fs.realPath(root).pipe(Effect.orElseSucceed(() => path.resolve(root))),
+      );
+      const isOccupied = Effect.fn("VerificationWorkspaceMaterializer.isOccupied")(function* (
+        checkoutRoot: string,
+      ) {
+        const current = yield* readIdleTrack;
+        if (current.deletedAt === null || current.workspace?.id !== workspace.id) return true;
+        // A settle script that is still queued or running can keep using the checkout.
+        if (pendingSettleScripts.has(threadId)) return true;
+        const checkoutPaths = [
+          path.resolve(checkoutRoot),
+          yield* fs
+            .realPath(checkoutRoot)
+            .pipe(Effect.orElseSucceed(() => path.resolve(checkoutRoot))),
+        ];
+        const occupies = (candidate: string) => {
+          const resolved = path.resolve(candidate);
+          return checkoutPaths.some((root) => contains(root, resolved));
+        };
+        const occupiesCanonical = (candidate: string) =>
+          occupies(candidate)
+            ? Effect.succeed(true)
+            : fs.realPath(candidate).pipe(
+                Effect.orElseSucceed(() => path.resolve(candidate)),
+                Effect.map(occupies),
+              );
+        for (const terminal of yield* terminals.listMetadata) {
+          if (terminal.status !== "starting" && terminal.status !== "running") continue;
+          if (yield* occupiesCanonical(terminal.cwd)) return true;
+          if (terminal.worktreePath !== null && (yield* occupiesCanonical(terminal.worktreePath)))
+            return true;
+        }
+        const sessions = yield* sql<{ provider_session_id: string; payload_json: string }>`
+          SELECT provider_session_id, payload_json FROM orchestration_v2_projection_provider_sessions WHERE status != 'stopped'
+        `;
+        for (const row of sessions) {
+          const parsed = decodeProviderSessionCwd(row.payload_json);
+          // An unreadable non-stopped session cannot be proven idle; keep the checkout for retry.
+          if (Option.isNone(parsed)) return true;
+          const sessionId = ProviderSessionId.make(row.provider_session_id);
+          if (!(yield* providerSessions.isLive(sessionId))) continue;
+          if (!(yield* occupiesCanonical(parsed.value.cwd))) continue;
+          if (!(yield* providerSessions.releaseIfIdle(sessionId))) return true;
+        }
+        return false;
+      });
+      yield* workspaceCleanup.value
+        .remove({
+          threadId,
+          workspace,
+          managedRoots,
+          isOccupied: (checkoutRoot) =>
+            isOccupied(checkoutRoot).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new WorkspaceCleanup.WorkspaceCleanupError({
+                    revisionId: workspace.id,
+                    detail: "Verification workspace occupancy could not be checked.",
+                    cause,
+                  }),
+              ),
+            ),
+          beforeRemove: Effect.void,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new VerificationError({
+                code: "execution",
+                reasonCode: "environment_blocked",
+                message: "Verification worktree cleanup failed.",
+                cause,
+              }),
+          ),
+        );
     } else if (row.kind === "service_group") {
       const pid = Number(target);
       if (!Number.isSafeInteger(pid) || pid <= 1 || !/^[0-9a-f-]{36}$/.test(row.id))
@@ -396,7 +526,24 @@ const make = Effect.gen(function* () {
     )) {
       if (live.has(row.id)) continue;
       const outcome = yield* Effect.result(cleanup(row));
-      if (outcome._tag === "Failure") failed = outcome.failure;
+      if (outcome._tag === "Failure") {
+        failed = outcome.failure;
+        if (row.kind !== "track_thread") continue;
+        // Deleting a thread queues effects that must finish before the worktree can be removed.
+        const retry = Effect.gen(function* () {
+          for (const delay of [1, 3, 10, 30, 60]) {
+            yield* Effect.sleep(delay * 1000);
+            const pending =
+              yield* sql`SELECT 1 FROM verification_resource_cleanups WHERE id = ${row.id} AND cleaned_at IS NULL`;
+            if (!pending.length || (yield* Effect.result(cleanup(row)))._tag === "Success") return;
+          }
+        }).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Verification cleanup retry deferred", { id: row.id }),
+          ),
+        );
+        yield* FiberMap.run(retries, row.id, retry, { onlyIfMissing: true });
+      }
     }
     if (failed) return yield* failed;
   });

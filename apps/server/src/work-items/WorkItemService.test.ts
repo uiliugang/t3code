@@ -67,6 +67,10 @@ import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as VerificationStore from "../verification/VerificationStore.ts";
 import * as Checkpoints from "../orchestration-v2/CheckpointService.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
+import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
+import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import { verificationGit } from "../verification/git.ts";
 import * as WorkItems from "./WorkItemService.ts";
 import * as AttachmentTransfer from "../assets/AttachmentTransfer.ts";
@@ -93,7 +97,7 @@ import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
-import { workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
+import { workspaceFixture, workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Providers from "../provider/ProviderInstanceRegistry.ts";
@@ -101,6 +105,29 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+
+const verificationOccupancyTestLayer = Layer.mergeAll(
+  Layer.succeed(TerminalManager.TerminalManager, {
+    listMetadata: Effect.succeed([]),
+  } as unknown as TerminalManager.TerminalManager["Service"]),
+  Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
+    isLive: () => Effect.succeed(false),
+    releaseIfIdle: () => Effect.succeed(true),
+  } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
+  Layer.succeed(PendingSettleScripts.PendingSettleScripts, {
+    has: () => false,
+    isQueued: () => false,
+    track:
+      () =>
+      <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect,
+    unstarted: [],
+    enqueue: () => Effect.succeed(false),
+    settle: () => Effect.void,
+    dequeue: () => Effect.void,
+    isPersisted: () => Effect.succeed(false),
+  } as unknown as PendingSettleScripts.PendingSettleScripts["Service"]),
+);
 
 const projectId = ProjectId.make("project:tasks");
 const encodeVerificationError = Schema.encodeSync(Schema.fromJsonString(VerificationError));
@@ -5639,6 +5666,7 @@ describe("verification execution", () => {
       }
       const { item } = yield* createMeituanDelivery(service, "loop-ones");
       const sessions = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+      const deletedSessions = new Map<ThreadId, OrchestrationV2ThreadProjection>();
       const getThreadShell = (id: ThreadId) =>
         Effect.succeed(sessions.has(id) ? threadShellFromProjection(sessions.get(id)!) : null);
       const second = root + "/second";
@@ -5669,12 +5697,22 @@ describe("verification execution", () => {
       let aborted = 0;
       const threads = Layer.succeed(ThreadManagement.ThreadManagementService, {
         ...(yield* ThreadManagement.ThreadManagementService),
-        getThreadProjection: (id) => Effect.succeed(sessions.get(id)!),
+        getThreadProjection: (id) => Effect.succeed(sessions.get(id) ?? deletedSessions.get(id)!),
+        getThreadRecords: (id) => Effect.sync(() => sessions.get(id) ?? deletedSessions.get(id)!),
         getThreadShell,
         dispatch: (input) =>
           Effect.sync(() => {
             assert.equal(input.type, "thread.delete");
-            if (input.type === "thread.delete") sessions.delete(input.threadId);
+            if (input.type === "thread.delete") {
+              const current = sessions.get(input.threadId);
+              if (current) {
+                sessions.delete(input.threadId);
+                deletedSessions.set(input.threadId, {
+                  ...current,
+                  thread: { ...current.thread, deletedAt: DateTime.makeUnsafe(now) },
+                });
+              }
+            }
             return { sequence: 1, storedEvents: [] };
           }),
         getThreadEventSequence: () => Effect.succeed(0),
@@ -5919,15 +5957,42 @@ describe("verification execution", () => {
                   ? input.workspaceStrategy.repositories
                   : undefined;
               if (split) assert.lengthOf(selected!, 1);
+              const worktreePath = split
+                ? selected![0]!.path.replace(source, executor)
+                : input.modelSelection?.model === "other"
+                  ? second
+                  : executor;
+              const workspaceTemplate = workspaceFixture({ projectId: input.projectId });
+              const trackWorkspace = race
+                ? {
+                    ...workspaceTemplate,
+                    resources: [
+                      {
+                        ...workspaceTemplate.resources[0]!,
+                        name: "track",
+                        checkoutRoot: worktreePath,
+                        identity: {
+                          ...workspaceTemplate.resources[0]!.identity,
+                          checkoutRoot: worktreePath,
+                        },
+                      },
+                    ],
+                    bindings: [
+                      {
+                        ...workspaceTemplate.bindings[0]!,
+                        alias: "track",
+                        sourcePathAtBind: worktreePath,
+                        executionPath: worktreePath,
+                      },
+                    ],
+                  }
+                : undefined;
               const current = {
                 ...base,
                 thread: {
                   ...base.thread,
-                  worktreePath: split
-                    ? selected![0]!.path.replace(source, executor)
-                    : input.modelSelection?.model === "other"
-                      ? second
-                      : executor,
+                  worktreePath,
+                  ...(trackWorkspace ? { workspace: trackWorkspace } : {}),
                   verificationRun: input.verificationRun!,
                 },
                 runs: [],
@@ -5950,7 +6015,17 @@ describe("verification execution", () => {
               },
             }),
         }),
-        Materializer.layer.pipe(Layer.provideMerge(threads)),
+        Materializer.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              threads,
+              verificationOccupancyTestLayer,
+              Layer.succeed(WorkspaceCleanup.WorkspaceCleanup, {
+                remove: () => Effect.void,
+              }),
+            ),
+          ),
+        ),
       );
       yield* Effect.gen(function* () {
         const verification = yield* Verification.VerificationService;
@@ -7217,7 +7292,7 @@ it.live(
         ProjectFile.layer,
         ManagedPolicy.layerTest(),
         Approvals.layer,
-        Materializer.layer,
+        Materializer.layer.pipe(Layer.provide(verificationOccupancyTestLayer)),
       );
       yield* Effect.gen(function* () {
         const verification = yield* Verification.VerificationService;

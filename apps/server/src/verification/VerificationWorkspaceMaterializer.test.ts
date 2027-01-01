@@ -2,9 +2,21 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProjectId, VerificationError, VerificationRunId } from "@t3tools/contracts";
+import {
+  ExecutionResourceId,
+  ProviderSessionId,
+  RepositoryStoreId,
+  ThreadId,
+  WorkspaceRevisionId,
+  WorkspaceRootId,
+  type OrchestrationV2ThreadProjection,
+  type ThreadWorkspaceRevision,
+  type WorkspaceCheckoutIdentity,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
@@ -14,15 +26,86 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
+import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import { hasVerificationGitlink, verificationGit } from "./git.ts";
 import * as ManagedServices from "./VerificationManagedServices.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 
 import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
+
+const TRACK_NOW = "2026-11-09T01:00:00.000Z";
+
+type TrackTerminal = {
+  readonly threadId: string;
+  readonly terminalId: string;
+  readonly cwd: string;
+  readonly worktreePath: string | null;
+  readonly status: "starting" | "running" | "exited" | "error";
+};
+
+type TrackCleanupState = {
+  readonly projections: Map<ThreadId, OrchestrationV2ThreadProjection>;
+  readonly refusedDeletes: Set<ThreadId>;
+  readonly deleteCalls: Map<ThreadId, number>;
+  readonly terminals: TrackTerminal[];
+  readonly pendingSettleScripts: Set<ThreadId>;
+  readonly liveSessions: Set<ProviderSessionId>;
+  readonly busySessions: Set<ProviderSessionId>;
+  readonly releaseCalls: Map<ProviderSessionId, number>;
+};
+
+const trackCleanupState = (): TrackCleanupState => ({
+  projections: new Map(),
+  refusedDeletes: new Set(),
+  deleteCalls: new Map(),
+  terminals: [],
+  pendingSettleScripts: new Set(),
+  liveSessions: new Set(),
+  busySessions: new Set(),
+  releaseCalls: new Map(),
+});
+
+const occupancyLayer = (state: TrackCleanupState) =>
+  Layer.mergeAll(
+    Layer.succeed(TerminalManager.TerminalManager, {
+      listMetadata: Effect.sync(() => state.terminals),
+    } as unknown as TerminalManager.TerminalManager["Service"]),
+    Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
+      isLive: (sessionId: ProviderSessionId) =>
+        Effect.sync(() => state.liveSessions.has(sessionId)),
+      releaseIfIdle: (sessionId: ProviderSessionId) =>
+        Effect.sync(() => {
+          state.releaseCalls.set(sessionId, (state.releaseCalls.get(sessionId) ?? 0) + 1);
+          if (state.busySessions.has(sessionId)) return false;
+          state.liveSessions.delete(sessionId);
+          return true;
+        }),
+    } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
+    Layer.succeed(PendingSettleScripts.PendingSettleScripts, {
+      has: (threadId: ThreadId) => state.pendingSettleScripts.has(threadId),
+      isQueued: () => false,
+      track:
+        () =>
+        <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect,
+      unstarted: [],
+      enqueue: () => Effect.succeed(false),
+      settle: () => Effect.void,
+      dequeue: () => Effect.void,
+      isPersisted: () => Effect.succeed(false),
+    } as unknown as PendingSettleScripts.PendingSettleScripts["Service"]),
+  );
+
 const layer = Materializer.layer.pipe(
+  Layer.provideMerge(occupancyLayer(trackCleanupState())),
   Layer.provideMerge(verificationCheckpoints),
   Layer.provideMerge(
     Layer.mergeAll(ServerSettings.layerTest(), NodeSqliteClient.layer({ filename: ":memory:" })),
@@ -445,4 +528,707 @@ it.live(
         yield* sql`SELECT id FROM verification_resource_cleanups WHERE id = 'log-redirect' AND cleaned_at IS NULL`,
       ).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+const trackLayer = (state: TrackCleanupState) =>
+  Materializer.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        occupancyLayer(state),
+        WorkspaceCleanup.layer.pipe(Layer.provideMerge(verificationCheckpoints)),
+        Layer.effect(
+          ThreadManagement.ThreadManagementService,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const service = {
+              getThreadRecords: (threadId: ThreadId) =>
+                Effect.suspend(() => {
+                  const projection = state.projections.get(threadId);
+                  return projection
+                    ? Effect.succeed(projection)
+                    : Effect.die(new Error("Missing track projection."));
+                }),
+              dispatch: (command: { readonly type: string; readonly threadId?: ThreadId }) =>
+                command.type === "thread.delete" && command.threadId
+                  ? Effect.gen(function* () {
+                      const threadId = command.threadId!;
+                      state.deleteCalls.set(threadId, (state.deleteCalls.get(threadId) ?? 0) + 1);
+                      if (state.refusedDeletes.has(threadId))
+                        return { sequence: 1, storedEvents: [] };
+                      const projection = state.projections.get(threadId);
+                      if (projection) {
+                        state.projections.set(threadId, {
+                          ...projection,
+                          thread: {
+                            ...projection.thread,
+                            deletedAt: DateTime.makeUnsafe(TRACK_NOW),
+                          },
+                        });
+                        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at=${TRACK_NOW} WHERE thread_id=${threadId}`;
+                      }
+                      return { sequence: 1, storedEvents: [] };
+                    })
+                  : Effect.die(new Error("Unexpected thread command.")),
+            } as unknown as ThreadManagement.ThreadManagementService["Service"];
+            return ThreadManagement.ThreadManagementService.of(service);
+          }),
+        ),
+      ),
+    ),
+    Layer.provideMerge(Layer.mergeAll(ServerSettings.layerTest(), Sqlite.layerMemory)),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "verification-track-" })),
+    Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+  );
+
+const trackWorkspace = (input: {
+  readonly projectId: ProjectId;
+  readonly sourcePath: string;
+  readonly identity: WorkspaceCheckoutIdentity;
+  readonly ownership?: "managed" | "borrowed";
+}): ThreadWorkspaceRevision => {
+  const resourceId = ExecutionResourceId.make("resource:track");
+  const rootId = WorkspaceRootId.make("track-root");
+  return {
+    id: WorkspaceRevisionId.make("workspace:track-" + input.identity.checkoutRoot),
+    projectId: input.projectId,
+    sourceProjectVersion: 1,
+    previousRevisionId: null,
+    primaryRootId: rootId,
+    mode: "isolated",
+    createdAt: TRACK_NOW,
+    resources: [
+      {
+        id: resourceId,
+        storeId: RepositoryStoreId.make("store:track"),
+        name: "track",
+        checkoutRoot: input.identity.checkoutRoot,
+        identity: input.identity,
+        ownership: input.ownership ?? "managed",
+        generation: 1,
+      },
+    ],
+    bindings: [
+      {
+        rootId,
+        alias: "track",
+        description: "track",
+        accessIntent: "write",
+        resourceId,
+        relativeSubpath: "",
+        sourcePathAtBind: input.sourcePath,
+        executionPath: input.identity.checkoutRoot,
+        launchBaseRef: null,
+        launchBaseCommit: null,
+        launchBranch: null,
+      },
+    ],
+  };
+};
+
+const trackProjection = (input: {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly runId: VerificationRunId;
+  readonly ownerRunId?: VerificationRunId | null;
+  readonly workspace?: ThreadWorkspaceRevision;
+  readonly worktreePath?: string | null;
+  readonly runStatuses?: ReadonlyArray<string>;
+}) =>
+  ({
+    thread: {
+      id: input.threadId,
+      projectId: input.projectId,
+      workspace: input.workspace,
+      verificationRun:
+        input.ownerRunId === null
+          ? undefined
+          : { runId: input.ownerRunId ?? input.runId, workItemId: "work-item" },
+      deletedAt: null,
+      worktreePath: input.worktreePath ?? input.workspace?.resources[0]?.checkoutRoot ?? null,
+    },
+    runs: (input.runStatuses ?? []).map((status, index) => ({ id: `run-${index}`, status })),
+    subagents: [],
+    providerThreads: [],
+  }) as unknown as OrchestrationV2ThreadProjection;
+
+const insertTrackThread = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly payload: Record<string, unknown>;
+  },
+) =>
+  sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+    thread_id: input.threadId,
+    project_id: input.projectId,
+    title: input.threadId,
+    default_provider: "codex",
+    runtime_mode: "full-access",
+    interaction_mode: "default",
+    created_at: TRACK_NOW,
+    updated_at: TRACK_NOW,
+    archived_at: null,
+    deleted_at: null,
+    payload_json: JSON.stringify(input.payload),
+  })}`;
+
+const registerTrackCleanup = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly id: string;
+    readonly runId: VerificationRunId;
+    readonly threadId: ThreadId;
+  },
+) =>
+  sql`INSERT INTO verification_resource_cleanups (id,run_id,kind,target_path,ref_name,created_at)
+    VALUES (${input.id},${input.runId},'track_thread',${input.threadId},NULL,${TRACK_NOW})`;
+
+it.live(
+  "reclaims isolated managed track worktrees and keeps a failed cleanup pending for retry",
+  () => {
+    const state = trackCleanupState();
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      const config = yield* ServerConfig.ServerConfig;
+      const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
+      const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const source = path.join(root, "source");
+      yield* verificationGit(root, ["init", "source"]);
+      yield* verificationGit(source, [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+      ]);
+      const checkoutRoot = path.join(config.worktreesDir, "repo", "track");
+      yield* fs.makeDirectory(path.dirname(checkoutRoot), { recursive: true });
+      yield* verificationGit(source, ["worktree", "add", "--detach", checkoutRoot, "HEAD"]);
+      const identity = yield* resolver.inspect(checkoutRoot);
+      const projectId = ProjectId.make("project:track");
+      const threadId = ThreadId.make("thread:track");
+      const runId = VerificationRunId.make("run:track");
+      const workspace = trackWorkspace({ projectId, sourcePath: source, identity });
+      state.projections.set(threadId, trackProjection({ threadId, projectId, runId, workspace }));
+      yield* insertTrackThread(sql, {
+        threadId,
+        projectId,
+        payload: {
+          worktreePath: checkoutRoot,
+          workspace: { resources: [{ id: "resource:track" }] },
+        },
+      });
+      yield* registerTrackCleanup(sql, { id: "track-cleanup", runId, threadId });
+      const marker = path.join(checkoutRoot, "candidate.txt");
+      yield* fs.writeFileString(marker, "candidate");
+      yield* verificationGit(source, ["worktree", "lock", checkoutRoot]);
+
+      const locked = yield* Effect.result(service.reclaimPendingCleanups(runId));
+      expect(locked._tag).toBe("Failure");
+      if (locked._tag === "Failure") expect(locked.failure.reasonCode).toBe("environment_blocked");
+      expect(yield* fs.exists(checkoutRoot)).toBe(true);
+      expect(yield* fs.readFileString(marker)).toBe("candidate");
+      expect(yield* fs.exists(source)).toBe(true);
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE id = 'track-cleanup' AND cleaned_at IS NULL`,
+      ).toHaveLength(1);
+
+      yield* verificationGit(source, ["worktree", "unlock", checkoutRoot]);
+      yield* service.reclaimPendingCleanups(runId);
+      expect(yield* fs.exists(checkoutRoot)).toBe(false);
+      expect(yield* fs.exists(source)).toBe(true);
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toEqual([]);
+      expect(
+        (yield* verificationGit(source, ["worktree", "list", "--porcelain"])).trim().split("\n"),
+      ).not.toContain("worktree " + checkoutRoot);
+    }).pipe(Effect.scoped, Effect.provide(trackLayer(state)));
+  },
+);
+
+it.live(
+  "refuses track cleanup when the thread refuses to exit or its workspace preparation failed",
+  () => {
+    const state = trackCleanupState();
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      const config = yield* ServerConfig.ServerConfig;
+      const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
+      const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const source = path.join(root, "source");
+      yield* verificationGit(root, ["init", "source"]);
+      yield* verificationGit(source, [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+      ]);
+      yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
+      const projectId = ProjectId.make("project:guards");
+      const addWorktree = Effect.fn("test.addWorktree")(function* (name: string, managed: boolean) {
+        const checkoutRoot = managed
+          ? path.join(config.worktreesDir, "repo", name)
+          : path.join(root, name);
+        yield* fs.makeDirectory(path.dirname(checkoutRoot), { recursive: true });
+        yield* verificationGit(source, ["worktree", "add", "--detach", checkoutRoot, "HEAD"]);
+        yield* fs.writeFileString(path.join(checkoutRoot, "keep.txt"), `${name}-user-work`);
+        const identity = yield* resolver.inspect(checkoutRoot);
+        return { checkoutRoot, identity };
+      });
+      const refused = yield* addWorktree("refused", true);
+      const active = yield* addWorktree("active", true);
+      const unprepared = yield* addWorktree("unprepared", false);
+      const borrowed = yield* addWorktree("borrowed", false);
+      const foreign = yield* addWorktree("foreign", true);
+      const occupied = yield* addWorktree("occupied", true);
+      const terminal = yield* addWorktree("terminal", true);
+      const settle = yield* addWorktree("settle", true);
+
+      const scenarios = [
+        {
+          name: "refused",
+          threadId: ThreadId.make("thread:refused"),
+          runId: VerificationRunId.make("run:refused"),
+          checkoutRoot: refused.checkoutRoot,
+          projection: trackProjection({
+            threadId: ThreadId.make("thread:refused"),
+            projectId,
+            runId: VerificationRunId.make("run:refused"),
+            workspace: trackWorkspace({
+              projectId,
+              sourcePath: source,
+              identity: refused.identity,
+            }),
+          }),
+          refuse: true,
+          expectDelete: 1,
+        },
+        {
+          name: "active",
+          threadId: ThreadId.make("thread:active"),
+          runId: VerificationRunId.make("run:active"),
+          checkoutRoot: active.checkoutRoot,
+          projection: trackProjection({
+            threadId: ThreadId.make("thread:active"),
+            projectId,
+            runId: VerificationRunId.make("run:active"),
+            workspace: trackWorkspace({
+              projectId,
+              sourcePath: source,
+              identity: active.identity,
+            }),
+            runStatuses: ["running"],
+          }),
+          refuse: false,
+          expectDelete: 0,
+        },
+        {
+          name: "unprepared",
+          threadId: ThreadId.make("thread:unprepared"),
+          runId: VerificationRunId.make("run:unprepared"),
+          checkoutRoot: unprepared.checkoutRoot,
+          projection: trackProjection({
+            threadId: ThreadId.make("thread:unprepared"),
+            projectId,
+            runId: VerificationRunId.make("run:unprepared"),
+            worktreePath: unprepared.checkoutRoot,
+          }),
+          refuse: false,
+          expectDelete: 1,
+        },
+        {
+          name: "borrowed",
+          threadId: ThreadId.make("thread:borrowed"),
+          runId: VerificationRunId.make("run:borrowed"),
+          checkoutRoot: borrowed.checkoutRoot,
+          projection: trackProjection({
+            threadId: ThreadId.make("thread:borrowed"),
+            projectId,
+            runId: VerificationRunId.make("run:borrowed"),
+            workspace: trackWorkspace({
+              projectId,
+              sourcePath: source,
+              identity: borrowed.identity,
+              ownership: "borrowed",
+            }),
+          }),
+          refuse: false,
+          expectDelete: 1,
+        },
+        {
+          name: "foreign",
+          threadId: ThreadId.make("thread:foreign"),
+          runId: VerificationRunId.make("run:foreign"),
+          checkoutRoot: foreign.checkoutRoot,
+          projection: trackProjection({
+            threadId: ThreadId.make("thread:foreign"),
+            projectId,
+            runId: VerificationRunId.make("run:foreign"),
+            ownerRunId: VerificationRunId.make("run:other"),
+            workspace: trackWorkspace({
+              projectId,
+              sourcePath: source,
+              identity: foreign.identity,
+            }),
+          }),
+          refuse: false,
+          expectDelete: 0,
+        },
+        {
+          name: "occupied",
+          threadId: ThreadId.make("thread:occupied"),
+          runId: VerificationRunId.make("run:occupied"),
+          checkoutRoot: occupied.checkoutRoot,
+          projection: trackProjection({
+            threadId: ThreadId.make("thread:occupied"),
+            projectId,
+            runId: VerificationRunId.make("run:occupied"),
+            workspace: trackWorkspace({
+              projectId,
+              sourcePath: source,
+              identity: occupied.identity,
+            }),
+          }),
+          refuse: false,
+          expectDelete: 1,
+        },
+        {
+          name: "terminal",
+          threadId: ThreadId.make("thread:terminal"),
+          runId: VerificationRunId.make("run:terminal"),
+          checkoutRoot: terminal.checkoutRoot,
+          projection: trackProjection({
+            threadId: ThreadId.make("thread:terminal"),
+            projectId,
+            runId: VerificationRunId.make("run:terminal"),
+            workspace: trackWorkspace({
+              projectId,
+              sourcePath: source,
+              identity: terminal.identity,
+            }),
+          }),
+          refuse: false,
+          expectDelete: 1,
+        },
+        {
+          name: "settle",
+          threadId: ThreadId.make("thread:settle"),
+          runId: VerificationRunId.make("run:settle"),
+          checkoutRoot: settle.checkoutRoot,
+          projection: trackProjection({
+            threadId: ThreadId.make("thread:settle"),
+            projectId,
+            runId: VerificationRunId.make("run:settle"),
+            workspace: trackWorkspace({
+              projectId,
+              sourcePath: source,
+              identity: settle.identity,
+            }),
+          }),
+          refuse: false,
+          expectDelete: 1,
+        },
+      ];
+      state.terminals.push({
+        threadId: "thread:terminal",
+        terminalId: "terminal:1",
+        cwd: path.join(terminal.checkoutRoot, "src"),
+        worktreePath: null,
+        status: "running",
+      });
+      state.pendingSettleScripts.add(ThreadId.make("thread:settle"));
+      const occupiedSession = ProviderSessionId.make("session:occupied");
+      state.liveSessions.add(occupiedSession);
+      state.busySessions.add(occupiedSession);
+      for (const scenario of scenarios) {
+        state.projections.set(scenario.threadId, scenario.projection);
+        if (scenario.refuse) state.refusedDeletes.add(scenario.threadId);
+        yield* insertTrackThread(sql, {
+          threadId: scenario.threadId,
+          projectId,
+          payload: { worktreePath: scenario.checkoutRoot },
+        });
+        yield* registerTrackCleanup(sql, {
+          id: "cleanup:" + scenario.name,
+          runId: scenario.runId,
+          threadId: scenario.threadId,
+        });
+      }
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions ${sql.insert({
+        provider_session_id: "session:occupied",
+        provider: "codex",
+        status: "ready",
+        updated_at: TRACK_NOW,
+        payload_json: JSON.stringify({
+          id: "session:occupied",
+          cwd: path.join(occupied.checkoutRoot, "src"),
+        }),
+      })}`;
+      const result = yield* Effect.result(service.reclaimPendingCleanups());
+      expect(result._tag).toBe("Failure");
+      for (const scenario of scenarios) {
+        expect(yield* fs.exists(scenario.checkoutRoot)).toBe(true);
+        expect(yield* fs.readFileString(path.join(scenario.checkoutRoot, "keep.txt"))).toBe(
+          `${scenario.name}-user-work`,
+        );
+        expect(state.deleteCalls.get(scenario.threadId) ?? 0).toBe(scenario.expectDelete);
+      }
+      expect(yield* fs.exists(source)).toBe(true);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL ORDER BY id`,
+      ).toHaveLength(scenarios.length);
+      expect(state.releaseCalls.get(occupiedSession) ?? 0).toBeGreaterThan(0);
+    }).pipe(Effect.scoped, Effect.provide(trackLayer(state)));
+  },
+);
+
+const prepareTrackCleanup = Effect.fn("test.prepareTrackCleanup")(function* (
+  state: TrackCleanupState,
+  input: {
+    readonly name: string;
+    readonly projectId: ProjectId;
+    readonly threadId: ThreadId;
+    readonly runId: VerificationRunId;
+  },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const sql = yield* SqlClient.SqlClient;
+  const config = yield* ServerConfig.ServerConfig;
+  const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+  const source = path.join(root, "source");
+  yield* verificationGit(root, ["init", "source"]);
+  yield* verificationGit(source, [
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  ]);
+  const checkoutRoot = path.join(config.worktreesDir, "repo", input.name);
+  yield* fs.makeDirectory(path.dirname(checkoutRoot), { recursive: true });
+  yield* verificationGit(source, ["worktree", "add", "--detach", checkoutRoot, "HEAD"]);
+  const identity = yield* resolver.inspect(checkoutRoot);
+  const workspace = trackWorkspace({
+    projectId: input.projectId,
+    sourcePath: source,
+    identity,
+  });
+  state.projections.set(
+    input.threadId,
+    trackProjection({
+      threadId: input.threadId,
+      projectId: input.projectId,
+      runId: input.runId,
+      workspace,
+    }),
+  );
+  yield* insertTrackThread(sql, {
+    threadId: input.threadId,
+    projectId: input.projectId,
+    payload: {
+      worktreePath: checkoutRoot,
+      workspace: { resources: [{ id: "resource:track" }] },
+    },
+  });
+  yield* registerTrackCleanup(sql, {
+    id: "cleanup:" + input.name,
+    runId: input.runId,
+    threadId: input.threadId,
+  });
+  yield* fs.writeFileString(path.join(checkoutRoot, "keep.txt"), input.name + "-user-work");
+  return { fs, path, sql, source, checkoutRoot };
+});
+
+it.live(
+  "keeps a track worktree for terminals, settle scripts and unreadable provider sessions until they clear",
+  () => {
+    const state = trackCleanupState();
+    return Effect.gen(function* () {
+      const projectId = ProjectId.make("project:occupancy");
+      const threadId = ThreadId.make("thread:occupancy");
+      const runId = VerificationRunId.make("run:occupancy");
+      const { fs, path, sql, checkoutRoot } = yield* prepareTrackCleanup(state, {
+        name: "occupancy",
+        projectId,
+        threadId,
+        runId,
+      });
+      const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      const pending = () =>
+        sql`SELECT id FROM verification_resource_cleanups WHERE id = 'cleanup:occupancy' AND cleaned_at IS NULL`;
+
+      state.terminals.push({
+        threadId,
+        terminalId: "terminal:1",
+        cwd: path.join(checkoutRoot, "src"),
+        worktreePath: null,
+        status: "running",
+      });
+      const blockedByTerminal = yield* Effect.result(service.reclaimPendingCleanups(runId));
+      expect(blockedByTerminal._tag).toBe("Failure");
+      if (blockedByTerminal._tag === "Failure")
+        expect(blockedByTerminal.failure.reasonCode).toBe("environment_blocked");
+      expect(yield* fs.exists(checkoutRoot)).toBe(true);
+      expect(yield* fs.readFileString(path.join(checkoutRoot, "keep.txt"))).toBe(
+        "occupancy-user-work",
+      );
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+      expect(yield* pending()).toHaveLength(1);
+
+      state.terminals.length = 0;
+      state.terminals.push({
+        threadId,
+        terminalId: "terminal:2",
+        cwd: path.dirname(checkoutRoot),
+        worktreePath: checkoutRoot,
+        status: "starting",
+      });
+      const blockedByWorktreeTerminal = yield* Effect.result(service.reclaimPendingCleanups(runId));
+      expect(blockedByWorktreeTerminal._tag).toBe("Failure");
+      expect(yield* fs.exists(checkoutRoot)).toBe(true);
+      expect(yield* pending()).toHaveLength(1);
+
+      state.terminals.length = 0;
+      state.pendingSettleScripts.add(threadId);
+      const blockedBySettle = yield* Effect.result(service.reclaimPendingCleanups(runId));
+      expect(blockedBySettle._tag).toBe("Failure");
+      expect(yield* fs.exists(checkoutRoot)).toBe(true);
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+      expect(yield* pending()).toHaveLength(1);
+
+      state.pendingSettleScripts.delete(threadId);
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions ${sql.insert({
+        provider_session_id: "session:unreadable",
+        provider: "codex",
+        status: "ready",
+        updated_at: TRACK_NOW,
+        payload_json: '{"cwd":',
+      })}`;
+      const blockedByUnreadable = yield* Effect.result(service.reclaimPendingCleanups(runId));
+      expect(blockedByUnreadable._tag).toBe("Failure");
+      expect(yield* fs.exists(checkoutRoot)).toBe(true);
+      expect(yield* fs.readFileString(path.join(checkoutRoot, "keep.txt"))).toBe(
+        "occupancy-user-work",
+      );
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+      expect(yield* pending()).toHaveLength(1);
+
+      yield* sql`UPDATE orchestration_v2_projection_provider_sessions SET status = 'stopped' WHERE provider_session_id = 'session:unreadable'`;
+      yield* service.reclaimPendingCleanups(runId);
+      expect(yield* fs.exists(checkoutRoot)).toBe(false);
+      expect(yield* pending()).toEqual([]);
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(trackLayer(state)));
+  },
+);
+
+it.live(
+  "releases an idle provider session before reclaiming a track worktree and keeps a busy one pending",
+  () => {
+    const state = trackCleanupState();
+    return Effect.gen(function* () {
+      const projectId = ProjectId.make("project:session");
+      const threadId = ThreadId.make("thread:session");
+      const runId = VerificationRunId.make("run:session");
+      const { fs, path, sql, checkoutRoot } = yield* prepareTrackCleanup(state, {
+        name: "session",
+        projectId,
+        threadId,
+        runId,
+      });
+      const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      const sessionId = ProviderSessionId.make("session:track");
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions ${sql.insert({
+        provider_session_id: "session:track",
+        provider: "codex",
+        status: "ready",
+        updated_at: TRACK_NOW,
+        payload_json: JSON.stringify({
+          id: "session:track",
+          cwd: path.join(checkoutRoot, "src"),
+        }),
+      })}`;
+      state.liveSessions.add(sessionId);
+      state.busySessions.add(sessionId);
+
+      const busy = yield* Effect.result(service.reclaimPendingCleanups(runId));
+      expect(busy._tag).toBe("Failure");
+      expect(yield* fs.exists(checkoutRoot)).toBe(true);
+      expect(state.releaseCalls.get(sessionId)).toBe(1);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toHaveLength(1);
+
+      state.busySessions.delete(sessionId);
+      yield* service.reclaimPendingCleanups(runId);
+      expect(yield* fs.exists(checkoutRoot)).toBe(false);
+      expect(state.liveSessions.has(sessionId)).toBe(false);
+      expect(state.releaseCalls.get(sessionId)).toBe(2);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(trackLayer(state)));
+  },
+);
+
+it.live(
+  "keeps a track worktree until the thread deletion effects finish and retries after they settle",
+  () => {
+    const state = trackCleanupState();
+    return Effect.gen(function* () {
+      const projectId = ProjectId.make("project:deletion");
+      const threadId = ThreadId.make("thread:deletion");
+      const runId = VerificationRunId.make("run:deletion");
+      const { fs, sql, checkoutRoot } = yield* prepareTrackCleanup(state, {
+        name: "deletion",
+        projectId,
+        threadId,
+        runId,
+      });
+      const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      yield* sql`INSERT INTO orchestration_v2_effect_outbox
+        (effect_id, command_id, thread_id, effect_type, payload_json, status, available_at, created_at, updated_at)
+        VALUES ('effect:deletion', 'command:deletion', ${threadId}, 'thread-content.purge', '{}', 'pending', ${TRACK_NOW}, ${TRACK_NOW}, ${TRACK_NOW})`;
+
+      const pendingDeletion = yield* Effect.result(service.reclaimPendingCleanups(runId));
+      expect(pendingDeletion._tag).toBe("Failure");
+      if (pendingDeletion._tag === "Failure")
+        expect(pendingDeletion.failure.reasonCode).toBe("environment_blocked");
+      expect(yield* fs.exists(checkoutRoot)).toBe(true);
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toHaveLength(1);
+
+      yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE thread_id = ${threadId}`;
+      yield* service.reclaimPendingCleanups(runId);
+      expect(yield* fs.exists(checkoutRoot)).toBe(false);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toEqual([]);
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(trackLayer(state)));
+  },
 );

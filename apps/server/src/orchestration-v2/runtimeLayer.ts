@@ -12,6 +12,7 @@ import * as WorkspaceCheckout from "../workspace/WorkspaceCheckout.ts";
 import * as RunCheckoutReconciler from "../workspace/RunCheckoutReconciler.ts";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
+import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -104,7 +105,6 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
 const layerWorkspaceResolver = WorkspaceRepositoryResolver.layer.pipe(
   Layer.provide(GitVcsDriver.layer),
 );
-
 const layerWorkspaceRestore = WorkspaceRestore.layer.pipe(Layer.provide(layerWorkspaceResolver));
 const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(
@@ -196,6 +196,16 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
 
 const layerProviderAuthServiceProvided = ProviderAuthService.layer.pipe(
   Layer.provide(layerProviderSessionManagerProvided),
+);
+
+const layerVerificationWorkspaceMaterializer = VerificationWorkspaceMaterializer.layer.pipe(
+  Layer.provide(layerProviderSessionManagerProvided),
+  Layer.provide(
+    WorkspaceCleanup.layer.pipe(
+      Layer.provide(layerWorkspaceResolver),
+      Layer.provide(GitVcsDriver.layer),
+    ),
+  ),
 );
 
 const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
@@ -404,7 +414,7 @@ const layerTextGenerationProvided = TextGeneration.layer.pipe(
   Layer.provide(ProviderInstallationGate.layer),
 );
 const layerWorkItemsProvided = WorkItems.layer.pipe(
-  Layer.provide(VerificationWorkspaceMaterializer.layer),
+  Layer.provide(layerVerificationWorkspaceMaterializer),
   Layer.provide(layerOrchestratorProvided),
   Layer.provide(layerCheckpointServiceProvided),
   Layer.provide(ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided))),
@@ -574,7 +584,7 @@ export const layerProduction = Layer.mergeAll(
   layerScheduledTaskProvided,
   layerWorkItemsProvided,
   VerificationService.layer.pipe(
-    Layer.provide(VerificationWorkspaceMaterializer.layer),
+    Layer.provide(layerVerificationWorkspaceMaterializer),
     Layer.provide(
       Layer.mergeAll(
         VerificationCommandApprovals.layer,
