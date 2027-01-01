@@ -586,6 +586,10 @@ export const OrchestrationV2LimitRecovery = Schema.Struct({
   resetAt: IsoDateTime,
   autoResume: Schema.Boolean,
   snooze: Schema.optional(Schema.Boolean),
+  /** A per-thread choice survives changes to the environment default. */
+  explicitResume: Schema.optional(Schema.Boolean),
+  /** Crashes before the provider accepted a resume of this limited run. */
+  crashedResumes: Schema.optional(NonNegativeInt),
 });
 export type OrchestrationV2LimitRecovery = typeof OrchestrationV2LimitRecovery.Type;
 

@@ -61,7 +61,11 @@ import {
   derivePendingBackgroundWork,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestExecutedRun,
+  latestUnheldRun,
+  runRanAfter,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
@@ -724,6 +728,7 @@ export interface ThreadManagementServiceShape {
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
+  readonly delegatedWaitState: Orchestrator.OrchestratorV2["Service"]["delegatedWaitState"];
   readonly recoveredQuestionPending: Orchestrator.OrchestratorV2["Service"]["recoveredQuestionPending"];
   readonly streamStoredEvents: Orchestrator.OrchestratorV2["Service"]["streamStoredEvents"];
   readonly streamStoredEventsFrom: Orchestrator.OrchestratorV2["Service"]["streamStoredEventsFrom"];
@@ -1634,6 +1639,27 @@ const make = Effect.gen(function* () {
         }
         anchorRun = current;
       }
+      // A queued wake can become blocked while this wait is in progress. Named waits still
+      // target their own run, and a user message still counts as work.
+      if (input.runId === undefined && untilDelegatedWorkSettled && current.status === "queued") {
+        if (
+          chain.length >= WAIT_RUN_WINDOW &&
+          !latestExecutedRun(
+            chain.filter((run) => run.providerInstanceId === current.providerInstanceId),
+          )
+        )
+          chain = yield* readRunsWith(undefined);
+        const { limitedRunIds } = yield* orchestrator
+          .delegatedWaitState(input.threadId, { runs: chain, subagents: [] })
+          .pipe(Effect.mapError(loadError));
+        if (limitedRunIds.has(current.id)) {
+          current =
+            latestUnheldRun(
+              chain.filter((run) => run.ordinal <= current.ordinal && !limitedRunIds.has(run.id)),
+            ) ?? current;
+          anchorRun = current;
+        }
+      }
       targetRunId = current.id;
       // A named wait follows only the continuations that carry on that run's own work.
       const followed = new Set([current.id]);
@@ -1867,7 +1893,10 @@ const make = Effect.gen(function* () {
         }
         return last;
       });
-      const progress = delegatedTaskProgress(records);
+      const { limitedRunIds, subagents } = yield* orchestrator
+        .delegatedWaitState(input.threadId, { runs: all.runs, subagents: records.subagents })
+        .pipe(Effect.mapError(loadError));
+      const progress = delegatedTaskProgress({ ...records, subagents }, { limitedRunIds });
       // A thread rolled back past all its work, with nothing left running, has no answer to wait for.
       if (
         progress.resultRun === undefined &&
@@ -2014,10 +2043,16 @@ const make = Effect.gen(function* () {
               ? []
               : (["runtime-request.updated"] as const)),
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
-            // What delegated work reads besides runs: tasks and their
-            // deliveries, and a provider thread's background tasks.
             ...(untilDelegatedWorkSettled
-              ? (["subagent.updated", "provider-thread.updated"] as const)
+              ? ([
+                  "run.created",
+                  "thread.metadata-updated",
+                  "thread.provider-switched",
+                  "thread.settled",
+                  "thread.archived",
+                  "subagent.updated",
+                  "provider-thread.updated",
+                ] as const)
               : []),
           ] as const
         ).map((eventType) =>
@@ -3098,6 +3133,7 @@ const make = Effect.gen(function* () {
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
+    delegatedWaitState: orchestrator.delegatedWaitState,
     recoveredQuestionPending: orchestrator.recoveredQuestionPending,
     streamStoredEvents: orchestrator.streamStoredEvents,
     streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,

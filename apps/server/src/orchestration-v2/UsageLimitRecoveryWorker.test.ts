@@ -229,13 +229,17 @@ describe("limitRecoveryCommand arming", () => {
   });
 
   it.effect.each([
-    { cancel: "after its limit", cancelStatus: "failed", resumed: false },
-    { cancel: "as its limit lands", cancelStatus: "cancel_requested", resumed: false },
-    { cancel: "never", cancelStatus: null, resumed: true },
+    { scenario: "cancel after limit", cancelStatus: "failed", resumed: false },
+    { scenario: "cancel as limit lands", cancelStatus: "cancel_requested", resumed: false },
+    { scenario: "automatic resume", cancelStatus: null, resumed: true },
+    { scenario: "explicit resume", cancelStatus: null, resumed: true },
+    { scenario: "archive parent after explicit resume", cancelStatus: null, resumed: false },
   ] as const)(
-    "a delegated child whose task is cancelled $cancel resumes at the reset: $resumed",
-    ({ cancel, cancelStatus, resumed }) =>
+    "a delegated child resumes at the reset: $resumed ($scenario)",
+    ({ scenario, cancelStatus, resumed }) =>
       Effect.gen(function* () {
+        const archiveParent = scenario === "archive parent after explicit resume";
+        const explicit = archiveParent || scenario === "explicit resume";
         const driver = ProviderDriverKind.make("claudeAgent");
         const instanceId = ProviderInstanceId.make("claudeAgent");
         const modelSelection = { instanceId, model: "claude-test" };
@@ -256,7 +260,7 @@ describe("limitRecoveryCommand arming", () => {
           prefix: "t3-task-cancel-usage-limit-",
           name: "task-cancel-usage-limit",
           adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
-          settings: { autoResumeLimitedThreads: true },
+          settings: { autoResumeLimitedThreads: !explicit },
           environmentDescriptor: descriptorOf(
             EnvironmentId.make("environment:task-cancel-limit"),
             "Task Cancel Limit",
@@ -334,7 +338,7 @@ describe("limitRecoveryCommand arming", () => {
             modelSelection,
             runtimeMode: "full-access",
             interactionMode: "default",
-            completionWake: "always",
+            completionWake: explicit ? "settled_only" : "always",
             createdBy: "agent",
             creationSource: "mcp",
           } as const;
@@ -371,6 +375,15 @@ describe("limitRecoveryCommand arming", () => {
             return result.status;
           });
           const now = yield* DateTime.now;
+          const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+          const parentReceivedResult = explicit
+            ? yield* watch(
+                (event) =>
+                  event.type === "subagent.updated" &&
+                  event.payload.id === task.id &&
+                  event.payload.status === "failed",
+              )
+            : undefined;
           const childFailed = yield* watch(
             (event) =>
               event.type === "run.updated" &&
@@ -397,7 +410,7 @@ describe("limitRecoveryCommand arming", () => {
                   message: "Claude usage limit reached.",
                   code: null,
                   retryable: null,
-                  resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                  resetAt,
                 },
                 threadDisposition: "reusable",
               },
@@ -406,7 +419,7 @@ describe("limitRecoveryCommand arming", () => {
             { discard: true },
           );
           let cancelled: string | null = null;
-          if (cancel === "as its limit lands") {
+          if (scenario === "cancel as limit lands") {
             limitInFlight = hitLimit;
             cancelled = yield* cancelTask;
           } else {
@@ -414,9 +427,45 @@ describe("limitRecoveryCommand arming", () => {
           }
           yield* Fiber.join(childFailed);
           yield* worker.drain();
+          if (parentReceivedResult) yield* Fiber.join(parentReceivedResult);
+          if (explicit) {
+            yield* orchestrator.dispatch({
+              type: "thread.metadata.update",
+              commandId: CommandId.make("explicit-resume"),
+              threadId: childThreadId,
+              limitRecovery: { runId: child.turn.runId, resetAt, autoResume: true },
+            });
+          }
           yield* sweep;
-          if (cancel === "after its limit") cancelled = yield* cancelTask;
-          if (cancel === "never") {
+          if (explicit) {
+            const armed = (yield* orchestrator.getThreadProjection(childThreadId)).thread
+              .limitRecovery;
+            assert.deepInclude(armed, { explicitResume: true, autoResume: true });
+          }
+          if (archiveParent) {
+            const parent = turns.find((entry) => entry.turn.threadId === parentThreadId)!;
+            const parentTurn = (yield* orchestrator.getThreadProjection(parentThreadId))
+              .providerTurns[0]!;
+            // Archiving interrupts the still-running parent before detaching its session.
+            limitInFlight = Queue.offer(parent.events, {
+              type: "turn.terminal",
+              driver,
+              providerThreadId: parentTurn.providerThreadId,
+              providerTurnId: parentTurn.id,
+              runOrdinal: parent.turn.runOrdinal,
+              status: "interrupted",
+              failure: null,
+              threadDisposition: "reusable",
+            }).pipe(Effect.asVoid);
+            yield* orchestrator.dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make("archive-parent"),
+              threadId: parentThreadId,
+            });
+            yield* worker.drain();
+          }
+          if (scenario === "cancel after limit") cancelled = yield* cancelTask;
+          if (scenario === "automatic resume") {
             const sibling = { ...delegation, commandId: CommandId.make("waiting-sibling") };
             yield* orchestrator.dispatch(sibling);
             const siblings = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents;
@@ -445,9 +494,19 @@ describe("limitRecoveryCommand arming", () => {
             assert.lengthOf(turns, 2);
           }
           assert.equal(cancelled, cancelStatus);
-          if (cancel !== "never") yield* TestClock.adjust("1 minute");
+          if (scenario !== "automatic resume") yield* TestClock.adjust("1 minute");
           yield* sweep;
           const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
+          if (archiveParent) {
+            const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+            assert.isNotNull(parent.thread.archivedAt);
+            assert.isFalse(childAfter.thread.limitRecovery?.autoResume);
+            assert.lengthOf(childAfter.runs, 1);
+            assert.lengthOf(
+              turns.filter((entry) => entry.turn.threadId === childThreadId),
+              1,
+            );
+          }
           assert.deepEqual(
             childAfter.messages.flatMap((message) =>
               message.role === "user" ? [message.text] : [],

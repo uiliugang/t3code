@@ -30,6 +30,8 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { explicitLimitResume, limitResumeIdentity } from "./usageLimitRecovery.ts";
+import { USAGE_LIMIT_RESUME_CRASH_LIMIT } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
@@ -742,9 +744,22 @@ export const make = Effect.gen(function* () {
         run.startedAt === null && run.usageLimitContinuationOfRunId !== undefined ? [run.id] : [],
       );
       const limitRecovery = projection.thread.limitRecovery;
+      // Shutdown retires its own unsent start, so only an open start at startup counts.
+      const interruptedResume = runs.find(
+        (run) =>
+          limitRecovery?.autoResume &&
+          run.usageLimitContinuationOfRunId === limitRecovery.runId &&
+          run.providerInstanceId === projection.thread.providerInstanceId &&
+          run.providerInstanceId === projection.thread.modelSelection.instanceId &&
+          run.userMessageId === limitResumeIdentity(projection.thread.id, limitRecovery) &&
+          unsentResumeRunIds.includes(run.id),
+      );
+      const crashedResumes = (limitRecovery?.crashedResumes ?? 0) + (trigger === "startup" ? 1 : 0);
+      const resumeGivenUp =
+        interruptedResume !== undefined && crashedResumes >= USAGE_LIMIT_RESUME_CRASH_LIMIT;
       // The unsent resume spent the worker's request id, so a fresh one lets it send again. An
       // untagged resume from an older server stays cancelled: its copy couldn't be hidden.
-      if (limitRecovery?.autoResume === true && unsentResumeRunIds.length > 0) {
+      if (limitRecovery && interruptedResume) {
         events.push({
           id: yield* allocateEventId(),
           type: "thread.metadata-updated",
@@ -752,7 +767,13 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: {
             ...projection.thread,
-            limitRecovery: { ...limitRecovery, requestId: commandId },
+            limitRecovery: {
+              ...limitRecovery,
+              autoResume: !resumeGivenUp,
+              explicitResume: explicitLimitResume(limitRecovery),
+              crashedResumes,
+              requestId: commandId,
+            },
             updatedAt: now,
           },
         });
@@ -982,8 +1003,9 @@ export const make = Effect.gen(function* () {
                 : cancelledItem(item, now),
           });
         }
-        // Queued runs and unsent resumes leave no visible turn behind, so there is nothing to explain.
-        if (run.status === "queued" || unsentResumeRunIds.includes(run.id)) continue;
+        const stoppedResume = resumeGivenUp && interruptedResume?.id === run.id;
+        if (run.status === "queued" || (unsentResumeRunIds.includes(run.id) && !stoppedResume))
+          continue;
         events.push({
           id: yield* allocateEventId(),
           type: "turn-item.updated",
@@ -1018,8 +1040,15 @@ export const make = Effect.gen(function* () {
                   id: ids.derive.runSignalTurnItem({ runId: run.id, signal: "server-recovery" }),
                   type: "system_notice" as const,
                   status: "completed" as const,
-                  title: trigger === "startup" ? "Server restarted" : "Server shut down",
-                  message: detail,
+                  ...(stoppedResume
+                    ? {
+                        title: "Auto-resume stopped",
+                        message: `Auto-resume is off for this thread because the server crashed ${crashedResumes} times before the provider accepted the resume. Choose Resume now or send a message to try again.`,
+                      }
+                    : {
+                        title: trigger === "startup" ? "Server restarted" : "Server shut down",
+                        message: detail,
+                      }),
                 }),
           },
         });
