@@ -224,9 +224,19 @@ export function completeCodexTurnTokenUsage(
   completed: boolean,
   model?: string,
 ): TurnTokenUsage {
-  const usage = state.byTurnId.get(turnId);
+  const usage = readCodexTurnTokenUsage(state, turnId, completed, model);
   state.byTurnId.delete(turnId);
   if (state.activeTurnId === turnId) state.activeTurnId = undefined;
+  return usage;
+}
+
+export function readCodexTurnTokenUsage(
+  state: CodexTurnTokenUsageState,
+  turnId: string,
+  completed: boolean,
+  model?: string,
+): TurnTokenUsage {
+  const usage = state.byTurnId.get(turnId);
   const models = model === undefined ? {} : { models: [model] };
   if (!usage?.observed) {
     return {

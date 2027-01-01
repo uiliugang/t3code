@@ -49,10 +49,43 @@ export function LabsSettingsPanel() {
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection {...subsection("beta")}>
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
+        <TaskBudgetRow />
         <RemoteBrowsingSettings />
         <MeituanIntegrationBetaRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function TaskBudgetRow() {
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    !connectedEnvironments.length ||
+    connectedEnvironments.some(
+      (environment) => !environment.serverConfig?.environment.capabilities.taskBudgets,
+    )
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      title={gt`Task budgets and automatic pause`}
+      settingKeys={["taskBudgetsEnabled"]}
+      description={gt`Set project defaults and limits in thread usage. Turning this off keeps existing limits and paused tasks until you release them.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["taskBudgetsEnabled"]}
+          checked={settings.taskBudgetsEnabled}
+          aria-label={gt`Task budgets and automatic pause`}
+          onCheckedChange={(enabled) => updateSettings({ taskBudgetsEnabled: enabled })}
+        />
+      }
+    />
   );
 }
 

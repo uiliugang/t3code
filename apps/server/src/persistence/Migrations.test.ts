@@ -867,7 +867,7 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "upgrades from 227 to 232 and preserves existing indexes and columns",
+    "upgrades from 227 to 233 and preserves existing indexes and columns",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -878,6 +878,7 @@ describe("runMigrations", () => {
           [230, "VerificationRuns"],
           [231, "ScheduledTaskSilentWhenNoOp"],
           [232, "ModelComparisons"],
+          [233, "TaskBudgets"],
         ]);
         const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql

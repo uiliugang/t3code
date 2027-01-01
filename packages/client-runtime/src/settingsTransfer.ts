@@ -100,6 +100,8 @@ const applicationServerSettingsTransferPolicy = {
   speechProjectCustomWords: "portable",
   speechPostProcessingModelSelection: "portable",
   projectAgentBrowserAccessOverrides: "local",
+  taskBudgetsEnabled: "portable",
+  defaultTaskBudget: "portable",
   defaultAutoPull: "portable",
   defaultProjectScripts: "portable",
   projectScriptOverrides: "local",

@@ -56,6 +56,7 @@ import {
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
+import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -204,6 +205,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const budgets = Option.getOrUndefined(yield* Effect.serviceOption(TaskBudgets.TaskBudgets));
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
@@ -531,6 +533,26 @@ const make = Effect.gen(function* () {
           : input.isolation === "shared"
             ? ({ type: "root" } as const)
             : undefined;
+      const commandId = CommandId.make(
+        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+      );
+      const budgetSlot = IdAllocator.derive.delegatedTaskNode({ commandId });
+      if (budgets) {
+        const blocked = yield* budgets.reserveRemote(parent.thread.id, budgetSlot).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Task budget reservation failed", { cause }),
+          ),
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Cannot verify the task budget.",
+              }),
+          ),
+        );
+        if (blocked)
+          return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: blocked });
+      }
       const launched = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
@@ -551,6 +573,11 @@ const make = Effect.gen(function* () {
           },
         })
         .pipe(
+          Effect.tapError((error) =>
+            budgets && (error.code === "invalid_request" || isModeRefusal(error) || isFinal(error))
+              ? budgets.reserveRemote(parent.thread.id, budgetSlot, true).pipe(Effect.ignore)
+              : Effect.void,
+          ),
           Effect.catchIf(
             (error) =>
               input.isolation === "worktree" &&
@@ -568,9 +595,7 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
+
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,
@@ -1285,6 +1310,15 @@ const make = Effect.gen(function* () {
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
+    if (budgets && waited.linkedTaskUsage) {
+      yield* budgets
+        .reportRemote(parentThreadId, taskId, waited.linkedTaskUsage)
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not reconcile remote task usage", { cause }),
+          ),
+        );
+    }
     if (waited.pendingQuestionRequestIds !== undefined) {
       yield* syncQuestions(parentThreadId, taskId, questions, waited.pendingQuestionRequestIds);
     }

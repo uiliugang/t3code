@@ -182,6 +182,7 @@ import {
   parentJoinedFollowup,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -2081,6 +2082,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const taskBudgets = yield* Effect.serviceOption(TaskBudgets.TaskBudgets);
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -7338,7 +7340,28 @@ const make = Effect.gen(function* () {
             .recoveredQuestionPending(input.threadId, taskResultRun, childRequests)
             .pipe(Effect.mapError(threadManagementFailure)));
       }
+      const budget =
+        scope.client?.linked &&
+        scope.questionCursor !== undefined &&
+        target.thread.delegatedFrom &&
+        Option.isSome(taskBudgets)
+          ? yield* taskBudgets.value.subscribe(input.threadId).pipe(
+              Stream.runHead,
+              Effect.map((rows) => Option.getOrUndefined(rows)?.[0]),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : undefined;
       return {
+        ...(budget
+          ? {
+              linkedTaskUsage: {
+                tokens: budget.used.tokens,
+                usd: budget.used.usd,
+                incompleteTokens: budget.incompleteTokens,
+                incompleteCost: budget.incompleteCost,
+              },
+            }
+          : {}),
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,

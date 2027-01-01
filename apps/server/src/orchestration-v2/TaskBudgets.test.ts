@@ -1,0 +1,338 @@
+import { assert, it } from "@effect/vitest";
+import {
+  EventId,
+  NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2StoredEvent,
+  type TaskBudgetLimits,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { makeThread, makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TaskBudgets from "./TaskBudgets.ts";
+
+const root = ThreadId.make("root");
+const now = DateTime.makeUnsafe(0);
+const layerWith = (limits: TaskBudgetLimits) =>
+  TaskBudgets.layer.pipe(
+    Layer.provideMerge(
+      ServerSettings.layerTest({
+        taskBudgetsEnabled: true,
+        defaultTaskBudget: limits,
+        usagePriceOverrides: {
+          "gpt-5.4": { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 4 },
+        },
+      }),
+    ),
+    Layer.provideMerge(Sqlite.layerMemory),
+  );
+
+function request(name: string, id = root, parent?: ThreadId) {
+  const thread = makeThread(
+    id,
+    now,
+    parent
+      ? {
+          lineage: { rootThreadId: root, parentThreadId: parent, relationshipToParent: "subagent" },
+        }
+      : {},
+  );
+  const nodeId = NodeId.make("node:" + name);
+  const run = makeRun(thread.id, RunId.make(name), now, { rootNodeId: nodeId });
+  const attempt = { id: RunAttemptId.make("attempt:" + name), reason: "initial" as const };
+  const admission = { thread, run, attempt, automaticRetry: false };
+  const done: OrchestrationV2StoredEvent = {
+    sequence: 1,
+    commandId: null,
+    event: runEvent("done:" + name, "run.updated", run),
+  };
+  const report = (
+    inputTokens: number,
+    outputTokens = 0,
+    reportedCostUsd?: number,
+  ): OrchestrationV2StoredEvent => ({
+    ...done,
+    event: {
+      ...done.event,
+      type: "provider-turn.updated",
+      id: EventId.make("usage:" + name),
+      payload: {
+        id: ProviderTurnId.make("turn:" + name),
+        nodeId,
+        providerThreadId: ProviderThreadId.make("provider:" + name),
+        runAttemptId: attempt.id,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+        turnTokenUsage: {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens,
+          outputTokens,
+          ...(reportedCostUsd === undefined ? {} : { reportedCostUsd }),
+        },
+      },
+    },
+  });
+  return { admission, done, report };
+}
+
+const read = Effect.fn("test.read")(function* (
+  service: TaskBudgets.TaskBudgets["Service"],
+  id = root,
+) {
+  const result = yield* Stream.runHead(service.subscribe(id));
+  return Option.getOrThrow(result)[0]!;
+});
+
+it.effect(
+  "lets both live requests finish, blocks new tree work and deduplicates late cumulative snapshots",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const a = request("a"),
+        b = request("b", ThreadId.make("child"), root);
+      assert.isNull(yield* budgets.begin(a.admission));
+      assert.isNull(yield* budgets.begin(b.admission));
+      yield* budgets.record([a.report(400), b.report(399)]);
+      assert.equal((yield* read(budgets)).noticeId, 0);
+      yield* budgets.record([b.report(400), b.report(400), b.report(300)]);
+      const warning = yield* read(budgets);
+      assert.deepEqual(warning.warning, ["tokens"]);
+      assert.equal(warning.noticeId, 1);
+      yield* budgets.record([a.report(600)]);
+      const draining = yield* read(budgets, b.admission.thread.id);
+      assert.equal(draining.inFlight, 2);
+      assert.equal(draining.status, "draining");
+      assert.isNotNull(yield* budgets.begin(request("blocked").admission));
+      assert.isNotNull(yield* budgets.check(b.admission.thread.id, "retries"));
+      yield* budgets.change({
+        threadId: root,
+        revision: 0,
+        action: { type: "extend", amounts: { tokens: 100 } },
+      });
+      assert.isNotNull(yield* budgets.check(root));
+      yield* budgets.record([b.report(480), b.done, a.done, a.report(640), b.report(480)]);
+      const final = yield* read(budgets);
+      assert.equal(final.status, "paused");
+      assert.equal(final.used.tokens, 1120);
+      assert.equal(final.inFlight, 0);
+      assert.deepEqual(
+        final.members.map((member) => member.tokens),
+        [640, 480],
+      );
+      const restarted = yield* readFromRestart();
+      assert.deepEqual(restarted, final);
+      const reopened = yield* budgets.change({
+        threadId: root,
+        revision: 1,
+        action: { type: "extend", amounts: { tokens: 500 } },
+      });
+      assert.equal(reopened.status, "open");
+      assert.equal(reopened.overrides.tokens, 1600);
+      assert.equal(
+        (yield* Effect.flip(
+          budgets.change({
+            threadId: root,
+            revision: 1,
+            action: { type: "extend", amounts: { tokens: 500 } },
+          }),
+        )).reason,
+        "stale",
+      );
+    }).pipe(Effect.provide(layerWith({ tokens: 1000 }))),
+);
+
+const readFromRestart = Effect.fn("test.readFromRestart")(function* () {
+  return yield* Effect.gen(function* () {
+    return yield* read(yield* TaskBudgets.TaskBudgets);
+  }).pipe(Effect.provide(Layer.fresh(TaskBudgets.layer)));
+});
+
+it.effect(
+  "counts overlapping execution once, and gates starts on the clock without a usage report",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const a = request("a"),
+        b = request("b", ThreadId.make("child"), root);
+      yield* budgets.begin(a.admission);
+      yield* TestClock.adjust("20 seconds");
+      yield* budgets.begin(b.admission);
+      yield* TestClock.adjust("20 seconds");
+      yield* budgets.record([a.done]);
+      yield* TestClock.adjust("19 seconds");
+      assert.isNull(yield* budgets.check(root));
+      assert.deepEqual((yield* read(budgets)).warning, ["minutes"]);
+      yield* TestClock.adjust("1 second");
+      assert.isNotNull(yield* budgets.check(root));
+      assert.equal((yield* read(budgets)).status, "draining");
+      yield* TestClock.adjust("15 seconds");
+      yield* budgets.record([b.done]);
+      yield* TestClock.adjust("20 seconds");
+      const final = yield* read(budgets);
+      assert.equal(final.used.seconds, 75);
+      assert.equal(final.status, "paused");
+    }).pipe(Effect.provide(layerWith({ minutes: 1 }))),
+);
+
+it.effect(
+  "serializes the last agent and retry slots without blocking manual sends or reusing an attempt",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const first = request("first");
+      yield* budgets.begin(first.admission);
+      yield* budgets.record([first.done]);
+      const agents = yield* Effect.forEach(
+        ["a", "b"],
+        (id) => budgets.begin(request(id, ThreadId.make(id), root).admission),
+        { concurrency: 2 },
+      );
+      assert.equal(agents.filter((status) => !status).length, 1);
+      const retries = yield* Effect.forEach(
+        ["retry1", "retry2"],
+        (id) => budgets.begin({ ...request(id).admission, automaticRetry: true }),
+        { concurrency: 2 },
+      );
+      assert.equal(retries.filter((status) => !status).length, 1);
+      assert.isNull(yield* budgets.begin(request("manual").admission));
+      assert.isNotNull(yield* budgets.begin(first.admission));
+      const result = yield* read(budgets);
+      assert.equal(result.status, "open");
+      assert.deepEqual(result.exhausted, ["agents", "retries"]);
+    }).pipe(Effect.provide(layerWith({ agents: 1, retries: 1 }))),
+);
+
+it.effect(
+  "uses unrounded reported cost over model rates and keeps ended tasks closed after late usage",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const a = request("a");
+      yield* budgets.begin(a.admission);
+      yield* budgets.record([a.report(300_000)]);
+      assert.equal((yield* read(budgets)).used.usd, 0.6);
+      yield* budgets.record([a.report(300_000, 125_000, 0.996), a.done]);
+      assert.isNull(yield* budgets.check(root));
+      const b = request("b");
+      yield* budgets.begin(b.admission);
+      yield* budgets.record([b.report(1, 1, 0.004)]);
+      assert.isNotNull(yield* budgets.check(root));
+      yield* budgets.change({ threadId: root, revision: 0, action: { type: "end" } });
+      yield* budgets.record([b.done, b.report(2, 2, 0.104)]);
+      const final = yield* read(budgets);
+      assert.equal(final.status, "ended");
+      assert.equal(final.used.usd, 1.1);
+      assert.equal(
+        (yield* Effect.flip(
+          budgets.change({ threadId: root, revision: 0, action: { type: "release" } }),
+        )).reason,
+        "ended",
+      );
+    }).pipe(Effect.provide(layerWith({ usd: 1 }))),
+);
+
+it.effect(
+  "snapshots project budgets, disables inheritance, and requires explicit release after shutdown",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const a = request("a");
+      yield* budgets.begin(a.admission);
+      yield* budgets.record([a.report(600), a.done]);
+      yield* settings.updateSettings({ defaultTaskBudget: { tokens: 2000 } });
+      const before = yield* read(budgets);
+      assert.equal(before.defaults.tokens, 1000);
+      assert.equal(before.currentDefaults.tokens, 2000);
+      const paused = yield* budgets.change({
+        threadId: root,
+        revision: 0,
+        action: { type: "set", overrides: { tokens: 500 }, restore: [] },
+      });
+      assert.equal(paused.status, "paused");
+      const restored = yield* budgets.change({
+        threadId: root,
+        revision: 1,
+        action: { type: "set", overrides: {}, restore: ["tokens"] },
+      });
+      assert.equal(restored.defaults.tokens, 2000);
+      assert.equal(restored.used.tokens, 600);
+      assert.equal(restored.status, "open");
+      const next = request("second");
+      yield* budgets.begin(next.admission);
+      yield* budgets.record([next.report(1400), next.done]);
+      yield* settings.updateSettings({ taskBudgetsEnabled: false });
+      assert.isNotNull(yield* budgets.check(root));
+      const other = request("other", ThreadId.make("other"));
+      assert.isNull(yield* budgets.begin(other.admission));
+      assert.equal(
+        Option.getOrThrow(yield* Stream.runHead(budgets.subscribe(other.admission.thread.id)))
+          .length,
+        0,
+      );
+      assert.equal(
+        (yield* Effect.flip(
+          budgets.change({
+            threadId: root,
+            revision: 2,
+            action: { type: "extend", amounts: { tokens: 500 } },
+          }),
+        )).reason,
+        "disabled",
+      );
+      const released = yield* budgets.change({
+        threadId: root,
+        revision: 2,
+        action: { type: "release" },
+      });
+      assert.equal(released.status, "open");
+      yield* settings.updateSettings({ taskBudgetsEnabled: true });
+      assert.equal((yield* read(budgets)).overrides.tokens, null);
+    }).pipe(Effect.provide(layerWith({ tokens: 1000 }))),
+);
+
+it.effect(
+  "holds an unconfirmed remote slot, releases a refusal and merges linked usage only once",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const a = request("a");
+      yield* budgets.begin(a.admission);
+      yield* budgets.record([a.report(600, 0, 0.6)]);
+      assert.isNull(yield* budgets.reserveRemote(root, "remote"));
+      assert.isNotNull(yield* budgets.reserveRemote(root, "another"));
+      assert.isNotNull(
+        yield* budgets.begin(request("child", ThreadId.make("child"), root).admission),
+      );
+      assert.equal((yield* readFromRestart()).remotePending, true);
+      yield* budgets.reserveRemote(root, "remote", true);
+      assert.isNull(yield* budgets.reserveRemote(root, "another"));
+      for (const tokens of [100, 250, 400, 100, 400]) {
+        yield* budgets.reportRemote(root, "another", {
+          tokens,
+          usd: tokens / 1000,
+          incompleteTokens: false,
+          incompleteCost: false,
+        });
+      }
+      const result = yield* read(budgets);
+      assert.equal(result.used.tokens, 1000);
+      assert.equal(result.used.usd, 1);
+      assert.equal(result.status, "draining");
+    }).pipe(Effect.provide(layerWith({ tokens: 1000, agents: 1 }))),
+);

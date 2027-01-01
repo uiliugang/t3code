@@ -388,6 +388,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         // A client send would release all holds. An agent's source distinguishes manual and idle compactions.
         creationSource: compact?.createdBy === "agent" ? compact.creationSource : "server",
         restartContinuationOfRunId: input.sourceRunId,
+        automaticRetry: true,
       })
       .pipe(
         Effect.flatMap(({ storedEvents, replayed }) => {

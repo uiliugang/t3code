@@ -259,6 +259,7 @@ import {
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as TaskBudgets from "./orchestration-v2/TaskBudgets.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import {
@@ -3929,6 +3930,7 @@ const layerWsRpc = (
         const projectService = yield* ProjectService.ProjectService;
         const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+        const taskBudgets = yield* TaskBudgets.TaskBudgets;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
         const threadPrediction = yield* ThreadPrediction.ThreadPrediction;
 
@@ -4310,6 +4312,9 @@ const layerWsRpc = (
                 Effect.map((resolved) => threadManagement.searchThreadStream(resolved)),
               ),
             ).pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
+          [ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets]: (input) =>
+            taskBudgets.subscribe(input.threadId),
+          [ORCHESTRATION_V2_WS_METHODS.changeTaskBudget]: (input) => taskBudgets.change(input),
           [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
             ThreadSearch.searchThreadsWithOlderSettledRows({
               request: input,

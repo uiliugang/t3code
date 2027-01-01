@@ -487,6 +487,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
+import { TaskBudgetControl } from "./chat/TaskBudgetControl";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
@@ -5293,6 +5294,13 @@ export default function ChatView(props: ChatViewProps) {
                               <p role="alert" className="px-3 py-2 text-sm text-destructive">
                                 {unboundModelMessage}
                               </p>
+                            ) : null}
+                            {composerMounted && isServerThread ? (
+                              <TaskBudgetControl
+                                environmentId={detailsEnvironmentId}
+                                threadId={detailsThreadId}
+                                notice
+                              />
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer

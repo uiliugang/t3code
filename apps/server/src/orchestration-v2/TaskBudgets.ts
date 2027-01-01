@@ -1,0 +1,818 @@
+import {
+  LinkedTaskUsage,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
+  type OrchestrationV2StoredEvent,
+  type ServerSettings,
+  type TaskBudgetChange,
+  type TaskBudgetMetric,
+  type TurnTokenUsage,
+  TaskBudgetError,
+  TaskBudgetLimits,
+  TaskBudgetSnapshot,
+  taskBudgetMetrics,
+  taskBudgetValue,
+  ThreadId,
+  ProjectId,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as ServerSettingsService from "../serverSettings.ts";
+import * as UsageService from "../usage/UsageService.ts";
+import {
+  createOverrideRateTable,
+  lookupRate,
+  priceUsage,
+  type RateTable,
+} from "../usage/usagePricing.ts";
+
+const Budget = Schema.Struct({
+  view: TaskBudgetSnapshot,
+  elapsedMs: Schema.Number,
+  runningSince: Schema.NullOr(Schema.Number),
+  active: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      attempt: Schema.String,
+      run: Schema.String,
+      node: Schema.String,
+      waiting: Schema.Array(Schema.String),
+    }),
+  ),
+  missingTokens: Schema.Number,
+  missingCosts: Schema.Number,
+  remote: Schema.Array(Schema.String),
+  pending: Schema.Array(Schema.String),
+  resumeAfterDrain: Schema.Boolean,
+  blockedByFailure: Schema.Boolean,
+  started: Schema.Boolean,
+});
+type Budget = typeof Budget.Type;
+const decodeBudget = Schema.decodeUnknownSync(Schema.fromJsonString(Budget));
+
+const RequestUsage = Schema.Struct({
+  model: Schema.String,
+  node: Schema.String,
+  tokens: Schema.Number,
+  usd: Schema.Number,
+  partial: Schema.Boolean,
+  unpriced: Schema.Boolean,
+  reported: Schema.Boolean,
+});
+const isTaskBudgetError = Schema.is(TaskBudgetError);
+const isTaskBudgetLimits = Schema.is(TaskBudgetLimits);
+const encodeBudget = Schema.encodeSync(Schema.fromJsonString(Budget));
+const encodeRequest = Schema.encodeSync(Schema.fromJsonString(RequestUsage));
+const encodeRemote = Schema.encodeSync(Schema.fromJsonString(LinkedTaskUsage));
+const decodeRemote = Schema.decodeUnknownSync(Schema.fromJsonString(LinkedTaskUsage));
+const decodeRequest = Schema.decodeUnknownSync(Schema.fromJsonString(RequestUsage));
+
+function projectDefaults(settings: ServerSettings, projectId: ProjectId) {
+  return (
+    settings.projectSettingsOverrides[projectId]?.defaultTaskBudget ?? settings.defaultTaskBudget
+  );
+}
+
+const newMember = (threadId: ThreadId) => ({ threadId, tokens: 0, usd: 0 });
+
+function initialBudget(
+  threadId: ThreadId,
+  projectId: ProjectId,
+  title: string,
+  defaults: TaskBudgetLimits,
+): Budget {
+  return {
+    elapsedMs: 0,
+    runningSince: null,
+    active: [],
+    missingTokens: 0,
+    missingCosts: 0,
+    resumeAfterDrain: false,
+    blockedByFailure: false,
+    started: false,
+    remote: [],
+    pending: [],
+    view: {
+      threadId,
+      projectId,
+      title,
+      defaults,
+      currentDefaults: defaults,
+      overrides: {},
+      revision: 0,
+      status: "open",
+      uncertain: false,
+      inFlight: 0,
+      used: { tokens: 0, usd: 0, seconds: 0, agents: 0, retries: 0 },
+      members: [newMember(threadId)],
+      prices: [],
+      incompleteCost: false,
+      incompleteTokens: false,
+      remotePending: false,
+      noticeId: 0,
+      exhausted: [],
+      warning: [],
+    },
+  };
+}
+
+function evaluate(budget: Budget, now: number, confirmed = false): Budget {
+  const view = budget.view;
+  const limits = { ...view.defaults, ...view.overrides };
+  const elapsedMs = budget.elapsedMs + Math.max(0, now - (budget.runningSince ?? now));
+  const used = { ...view.used, seconds: Math.floor(elapsedMs / 1000) };
+  const warning: TaskBudgetMetric[] = [];
+  const exhausted: TaskBudgetMetric[] = [];
+  let newNotice = false;
+  for (const key of taskBudgetMetrics) {
+    const limit = limits[key];
+    if (limit == null) continue;
+    const value = taskBudgetValue(used, key);
+    if (value >= limit) {
+      exhausted.push(key);
+      if (limit > 0 && !view.exhausted.includes(key)) newNotice = true;
+    } else if (value * 5 >= limit * 4) {
+      warning.push(key);
+      if (!view.warning.includes(key) && !view.exhausted.includes(key)) newNotice = true;
+    }
+  }
+  const depleted = exhausted.some((key) => key !== "agents" && key !== "retries");
+  const inFlight = budget.active.length + budget.remote.length;
+  const resuming = confirmed || budget.resumeAfterDrain;
+  const held = depleted || (view.status !== "open" && (!resuming || inFlight > 0));
+  const status =
+    view.status === "ended" ? "ended" : held ? (inFlight ? "draining" : "paused") : "open";
+  return {
+    ...budget,
+    elapsedMs,
+    runningSince:
+      budget.active.some((entry) => !entry.waiting.length) || budget.remote.length ? now : null,
+    resumeAfterDrain: resuming && !depleted && status === "draining",
+    view: {
+      ...view,
+      used,
+      warning,
+      exhausted,
+      inFlight,
+      status,
+      uncertain: budget.blockedByFailure,
+      remotePending: budget.remote.length > 0 || budget.pending.length > 0,
+      incompleteTokens: budget.missingTokens > 0 || budget.pending.length > 0,
+      incompleteCost: budget.missingCosts > 0 || budget.pending.length > 0,
+      noticeId: view.noticeId + (newNotice && status !== "ended" ? 1 : 0),
+    },
+  };
+}
+
+function deadline(budget: Budget) {
+  const { view, runningSince } = budget;
+  const minutes = { ...view.defaults, ...view.overrides }.minutes;
+  if (
+    !minutes ||
+    runningSince === null ||
+    view.status === "ended" ||
+    view.exhausted.includes("minutes")
+  )
+    return null;
+  const threshold = view.warning.includes("minutes") ? 60_000 : 48_000;
+  return runningSince + Math.max(0, minutes * threshold - budget.elapsedMs);
+}
+
+function denial(view: TaskBudgetSnapshot, action?: TaskBudgetMetric) {
+  if (view.status === "ended") return "This task has ended.";
+  if (view.status !== "open") return "Task budget exhausted. Add budget to continue.";
+  if (action && view.exhausted.includes(action)) {
+    return action === "agents"
+      ? "Task subagent limit reached."
+      : "Task automatic retry limit reached.";
+  }
+  return null;
+}
+
+function bill(usage: TurnTokenUsage, model: string, rates: RateTable, overrides: RateTable) {
+  const cachedInputTokens = usage.cachedInputTokens ?? 0;
+  const cacheCreationTokens = usage.cacheCreationTokens ?? 0;
+  const input = usage.inputTokens ?? 0;
+  const output = usage.outputTokens ?? 0;
+  const extra = (usage.otherUsage?.inputTokens ?? 0) + (usage.otherUsage?.outputTokens ?? 0);
+  const reportedCostUsd = usage.reportedCostUsd ?? null;
+  const mixed = (usage.models?.length ?? 0) > 1;
+  const record = {
+    model,
+    reportedCostUsd,
+    speed: "standard" as const,
+    totals: {
+      uncachedInputTokens: Math.max(0, input - cachedInputTokens - cacheCreationTokens),
+      cachedInputTokens,
+      cacheCreationTokens,
+      outputTokens: output,
+      reasoningTokens: usage.reasoningTokens ?? 0,
+    },
+  };
+  const rate = overrides.get(model) ?? lookupRate(rates, model);
+  const priced = priceUsage(rates, record, overrides);
+  return {
+    tokens: input + output + extra,
+    usd: reportedCostUsd ?? (mixed ? 0 : priced.costUsd),
+    reported: reportedCostUsd !== null,
+    partial: usage.usageStatus !== "complete",
+    unpriced:
+      reportedCostUsd === null && (mixed || extra > 0 || !rate || usage.usageStatus !== "complete"),
+    price:
+      !rate || mixed || reportedCostUsd !== null
+        ? undefined
+        : {
+            model,
+            inputPerMillion: rate.inputCostPerToken * 1e6,
+            outputPerMillion: rate.outputCostPerToken * 1e6,
+            cacheReadPerMillion: rate.cacheReadCostPerToken * 1e6,
+            cacheWritePerMillion: rate.cacheCreationCostPerToken * 1e6,
+          },
+  };
+}
+
+interface Admission {
+  readonly thread: Pick<OrchestrationV2AppThread, "id" | "projectId" | "title" | "lineage">;
+  readonly run: Pick<OrchestrationV2Run, "id" | "ordinal" | "modelSelection" | "rootNodeId">;
+  readonly attempt: Pick<OrchestrationV2RunAttempt, "id" | "reason">;
+  readonly automaticRetry: boolean;
+}
+
+export class TaskBudgets extends Context.Service<
+  TaskBudgets,
+  {
+    readonly subscribe: (
+      threadId?: ThreadId,
+    ) => Stream.Stream<ReadonlyArray<TaskBudgetSnapshot>, TaskBudgetError>;
+    readonly change: (
+      input: TaskBudgetChange,
+    ) => Effect.Effect<TaskBudgetSnapshot, TaskBudgetError>;
+    readonly metered: (threadId: ThreadId) => Effect.Effect<boolean>;
+    readonly check: (
+      threadId: ThreadId,
+      action?: "agents" | "retries",
+    ) => Effect.Effect<string | null, TaskBudgetError>;
+    readonly reserveRemote: (
+      threadId: ThreadId,
+      id: string,
+      release?: boolean,
+    ) => Effect.Effect<string | null, TaskBudgetError>;
+    readonly reportRemote: (
+      threadId: ThreadId,
+      id: string,
+      usage: LinkedTaskUsage,
+    ) => Effect.Effect<void, TaskBudgetError>;
+    readonly begin: (input: Admission) => Effect.Effect<string | null, TaskBudgetError>;
+    readonly record: (
+      events: ReadonlyArray<OrchestrationV2StoredEvent>,
+    ) => Effect.Effect<void, TaskBudgetError>;
+    readonly resumptions: Stream.Stream<ReadonlyArray<ThreadId>>;
+  }
+>()("t3/orchestration-v2/TaskBudgets") {}
+
+const storageError = (error: unknown) =>
+  isTaskBudgetError(error) ? error : new TaskBudgetError({ reason: "storage" });
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const settings = yield* ServerSettingsService.ServerSettingsService;
+  const pricing = Option.getOrUndefined(yield* Effect.serviceOption(UsageService.UsageService));
+  const changes = yield* PubSub.sliding<TaskBudgetSnapshot["members"]>(256);
+  const resumptions = yield* PubSub.unbounded<ReadonlyArray<ThreadId>>();
+  const wakeTimer = yield* Queue.sliding<void>(1);
+  let tracking = (yield* sql`SELECT 1 FROM task_budgets LIMIT 1`.pipe(Effect.orDie)).length > 0;
+  let rates: RateTable = new Map();
+  let overrides: RateTable = new Map();
+
+  const read = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (!tracking) return;
+    const [row] = yield* sql<{ state: string }>`
+      SELECT state FROM task_budget_members JOIN task_budgets USING(root_id) WHERE thread_id = ${threadId}
+    `;
+    return row && decodeBudget(row.state);
+  });
+
+  // Projection writes already hold the SQLite transaction. Admission and edits use the same writer.
+  const save = Effect.fnUntraced(function* (previous: Budget, next: Budget, confirmed = false) {
+    const now = yield* Clock.currentTimeMillis;
+    const budget = evaluate(next, now, confirmed);
+    const { view } = budget;
+    const notice =
+      view.status !== "ended" &&
+      (view.noticeId > 0 || view.status !== "open") &&
+      (view.warning.length > 0 || view.exhausted.length > 0 || view.status !== "open");
+    yield* sql`
+      INSERT INTO task_budgets (root_id,state,deadline,notice_at)
+      VALUES (${view.threadId},${encodeBudget(budget)},${deadline(budget)},${notice ? now : null})
+      ON CONFLICT(root_id) DO UPDATE SET state = excluded.state,deadline = excluded.deadline,notice_at = excluded.notice_at
+    `;
+    if (!previous.started || previous.view.members.length !== view.members.length) {
+      for (const member of view.members.slice(
+        previous.started ? previous.view.members.length : 0,
+      )) {
+        yield* sql`INSERT OR IGNORE INTO task_budget_members(thread_id,root_id) VALUES (${member.threadId},${view.threadId})`;
+      }
+    }
+    tracking = true;
+    yield* PubSub.publish(changes, view.members);
+    if (deadline(previous) !== deadline(budget)) yield* Queue.offer(wakeTimer, undefined);
+    if (previous.view.status !== "open" && view.status === "open" && !view.uncertain) {
+      yield* PubSub.publish(
+        resumptions,
+        view.members.map((member) => member.threadId),
+      );
+    }
+    return view;
+  });
+
+  const snapshot = Effect.fn("TaskBudgets.snapshot")(function* (
+    threadId: ThreadId,
+    preferences: ServerSettings,
+  ) {
+    const known = yield* read(threadId);
+    if (known) {
+      const current = evaluate(known, yield* Clock.currentTimeMillis);
+      return {
+        ...current,
+        view: {
+          ...current.view,
+          currentDefaults: projectDefaults(preferences, current.view.projectId),
+        },
+      };
+    }
+    if (!preferences.taskBudgetsEnabled) return;
+    const [row] = yield* sql<{
+      project_id: string;
+      title: string;
+      parent: string | null;
+      started: number;
+    }>`
+      SELECT project_id,title,
+        CASE WHEN json_extract(payload_json,'$.lineage.relationshipToParent') = 'subagent'
+          THEN json_extract(payload_json,'$.lineage.parentThreadId') END AS parent,
+        EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId} AND json_extract(payload_json,'$.startedAt') IS NOT NULL) AS started
+      FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} AND deleted_at IS NULL
+    `;
+    if (!row) return;
+    if (row.parent) return yield* read(ThreadId.make(row.parent));
+    const projectId = ProjectId.make(row.project_id);
+    const defaults = projectDefaults(preferences, projectId);
+    const created = initialBudget(threadId, projectId, row.title, row.started ? {} : defaults);
+    return { ...created, view: { ...created.view, currentDefaults: defaults } };
+  });
+
+  const change = Effect.fn("TaskBudgets.change")(function* (input: TaskBudgetChange) {
+    const preferences = yield* settings.getSettings;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const before = yield* snapshot(input.threadId, preferences);
+        if (!before) return yield* new TaskBudgetError({ reason: "missing" });
+        const { action } = input;
+        const view = before.view;
+        if (view.status === "ended") return yield* new TaskBudgetError({ reason: "ended" });
+        if (view.revision !== input.revision || input.threadId !== view.threadId)
+          return yield* new TaskBudgetError({ reason: "stale" });
+        if (!preferences.taskBudgetsEnabled && action.type !== "end" && action.type !== "release") {
+          return yield* new TaskBudgetError({ reason: "disabled" });
+        }
+        const defaults = { ...view.defaults };
+        let overrides = { ...view.overrides };
+        switch (action.type) {
+          case "release":
+            for (const key of taskBudgetMetrics) overrides[key] = null;
+            break;
+          case "set":
+            overrides = { ...action.overrides };
+            for (const key of action.restore) {
+              delete overrides[key];
+              defaults[key] = view.currentDefaults[key] ?? null;
+            }
+            break;
+          case "extend": {
+            let changed = false;
+            for (const key of taskBudgetMetrics) {
+              const amount = action.amounts[key];
+              if (amount === undefined) continue;
+              const old = { ...defaults, ...overrides }[key];
+              if (old == null || !amount || amount <= 0)
+                return yield* new TaskBudgetError({ reason: "invalid" });
+              overrides[key] =
+                key === "usd" ? Math.round((old + amount) * 100) / 100 : old + amount;
+              changed = true;
+            }
+            if (!changed || !isTaskBudgetLimits(overrides))
+              return yield* new TaskBudgetError({ reason: "invalid" });
+            break;
+          }
+        }
+        return yield* save(
+          before,
+          {
+            ...before,
+            view: {
+              ...view,
+              defaults,
+              overrides,
+              revision: view.revision + 1,
+              status: action.type === "end" ? "ended" : view.status,
+            },
+          },
+          true,
+        );
+      }),
+    );
+  }, Effect.mapError(storageError));
+
+  const check = Effect.fn("TaskBudgets.check")(function* (
+    threadId: ThreadId,
+    action?: "agents" | "retries",
+  ) {
+    const known = yield* read(threadId);
+    if (!known) return null;
+    const blocked = denial(evaluate(known, yield* Clock.currentTimeMillis).view, action);
+    if (blocked) return blocked;
+    if (action === "agents" && agentSlotFull(known)) return "Task subagent limit reached.";
+    return null;
+  }, Effect.mapError(storageError));
+
+  function agentSlotFull(budget: Budget) {
+    const limit = { ...budget.view.defaults, ...budget.view.overrides }.agents;
+    return limit != null && budget.view.used.agents + budget.pending.length >= limit;
+  }
+
+  const reserveRemote = Effect.fn("TaskBudgets.reserveRemote")(function* (
+    threadId: ThreadId,
+    id: string,
+    release = false,
+  ) {
+    if (!tracking) return null;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const known = yield* read(threadId);
+        if (!known) return null;
+        const seen = known.pending.includes(id);
+        if (release) {
+          if (seen)
+            yield* save(known, { ...known, pending: known.pending.filter((key) => key !== id) });
+          return null;
+        }
+        const current = evaluate(known, yield* Clock.currentTimeMillis);
+        const blocked = denial(current.view);
+        if (blocked) return blocked;
+        if (seen) return null;
+        const recorded = yield* sql`SELECT 1 FROM task_budget_requests WHERE id = ${"agent:" + id}`;
+        if (recorded.length) return null;
+        if (agentSlotFull(current)) return "Task subagent limit reached.";
+        yield* save(known, { ...current, pending: [...current.pending, id] });
+        return null;
+      }),
+    );
+  }, Effect.mapError(storageError));
+
+  const reportRemote = Effect.fn("TaskBudgets.reportRemote")(function* (
+    threadId: ThreadId,
+    id: string,
+    usage: LinkedTaskUsage,
+  ) {
+    if (!tracking) return;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const before = yield* read(threadId);
+        if (!before) return;
+        const view = before.view;
+        const request = "remote:" + id;
+        const [row] = yield* sql<{
+          usage: string;
+        }>`SELECT usage FROM task_budget_requests WHERE id=${request} AND root_id=${view.threadId}`;
+        const last = row
+          ? decodeRemote(row.usage)
+          : { tokens: 0, usd: 0, incompleteTokens: true, incompleteCost: true };
+        if (
+          usage.tokens < last.tokens ||
+          usage.usd < last.usd ||
+          (row && encodeRemote(usage) === row.usage)
+        )
+          return;
+        yield* sql`INSERT INTO task_budget_requests(id, root_id, usage) VALUES (${request},${view.threadId},${encodeRemote(usage)})
+        ON CONFLICT(id) DO UPDATE SET usage=excluded.usage`;
+        yield* save(before, {
+          ...before,
+          missingTokens:
+            before.missingTokens + Number(usage.incompleteTokens) - Number(last.incompleteTokens),
+          missingCosts:
+            before.missingCosts + Number(usage.incompleteCost) - Number(last.incompleteCost),
+          view: {
+            ...view,
+            used: {
+              ...view.used,
+              tokens: view.used.tokens + (usage.tokens - last.tokens),
+              usd: view.used.usd + (usage.usd - last.usd),
+            },
+          },
+        });
+      }),
+    );
+  }, Effect.mapError(storageError));
+
+  const begin = Effect.fn("TaskBudgets.begin")(function* ({
+    thread,
+    run,
+    attempt,
+    automaticRetry,
+  }: Admission) {
+    const preferences = yield* settings.getSettings;
+    if (!tracking && !preferences.taskBudgetsEnabled) return null;
+    if (pricing) rates = yield* pricing.cachedRates;
+    overrides = createOverrideRateTable(preferences.usagePriceOverrides);
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const parent =
+          thread.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
+        const known = (yield* read(thread.id)) ?? (parent ? yield* read(parent) : undefined);
+        if (!known && (!preferences.taskBudgetsEnabled || parent)) return null;
+        const defaults = projectDefaults(preferences, thread.projectId);
+        const before =
+          known ??
+          initialBudget(thread.id, thread.projectId, thread.title, run.ordinal > 1 ? {} : defaults);
+        const current = evaluate(before, yield* Clock.currentTimeMillis);
+        const view = current.view;
+        const child = !view.members.some((member) => member.threadId === thread.id);
+        const retry = automaticRetry || attempt.reason === "retry";
+        const reason =
+          denial(view, child ? "agents" : undefined) ?? (retry ? denial(view, "retries") : null);
+        if (reason) return reason;
+        if (child && agentSlotFull(current)) return "Task subagent limit reached.";
+        const request = {
+          node: run.rootNodeId ?? "",
+          model: run.modelSelection.model,
+          tokens: 0,
+          usd: 0,
+          reported: false,
+          partial: true,
+          unpriced: true,
+        };
+        const inserted = yield* sql`
+        INSERT OR IGNORE INTO task_budget_requests(id, root_id, usage)
+        VALUES (${attempt.id}, ${view.threadId}, ${encodeRequest(request)}) RETURNING id
+      `;
+        if (!inserted.length)
+          return "This request may already have started. Check its result before retrying.";
+        yield* save(before, {
+          ...current,
+          started: true,
+          blockedByFailure: false,
+          missingTokens: current.missingTokens + 1,
+          missingCosts: current.missingCosts + 1,
+          active: [
+            ...current.active,
+            {
+              threadId: thread.id,
+              attempt: attempt.id,
+              run: run.id,
+              node: request.node,
+              waiting: [],
+            },
+          ],
+          view: {
+            ...view,
+            members: child ? [...view.members, newMember(thread.id)] : view.members,
+            used: {
+              ...view.used,
+              agents: view.used.agents + Number(child),
+              retries: view.used.retries + Number(retry),
+            },
+          },
+        });
+        return null;
+      }),
+    );
+  }, Effect.mapError(storageError));
+
+  const record = Effect.fn("TaskBudgets.record")(function* (
+    events: ReadonlyArray<OrchestrationV2StoredEvent>,
+  ) {
+    if (!tracking) return;
+    for (const { event } of events) {
+      const { threadId } = event;
+      if (event.type === "provider-turn.updated") {
+        const { runAttemptId, turnTokenUsage, nodeId } = event.payload;
+        if (!runAttemptId || !turnTokenUsage || turnTokenUsage.localCommand) continue;
+        const [row] = yield* sql<{
+          usage: string;
+        }>`SELECT usage FROM task_budget_requests WHERE id = ${runAttemptId}`;
+        if (!row) continue;
+        const last = decodeRequest(row.usage);
+        if (last.node !== nodeId) continue;
+        const before = yield* read(threadId);
+        if (!before) continue;
+        const model = turnTokenUsage.models?.[0] ?? event.payload.model ?? last.model;
+        const { price, ...measured } = bill(turnTokenUsage, model, rates, overrides);
+        if (measured.tokens < last.tokens || (!last.partial && measured.partial)) continue;
+        const actual = {
+          ...measured,
+          model,
+          node: nodeId,
+          ...(last.reported && !measured.reported
+            ? { usd: last.usd, reported: true, unpriced: false }
+            : {}),
+        };
+        const delta = actual.tokens - last.tokens;
+        const cost = actual.usd - last.usd;
+        if (
+          !delta &&
+          !cost &&
+          actual.partial === last.partial &&
+          actual.unpriced === last.unpriced &&
+          actual.reported === last.reported
+        )
+          continue;
+        yield* sql`UPDATE task_budget_requests SET usage = ${encodeRequest(actual)} WHERE id = ${runAttemptId}`;
+        const view = before.view;
+        const members = view.members.map((member) =>
+          member.threadId === threadId
+            ? { ...member, tokens: member.tokens + delta, usd: member.usd + cost }
+            : member,
+        );
+        yield* save(before, {
+          ...before,
+          missingTokens: before.missingTokens + Number(actual.partial) - Number(last.partial),
+          missingCosts: before.missingCosts + Number(actual.unpriced) - Number(last.unpriced),
+          view: {
+            ...view,
+            members,
+            prices:
+              price && !view.prices.some((p) => p.model === model)
+                ? [...view.prices.slice(-15), price]
+                : view.prices,
+            used: { ...view.used, tokens: view.used.tokens + delta, usd: view.used.usd + cost },
+          },
+        });
+      } else if (
+        event.type === "run.updated" &&
+        ["completed", "interrupted", "failed", "cancelled"].includes(event.payload.status)
+      ) {
+        const before = yield* read(threadId);
+        if (!before) continue;
+        const active = before.active.filter((entry) => entry.run !== event.payload.id);
+        if (active.length === before.active.length) continue;
+        yield* save(before, {
+          ...before,
+          active,
+          blockedByFailure: before.blockedByFailure || event.payload.status !== "completed",
+        });
+      } else if (event.type === "runtime-request.updated") {
+        const before = yield* read(threadId);
+        if (!before || !before.active.some((entry) => entry.node === event.payload.nodeId))
+          continue;
+        yield* save(before, {
+          ...before,
+          active: before.active.map((entry) => {
+            if (entry.node !== event.payload.nodeId) return entry;
+            const waiting = entry.waiting.filter((id) => id !== event.payload.id);
+            if (event.payload.status === "pending") waiting.push(event.payload.id);
+            return { ...entry, waiting };
+          }),
+        });
+      } else if (event.type === "subagent.updated") {
+        const agent = event.payload;
+        if (agent.origin !== "provider_native" && !agent.remoteChild) continue;
+        const before = yield* read(threadId);
+        if (!before) continue;
+        const finished = ["completed", "cancelled", "failed", "interrupted"].includes(agent.status);
+        const remote = before.remote.filter((id) => id !== agent.id);
+        if (
+          agent.remoteChild &&
+          !finished &&
+          (agent.status === "running" || agent.status === "waiting")
+        )
+          remote.push(agent.id);
+        if (
+          finished &&
+          before.pending.includes(agent.id) &&
+          !before.remote.includes(agent.id) &&
+          agent.status === "cancelled"
+        ) {
+          yield* save(before, {
+            ...before,
+            pending: before.pending.filter((id) => id !== agent.id),
+          });
+          continue;
+        }
+        if (
+          !finished &&
+          !remote.includes(agent.id) &&
+          agent.status !== "running" &&
+          agent.status !== "waiting"
+        )
+          continue;
+        const inserted = yield* sql`
+          INSERT OR IGNORE INTO task_budget_requests(id,root_id,usage)
+          VALUES (${"agent:" + agent.id},${before.view.threadId},'{}') RETURNING id
+        `;
+        if (!inserted.length && before.remote.length === remote.length) continue;
+        const view = before.view;
+        yield* save(before, {
+          ...before,
+          remote,
+          pending: before.pending.filter((id) => id !== agent.id),
+          missingTokens: before.missingTokens + (agent.remoteChild ? inserted.length : 0),
+          missingCosts: before.missingCosts + (agent.remoteChild ? inserted.length : 0),
+          view: { ...view, used: { ...view.used, agents: view.used.agents + inserted.length } },
+        });
+      }
+    }
+  }, Effect.mapError(storageError));
+
+  const list = Effect.fn("TaskBudgets.list")(function* (threadId: ThreadId | undefined) {
+    const preferences = yield* settings.getSettings;
+    if (threadId) {
+      const current = yield* snapshot(threadId, preferences);
+      return current ? [current.view] : [];
+    }
+    const now = yield* Clock.currentTimeMillis;
+    const rows = yield* sql<{ state: string }>`
+      SELECT state FROM task_budgets WHERE notice_at IS NOT NULL ORDER BY notice_at DESC LIMIT 50
+    `;
+    return rows.map(({ state }) => evaluate(decodeBudget(state), now).view);
+  }, Effect.mapError(storageError));
+
+  const subscribe = (threadId?: ThreadId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(changes);
+        const preferences = yield* settings.subscribeChanges;
+        const updates = Stream.fromSubscription(subscription).pipe(
+          Stream.filter(
+            (members) => !threadId || members.some((member) => member.threadId === threadId),
+          ),
+          Stream.merge(preferences),
+        );
+        return Stream.make(undefined).pipe(
+          Stream.concat(updates),
+          Stream.mapEffect(() => list(threadId)),
+          Stream.changes,
+        );
+      }),
+    );
+
+  const tick = Effect.fn("TaskBudgets.tick")(function* () {
+    const [row] = yield* sql<{ deadline: number }>`
+      SELECT deadline FROM task_budgets WHERE deadline IS NOT NULL ORDER BY deadline LIMIT 1
+    `;
+    if (!row) return yield* Queue.take(wakeTimer);
+    const delay = row.deadline - (yield* Clock.currentTimeMillis);
+    if (delay > 0)
+      return yield* Queue.take(wakeTimer).pipe(
+        Effect.timeoutOrElse({ duration: delay, orElse: () => Effect.void }),
+      );
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const due = yield* sql<{ state: string }>`
+        SELECT state FROM task_budgets WHERE deadline <= ${now} ORDER BY deadline LIMIT 32
+      `;
+        for (const { state } of due) {
+          const before = decodeBudget(state);
+          yield* save(before, before);
+        }
+      }),
+    );
+  });
+  yield* tick().pipe(
+    Effect.catchCause((cause) =>
+      Effect.logError("Task budget timer failed", { cause }).pipe(
+        Effect.andThen(Effect.sleep("1 second")),
+      ),
+    ),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+
+  const metered = Effect.fn("TaskBudgets.metered")(function* (threadId: ThreadId) {
+    if ((yield* settings.getSettings).taskBudgetsEnabled) return true;
+    return !!(yield* read(threadId));
+  }, Effect.orDie);
+
+  return TaskBudgets.of({
+    metered,
+    check,
+    reserveRemote,
+    reportRemote,
+    begin,
+    record,
+    change,
+    subscribe,
+    resumptions: Stream.fromPubSub(resumptions),
+  });
+});
+
+export const layer = Layer.effect(TaskBudgets, make);

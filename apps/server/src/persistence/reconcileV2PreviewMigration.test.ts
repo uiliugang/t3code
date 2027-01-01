@@ -139,6 +139,7 @@ describe("V2 preview upgrade", () => {
           [230, "VerificationRuns"],
           [231, "ScheduledTaskSilentWhenNoOp"],
           [232, "ModelComparisons"],
+          [233, "TaskBudgets"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -249,6 +250,7 @@ describe("V2 preview upgrade", () => {
             { name: "VerificationRuns" },
             { name: "ScheduledTaskSilentWhenNoOp" },
             { name: "ModelComparisons" },
+            { name: "TaskBudgets" },
           ],
         );
         assert.deepStrictEqual(
@@ -375,6 +377,7 @@ describe("V2 preview upgrade", () => {
                 [230, "VerificationRuns"],
                 [231, "ScheduledTaskSilentWhenNoOp"],
                 [232, "ModelComparisons"],
+                [233, "TaskBudgets"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -469,6 +472,7 @@ describe("V2 preview upgrade", () => {
                 [230, "VerificationRuns"],
                 [231, "ScheduledTaskSilentWhenNoOp"],
                 [232, "ModelComparisons"],
+                [233, "TaskBudgets"],
               ],
         );
         assert.deepStrictEqual(
@@ -567,6 +571,7 @@ describe("V2 preview upgrade", () => {
             { name: "VerificationRuns" },
             { name: "ScheduledTaskSilentWhenNoOp" },
             { name: "ModelComparisons" },
+            { name: "TaskBudgets" },
           ],
         );
         assert.deepStrictEqual(
@@ -766,6 +771,7 @@ describe("V2 preview upgrade", () => {
         [230, "VerificationRuns"],
         [231, "ScheduledTaskSilentWhenNoOp"],
         [232, "ModelComparisons"],
+        [233, "TaskBudgets"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1026,6 +1032,7 @@ describe("V2 preview upgrade", () => {
         [230, "VerificationRuns"],
         [231, "ScheduledTaskSilentWhenNoOp"],
         [232, "ModelComparisons"],
+        [233, "TaskBudgets"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

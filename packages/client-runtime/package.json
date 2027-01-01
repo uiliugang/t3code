@@ -204,6 +204,10 @@
       "types": "./src/savedViews.ts",
       "default": "./src/savedViews.ts"
     },
+    "./task-budget": {
+      "types": "./src/taskBudget.ts",
+      "default": "./src/taskBudget.ts"
+    },
     "./composerThreadItems": {
       "types": "./src/composerThreadItems.ts",
       "default": "./src/composerThreadItems.ts"
