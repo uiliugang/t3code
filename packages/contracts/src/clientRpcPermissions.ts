@@ -29,6 +29,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.reviewCodeProvenance]: AuthFilesystemReadScope,
   [WS_METHODS.reviewSelectiveUndo]: AuthFilesystemWriteScope,
   [WS_METHODS.usageLimitLogin]: AuthProvidersManageScope,
+  [WS_METHODS.serverChangeIncidents]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverGetAgentActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.assetsReadWorkspaceChunk]: AuthFilesystemReadScope,
   [WS_METHODS.attachmentsBeginUpload]: AuthOrchestrationOperateScope,

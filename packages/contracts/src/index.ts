@@ -31,6 +31,7 @@ export * from "./checkpointDiff.ts";
 export * from "./model.ts";
 export * from "./keybindings.ts";
 export * from "./server.ts";
+export * from "./incidents.ts";
 export * from "./botMemory.ts";
 export * from "./botPets.ts";
 export * from "./taskBudget.ts";

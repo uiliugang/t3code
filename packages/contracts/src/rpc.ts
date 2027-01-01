@@ -4,6 +4,7 @@ import {
   MessageBookmarkError,
 } from "./messageBookmarks.ts";
 import { BrowserTestCommand, BrowserTestError, BrowserTestResult } from "./browserTest.ts";
+import { IncidentQuery, IncidentAction, IncidentSnapshot, IncidentError } from "./incidents.ts";
 import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
 import * as Verification from "./verification.ts";
 import {
@@ -1037,6 +1038,8 @@ export const WS_METHODS = {
   serverSetAcpRegistryProvider: "server.setAcpRegistryProvider",
   serverDisableAcpRegistryProvider: "server.disableAcpRegistryProvider",
   serverLogoutAcpRegistry: "server.logoutAcpRegistry",
+  serverGetIncidents: "server.getIncidents",
+  serverChangeIncidents: "server.changeIncidents",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverNoiseHttp: "server.noiseHttp",
@@ -1996,6 +1999,17 @@ const WsServerLogoutAcpRegistryRpc = Rpc.make(WS_METHODS.serverLogoutAcpRegistry
   payload: AcpRegistryLogoutInput,
   success: AcpRegistryLogoutResult,
   error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsServerGetIncidentsRpc = Rpc.make(WS_METHODS.serverGetIncidents, {
+  payload: IncidentQuery,
+  success: Schema.NullOr(IncidentSnapshot),
+  error: Schema.Union([IncidentError, EnvironmentAuthorizationError]),
+});
+const WsServerChangeIncidentsRpc = Rpc.make(WS_METHODS.serverChangeIncidents, {
+  payload: IncidentAction,
+  success: Schema.Void,
+  error: Schema.Union([IncidentError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnostics, {
@@ -4195,6 +4209,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerSetAcpRegistryProviderRpc,
   WsServerDisableAcpRegistryProviderRpc,
   WsServerLogoutAcpRegistryRpc,
+  WsServerGetIncidentsRpc,
+  WsServerChangeIncidentsRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerNoiseHttpRpc,

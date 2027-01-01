@@ -298,6 +298,7 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HistoryReads from "./diagnostics/HistoryReads.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
+import * as IncidentCenter from "./diagnostics/IncidentCenter.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotIssueTriageService from "./assistant/BotIssueTriageService.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
@@ -1885,6 +1886,12 @@ const layerMakeServer = Layer.unwrap(
         Layer.provide(PreviewBrowser.layer),
         Layer.provide(PreviewAutomationBroker.layer),
         Layer.provideMerge(layerRuntimeServices),
+        Layer.provideMerge(
+          IncidentCenter.layer.pipe(
+            Layer.provide(layerServerEnvironment),
+            Layer.provide(layerPersistence),
+          ),
+        ),
         // Serve and session recovery can shut down together while the HTTP listener still owns its port.
         Layer.merge(layerTailscaleServe),
         // One gateway for the sessions that route through it and the /mcp/up route that serves them.

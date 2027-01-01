@@ -4,6 +4,7 @@ import type { UiTranslator } from "@t3tools/shared/uiLocale";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { isStaleProcessSignalMessage } from "@t3tools/client-runtime/process-signal";
 
+import { IncidentCenter } from "./IncidentCenter";
 import { ProcessSignalActions } from "./ProcessSignalActions";
 import { resolveUsageAccess } from "@t3tools/client-runtime/state/usage-access";
 import { environmentSession } from "../../state/session";
@@ -1033,6 +1034,17 @@ function DiagnosticsSettingsBody() {
           </Button>
         ))}
       </nav>
+      {canReadDiagnostics &&
+        data?.incidentCenterAvailable &&
+        session.isSuccess &&
+        session.data?.sessionId &&
+        environment?.connection.phase === "connected" && (
+          <IncidentCenter
+            key={session.data.sessionId}
+            session={session.data.sessionId}
+            environmentId={environment.environmentId}
+          />
+        )}
       <div id="diagnostics-telemetry" className="scroll-mt-4 space-y-10">
         <ResourceTelemetryDiagnostics environmentId={environmentId} />
       </div>
