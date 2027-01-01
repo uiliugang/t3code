@@ -9,6 +9,7 @@ import {
   type VerificationRun,
   type VerificationRunStatus,
   type VerificationReasonCode,
+  type VerificationAttempt,
   type VerificationCheckResult,
   type VerificationAttempt,
   type VerificationBudget,
@@ -661,6 +662,20 @@ export const verificationReason = {
   budget_exhausted: msg("Run budget exhausted"),
   cancelled: msg("Stopped"),
 } satisfies Record<VerificationReasonCode, string>;
+
+export function verificationLogTarget(
+  environmentId: EnvironmentId,
+  attempt: Pick<VerificationAttempt, "id" | "startedAt">,
+  check: Pick<VerificationCheckResult, "checkId" | "logId">,
+) {
+  // Resume reuses the attempt id. Older hosts reset startedAt but have no per-file id.
+  const input = {
+    attemptId: attempt.id,
+    checkId: check.checkId,
+    logId: check.logId ?? attempt.startedAt,
+  };
+  return { environmentId, input, key: JSON.stringify([environmentId, input]) };
+}
 
 export function verificationCheckStatus(check: VerificationCheckResult) {
   if (check.skipped) return msg("Skipped");

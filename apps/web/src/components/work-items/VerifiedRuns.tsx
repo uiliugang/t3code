@@ -5,8 +5,6 @@ import {
   type EnvironmentId,
   type WorkItem,
   type WorkItemVerificationSummary,
-  type VerificationAttemptId,
-  type VerificationCheckResult,
 } from "@t3tools/contracts";
 import {
   supportsVerifiedRuns,
@@ -18,6 +16,7 @@ import {
   verificationReview,
   verificationCheckStatus,
   verificationRepositoryGroups,
+  verificationLogTarget,
 } from "@t3tools/client-runtime/work-item";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT, useMessages } from "gt-react";
@@ -227,30 +226,31 @@ function RunDetails({
                   </code>
                 ) : null}
               </p>
-              {group.checks.map((check) => (
-                <div key={check.checkId}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span data-privacy="message" className="break-all">
-                      {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ??
-                        check.checkId}
-                    </span>
-                    <span
-                      className={
-                        check.passed
-                          ? "text-success"
-                          : check.skipped
-                            ? "text-muted-foreground"
-                            : "text-destructive"
-                      }
-                    >
-                      {m(verificationCheckStatus(check))}
-                    </span>
+              {group.checks.map((check) => {
+                const log = verificationLogTarget(environmentId, attempt, check);
+                return (
+                  <div key={log.key}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span data-privacy="message" className="break-all">
+                        {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ??
+                          check.checkId}
+                      </span>
+                      <span
+                        className={
+                          check.passed
+                            ? "text-success"
+                            : check.skipped
+                              ? "text-muted-foreground"
+                              : "text-destructive"
+                        }
+                      >
+                        {m(verificationCheckStatus(check))}
+                      </span>
+                    </div>
+                    {!check.skipped ? <CheckLog target={log} tail={check.logTail} /> : null}
                   </div>
-                  {!check.skipped ? (
-                    <CheckLog environmentId={environmentId} attemptId={attempt.id} check={check} />
-                  ) : null}
-                </div>
-              ))}
+                );
+              })}
               {group.violatedPaths.length ? (
                 <p className="break-all text-destructive">
                   {gt`Protected paths changed`}{" "}
@@ -289,16 +289,14 @@ function restoreLogPosition(key: string) {
 }
 
 function CheckLog({
-  environmentId,
-  attemptId,
-  check,
+  target,
+  tail,
 }: {
-  environmentId: EnvironmentId;
-  attemptId: VerificationAttemptId;
-  check: VerificationCheckResult;
+  target: ReturnType<typeof verificationLogTarget>;
+  tail: string;
 }) {
   const gt = useGT();
-  const key = "t3:verification-log:" + JSON.stringify([environmentId, attemptId, check.checkId]);
+  const key = "t3:verification-log:" + target.key;
   const [offsets, setOffsets] = useState(() => restoreLogPosition(key));
   const open = offsets.length > 0;
   const first = offsets[0] ?? 0;
@@ -333,12 +331,10 @@ function CheckLog({
             {offsets.map((offset, index) => (
               <CheckLogPage
                 key={offset}
-                environmentId={environmentId}
-                attemptId={attemptId}
-                checkId={check.checkId}
+                target={target}
                 offset={offset}
                 limit={(offsets[index + 1] ?? offset + logPageSize) - offset}
-                fallback={offset === 0 ? check.logTail : ""}
+                fallback={offset === 0 ? tail : ""}
                 isLast={index === offsets.length - 1}
                 onLoadMore={(next) => show([...offsets, next])}
               />
@@ -351,18 +347,14 @@ function CheckLog({
 }
 
 function CheckLogPage({
-  environmentId,
-  attemptId,
-  checkId,
+  target,
   offset,
   limit,
   fallback,
   isLast,
   onLoadMore,
 }: {
-  environmentId: EnvironmentId;
-  attemptId: VerificationAttemptId;
-  checkId: VerificationCheckResult["checkId"];
+  target: ReturnType<typeof verificationLogTarget>;
   offset: number;
   limit: number;
   fallback: string;
@@ -372,8 +364,8 @@ function CheckLogPage({
   const gt = useGT();
   const log = useEnvironmentQuery(
     rpc.verificationLog({
-      environmentId,
-      input: { attemptId, checkId, offset, limit },
+      environmentId: target.environmentId,
+      input: { ...target.input, offset, limit },
     }),
   );
   const next = log.data?.nextOffset;
