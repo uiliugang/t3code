@@ -1,8 +1,13 @@
 # T3 Code 需求与 PR 进度
 
-截至 2027 年 1 月 1 日，**18 项尚无对应 PR**，包括 11 项实验功能和 7 项 Verified Runs 后续需求。另有 `check:changed` 只提交了 P0，P1 仍待开发，P2 根据实测决定。
+截至 2027 年 1 月 1 日，**18 项尚无对应 PR**，包括 11 项实验功能和 7 项 Verified Runs 后续需求。另有 `check:changed` 已合并 P0，P1 仍待开发，P2 根据实测决定。
 
-SheepHuan 已提交 19 个 PR，其中 6 个已合并，13 个待修订。点击进度可查看对应 PR 和审查意见。已合并仅表示进入主干，发布情况以产品为准。
+SheepHuan 已提交 19 个 PR，其中 17 个已合并，2 个待修订。点击进度可查看对应 PR 和审查意见。已合并仅表示进入主干，发布情况以产品为准。
+
+## 待修订的 PR
+
+- [#891 手机工作树清理规则](https://github.com/uiliugang/t3code/pull/891) 保存规则仍可能立即触发清理，需验证保存时不会删除工作树。
+- [#900 跨会话提示词历史](https://github.com/uiliugang/t3code/pull/900) 其他环境断线会丢失收藏改稿，失效记录重试会清空搜索范围和关键词。
 
 ## 实验功能
 
@@ -11,7 +16,7 @@ SheepHuan 已提交 19 个 PR，其中 6 个已合并，13 个待修订。点击
 | 编号 | 需求及验收标准                                           | 核心决定                                                                     | 进度                                                        |
 | ---- | -------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------- |
 | 02   | [多模型方案对比](./02-multi-model-comparison.md)         | 模型选择器多选并发送，自动打开右侧结果并绑定各会话的关联项。手动发起独立评审 | 待开发                                                      |
-| 03   | [并行开发冲突预警](./03-parallel-edit-warnings.md)       | 同文件不同位置只标记，同一段重叠才提醒。同批对比候选互相排除                 | [待修订 #899](https://github.com/uiliugang/t3code/pull/899) |
+| 03   | [并行开发冲突预警](./03-parallel-edit-warnings.md)       | 同文件不同位置只标记，同一段重叠才提醒。同批对比候选互相排除                 | [已合并 #899](https://github.com/uiliugang/t3code/pull/899) |
 | 04   | [任务预算与自动暂停](./04-task-budgets.md)               | 总预算耗尽允许在途请求收尾，暂停后续执行                                     | 待开发                                                      |
 | 05   | [浏览器操作转回归测试](./05-browser-regression-tests.md) | 录制、回放、排错、导出 Playwright，可选 PR 和 Workflow 自动回放              | 待开发                                                      |
 | 06   | [精细化撤销](./06-selective-undo.md)                     | 限未提交的文件和代码块，保护手动编辑，允许恢复                               | 待开发                                                      |
@@ -42,7 +47,7 @@ SheepHuan 已提交 19 个 PR，其中 6 个已合并，13 个待修订。点击
 
 | 编号 | 需求                                                  | 进度                                                        |
 | ---- | ----------------------------------------------------- | ----------------------------------------------------------- |
-| V1   | 用 `t3.json` 声明验证预设，由 AI 草拟、人工审批       | [待修订 #897](https://github.com/uiliugang/t3code/pull/897) |
+| V1   | 用 `t3.json` 声明验证预设，由 AI 草拟、人工审批       | [已合并 #897](https://github.com/uiliugang/t3code/pull/897) |
 | V2   | 手机复用已审批的单仓规格启动验证                      | [已合并 #894](https://github.com/uiliugang/t3code/pull/894) |
 | V3   | 独立模型在只读环境中盲审候选改动                      | 待开发                                                      |
 | V4   | 支持关联 GitHub Issue 或 MEP ONES 的交付卡片          | 待开发                                                      |
@@ -59,18 +64,18 @@ SheepHuan 已提交 19 个 PR，其中 6 个已合并，13 个待修订。点击
 | 编号 | 需求                                       | 进度                                                        |
 | ---- | ------------------------------------------ | ----------------------------------------------------------- |
 | A1   | 草稿保存失败时提醒用户复制内容             | [已合并 #880](https://github.com/uiliugang/t3code/pull/880) |
-| A2   | 阻止含本机密钥的草稿切换环境               | [待修订 #888](https://github.com/uiliugang/t3code/pull/888) |
-| A3   | 限制额度恢复重试，解除父任务等待           | [待修订 #885](https://github.com/uiliugang/t3code/pull/885) |
-| A4   | 外网中断时保留已配对设备的局域网连接       | [待修订 #884](https://github.com/uiliugang/t3code/pull/884) |
-| A5   | 重启后保持当前 Provider，避免重复发送      | [待修订 #890](https://github.com/uiliugang/t3code/pull/890) |
-| B1   | 确认停止当前轮次后立即运行队首技能         | [待修订 #898](https://github.com/uiliugang/t3code/pull/898) |
+| A2   | 阻止含本机密钥的草稿切换环境               | [已合并 #888](https://github.com/uiliugang/t3code/pull/888) |
+| A3   | 限制额度恢复重试，解除父任务等待           | [已合并 #885](https://github.com/uiliugang/t3code/pull/885) |
+| A4   | 外网中断时保留已配对设备的局域网连接       | [已合并 #884](https://github.com/uiliugang/t3code/pull/884) |
+| A5   | 重启后保持当前 Provider，避免重复发送      | [已合并 #890](https://github.com/uiliugang/t3code/pull/890) |
+| B1   | 确认停止当前轮次后立即运行队首技能         | [已合并 #898](https://github.com/uiliugang/t3code/pull/898) |
 | B2   | 切换排队消息时保护未保存的编辑             | [已合并 #889](https://github.com/uiliugang/t3code/pull/889) |
-| B3   | 从手机终端菜单停止当前线程的开发服务       | [待修订 #883](https://github.com/uiliugang/t3code/pull/883) |
+| B3   | 从手机终端菜单停止当前线程的开发服务       | [已合并 #883](https://github.com/uiliugang/t3code/pull/883) |
 | B4   | 从命令面板复制高亮会话链接                 | [已合并 #879](https://github.com/uiliugang/t3code/pull/879) |
-| C1   | 手机设置新会话默认模型、标题指令和基础目录 | [待修订 #886](https://github.com/uiliugang/t3code/pull/886) |
+| C1   | 手机设置新会话默认模型、标题指令和基础目录 | [已合并 #886](https://github.com/uiliugang/t3code/pull/886) |
 | C2   | 手机配置工作树位置、分支命名与清理规则     | [待修订 #891](https://github.com/uiliugang/t3code/pull/891) |
 | C3   | 统一手机差异阅读偏好                       | [已合并 #887](https://github.com/uiliugang/t3code/pull/887) |
-| C4   | 手机按托管主机选择账号并查看 Git 状态      | [待修订 #893](https://github.com/uiliugang/t3code/pull/893) |
+| C4   | 手机按托管主机选择账号并查看 Git 状态      | [已合并 #893](https://github.com/uiliugang/t3code/pull/893) |
 
 ## 多工作区并行检查
 
@@ -78,7 +83,7 @@ SheepHuan 已提交 19 个 PR，其中 6 个已合并，13 个待修订。点击
 
 | 编号 | 需求                                                              | 进度                                                        |
 | ---- | ----------------------------------------------------------------- | ----------------------------------------------------------- |
-| P0   | 纯文档变更在加锁前分类，避免等待其他工作区的代码测试              | [待修订 #881](https://github.com/uiliugang/t3code/pull/881) |
+| P0   | 纯文档变更在加锁前分类，避免等待其他工作区的代码测试              | [已合并 #881](https://github.com/uiliugang/t3code/pull/881) |
 | P1   | 仓库锁按登记顺序排队，显示等待信息，支持独立超时、取消与恢复      | 待开发                                                      |
 | P2   | P0、P1 完成后比较排队耗时、内存峰值和失败率，评估是否拆分重型检查 | 待评估                                                      |
 
