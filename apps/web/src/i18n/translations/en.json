@@ -21360,5 +21360,22 @@
   "ed5fb0d096d540b9": "Some discussions or replies could not be loaded.",
   "f85e96ecc7665a61": "Previous item",
   "f8f06852a72effbf": "The original line is unknown.",
-  "f94d6c5dc5064628": "Already reviewed the current version"
+  "f94d6c5dc5064628": "Already reviewed the current version",
+  "bfa595b29cd671d9": "Add a step.",
+  "538ebe8d1c4c5116": [["where"], " needs a value for parameter ", ["name"], "."],
+  "9c32d8ea7c0c3800": "Start page",
+  "e77375b3797b9ff8": ["Enter a selector without sensitive information for ", ["where"], "."],
+  "bd44b1dfd8ab7ea0": [
+    "Use a same-origin HTTP or HTTPS URL for ",
+    ["where"],
+    " without credentials, query parameters or fragments."
+  ],
+  "fbfe01d5ff230088": ["Check ", ["where"], " for invalid placeholders or sensitive values."],
+  "61d076c55f6de18b": ["Step ", ["number"]],
+  "540dc911400e1ffe": ["Use a secret parameter for ", ["where"], "."],
+  "3d4637197c79a027": [
+    "Parameter ",
+    ["number"],
+    " needs a unique name. Use a secret parameter for credentials."
+  ]
 }

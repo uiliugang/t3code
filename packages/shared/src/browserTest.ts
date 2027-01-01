@@ -23,7 +23,21 @@ export function recordedAddress(value: string) {
   );
 }
 
-export function browserTestProblems(test: BrowserTestDraft) {
+const validationMessages = {
+  parameter: (number: number) =>
+    `Parameter ${number}: use a unique name and a secret placeholder for credentials.`,
+  missing: (where: string, name: string) => `${where}: missing parameter ${name}.`,
+  literal: (where: string) => `${where}: invalid placeholder or sensitive literal.`,
+  address: (where: string) =>
+    `${where}: use a same-site HTTP(S) URL without credentials, query or fragment.`,
+  start: "Start",
+  empty: "Add a step.",
+  step: (number: number) => `Step ${number}`,
+  selector: (where: string) => `${where}: provide a safe selector.`,
+  secret: (where: string) => `${where}: use a secret parameter.`,
+};
+
+export function browserTestProblems(test: BrowserTestDraft, messages = validationMessages) {
   const problems: string[] = [];
   const names = new Set<string>();
   for (const [index, p] of test.parameters.entries()) {
@@ -34,35 +48,30 @@ export function browserTestProblems(test: BrowserTestDraft) {
       (p.kind !== "secret" && sensitiveField.test(p.name)) ||
       sensitiveValue.test(p.value)
     ) {
-      problems.push(
-        `Parameter ${index + 1}: use a unique name and a secret placeholder for credentials.`,
-      );
+      problems.push(messages.parameter(index + 1));
     }
     names.add(p.name);
   }
   const check = (where: string, value: string) => {
     const rest = value.replace(parameter, (_, name: string) => {
-      if (!names.has(name)) problems.push(`${where}: missing parameter ${name}.`);
+      if (!names.has(name)) problems.push(messages.missing(where, name));
       return "param";
     });
-    if (/\{\{|\}\}/.test(rest) || sensitiveValue.test(rest))
-      problems.push(`${where}: invalid placeholder or sensitive literal.`);
+    if (/\{\{|\}\}/.test(rest) || sensitiveValue.test(rest)) problems.push(messages.literal(where));
   };
   const origin = browserTestOrigin(test.start);
   const address = (where: string, url: string) => {
     check(where, url);
     if (!origin || browserTestOrigin(url) !== origin || /[?#]/.test(url))
-      problems.push(
-        `${where}: use a same-site HTTP(S) URL without credentials, query or fragment.`,
-      );
+      problems.push(messages.address(where));
   };
-  address("Start", test.start);
-  if (!test.steps.length) problems.push("Add a step.");
+  address(messages.start, test.start);
+  if (!test.steps.length) problems.push(messages.empty);
   for (const [index, s] of test.steps.entries()) {
-    const where = `Step ${index + 1}`;
+    const where = messages.step(index + 1);
     if (s.kind === "navigate") address(where, s.target);
     else if (s.kind !== "reload" && (!s.target.trim() || sensitiveValue.test(s.target)))
-      problems.push(`${where}: provide a safe selector.`);
+      problems.push(messages.selector(where));
     if (s.kind === "click" && s.value) address(where, s.value);
     else check(where, s.value);
     if (
@@ -70,9 +79,9 @@ export function browserTestProblems(test: BrowserTestDraft) {
       sensitiveField.test(s.target) &&
       !test.parameters.some((p) => p.kind === "secret" && s.value === "{{" + p.name + "}}")
     )
-      problems.push(`${where}: use a secret parameter.`);
+      problems.push(messages.secret(where));
   }
-  return problems;
+  return [...new Set(problems)];
 }
 export function browserTestValues(test: BrowserTestDraft, input: Readonly<Record<string, string>>) {
   return Object.fromEntries(

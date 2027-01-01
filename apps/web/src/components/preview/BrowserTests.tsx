@@ -379,7 +379,21 @@ export function ProjectTests({
       await refresh();
     }
   };
-  const problems = draft ? browserTestProblems(draft) : [];
+  const problems = draft
+    ? browserTestProblems(draft, {
+        parameter: (number) =>
+          gt`Parameter ${{ number }} needs a unique name. Use a secret parameter for credentials.`,
+        missing: (where, name) => gt`${{ where }} needs a value for parameter ${{ name }}.`,
+        literal: (where) => gt`Check ${{ where }} for invalid placeholders or sensitive values.`,
+        address: (where) =>
+          gt`Use a same-origin HTTP or HTTPS URL for ${{ where }} without credentials, query parameters or fragments.`,
+        start: gt`Start page`,
+        empty: gt`Add a step.`,
+        step: (number) => gt`Step ${{ number }}`,
+        selector: (where) => gt`Enter a selector without sensitive information for ${{ where }}.`,
+        secret: (where) => gt`Use a secret parameter for ${{ where }}.`,
+      })
+    : [];
   const edit = (index: number, patch: Partial<BrowserTestStep>) => {
     if (draft)
       setDraft({
