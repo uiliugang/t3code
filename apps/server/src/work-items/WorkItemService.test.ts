@@ -5085,7 +5085,9 @@ const verificationInput = (item: WorkItem, key: string): VerificationStore.NewRu
   participant,
   specRevision: item.specRevision,
   deadlineAt: DateTime.formatIso(
-    DateTime.add(DateTime.nowUnsafe(), { minutes: DEFAULT_VERIFICATION_BUDGET.maxWallMinutes }),
+    DateTime.add(DateTime.makeUnsafe(item.createdAt), {
+      minutes: DEFAULT_VERIFICATION_BUDGET.maxWallMinutes,
+    }),
   ),
   spec: {
     digestVersion: 1,
