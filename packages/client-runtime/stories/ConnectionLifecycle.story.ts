@@ -169,9 +169,15 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     },
   );
 
-  it.effect.each([503, 401] as const)(
-    "an open header socket respects the ticket failure kind (%i)",
-    (status) => {
+  it.effect.each([
+    { fault: { status: 503 }, phase: "connected" },
+    { fault: { status: 401, credentialFailureReason: "session_revoked" }, phase: "blocked" },
+    { fault: { status: 401, emptyBody: true }, phase: "backoff" },
+    { fault: { status: 403, emptyBody: true }, phase: "backoff" },
+    { fault: { status: 407, emptyBody: true }, phase: "backoff" },
+  ] as const)(
+    "an open header socket respects the ticket failure kind ($fault.status, $phase)",
+    ({ fault, phase }) => {
       const box = Story.Host.define("env-header-config", {
         label: "Slow Config",
         httpBaseUrl: "http://127.0.0.1:3773",
@@ -179,7 +185,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       });
       const config = Deferred.makeUnsafe<void>();
       return Story.make({
-        name: `header-upgrade-ticket-failure-${status}`,
+        name: `header-upgrade-ticket-failure-${fault.status}-${phase}`,
         connection: { directWebSocketHeaders: "dpop" },
         hosts: [box],
       })(
@@ -187,24 +193,19 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
           state.host(box).setDeferInitialConfig(config);
           state.dpopSigner.ticketProofDelay = "100 millis";
         }),
-        Auth.setHostFault(box, {
-          wsTicket:
-            status === 401
-              ? { status, credentialFailureReason: "session_revoked" }
-              : { status, once: true },
-        }),
+        Auth.setHostFault(box, { wsTicket: fault }),
         Story.Client.pair(box),
         Story.advance("200 millis"),
         Connection.expectTransport(box, {
           socketCount: 1,
           httpRequests: { pathname: "/api/auth/websocket-ticket/rpc", count: 1 },
         }),
-        Connection.expectState(box, { phase: status === 401 ? "blocked" : "connecting" }),
+        Connection.expectState(box, { phase: phase === "connected" ? "connecting" : phase }),
         Story.do("release the initial config", () =>
           Deferred.succeed(config, undefined).pipe(Effect.asVoid),
         ),
         Story.settle(),
-        Connection.expectState(box, { phase: status === 401 ? "blocked" : "connected" }),
+        Connection.expectState(box, { phase }),
         Connection.expectTransport(box, { socketCount: 1 }),
       );
     },

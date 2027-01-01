@@ -659,13 +659,7 @@ export const make = Effect.gen(function* () {
       // A transient ticket failure says nothing about a header socket still within its budget.
       // Authentication and permission errors must still stop both paths immediately.
       const ticketResult = Fiber.join(ticket).pipe(
-        Effect.catchIf(
-          (error) =>
-            error._tag === "ConnectionTransientError" &&
-            error.reason !== "session-pending" &&
-            error.reason !== "approval-pending",
-          Effect.succeed,
-        ),
+        Effect.catchIf(RemoteEnvironmentAuthorization.canWaitForPendingTicket, Effect.succeed),
       );
       const [prepared] = yield* Effect.all([ticketResult, failedOrSlow], {
         concurrency: "unbounded",

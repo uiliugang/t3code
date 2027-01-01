@@ -271,7 +271,7 @@ function mapDpopSocketError(
     : mapRemoteDpopEnvironmentError(error, via);
 }
 
-function canWaitForPendingTicket(error: ConnectionAttemptError) {
+export function canWaitForPendingTicket(error: ConnectionAttemptError) {
   return (
     isDiscoveryUnavailable(error) ||
     (error._tag === "ConnectionTransientError" &&

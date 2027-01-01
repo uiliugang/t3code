@@ -356,6 +356,7 @@ export interface FakeHost {
     fault:
       | null
       | { readonly status: "slow"; readonly delay: Duration.Input }
+      | { readonly status: 401 | 403 | 407; readonly emptyBody: true; readonly once?: boolean }
       | {
           readonly status: 502 | 503 | 504 | 530 | 410;
           readonly once?: boolean;
@@ -710,6 +711,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
           } else if (fault.once) {
             wsTicketFault = null;
           }
+          if ("emptyBody" in fault) return new Response(null, { status: fault.status });
           if (fault.status !== 401) {
             return new Response("unavailable", { status: fault.status });
           }
@@ -1073,13 +1075,8 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
     },
     setWebSocketTicketFault: (fault) => {
       wsTicketFault =
-        fault !== null && fault.status !== "slow" && fault.status !== 401
-          ? {
-              status: fault.status,
-              ...(fault.once === undefined ? {} : { once: fault.once }),
-              ...(fault.count === undefined ? {} : { remaining: fault.count }),
-              ...(fault.origin === undefined ? {} : { origin: fault.origin }),
-            }
+        fault !== null && "count" in fault && fault.count !== undefined
+          ? { ...fault, remaining: fault.count }
           : fault;
     },
     setTokenExchangeBehavior: (behavior) => {
