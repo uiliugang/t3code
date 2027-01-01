@@ -202,6 +202,7 @@ function setup() {
   mocks.projects.mockReturnValue(projects);
   mocks.threads.mockReturnValue([]);
   mocks.serverConfigs.mockReturnValue(new Map());
+  mocks.serverConfig.mockReset();
   mocks.savedConnections.mockReturnValue({});
   mocks.connectedEnvironments.mockReturnValue([]);
   mocks.environmentsWithScope.mockReturnValue(new Set());
@@ -540,7 +541,7 @@ it("carries an explicit Bot supervision choice into the queued creation", async 
 it("sends restored per-root base refs and drops them when the branch changes", async () => {
   using screen = setup();
   mocks.serverConfig.mockReturnValue({
-    settings: DEFAULT_SERVER_SETTINGS,
+    settings: { ...DEFAULT_SERVER_SETTINGS, newWorktreesMainBranchOnly: false },
     providers: [
       {
         instanceId: "codex",
