@@ -8,9 +8,11 @@ import {
   ThreadWorkspaceRevision,
   type WorkspaceCheckoutIdentity,
 } from "@t3tools/contracts";
+import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -51,6 +53,36 @@ const empty: ParallelEditSnapshot = { limited: false, edits: [], detail: null };
 const decodeWorkspace = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadWorkspaceRevision));
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all"];
+const MAX_SCOPED_PATHSPECS = 128;
+const MAX_SCOPED_PATHSPEC_BYTES = 8_000;
+
+function canScopePathspecs(paths: readonly string[]) {
+  if (paths.length === 0 || paths.length > MAX_SCOPED_PATHSPECS) return false;
+  let totalLength = 0;
+  for (const entry of paths) {
+    if (!entry || entry.includes("\0") || entry.includes("\uFFFD")) return false;
+    totalLength += entry.length + 1;
+    if (totalLength > MAX_SCOPED_PATHSPEC_BYTES) return false;
+  }
+  return true;
+}
+
+function extractTrackedPaths(tracked: string): string[] | null {
+  if (!tracked) return [];
+  const paths: string[] = [];
+  const fields = tracked.split("\0");
+  for (let i = 0; i < fields.length - 1;) {
+    const kind = fields[i++]!;
+    const original = fields[i++]!;
+    if (!/^(?:[AMD]|R\d+)$/.test(kind)) return null;
+    const renamed = kind.startsWith("R") ? fields[i++]! : original;
+    if (!renamed || !original || original.includes("\uFFFD") || renamed.includes("\uFFFD"))
+      return null;
+    paths.push(original);
+    if (renamed !== original) paths.push(renamed);
+  }
+  return paths;
+}
 
 export class ParallelEdits extends Context.Service<
   ParallelEdits,
@@ -207,20 +239,43 @@ const make = Effect.gen(function* () {
         (item) => !item.batch || item.batch !== own[0]?.batch || item.threadId === threadId,
       );
       if (!own.length || candidates.length === own.length) return { limited: false, findings: [] };
-      const inspected = yield* Effect.forEach(
-        candidates,
-        (item) =>
-          repositories.inspectIfRepository(item.cwd).pipe(
-            slots.withPermits(1),
-            Effect.map((identity) => (identity ? { ...item, ...identity } : null)),
-            Effect.catch(() => {
-              failed.add(item);
-              return Effect.succeed(null);
-            }),
-          ),
-        { concurrency: 6 },
+      const inspectedByCwd = new Map<string, WorkspaceCheckoutIdentity | null | "failed">();
+      // Shares the enclosing ParallelEdits.scan span while deduplicating shared checkout paths.
+      const inspectCwds = Effect.fnUntraced(function* (cwds: readonly string[]) {
+        yield* Effect.forEach(
+          cwds,
+          (cwd) =>
+            repositories.inspectIfRepository(cwd).pipe(
+              slots.withPermits(1),
+              Effect.tap((identity) =>
+                Effect.sync(() => {
+                  inspectedByCwd.set(cwd, identity);
+                }),
+              ),
+              Effect.catch(() =>
+                Effect.sync(() => {
+                  inspectedByCwd.set(cwd, "failed");
+                }),
+              ),
+            ),
+          { concurrency: 6, discard: true },
+        );
+      });
+      const ownCwds = [...new Set(own.map((item) => item.cwd))];
+      yield* inspectCwds(ownCwds);
+      if (ownCwds.every((cwd) => inspectedByCwd.get(cwd) === null)) {
+        return { limited: false, findings: [] };
+      }
+      const peerCwds = [...new Set(candidates.map((item) => item.cwd))].filter(
+        (cwd) => !inspectedByCwd.has(cwd),
       );
-      const checkouts = inspected.filter((item) => item !== null);
+      yield* inspectCwds(peerCwds);
+      const checkouts: Checkout[] = [];
+      for (const item of candidates) {
+        const identity = inspectedByCwd.get(item.cwd);
+        if (identity === "failed") failed.add(item);
+        else if (identity) checkouts.push({ ...item, ...identity });
+      }
       const pairs = checkouts
         .filter((item) => item.threadId === threadId)
         .flatMap((a) =>
@@ -236,39 +291,42 @@ const make = Effect.gen(function* () {
             .map((b) => ({ a, b })),
         );
 
-      // Coalesce HEAD, path lists and patches for all peers using the same baseline in this pass.
-      const commands = new Map<string, Effect.Effect<GitVcsDriver.ExecuteGitResult | null>>();
-      const run = (cwd: string, args: string[]) =>
+      // Coalesce HEAD, path lists and patches across concurrent peers using a single-flight cache.
+      const commandArgs = new Map<string, readonly [cwd: string, args: ReadonlyArray<string>]>();
+      const commandCache = yield* Cache.make({
+        capacity: 4096,
+        timeToLive: Duration.infinity,
+        lookup: (key: string) => {
+          const entry = commandArgs.get(key);
+          if (!entry) return Effect.succeed(null);
+          const [cwd, args] = entry;
+          return git
+            .execute({
+              operation: "ParallelEdits.read",
+              cwd,
+              args: ["--literal-pathspecs", "-c", "core.fsmonitor=false", ...args],
+              env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" },
+              allowNonZeroExit: true,
+              timeoutMs: 3000,
+              routine: true,
+              raisesOomScore: true,
+              maxOutputBytes: 96 * 1024,
+              appendTruncationMarker: true,
+              stopAtOutputLimit: true,
+            })
+            .pipe(
+              slots.withPermits(1),
+              Effect.orElseSucceed(() => null),
+            );
+        },
+      });
+      const run = (cwd: string, args: ReadonlyArray<string>) =>
         Effect.suspend(() => {
           const key = [cwd, ...args].join("\0");
-          const cached = commands.get(key);
-          if (cached) return cached;
-          return Effect.gen(function* () {
-            const read = yield* Effect.cached(
-              git
-                .execute({
-                  operation: "ParallelEdits.read",
-                  cwd,
-                  args: ["--literal-pathspecs", "-c", "core.fsmonitor=false", ...args],
-                  env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" },
-                  allowNonZeroExit: true,
-                  timeoutMs: 3000,
-                  routine: true,
-                  raisesOomScore: true,
-                  maxOutputBytes: 96 * 1024,
-                  appendTruncationMarker: true,
-                  stopAtOutputLimit: true,
-                })
-                .pipe(
-                  slots.withPermits(1),
-                  Effect.orElseSucceed(() => null),
-                ),
-            );
-            commands.set(key, read);
-            return yield* read;
-          });
+          if (!commandArgs.has(key)) commandArgs.set(key, [cwd, args]);
+          return Cache.get(commandCache, key);
         });
-      const text = (cwd: string, args: string[]) =>
+      const text = (cwd: string, args: ReadonlyArray<string>) =>
         run(cwd, args).pipe(
           Effect.map((r) => (r && !r.stdoutTruncated && r.exitCode === 0 ? r.stdout : null)),
         );
@@ -296,17 +354,81 @@ const make = Effect.gen(function* () {
         }
         return { start: null, head };
       });
-      const list = Effect.fn("ParallelEdits.list")(function* (cwd: string, base: string) {
-        const tracked = yield* text(cwd, [
+      // Shares the enclosing ParallelEdits.list span while avoiding repeated full working-tree scans.
+      const trackedChanges = Effect.fnUntraced(function* (cwd: string, head: string, base: string) {
+        const wtResult = yield* run(cwd, [
           "diff",
           ...diffOptions,
           "-M",
           "--name-status",
           "-z",
-          base,
+          head,
           "--",
         ]);
-        const newFiles = yield* text(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]);
+        if (!wtResult || wtResult.exitCode !== 0) return null;
+        const wtTracked = wtResult.stdoutTruncated ? null : wtResult.stdout;
+        if (base === head) return wtTracked;
+        if (wtTracked === "") {
+          return yield* text(cwd, [
+            "diff",
+            ...diffOptions,
+            "-M",
+            "--name-status",
+            "-z",
+            base,
+            head,
+            "--",
+          ]);
+        }
+        if (wtTracked !== null) {
+          const wtPaths = extractTrackedPaths(wtTracked);
+          if (wtPaths !== null) {
+            const commitNames = yield* text(cwd, [
+              "diff",
+              ...diffOptions,
+              "--no-renames",
+              "--name-only",
+              "-z",
+              base,
+              head,
+              "--",
+            ]);
+            if (commitNames === "") return wtTracked;
+            if (commitNames !== null && !commitNames.includes("\uFFFD")) {
+              const union = [
+                ...new Set([...commitNames.split("\0").filter(Boolean), ...wtPaths]),
+              ].sort();
+              if (canScopePathspecs(union)) {
+                return yield* text(cwd, [
+                  "diff",
+                  ...diffOptions,
+                  "-M",
+                  "--name-status",
+                  "-z",
+                  base,
+                  "--",
+                  ...union,
+                ]);
+              }
+            }
+          }
+        }
+        return yield* text(cwd, ["diff", ...diffOptions, "-M", "--name-status", "-z", base, "--"]);
+      });
+      const list = Effect.fn("ParallelEdits.list")(function* (
+        cwd: string,
+        head: string,
+        base: string,
+        untrackedPathspecs?: readonly string[],
+      ) {
+        const untrackedArgs =
+          untrackedPathspecs && canScopePathspecs(untrackedPathspecs)
+            ? ["ls-files", "--others", "--exclude-standard", "-z", "--", ...untrackedPathspecs]
+            : ["ls-files", "--others", "--exclude-standard", "-z"];
+        const [tracked, newFiles] = yield* Effect.all(
+          [trackedChanges(cwd, head, base), text(cwd, untrackedArgs)],
+          { concurrency: 2 },
+        );
         return tracked === null || newFiles === null ? null : changes(tracked, newFiles);
       });
       const blocks = Effect.fn("ParallelEdits.blocks")(function* (
@@ -385,11 +507,15 @@ const make = Effect.gen(function* () {
         const candidate = common ?? merge?.stdout.trim();
         const base = candidate && sha.test(candidate) ? candidate : null;
         if (!base) result.limited = true;
-        const [local, remote] = yield* Effect.all(
-          [list(cwd, base ?? left.head), list(peerCwd, base ?? right.head)],
-          { concurrency: 2 },
-        );
-        if (!local || !remote) return unavailable();
+        const local = yield* list(cwd, left.head, base ?? left.head);
+        if (!local) return unavailable();
+        if (base && local.size === 0) return;
+        const localPaths =
+          local.size > 0 && local.size <= MAX_SCOPED_PATHSPECS
+            ? [...local.keys()].sort()
+            : undefined;
+        const remote = yield* list(peerCwd, right.head, base ?? right.head, localPaths);
+        if (!remote) return unavailable();
         if (!base) prior.forEach((f) => retain(f, "baseline"));
         for (const [original, file] of local) {
           const otherFile = remote.get(original);
