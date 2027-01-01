@@ -15,6 +15,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { makeThread, makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
@@ -568,4 +569,158 @@ it.effect("holds an unverified remote reservation before resuming consumption", 
     assert.isFalse(released.remotePending);
     assert.isNull(yield* budgets.check(root));
   }).pipe(Effect.provide(layerWith({ tokens: 100 }))),
+);
+
+it.effect(
+  "repairs a pre-upgrade delegated budget from its persisted thread without inheriting",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const sql = yield* SqlClient.SqlClient;
+      const a = request("legacy-a");
+      assert.isNull(yield* budgets.begin(a.admission));
+      yield* budgets.record([a.report(50, 0, 0.05), a.done]);
+      yield* budgets.change({
+        threadId: root,
+        revision: 0,
+        action: { type: "set", overrides: { tokens: 400 }, restore: [] },
+      });
+      const [legacyRow] = yield* sql<{ state: string }>`
+        SELECT state FROM task_budgets WHERE root_id = ${root}
+      `;
+      const legacy = JSON.parse(legacyRow!.state) as Record<string, unknown>;
+      delete legacy.linked;
+      delete legacy.uncertainPending;
+      yield* sql`UPDATE task_budgets SET state = ${JSON.stringify(legacy)} WHERE root_id = ${root}`;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+           created_at, updated_at, deleted_at, payload_json)
+        VALUES (${root}, 'project:root', 'Root', 'codex', 'full-access', 'default',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL,
+          ${JSON.stringify({
+            delegatedFrom: {
+              environmentId: "linked-parent",
+              threadId: "parent-thread",
+              title: "Parent",
+            },
+          })})
+      `;
+      const repaired = yield* read(budgets);
+      assert.isUndefined(repaired.defaults.tokens);
+      assert.isUndefined(repaired.currentDefaults.tokens);
+      assert.equal(repaired.overrides.tokens, 400);
+      assert.equal(repaired.used.tokens, 50);
+      assert.equal(repaired.status, "open");
+      const b = request("legacy-b");
+      assert.isNull(yield* budgets.begin(b.admission));
+      yield* budgets.record([b.report(400), b.done]);
+      const paused = yield* read(budgets);
+      assert.deepEqual(paused.exhausted, ["tokens"]);
+      assert.equal(paused.status, "paused");
+      assert.isUndefined(paused.defaults.tokens);
+      assert.equal(paused.overrides.tokens, 400);
+      const [stored] = yield* sql<{ state: string }>`
+        SELECT state FROM task_budgets WHERE root_id = ${root}
+      `;
+      const state = JSON.parse(stored!.state) as { linked: boolean };
+      assert.isTrue(state.linked);
+      const restarted = yield* readFromRestart();
+      assert.isUndefined(restarted.defaults.tokens);
+      assert.equal(restarted.overrides.tokens, 400);
+    }).pipe(Effect.provide(layerWith({ tokens: 1000 }))),
+);
+
+it.effect("marks an unresolved remote reservation uncertain until manually released", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const a = request("a");
+    assert.isNull(yield* budgets.begin(a.admission));
+    yield* budgets.record([a.report(0, 0, 0), a.done]);
+    const first = yield* budgets.reserveRemoteSlot(root, "remote-slot");
+    assert.deepEqual(first, { blocked: null, existing: false });
+    const again = yield* budgets.reserveRemoteSlot(root, "remote-slot");
+    assert.deepEqual(again, { blocked: null, existing: true });
+    yield* budgets.markRemoteUncertain(root, "remote-slot");
+    const held = yield* read(budgets);
+    assert.isTrue(held.uncertain);
+    assert.isTrue(held.remotePending);
+    assert.isTrue(held.incompleteTokens);
+    assert.isTrue(held.incompleteCost);
+    assert.isNotNull(yield* budgets.check(root, "agents"));
+    assert.isTrue((yield* readFromRestart()).uncertain);
+    assert.isNull(yield* budgets.reserveRemote(root, "remote-slot"));
+    assert.isNull(yield* budgets.reserveRemote(root, "remote-slot", true));
+    const released = yield* read(budgets);
+    assert.isFalse(released.uncertain);
+    assert.isFalse(released.remotePending);
+    assert.isFalse(released.incompleteTokens);
+    assert.isFalse(released.incompleteCost);
+    assert.isNull(yield* budgets.check(root, "agents"));
+    // A user release also clears an uncertain reservation and resumes queued work.
+    assert.isNull(yield* budgets.reserveRemote(root, "remote-slot-2"));
+    yield* budgets.markRemoteUncertain(root, "remote-slot-2");
+    const userReleased = yield* budgets.change({
+      threadId: root,
+      revision: 0,
+      action: { type: "release" },
+    });
+    assert.isFalse(userReleased.uncertain);
+    assert.isFalse(userReleased.remotePending);
+    assert.equal(userReleased.status, "open");
+    assert.isNull(yield* budgets.reserveRemote(root, "remote-slot-3"));
+  }).pipe(Effect.provide(layerWith({ tokens: 1000, agents: 1 }))),
+);
+
+it.effect("keeps old-peer agent and retry totals while accepting higher usage", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const a = request("a");
+    const child = {
+      environmentId: EnvironmentId.make("box"),
+      threadId: ThreadId.make("child-old-peer"),
+    };
+    const report = (usage: Parameters<TaskBudgets.TaskBudgets["Service"]["reportRemote"]>[2]) =>
+      budgets.reportRemote(root, child, usage);
+    assert.isNull(yield* budgets.begin(a.admission));
+    yield* budgets.record([a.report(50, 0, 0.05), a.done]);
+    yield* report({
+      tokens: 100,
+      usd: 0.1,
+      incompleteTokens: false,
+      incompleteCost: false,
+      agents: 1,
+      retries: 1,
+    });
+    yield* report({
+      tokens: 160,
+      usd: 0.16,
+      incompleteTokens: false,
+      incompleteCost: false,
+    });
+    yield* report({
+      tokens: 160,
+      usd: 0.16,
+      incompleteTokens: false,
+      incompleteCost: false,
+    });
+    let view = yield* read(budgets);
+    assert.equal(view.used.tokens, 210);
+    assert.equal(view.used.usd, 0.21);
+    assert.equal(view.used.agents, 2);
+    assert.equal(view.used.retries, 1);
+    yield* report({
+      tokens: 200,
+      usd: 0.2,
+      incompleteTokens: false,
+      incompleteCost: false,
+    });
+    view = yield* read(budgets);
+    assert.equal(view.used.tokens, 250);
+    assert.equal(view.used.usd, 0.25);
+    assert.equal(view.used.agents, 2);
+    assert.equal(view.used.retries, 1);
+    assert.isFalse(view.incompleteTokens);
+    assert.isFalse(view.incompleteCost);
+  }).pipe(Effect.provide(layerWith({ tokens: 1000, agents: 5, retries: 5 }))),
 );

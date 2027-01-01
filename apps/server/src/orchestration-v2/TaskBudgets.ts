@@ -58,7 +58,8 @@ const Budget = Schema.Struct({
   resumeAfterDrain: Schema.Boolean,
   blockedByFailure: Schema.Boolean,
   started: Schema.Boolean,
-  linked: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  linked: Schema.optionalKey(Schema.Boolean),
+  uncertainPending: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 type Budget = typeof Budget.Type;
 const decodeBudget = Schema.decodeUnknownSync(Schema.fromJsonString(Budget));
@@ -105,6 +106,7 @@ function initialBudget(
     blockedByFailure: false,
     started: false,
     linked,
+    uncertainPending: [],
     remote: [],
     pending: [],
     view: {
@@ -173,7 +175,7 @@ function evaluate(budget: Budget, now: number, confirmed = false): Budget {
       exhausted,
       inFlight,
       status,
-      uncertain: budget.blockedByFailure,
+      uncertain: budget.blockedByFailure || (budget.uncertainPending?.length ?? 0) > 0,
       remotePending: budget.remote.length > 0 || budget.pending.length > 0,
       incompleteTokens: budget.missingTokens > 0 || budget.pending.length > 0,
       incompleteCost: budget.missingCosts > 0 || budget.pending.length > 0,
@@ -294,6 +296,17 @@ export class TaskBudgets extends Context.Service<
       id: string,
       release?: boolean,
     ) => Effect.Effect<string | null, TaskBudgetError>;
+    readonly reserveRemoteSlot: (
+      threadId: ThreadId,
+      id: string,
+    ) => Effect.Effect<
+      { readonly blocked: string | null; readonly existing: boolean },
+      TaskBudgetError
+    >;
+    readonly markRemoteUncertain: (
+      threadId: ThreadId,
+      id: string,
+    ) => Effect.Effect<void, TaskBudgetError>;
     readonly reportRemote: (
       threadId: ThreadId,
       child: RemoteChild,
@@ -326,7 +339,7 @@ const make = Effect.gen(function* () {
     const [row] = yield* sql<{ state: string }>`
       SELECT state FROM task_budget_members JOIN task_budgets USING(root_id) WHERE thread_id = ${threadId}
     `;
-    return row && decodeBudget(row.state);
+    return row && (yield* repair(decodeBudget(row.state)));
   });
 
   // A thread delegated from a linked environment belongs to its parent's budget. This
@@ -355,6 +368,38 @@ const make = Effect.gen(function* () {
     return row?.linked === 1;
   });
 
+  // Pre-upgrade delegated budgets were saved without linked, so their defaults may hold the
+  // executor's project defaults. Recover linked from the persisted thread, drop those inherited
+  // defaults, and keep the user's explicit overrides.
+  const repair = Effect.fnUntraced(function* (budget: Budget, persist = true) {
+    if (budget.linked !== undefined && budget.uncertainPending !== undefined) return budget;
+    let next = budget;
+    if (next.linked === undefined) {
+      const linked = yield* isLinkedDelegated(next.view.threadId);
+      next = linked
+        ? {
+            ...next,
+            linked: true,
+            view: { ...next.view, defaults: {}, currentDefaults: {} },
+          }
+        : { ...next, linked: false };
+    }
+    // Reservations saved before uncertainty was recorded may already have reached the peer.
+    if (next.uncertainPending === undefined) {
+      next = { ...next, uncertainPending: [...next.pending] };
+    }
+    if (persist) {
+      yield* sql`
+        UPDATE task_budgets SET state = ${encodeBudget({
+          ...next,
+          linked: next.linked === true,
+          uncertainPending: [...(next.uncertainPending ?? [])],
+        })} WHERE root_id = ${next.view.threadId}
+      `;
+    }
+    return next;
+  });
+
   // Projection writes already hold the SQLite transaction. Admission and edits use the same writer.
   const save = Effect.fnUntraced(function* (previous: Budget, next: Budget, confirmed = false) {
     const now = yield* Clock.currentTimeMillis;
@@ -366,7 +411,11 @@ const make = Effect.gen(function* () {
       (view.warning.length > 0 || view.exhausted.length > 0 || view.status !== "open");
     yield* sql`
       INSERT INTO task_budgets (root_id,state,deadline,notice_at)
-      VALUES (${view.threadId},${encodeBudget(budget)},${deadline(budget)},${notice ? now : null})
+      VALUES (${view.threadId},${encodeBudget({
+        ...budget,
+        linked: budget.linked === true,
+        uncertainPending: [...(budget.uncertainPending ?? [])],
+      })},${deadline(budget)},${notice ? now : null})
       ON CONFLICT(root_id) DO UPDATE SET state = excluded.state,deadline = excluded.deadline,notice_at = excluded.notice_at
     `;
     if (!previous.started || previous.view.members.length !== view.members.length) {
@@ -399,9 +448,8 @@ const make = Effect.gen(function* () {
         ...current,
         view: {
           ...current.view,
-          currentDefaults: current.linked
-            ? {}
-            : projectDefaults(preferences, current.view.projectId),
+          currentDefaults:
+            current.linked === true ? {} : projectDefaults(preferences, current.view.projectId),
         },
       };
     }
@@ -486,6 +534,7 @@ const make = Effect.gen(function* () {
           before,
           {
             ...before,
+            ...(action.type === "release" ? { pending: [], uncertainPending: [] } : {}),
             view: {
               ...view,
               defaults,
@@ -517,31 +566,65 @@ const make = Effect.gen(function* () {
     return limit != null && budget.view.used.agents + budget.pending.length >= limit;
   }
 
+  const reserveRemoteSlot = Effect.fn("TaskBudgets.reserveRemoteSlot")(function* (
+    threadId: ThreadId,
+    id: string,
+  ) {
+    if (!tracking) return { blocked: null, existing: false };
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const known = yield* read(threadId);
+        if (!known) return { blocked: null, existing: false };
+        const seen = known.pending.includes(id);
+        const current = evaluate(known, yield* Clock.currentTimeMillis);
+        const blocked = denial(current.view);
+        if (blocked) return { blocked, existing: seen };
+        if (seen) return { blocked: null, existing: true };
+        const recorded = yield* sql`SELECT 1 FROM task_budget_requests WHERE id = ${"agent:" + id}`;
+        if (recorded.length) return { blocked: null, existing: false };
+        if (agentSlotFull(current))
+          return { blocked: "Task subagent limit reached.", existing: false };
+        yield* save(known, { ...current, pending: [...current.pending, id] });
+        return { blocked: null, existing: false };
+      }),
+    );
+  }, Effect.mapError(storageError));
+
   const reserveRemote = Effect.fn("TaskBudgets.reserveRemote")(function* (
     threadId: ThreadId,
     id: string,
     release = false,
   ) {
     if (!tracking) return null;
+    if (!release) return (yield* reserveRemoteSlot(threadId, id)).blocked;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const known = yield* read(threadId);
         if (!known) return null;
-        const seen = known.pending.includes(id);
-        if (release) {
-          if (seen)
-            yield* save(known, { ...known, pending: known.pending.filter((key) => key !== id) });
-          return null;
-        }
-        const current = evaluate(known, yield* Clock.currentTimeMillis);
-        const blocked = denial(current.view);
-        if (blocked) return blocked;
-        if (seen) return null;
-        const recorded = yield* sql`SELECT 1 FROM task_budget_requests WHERE id = ${"agent:" + id}`;
-        if (recorded.length) return null;
-        if (agentSlotFull(current)) return "Task subagent limit reached.";
-        yield* save(known, { ...current, pending: [...current.pending, id] });
+        const uncertain = known.uncertainPending ?? [];
+        if (known.pending.includes(id) || uncertain.includes(id))
+          yield* save(known, {
+            ...known,
+            pending: known.pending.filter((key) => key !== id),
+            uncertainPending: uncertain.filter((key) => key !== id),
+          });
         return null;
+      }),
+    );
+  }, Effect.mapError(storageError));
+
+  const markRemoteUncertain = Effect.fn("TaskBudgets.markRemoteUncertain")(function* (
+    threadId: ThreadId,
+    id: string,
+  ) {
+    if (!tracking) return;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const known = yield* read(threadId);
+        if (!known) return;
+        const uncertain = known.uncertainPending ?? [];
+        if (!known.pending.includes(id) || uncertain.includes(id)) return;
+        yield* save(known, { ...known, uncertainPending: [...uncertain, id] });
       }),
     );
   }, Effect.mapError(storageError));
@@ -573,8 +656,10 @@ const make = Effect.gen(function* () {
             };
         const lastAgents = last.agents ?? 0;
         const lastRetries = last.retries ?? 0;
-        const agents = usage.agents ?? 0;
-        const retries = usage.retries ?? 0;
+        // An older peer omits these optional fields; keep the last receipt's values so a higher
+        // usage report is still accepted without recounting agents or retries.
+        const agents = usage.agents ?? lastAgents;
+        const retries = usage.retries ?? lastRetries;
         if (
           usage.tokens < last.tokens ||
           usage.usd < last.usd ||
@@ -834,6 +919,7 @@ const make = Effect.gen(function* () {
           yield* save(before, {
             ...before,
             pending: before.pending.filter((id) => id !== agent.id),
+            uncertainPending: (before.uncertainPending ?? []).filter((id) => id !== agent.id),
           });
           continue;
         }
@@ -861,6 +947,7 @@ const make = Effect.gen(function* () {
           ...before,
           remote,
           pending: before.pending.filter((id) => id !== agent.id),
+          uncertainPending: (before.uncertainPending ?? []).filter((id) => id !== agent.id),
           missingTokens: before.missingTokens + (agent.remoteChild ? added : 0),
           missingCosts: before.missingCosts + (agent.remoteChild ? added : 0),
           view: { ...view, used: { ...view.used, agents: view.used.agents + added } },
@@ -879,7 +966,9 @@ const make = Effect.gen(function* () {
     const rows = yield* sql<{ state: string }>`
       SELECT state FROM task_budgets WHERE notice_at IS NOT NULL ORDER BY notice_at DESC LIMIT 50
     `;
-    return rows.map(({ state }) => evaluate(decodeBudget(state), now).view);
+    return yield* Effect.forEach(rows, ({ state }) =>
+      repair(decodeBudget(state)).pipe(Effect.map((budget) => evaluate(budget, now).view)),
+    );
   }, Effect.mapError(storageError));
 
   const subscribe = (threadId?: ThreadId) =>
@@ -918,7 +1007,7 @@ const make = Effect.gen(function* () {
         SELECT state FROM task_budgets WHERE deadline <= ${now} ORDER BY deadline LIMIT 32
       `;
         for (const { state } of due) {
-          const before = decodeBudget(state);
+          const before = yield* repair(decodeBudget(state), false);
           yield* save(before, before);
         }
       }),
@@ -945,6 +1034,8 @@ const make = Effect.gen(function* () {
     metered,
     check,
     reserveRemote,
+    reserveRemoteSlot,
+    markRemoteUncertain,
     reportRemote,
     begin,
     record,

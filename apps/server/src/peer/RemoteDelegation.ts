@@ -66,6 +66,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { remoteQuestionNotice } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -198,6 +199,31 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "capability_denied" ||
   error.code === "thread_not_found" ||
   error.code === "run_not_found";
+
+/**
+ * Whether a failed launch is known not to have started a thread there. A lost transport that may
+ * have delivered the request, or an unstructured failure, leaves the outcome unknown so its
+ * reservation must stay held for verification or manual release.
+ */
+const launchDefinitelyNotStarted = (error: OrchestratorMcpFailure) => {
+  if (PeerMcpClient.isPeerLinkExpiredFailure(error)) return true;
+  if (PeerMcpClient.isPeerTransportFailure(error)) {
+    return (
+      error.loss.kind === "unreachable" ||
+      error.loss.kind === "sessionNotStarted" ||
+      (error.loss.kind === "gateway" && !error.loss.toolRequestSent)
+    );
+  }
+  return (
+    error.code === "provider_unavailable" ||
+    error.code === "model_unavailable" ||
+    error.code === "invalid_request" ||
+    error.code === "target_required" ||
+    error.code === "capability_denied" ||
+    isModeRefusal(error) ||
+    isFinal(error)
+  );
+};
 
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
@@ -539,8 +565,9 @@ const make = Effect.gen(function* () {
         `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
       );
       const budgetSlot = IdAllocator.derive.delegatedTaskNode({ commandId });
+      let reservation: { readonly existing: boolean; verifiedAbsent: boolean } | undefined;
       if (budgets) {
-        const blocked = yield* budgets.reserveRemote(parent.thread.id, budgetSlot).pipe(
+        const claim = yield* budgets.reserveRemoteSlot(parent.thread.id, budgetSlot).pipe(
           Effect.tapError((cause) =>
             Effect.logWarning("Task budget reservation failed", { cause }),
           ),
@@ -552,8 +579,36 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
-        if (blocked)
-          return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: blocked });
+        if (claim.blocked)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: claim.blocked,
+          });
+        reservation = { existing: claim.existing, verifiedAbsent: false };
+        // A reservation left by an earlier attempt may already have launched there. Verify
+        // before replaying, and never release or replay when it cannot be verified.
+        if (claim.existing) {
+          reservation.verifiedAbsent = yield* forwarding
+            .call(scope, RemoteThreadListTool, target.environmentId, {
+              allProjects: true,
+              clientRequestId: remoteLaunchKey,
+              includeSubagents: true,
+            })
+            .pipe(
+              Effect.map((listed) => listed.threads.length === 0),
+              Effect.tapError((cause) =>
+                Effect.logWarning("Could not verify an unconfirmed remote launch", {
+                  parentThreadId: parent.thread.id,
+                  environmentId: target.environmentId,
+                  cause,
+                }).pipe(
+                  Effect.andThen(
+                    budgets.markRemoteUncertain(parent.thread.id, budgetSlot).pipe(Effect.ignore),
+                  ),
+                ),
+              ),
+            );
+        }
       }
       const launched = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
@@ -576,8 +631,11 @@ const make = Effect.gen(function* () {
         })
         .pipe(
           Effect.tapError((error) =>
-            budgets && (error.code === "invalid_request" || isModeRefusal(error) || isFinal(error))
-              ? budgets.reserveRemote(parent.thread.id, budgetSlot, true).pipe(Effect.ignore)
+            budgets && reservation
+              ? launchDefinitelyNotStarted(error) &&
+                (!reservation.existing || reservation.verifiedAbsent)
+                ? budgets.reserveRemote(parent.thread.id, budgetSlot, true).pipe(Effect.ignore)
+                : budgets.markRemoteUncertain(parent.thread.id, budgetSlot).pipe(Effect.ignore)
               : Effect.void,
           ),
           Effect.catchIf(
@@ -642,9 +700,14 @@ const make = Effect.gen(function* () {
                 message: "Unable to record the delegated task.",
               }),
           ),
-          // Nothing here follows a thread the task was never recorded for, so stop it there.
-          // A crash between the launch and this record still leaves it running there
-          // until a retry with the same clientRequestId records it.
+          // The thread did start there; without a record here its usage stays unresolved
+          // until verified and manually released rather than freed automatically. A crash
+          // between launch and record still lets a retry record it there.
+          Effect.tapError(() =>
+            budgets && reservation
+              ? budgets.markRemoteUncertain(parent.thread.id, budgetSlot).pipe(Effect.ignore)
+              : Effect.void,
+          ),
           Effect.tapError(() =>
             stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
               Effect.ignoreCause({ log: true }),
@@ -666,6 +729,8 @@ const make = Effect.gen(function* () {
               Effect.orElseSucceed(() => undefined),
             );
       if (taskId === undefined) {
+        if (budgets && reservation)
+          yield* budgets.markRemoteUncertain(parent.thread.id, budgetSlot).pipe(Effect.ignore);
         return yield* new OrchestratorMcpFailure({
           code: "orchestration_error",
           message: "The delegated task was not recorded.",
