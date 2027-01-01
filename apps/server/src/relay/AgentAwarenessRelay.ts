@@ -61,6 +61,7 @@ import { AGENT_ACTIVITY_PENDING_REMOVALS_SECRET } from "../cloud/config.ts";
 import { readAgentActivityRelay, isOfficialActivityRelay } from "./AgentAwarenessRelayConfig.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { transportErrorCode } from "../httpClientErrors.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -282,6 +283,20 @@ function isTransportFailure(value: unknown): boolean {
   if (value.reason._tag === "TransportError") return true;
   const status = httpResponseStatus(value);
   return status === 502 || status === 504;
+}
+
+// Node also reports ECONNRESET after a POST may have landed. Only this handshake failure rules that out.
+function isTlsHandshakeReset(value: unknown): boolean {
+  if (!HttpClientError.isHttpClientError(value) || value.reason._tag !== "TransportError")
+    return false;
+  const cause = value.reason.cause;
+  return (
+    cause instanceof Error &&
+    "code" in cause &&
+    cause.code === "ECONNRESET" &&
+    cause.message ===
+      "Client network socket disconnected before secure TLS connection was established"
+  );
 }
 
 function causeHasTransportFailure(cause: Cause.Cause<unknown>): boolean {
@@ -884,9 +899,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 
     yield* ensureCurrent(relayConfig);
     const isOfficialCompatibilityProbe = officialRelayCompatibility;
-    const wakeRequest = relayConfig.client.server
-      .wakeAgentActivity({ params: { environmentId }, payload: { proof } })
-      .pipe(Effect.timeout("10 seconds"));
+    const wake = relayConfig.client.server.wakeAgentActivity({
+      params: { environmentId },
+      payload: { proof },
+    });
+    const wakeRequest = wake.pipe(
+      Effect.catchIf(
+        (error) => transportFailureAttempts === 0 && isTlsHandshakeReset(error),
+        () => ensureCurrent(relayConfig).pipe(Effect.andThen(wake)),
+      ),
+      Effect.timeout("10 seconds"),
+    );
     const result = yield* (
       isOfficialCompatibilityProbe
         ? wakeRequest.pipe(Effect.provideService(HttpClient.TracerDisabledWhen, () => true))
@@ -1377,6 +1400,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           }
           yield* Effect.logWarning("agent activity publish failed", {
             threadId,
+            transportCode: Option.isSome(error) ? transportErrorCode(error.value) : undefined,
             cause: Cause.pretty(cause),
           });
           yield* schedulePublishRetry(threadId, transportCooldownMs);
