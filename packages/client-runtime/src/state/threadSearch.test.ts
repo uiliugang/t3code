@@ -180,6 +180,34 @@ it("keeps a local favorite edit for a revision retry but clears it on lost acces
   }
 });
 
+it("rechecks the source before showing a conflict that arrived after a removal", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let removed = false;
+    using browser = promptBrowser(
+      () => ({ ...emptyPrompts, rows: [promptRow] }),
+      () => ({ ...emptyPrompts, conflict: { name: "latest", body: "remote", revision: "v2" } }),
+      () => ({ ...emptyPrompts, body: removed ? null : "before", unavailable: removed }),
+    );
+    browser.search("", "favorites");
+    await vi.runAllTimersAsync();
+    const mine = { name: "mine", body: "local" };
+    browser.edit(mine);
+    const saving = browser.apply({ type: "edit", ...mine }, () => true);
+    removed = true;
+    browser.refresh(envA);
+    await saving;
+    expect(browser.snapshot()).toMatchObject({
+      rows: [],
+      editing: null,
+      body: null,
+      conflict: null,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps a favorite edit across unrelated changes until its source becomes unavailable", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {

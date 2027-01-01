@@ -390,6 +390,7 @@ export function createPersonalPromptBrowser(options: {
       }
       const { target, projectId, messageId, digest, revision } = row;
       const signal = cancel();
+      const accessAtSave = accessState;
       update({ busy: true, issue: null });
       if (!live(signal)) return;
       const result = await runAtomCommand(
@@ -402,13 +403,18 @@ export function createPersonalPromptBrowser(options: {
         { signal, reportFailure: false },
       );
       if (!live(signal)) return;
+      const recheckSource = state.editing && accessAtSave !== accessState;
       if (result._tag === "Failure") {
         if (denied(squashAtomCommandFailure(result))) return invalidate();
         update({ busy: false, issue: change.type === "insert" ? "preview" : "save" });
+        if (recheckSource) await loadPreview(row, signal);
       } else if (result.value.unavailable) {
         invalidate();
       } else if (result.value.conflict) {
-        showConflict(row, result.value.conflict);
+        if (recheckSource) {
+          update({ busy: false });
+          await loadPreview(row, signal);
+        } else showConflict(row, result.value.conflict);
       } else if (change.type === "insert") {
         if (result.value.body !== state.body || !draftValid() || !insert?.(state.body)) {
           update({ busy: false, issue: "draft" });
