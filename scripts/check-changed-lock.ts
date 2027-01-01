@@ -4,9 +4,11 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -21,6 +23,14 @@ class CheckLockError extends Schema.TaggedError<
 >()("CheckLockError", { filename: Schema.String, cause: Schema.Defect() }) {
   override get message() {
     return `Could not acquire repository lock ${this.filename}: ${String(this.cause)}`;
+  }
+}
+
+class CheckLockTimeout extends Schema.TaggedError<CheckLockTimeout>()("CheckLockTimeout", {
+  elapsed: Schema.String,
+}) {
+  override get message() {
+    return `check:changed: repository lock WAIT TIMEOUT after ${this.elapsed}s. Retry with vp run check:changed or increase --lock-timeout.`;
   }
 }
 
@@ -437,6 +447,43 @@ const openAndLockSlot = (filename: string): NodeSqlite.DatabaseSync | null => {
   }
 };
 
+const tryAcquireSlot = (scope: Scope.Scope, slotFilename: string) =>
+  Effect.uninterruptible(
+    Effect.gen(function* () {
+      const database = yield* Effect.try({
+        try: () => openAndLockSlot(slotFilename),
+        catch: (cause) => new CheckLockError({ filename: slotFilename, cause }),
+      });
+      if (database === null) return null;
+      const acquiredAt = yield* Clock.monotonicTimeNanos;
+      const groupsPath = groupsSidecarPath(slotFilename);
+      // Reap any detached descendant process groups left behind if the
+      // previous lock holder died abruptly (e.g. SIGKILL / parent shell kill).
+      const staleGroups = readPersistedGroups(groupsPath);
+      if (staleGroups.length > 0) {
+        terminateTrackedProcessGroups(staleGroups);
+      }
+      const tracker: ActiveSlotTracker = { groupsPath, groups: new Map() };
+      writePersistedGroups(groupsPath, tracker.groups);
+
+      yield* Scope.addFinalizer(
+        scope,
+        Effect.sync(() => {
+          try {
+            if (tracker.groups.size > 0) {
+              terminateTrackedProcessGroups([...tracker.groups.values()]);
+              tracker.groups.clear();
+            }
+            writePersistedGroups(groupsPath, tracker.groups);
+          } finally {
+            database.close();
+          }
+        }),
+      );
+      return { tracker, acquiredAt };
+    }),
+  );
+
 export const withSlotLock = Effect.fn("checkChanged.withSlotLock")(function* <A, E, R>(
   filename: string,
   task: Effect.Effect<A, E, R>,
@@ -458,44 +505,11 @@ export const withSlotLock = Effect.fn("checkChanged.withSlotLock")(function* <A,
       let reported = false;
       while (true) {
         for (const slotFilename of filenames) {
-          const acquired = yield* Effect.uninterruptible(
-            Effect.gen(function* () {
-              const database = yield* Effect.try({
-                try: () => openAndLockSlot(slotFilename),
-                catch: (cause) => new CheckLockError({ filename: slotFilename, cause }),
-              });
-              if (database === null) return null;
-              const groupsPath = groupsSidecarPath(slotFilename);
-              // Reap any detached descendant process groups left behind if the
-              // previous lock holder died abruptly (e.g. SIGKILL / parent shell kill).
-              const staleGroups = readPersistedGroups(groupsPath);
-              if (staleGroups.length > 0) {
-                terminateTrackedProcessGroups(staleGroups);
-              }
-              const tracker: ActiveSlotTracker = { groupsPath, groups: new Map() };
-              writePersistedGroups(groupsPath, tracker.groups);
-
-              yield* Scope.addFinalizer(
-                scope,
-                Effect.sync(() => {
-                  try {
-                    if (tracker.groups.size > 0) {
-                      terminateTrackedProcessGroups([...tracker.groups.values()]);
-                      tracker.groups.clear();
-                    }
-                    writePersistedGroups(groupsPath, tracker.groups);
-                  } finally {
-                    database.close();
-                  }
-                }),
-              );
-              return tracker;
-            }),
-          );
+          const acquired = yield* tryAcquireSlot(scope, slotFilename);
           if (acquired !== null) {
             return yield* Effect.provideService(task, ActiveSlotTrackerStack, [
               ...outerTrackers,
-              acquired,
+              acquired.tracker,
             ]);
           }
         }
@@ -509,8 +523,142 @@ export const withSlotLock = Effect.fn("checkChanged.withSlotLock")(function* <A,
   );
 });
 
-export const withCheckLock = <A, E, R>(filename: string, task: Effect.Effect<A, E, R>) =>
-  withSlotLock(filename, task);
+interface Ticket {
+  readonly number: number;
+  readonly path: string;
+  readonly lease: NodeSqlite.DatabaseSync;
+}
+
+const removeTicket = (path: string) => {
+  NodeFS.rmSync(path + ".running", { force: true });
+  NodeFS.rmSync(path, { force: true });
+};
+
+// The short queue lock serializes registration. A private SQLite lease stays locked
+// for the entire wait and run, so even SIGKILL releases a ticket without PID checks.
+const inspectQueue = (filename: string, ticket: Ticket | undefined) => {
+  const directory = filename + ".queue";
+  if (!ticket) NodeFS.mkdirSync(directory, { recursive: true });
+  const gate = openAndLockSlot(NodePath.join(directory, "queue.sqlite"));
+  if (!gate) return null;
+  try {
+    let ahead = 0;
+    let last = 0;
+    let holder: number | undefined;
+    for (const name of NodeFS.readdirSync(directory)) {
+      const match = /^(\d+)-(\d+)-[a-f0-9-]+\.sqlite$/.exec(name);
+      if (!match) continue;
+      const number = Number(match[1]);
+      if (ticket && number >= ticket.number) continue;
+      const path = NodePath.join(directory, name);
+      const abandoned = openAndLockSlot(path);
+      if (abandoned) {
+        abandoned.close();
+        removeTicket(path);
+        continue;
+      }
+      last = Math.max(last, number);
+      ahead++;
+      if (NodeFS.existsSync(path + ".running")) holder = Number(match[2]);
+    }
+    if (!ticket) {
+      const number = last + 1;
+      const path = NodePath.join(
+        directory,
+        `${number}-${process.pid}-${SecureRandom.uuidV4Unsafe()}.sqlite`,
+      );
+      const lease = openAndLockSlot(path);
+      if (!lease) return null;
+      ticket = { number, path, lease };
+    }
+    return { ticket, ahead, holder };
+  } finally {
+    gate.close();
+  }
+};
+
+const seconds = (nanos: bigint) => (Number(nanos) / 1e9).toFixed(1);
+
+export const makeCheckLock = (
+  options: { readonly waitTimeoutSeconds?: number; readonly compact?: boolean } = {},
+) =>
+  Effect.fn("checkChanged.withCheckLock")(function* <A, E, R>(
+    filename: string,
+    task: Effect.Effect<A, E, R>,
+  ) {
+    const budget = BigInt(options.waitTimeoutSeconds ?? 900) * 1_000_000_000n;
+    const started = yield* Clock.monotonicTimeNanos;
+    const outerTrackers = yield* ActiveSlotTrackerStack;
+    return yield* Effect.scopedWith((scope) =>
+      Effect.gen(function* () {
+        let ticket: Ticket | undefined;
+        let previous: string | undefined;
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.sync(() => {
+            if (ticket) {
+              ticket.lease.close();
+              removeTicket(ticket.path);
+            }
+          }),
+        );
+        while (true) {
+          const elapsed = (yield* Clock.monotonicTimeNanos) - started;
+          if (elapsed >= budget) {
+            return yield* new CheckLockTimeout({ elapsed: seconds(elapsed) });
+          }
+          const status = yield* Effect.try({
+            try: () => {
+              const state = inspectQueue(filename, ticket);
+              if (state) ticket = state.ticket;
+              return state;
+            },
+            catch: (cause) => new CheckLockError({ filename, cause }),
+          });
+          if (status?.ahead === 0) {
+            const acquired = yield* tryAcquireSlot(scope, filename);
+            if (acquired) {
+              const running = acquired.acquiredAt;
+              if (running - started >= budget) {
+                return yield* new CheckLockTimeout({ elapsed: seconds(running - started) });
+              }
+              yield* Effect.try({
+                try: () => NodeFS.writeFileSync(status.ticket.path + ".running", ""),
+                catch: (cause) => new CheckLockError({ filename, cause }),
+              });
+              return yield* Effect.provideService(task, ActiveSlotTrackerStack, [
+                ...outerTrackers,
+                acquired.tracker,
+              ]).pipe(
+                Effect.ensuring(
+                  Effect.gen(function* () {
+                    const finished = yield* Clock.monotonicTimeNanos;
+                    yield* Console.log(
+                      `check:changed: waited ${seconds(running - started)}s, ran ${seconds(finished - running)}s.`,
+                    );
+                  }),
+                ),
+              );
+            }
+          }
+          const position = `holder pid=${status?.holder ?? "unknown"}, ahead=${status?.ahead || "unknown"}`;
+          if (!previous || (status && !options.compact && position !== previous)) {
+            yield* Console.log(`check:changed: waiting for repository lock (${position}).`);
+            previous = position;
+          }
+          const remaining = Math.ceil(
+            Number(started + budget - (yield* Clock.monotonicTimeNanos)) / 1e6,
+          );
+          if (remaining > 0) {
+            const interval = status ? Math.min(1_000, Math.max(50, Math.ceil(remaining / 4))) : 50;
+            yield* Effect.sleep(Math.min(interval, remaining));
+          }
+        }
+      }),
+    );
+  });
+
+export const withCheckLock = makeCheckLock();
 
 const browserTestConcurrency = Effect.fn("browserTestLock.concurrency")(function* () {
   const configured = yield* Config.option(Config.Int("T3_BROWSER_TEST_CONCURRENCY")).pipe(
