@@ -465,6 +465,21 @@ export function managedRelayAccountChanges(
   );
 }
 
+/** Loading the first account cannot invalidate an existing connection's credentials. */
+export function managedRelayCredentialWakeups(
+  registry: AtomRegistry.AtomRegistry,
+): Stream.Stream<"credentials-loaded" | "credentials-changed"> {
+  return AtomRegistry.toStream(registry, managedRelaySessionAtom).pipe(
+    Stream.zipWithPrevious,
+    Stream.drop(1),
+    Stream.map(([previous]) =>
+      Option.getOrNull(previous) === null
+        ? ("credentials-loaded" as const)
+        : ("credentials-changed" as const),
+    ),
+  );
+}
+
 function readSessionClerkToken(
   session: ManagedRelaySession,
 ): Effect.Effect<string, ManagedRelaySessionError> {

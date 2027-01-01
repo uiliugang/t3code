@@ -34,8 +34,9 @@ const yieldToScrollIdle = yieldToHostTimer.pipe(Effect.andThen(waitUntilScrollId
 const SERVER_CONFIG_CACHE_SCHEMA_VERSION = 1;
 const TAGS_CACHE_SCHEMA_VERSION = 1;
 const VCS_REFS_CACHE_SCHEMA_VERSION = 1;
-const MAX_RETAINED_SERVER_CONFIGS = 8;
 
+// Launch reads all saved machines before reconnecting them. A smaller LRU evicts each config
+// just before its second read. Keep one per environment and still check the stored text.
 function makeServerConfigReuse() {
   const retained = new Map<
     EnvironmentId,
@@ -48,16 +49,10 @@ function makeServerConfigReuse() {
       decode: (raw: string) => Effect.Effect<Option.Option<ServerConfig>, E, R>,
     ) {
       const previous = retained.get(environmentId);
-      const config = previous?.raw === raw ? previous.config : yield* decode(raw);
+      if (previous?.raw === raw) return previous.config;
       retained.delete(environmentId);
-      if (Option.isNone(config)) return config;
-      retained.set(environmentId, { raw, config });
-      if (retained.size > MAX_RETAINED_SERVER_CONFIGS) {
-        for (const leastRecent of retained.keys()) {
-          retained.delete(leastRecent);
-          break;
-        }
-      }
+      const config = yield* decode(raw);
+      if (Option.isSome(config)) retained.set(environmentId, { raw, config });
       return config;
     }),
     forget: (environmentId: EnvironmentId) => {

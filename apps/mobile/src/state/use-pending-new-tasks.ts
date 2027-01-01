@@ -12,6 +12,7 @@ import {
   type ThreadOutboxSendGate,
 } from "./pending-new-tasks-model";
 import { pendingThreadCreationOutcomesAtom, withLaunchingThreads } from "./pending-thread-creation";
+import { groupThreadListUpdates } from "./thread-list-updates";
 import { flattenQueuedThreadMessages } from "./thread-outbox-model";
 import { environmentThreadShells } from "./threads";
 import { newTaskComposerDraftsAtom } from "./use-composer-drafts";
@@ -50,12 +51,14 @@ const threadOutboxSendGateAtom = Atom.make((get): ThreadOutboxSendGate => {
   };
 }).pipe(Atom.withLabel("mobile:pending-new-tasks:send-gate"));
 
+const shownSendGateAtom = groupThreadListUpdates(threadOutboxSendGateAtom);
+
 export function usePendingNewTasks(): ReadonlyArray<PendingNewTask> {
   const resolve = useMessages();
   const queuedMessagesByThreadKey = useThreadOutboxMessages();
   const drafts = useAtomValue(newTaskComposerDraftsAtom);
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
-  const sendGate = useAtomValue(threadOutboxSendGateAtom);
+  const sendGate = useAtomValue(shownSendGateAtom);
   // A delivered creation can stay queued after its thread is live and hidden.
   const queuedMessages = flattenQueuedThreadMessages(queuedMessagesByThreadKey).filter(
     (message) => !hiddenKeys.has(threadKey(message)),
@@ -78,7 +81,7 @@ export function useLaunchingThreads(
   const queuedMessagesByThreadKey = useThreadOutboxMessages();
   const outcomes = useAtomValue(pendingThreadCreationOutcomesAtom);
   const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
-  const sendGate = useAtomValue(threadOutboxSendGateAtom);
+  const sendGate = useAtomValue(shownSendGateAtom);
   return useMemo(() => {
     const launches = [
       ...flattenQueuedThreadMessages(queuedMessagesByThreadKey).filter((message) =>

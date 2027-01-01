@@ -30,6 +30,7 @@ export interface EnvironmentConnectionPresentation {
    * says where to approve it and shows the code, and is not a failure.
    */
   readonly awaitingApproval?: true;
+  readonly waitingForBridgeHost?: string;
   readonly verificationCode?: string;
 }
 
@@ -93,6 +94,9 @@ export function presentConnectionState(
     case "backoff":
       return {
         phase: "reconnecting",
+        ...(state.waitingForBridgeHost !== undefined
+          ? { waitingForBridgeHost: state.waitingForBridgeHost }
+          : {}),
         ...failureError(state.lastFailure),
       };
     case "blocked":

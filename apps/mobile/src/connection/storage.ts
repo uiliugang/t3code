@@ -1,4 +1,5 @@
 import {
+  lastConnectedRoutesFromCatalog,
   putRemoteDpopTokenInCatalog,
   removeRemoteDpopTokenFromCatalog,
   registerConnectionInCatalog,
@@ -6,6 +7,7 @@ import {
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
   setConnectionPinnedInCatalog,
+  setLastConnectedRouteInCatalog,
   setRoutesInCatalog,
   removeCatalogValue,
   replaceCatalogValue,
@@ -76,6 +78,10 @@ export const layer = Layer.effectContext(
         Effect.map((document) => document.pinnedEnvironmentIds),
         Effect.mapError((error) => targetPersistenceError("list-pinned-targets", error)),
       ),
+      listLastConnectedRoutes: catalog.read.pipe(
+        Effect.map(lastConnectedRoutesFromCatalog),
+        Effect.mapError((error) => targetPersistenceError("list-targets", error)),
+      ),
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
@@ -85,12 +91,19 @@ export const layer = Layer.effectContext(
             .pipe(Effect.mapError((error) => targetPersistenceError("register-connection", error))),
       ),
       setRoutes: Effect.fn("Persistence.ConnectionRegistrationStore.setRoutes")(
-        (environmentId, routes) =>
+        (environmentId, routes, options) =>
           catalog
-            .update((document) => setRoutesInCatalog(document, environmentId, routes))
+            .update((document) => setRoutesInCatalog(document, environmentId, routes, options))
             .pipe(
               Effect.mapError((error) => targetPersistenceError("set-connection-routes", error)),
             ),
+      ),
+      setLastConnectedRoute: Effect.fn(
+        "Persistence.ConnectionRegistrationStore.setLastConnectedRoute",
+      )((environmentId, routeId) =>
+        catalog
+          .update((document) => setLastConnectedRouteInCatalog(document, environmentId, routeId))
+          .pipe(Effect.mapError((error) => targetPersistenceError("set-connection-routes", error))),
       ),
       remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")(
         (environmentId, options) =>

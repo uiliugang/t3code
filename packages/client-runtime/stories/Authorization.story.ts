@@ -401,9 +401,10 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
     aliasOrigins: [lanEndpoint.httpBaseUrl, rotatedRelay],
     dpopEnabled: true,
   });
-  const learnedLan = (name: string) =>
+  const learnedLan = (name: string, connection?: { readonly directWebSocketHeaders: "dpop" }) =>
     Story.make({
       name,
+      ...(connection === undefined ? {} : { connection }),
       initialCloudAccount: { accountId: "account-1" },
       hosts: [lanBox],
     });
@@ -497,6 +498,15 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
       }),
       ...expectLanMint(Auth.authorize(lanBox, { mode: "dpop", directEndpoint: lanEndpoint })),
       Auth.expectCounts(lanBox, { relayConnectsDelta: 2, tokenExchangesDelta: 2 }),
+    ),
+  );
+
+  it.effect("uses a ticket for plain LAN upgrades even when the socket supports DPoP headers", () =>
+    learnedLan("learned-lan-header-mint", { directWebSocketHeaders: "dpop" })(
+      ...uncachedRelay(),
+      Auth.rememberCounts(lanBox),
+      ...expectLanMint(Auth.authorize(lanBox, { mode: "dpop", directEndpoint: lanEndpoint })),
+      Auth.expectCounts(lanBox, { tokenExchangesDelta: 1, wsTicketFetchesDelta: 1 }),
     ),
   );
 

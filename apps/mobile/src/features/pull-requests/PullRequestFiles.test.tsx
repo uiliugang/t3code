@@ -20,6 +20,7 @@ vi.mock("../../state/preferences", async () => {
   return { mobilePreferencesAtom: Atom.make(AsyncResult.success({ uiLanguage: "en" })) };
 });
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("react-native-reanimated", () => ({ default: { View: () => null } }));
@@ -37,7 +38,6 @@ vi.mock("@legendapp/list/reanimated", () => ({
 }));
 vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
 vi.mock("../../components/PierreEntryIcon", () => ({ PierreEntryIcon: () => null }));
-vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
@@ -55,6 +55,7 @@ vi.mock("../../components/ui/ScreenContent", () => ({
 }));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: mocks.open }));
+vi.mock("../diffs/useDiffColorOverrides", () => ({ useDiffColorOverrides: () => null }));
 vi.mock("@tabler/icons-react-native/IconAlertTriangle", () => ({ default: () => null }));
 vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
@@ -72,6 +73,8 @@ vi.mock("./usePullRequestFilesViewed", () => ({
     return { supported: false, isViewed: () => false };
   },
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding the ../diffs/useDiffColorOverrides mock (PR #887) puts this legacy mocked harness one call over its maxOccurrences cap.
+vi.mock("../diffs/useDiffColorOverrides", () => ({ useDiffColorOverrides: () => null }));
 
 import { PullRequestFilesSheet } from "./PullRequestFiles";
 

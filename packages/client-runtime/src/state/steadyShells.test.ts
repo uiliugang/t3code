@@ -15,6 +15,7 @@ import {
   PrimaryConnectionTarget,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import { v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./shell.ts";
@@ -96,6 +97,7 @@ const shell = (
   session: phase === "synchronizing" || phase === "live" ? session : null,
   rowActions,
   confirmedResumes,
+  synchronizedSession: null,
 });
 const shown = (state: SteadyShellsState, environmentId: EnvironmentId) =>
   state.shells.get(environmentId)?.shown;
@@ -106,6 +108,20 @@ const signals = (foreground = 0, requests = 0, onScreen = true): SteadyShellSign
 });
 
 describe("stepSteadyShells", () => {
+  it("recognizes a synchronized replacement observed together with the foreground event", () => {
+    const live = shell(A, snapshot(7), "live");
+    const previous = stepSteadyShells(
+      EMPTY_STEADY_SHELLS_STATE,
+      [{ ...live, synchronizedSession: {} as RpcSession }],
+      0,
+      signals(),
+    );
+    const replacement = { ...live, session: 2, synchronizedSession: {} as RpcSession };
+    const resumed = stepSteadyShells(previous, [replacement], 1_000, signals(1));
+    expect(resumed.shells.get(A)?.unconfirmed).toBe(false);
+    expect(stepSteadyShells(resumed, [replacement], 5_000, signals(1)).settled).toBe(true);
+  });
+
   it("shows cached rows at once and holds server rows until the environment is synchronized", () => {
     const cached = snapshot(7);
     const withLinks = { ...cached };
@@ -789,6 +805,27 @@ describe("createSteadyShellAtoms", () => {
     // Fresh rows from the new socket end the doubt.
     setA({ phase: "connected" }, "live");
     expect(shown()).toEqual([[], []]);
+    // A replacement may finish between two list updates, skipping the synchronizing status.
+    registry.set(foreground, 3);
+    vi.advanceTimersByTime(SYNCING_SHOW_DELAY_MS);
+    expect(registry.get(steady.unconfirmedAtom(A))).toBe(true);
+    registry.set(shellStates(A), {
+      ...EMPTY_SHELL_STATE,
+      status: "live",
+      commandHistory: { synchronizedSession: {} as RpcSession },
+    });
+    expect(registry.get(steady.unconfirmedAtom(A))).toBe(false);
+    registry.set(
+      connections(B),
+      AsyncResult.success<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        phase: "connected",
+        confirmedResumes: 3,
+      }),
+    );
+    expect(shown()).toEqual([[], []]);
+
     // A sleeping laptop keeps its stale row, but B has caught up. The header stays quiet while
     // the laptop wakes and syncs.
     registry.set(configs(A), { environment: { alwaysOn: false } } as ServerConfig);
