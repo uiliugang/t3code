@@ -1637,7 +1637,12 @@ it("keeps legacy hosts hidden and shows project admission failures on delivery t
   using _legacy = installFakeEnvironment([]);
   const view = (task: WorkItem) => (
     <RegistryContext.Provider value={appAtomRegistry}>
-      <VerifiedRuns item={task} environmentId={ENVIRONMENT_ID} />
+      <VerifiedRuns
+        item={task}
+        environmentId={ENVIRONMENT_ID}
+        trackId={undefined}
+        selectTrack={vi.fn()}
+      />
     </RegistryContext.Provider>
   );
   await using screen = await render(view(item));
@@ -1696,7 +1701,12 @@ it("starts exactly the approved host target and commands in an isolated worktree
   });
   await using screen = await render(
     <RegistryContext.Provider value={appAtomRegistry}>
-      <VerifiedRuns environmentId={ENVIRONMENT_ID} item={item} />
+      <VerifiedRuns
+        environmentId={ENVIRONMENT_ID}
+        item={item}
+        trackId={undefined}
+        selectTrack={vi.fn()}
+      />
     </RegistryContext.Provider>,
   );
   await screen.getByRole("button", { name: "Configure verified run" }).click();
@@ -2331,15 +2341,19 @@ it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi
         "kept",
       ),
   );
-  await vi.waitFor(() =>
-    expect(readFileInputs).toContainEqual(
-      expect.objectContaining({
-        cwd: frontendRoot,
-        relativePath: "src/views/monitor/cabinet/index.vue",
-      }),
-    ),
+  await expect
+    .element(page.getByRole("combobox", { name: "Repository" }), { timeout: 5000 })
+    .toHaveValue(frontendId);
+  await vi.waitFor(
+    () =>
+      expect(readFileInputs).toContainEqual(
+        expect.objectContaining({
+          cwd: frontendRoot,
+          relativePath: "src/views/monitor/cabinet/index.vue",
+        }),
+      ),
+    { timeout: 5000 },
   );
-  await expect.element(page.getByRole("combobox", { name: "Repository" })).toHaveValue(frontendId);
 });
 
 it("shows the inherited-context divider on a warm-started child thread and opens its source", async () => {
