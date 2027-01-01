@@ -57,7 +57,11 @@ export const projectFaviconUrlAtom = createProjectFaviconUrlAtomFamily({
   projectClones: environmentProjectCloneListAtom,
 });
 
-const revisionedAssetUrl = makeRevisionedAssetUrlFamily(assetEnvironment.createUrl);
+const revisionedAssetUrl = makeRevisionedAssetUrlFamily(
+  assetEnvironment.createUrl,
+  Date.now,
+  assetEnvironment.visibleAtom,
+);
 
 // Only immutable attachments may share a decrypted file without a host revision.
 type NoiseFile = string | WorkspaceFileResource;
