@@ -2198,6 +2198,148 @@ it.effect.each([false])(
     }),
 );
 
+it.effect("disabling incremental review during a submission keeps the previous checkpoint", () =>
+  Effect.gen(function* () {
+    const head = "b".repeat(40);
+    const entered = yield* Deferred.make<void>();
+    const sent = yield* Deferred.make<void>();
+    const { service, settings } = yield* makePullRequestServiceHarness({
+      settings: { ...DEFAULT_SERVER_SETTINGS, incrementalPrReviewEnabled: true },
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider("github", {
+          getRoutingIdentity: () => Effect.succeed({ accountId: "7", viewer: "octocat" }),
+          getChangeRequest: () => Effect.succeed({ ...hostedChangeRequest("Body"), headSha: head }),
+          submitReview: () =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(sent))),
+        }),
+      ],
+    });
+    const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
+    const recordReview = yield* service.reviewProgress(ref);
+    const review = yield* service
+      .submitReview({
+        ...ref,
+        expectedHeadSha: head,
+        recordReview,
+        verdict: "comment",
+        body: "Reviewed",
+        comments: [],
+      })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(entered);
+    yield* settings.updateSettings({ incrementalPrReviewEnabled: false });
+    yield* Deferred.succeed(sent, undefined);
+    assert.equal(yield* Fiber.join(review), "unverified");
+    yield* Effect.flip(service.reviewProgress(ref));
+    yield* settings.updateSettings({ incrementalPrReviewEnabled: true });
+    assert.isNull((yield* service.reviewProgress(ref)).sha);
+    yield* Effect.flip(service.markReviewed({ ...ref, checkpoint: recordReview, sha: head }));
+  }),
+);
+
+it.effect(
+  "isolates incremental review checkpoints and refuses stale receipts after a newer mark",
+  () =>
+    Effect.gen(function* () {
+      const a = "a".repeat(40);
+      const b = "b".repeat(40);
+      const c = "c".repeat(40);
+      let accountId = "42";
+      let head = a;
+      let reviews = 0;
+      const posted = yield* Deferred.make<void>();
+      const receipt = yield* Deferred.make<void>();
+      const provider = fakePullRequestProvider("github");
+      const options = {
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider("github", {
+            capabilities: { ...provider.capabilities, compareCommits: true },
+            getRoutingIdentity: () => Effect.succeed({ accountId, viewer: "same-login" }),
+            getViewerPermissions: (input) =>
+              provider
+                .getViewerPermissions(input)
+                .pipe(Effect.map((permissions) => ({ ...permissions, headSha: head }))),
+            getChangeRequest: () =>
+              Effect.succeed({ ...hostedChangeRequest("Body"), headSha: head }),
+            getChangeRequestActivity: () =>
+              Effect.succeed({
+                commits: [],
+                comments: [],
+                commentCount: 0,
+                reviewThreads: [],
+                commentsTruncated: false,
+              }),
+            compareCommits: ({ from, to }) =>
+              Effect.succeed({
+                historyRewritten: false,
+                patch: `${from}..${to}`,
+                truncated: false,
+                nextCursor: null,
+              }),
+            submitReview: () =>
+              Effect.gen(function* () {
+                reviews++;
+                yield* Deferred.succeed(posted, undefined);
+                yield* Deferred.await(receipt);
+              }),
+          }),
+        ],
+      };
+      const reference = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
+      const disabled = yield* makeService(options);
+      yield* Effect.flip(disabled.reviewProgress(reference));
+      const service = yield* makeService({
+        ...options,
+        settings: { ...DEFAULT_SERVER_SETTINGS, incrementalPrReviewEnabled: true },
+      });
+      const checkpoint = yield* service.reviewProgress(reference);
+      assert.isNull(checkpoint.sha);
+      assert.equal(yield* service.markReviewed({ ...reference, checkpoint, sha: a }), "saved");
+      const marked = yield* service.reviewProgress(reference);
+      assert.equal(marked.sha, a);
+      accountId = "43";
+      assert.isNull((yield* service.reviewProgress(reference)).sha);
+      yield* Effect.flip(service.markReviewed({ ...reference, checkpoint: marked, sha: a }));
+      accountId = "42";
+      assert.isNull((yield* service.reviewProgress({ ...reference, number: 2 })).sha);
+      head = b;
+      // The saved commit isn't on the current activity page.
+      const delta = yield* service.compare({ ...reference, checkpoint: marked, from: a, to: b });
+      assert.equal(delta.patch, `${a}..${b}`);
+      yield* Effect.flip(service.compare({ ...reference, checkpoint: marked, from: c, to: b }));
+      const approval = {
+        ...reference,
+        expectedHeadSha: b,
+        verdict: "approve" as const,
+        comments: [],
+        body: "",
+        recordReview: marked,
+      };
+      const inFlight = yield* service.submitReview(approval).pipe(Effect.forkChild);
+      yield* Deferred.await(posted);
+      head = c;
+      assert.equal(
+        yield* service.markReviewed({ ...reference, checkpoint: marked, sha: c }),
+        "saved",
+      );
+      yield* Deferred.succeed(receipt, undefined);
+      assert.equal(yield* Fiber.join(inFlight), "conflict");
+      const current = yield* service.reviewProgress(reference);
+      assert.equal(current.sha, c);
+      yield* Effect.flip(service.submitReview({ ...approval, recordReview: current }));
+      assert.equal(reviews, 1);
+      assert.equal(
+        yield* service.submitReview({ ...approval, expectedHeadSha: c, recordReview: current }),
+        "saved",
+      );
+      assert.equal((yield* service.reviewProgress(reference)).revision, current.revision + 1);
+    }),
+);
+
 it.effect.each([
   { source: "the permission read", withPermissions: true },
   { source: "a read of the change request", withPermissions: false },

@@ -248,6 +248,7 @@ import Migration0228 from "./Migrations/228_SharedSessionSubagentIndexes.ts";
 import Migration0229 from "./Migrations/229_LaunchNotices.ts";
 import Migration0230 from "./Migrations/230_VerificationRuns.ts";
 import Migration0231 from "./Migrations/231_ScheduledTaskSilentWhenNoOp.ts";
+import Migration0232 from "./Migrations/232_PullRequestReviewProgress.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -484,6 +485,7 @@ const migrationEntries = [
   [229, "LaunchNotices", Migration0229],
   [230, "VerificationRuns", Migration0230],
   [231, "ScheduledTaskSilentWhenNoOp", Migration0231],
+  [232, "PullRequestReviewProgress", Migration0232],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

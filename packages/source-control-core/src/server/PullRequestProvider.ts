@@ -613,6 +613,25 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ProviderViewerPermissions, PullRequestProviderError>;
 
+  readonly getReviewIdentity?: (
+    input: ProviderRepositoryRef,
+  ) => Effect.Effect<
+    { readonly accountId: string; readonly viewer: string },
+    PullRequestProviderError
+  >;
+
+  readonly compareCommits?: (
+    input: ProviderRepositoryRef & {
+      readonly number: number;
+      readonly from: string;
+      readonly to: string;
+      readonly cursor?: string | undefined;
+    },
+  ) => Effect.Effect<
+    ProviderDiffSlice & { readonly historyRewritten: boolean },
+    PullRequestProviderError
+  >;
+
   readonly getDiff: (
     input: ProviderRepositoryRef & {
       readonly number: number;

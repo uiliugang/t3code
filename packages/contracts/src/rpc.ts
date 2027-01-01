@@ -454,6 +454,11 @@ import {
   PullRequestChecks,
   PullRequestDiffFileContentsInput,
   PullRequestDiffFileContentsResult,
+  PullRequestReviewProgress,
+  PullRequestCompareInput,
+  PullRequestComparison,
+  PullRequestMarkReviewedInput,
+  PullRequestReviewSaveResult,
   PullRequestFilesViewedResult,
   PullRequestInvalidateInput,
   PullRequestRefreshSignal,
@@ -1108,6 +1113,9 @@ export const WS_METHODS = {
   threadPredictMessage: "thread.predictMessage",
   pullRequestsThreadComments: "pullRequests.threadComments",
   pullRequestsDiffFileContents: "pullRequests.diffFileContents",
+  pullRequestsReviewProgress: "pullRequests.reviewProgress",
+  pullRequestsCompare: "pullRequests.compare",
+  pullRequestsMarkReviewed: "pullRequests.markReviewed",
   pullRequestsFilesViewed: "pullRequests.filesViewed",
   pullRequestsChangeBreakdown: "pullRequests.changeBreakdown",
   pullRequestsSetFilesViewed: "pullRequests.setFilesViewed",
@@ -2286,6 +2294,24 @@ const WsPullRequestsDiffFileContentsRpc = Rpc.make(WS_METHODS.pullRequestsDiffFi
   error: PullRequestRpcError,
 });
 
+const WsPullRequestsReviewProgressRpc = Rpc.make(WS_METHODS.pullRequestsReviewProgress, {
+  payload: PullRequestRef,
+  success: PullRequestReviewProgress,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsCompareRpc = Rpc.make(WS_METHODS.pullRequestsCompare, {
+  payload: PullRequestCompareInput,
+  success: PullRequestComparison,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsMarkReviewedRpc = Rpc.make(WS_METHODS.pullRequestsMarkReviewed, {
+  payload: PullRequestMarkReviewedInput,
+  success: PullRequestReviewSaveResult,
+  error: PullRequestRpcError,
+});
+
 const WsPullRequestsFilesViewedRpc = Rpc.make(WS_METHODS.pullRequestsFilesViewed, {
   payload: PullRequestRef,
   success: PullRequestFilesViewedResult,
@@ -2337,7 +2363,7 @@ const WsPullRequestsUpdateCommentRpc = Rpc.make(WS_METHODS.pullRequestsUpdateCom
 
 const WsPullRequestsSubmitReviewRpc = Rpc.make(WS_METHODS.pullRequestsSubmitReview, {
   payload: PullRequestSubmitReviewInput,
-  success: Schema.Void,
+  success: Schema.UndefinedOr(PullRequestReviewSaveResult),
   error: PullRequestRpcError,
 });
 
@@ -4177,6 +4203,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadPredictMessageRpc,
   WsPullRequestsThreadCommentsRpc,
   WsPullRequestsDiffFileContentsRpc,
+  WsPullRequestsReviewProgressRpc,
+  WsPullRequestsCompareRpc,
+  WsPullRequestsMarkReviewedRpc,
   WsPullRequestsFilesViewedRpc,
   WsPullRequestsChangeBreakdownRpc,
   WsPullRequestsSetFilesViewedRpc,

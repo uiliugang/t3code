@@ -300,6 +300,7 @@ export type PullRequestReferenceSigil = typeof PullRequestReferenceSigil.Type;
 
 export const PullRequestCapabilities = Schema.Struct({
   diff: Schema.Boolean,
+  compareCommits: Schema.optional(Schema.Boolean),
   comment: Schema.Boolean,
   actions: ForwardCompatibleArray(PullRequestAction),
   mergeMethods: ForwardCompatibleArray(PullRequestMergeMethod),
@@ -916,6 +917,55 @@ export const PullRequestDiffResult = Schema.Struct({
 });
 export type PullRequestDiffResult = typeof PullRequestDiffResult.Type;
 
+const ReviewSha = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+
+export const PullRequestReviewCheckpoint = Schema.Struct({
+  accountId: TrimmedNonEmptyString,
+  epoch: TrimmedNonEmptyString,
+  revision: NonNegativeInt,
+});
+export type PullRequestReviewCheckpoint = typeof PullRequestReviewCheckpoint.Type;
+
+export const PullRequestReviewProgress = Schema.Struct({
+  ...PullRequestReviewCheckpoint.fields,
+  host: TrimmedNonEmptyString,
+  sha: Schema.NullOr(ReviewSha),
+  viewer: TrimmedNonEmptyString,
+});
+export type PullRequestReviewProgress = typeof PullRequestReviewProgress.Type;
+
+export const PullRequestMarkReviewedInput = Schema.Struct({
+  ...PullRequestRef.fields,
+  checkpoint: PullRequestReviewCheckpoint,
+  sha: ReviewSha,
+});
+export type PullRequestMarkReviewedInput = typeof PullRequestMarkReviewedInput.Type;
+
+export const PullRequestReviewSaveResult = Schema.Literals([
+  "saved",
+  "conflict",
+  "unverified",
+  "failed",
+]);
+export type PullRequestReviewSaveResult = typeof PullRequestReviewSaveResult.Type;
+
+export const PullRequestCompareInput = Schema.Struct({
+  ...PullRequestRef.fields,
+  from: ReviewSha,
+  to: ReviewSha,
+  checkpoint: Schema.optional(PullRequestReviewCheckpoint),
+  cursor: Schema.optional(TrimmedNonEmptyString),
+});
+export type PullRequestCompareInput = typeof PullRequestCompareInput.Type;
+
+export const PullRequestComparison = Schema.Struct({
+  ...PullRequestDiffResult.fields,
+  historyRewritten: Schema.Boolean,
+  threads: Schema.Array(PullRequestReviewThread),
+  threadsIncomplete: Schema.Boolean,
+});
+export type PullRequestComparison = typeof PullRequestComparison.Type;
+
 export const PullRequestDiffFileContentsInput = Schema.Struct({
   ...PullRequestRef.fields,
   commit: Schema.optional(TrimmedNonEmptyString),
@@ -1072,6 +1122,7 @@ export type PullRequestReviewCommentDraft = typeof PullRequestReviewCommentDraft
 
 export const PullRequestSubmitReviewInput = Schema.Struct({
   ...PullRequestRef.fields,
+  recordReview: Schema.optional(PullRequestReviewCheckpoint),
   /** Reviews refuse when the head commit is no longer this one. */
   expectedHeadSha: Schema.optional(TrimmedNonEmptyString),
   verdict: PullRequestReviewVerdict,

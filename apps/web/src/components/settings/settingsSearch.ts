@@ -687,6 +687,13 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("streaming screen sharing privacy secrets")],
   },
   {
+    id: "incremental-pr-review",
+    title: msg("Incremental PR review"),
+    to: "/settings/labs",
+    searchTerms: [msg("pull request compare commits since last review")],
+    environmentOnly: true,
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -2436,7 +2443,12 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "remote-browsing", "meituan-integration-beta"],
+    rows: [
+      "incremental-pr-review",
+      "thread-popout-windows",
+      "remote-browsing",
+      "meituan-integration-beta",
+    ],
   },
   about: {
     title: msg("App"),

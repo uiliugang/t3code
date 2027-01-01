@@ -27,6 +27,7 @@ import { definition } from "../shared/definition.ts";
 
 const CAPABILITIES: PullRequestCapabilities = {
   diff: true,
+  compareCommits: true,
   comment: true,
   actions: [...definition.changeRequestActions],
   mergeMethods: ["merge", "squash", "rebase"],
@@ -399,6 +400,8 @@ export const make = Effect.gen(function* () {
             cli.configuredWebOrigin!(input).pipe(Effect.mapError(fail("configuredWebOrigin"))),
         }),
 
+    getReviewIdentity: (input) =>
+      cli.getReviewIdentity(input).pipe(Effect.mapError(fail("getReviewIdentity"))),
     getViewer: (input) => cli.getViewerUsername(input).pipe(Effect.mapError(fail("getViewer"))),
 
     listChangeRequests: (input) =>
@@ -671,6 +674,8 @@ export const make = Effect.gen(function* () {
 
     forgetChangeRequestReads,
 
+    compareCommits: (input) =>
+      cli.compareCommits(input).pipe(Effect.mapError(fail("compareCommits"))),
     getDiff: (input) => cli.getMergeRequestDiff(input).pipe(Effect.mapError(fail("getDiff"))),
 
     getDiffFileContents: (input) =>
