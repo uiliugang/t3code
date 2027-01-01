@@ -262,7 +262,9 @@ export function clientRpcRequiredScopes(
       AuthFilesystemReadScope,
       AuthTerminalReadScope,
       AuthOrchestrationOperateScope,
-      ...(["write", "cleanup", "confirm"].includes(String(type)) ? [AuthFilesystemWriteScope] : []),
+      ...(["write", "cleanup", "confirm", "confirmExpansion"].includes(String(type))
+        ? [AuthFilesystemWriteScope]
+        : []),
       ...(type === "run" ? [AuthTerminalOperateScope] : []),
       ...(type === "preview" ? [AuthPreviewOperateScope] : []),
     ];

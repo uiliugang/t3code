@@ -78,7 +78,7 @@ describe("RPC authorization scopes", () => {
     const scopes = (type: string) =>
       clientRpcRequiredScopes(WS_METHODS.runtimeDebugAct, { request: { type } });
     expect(scopes("report")).toEqual([...read, AuthOrchestrationOperateScope]);
-    for (const action of ["confirm", "write", "cleanup"])
+    for (const action of ["confirm", "write", "cleanup", "confirmExpansion"])
       expect(scopes(action)).toEqual([
         ...read,
         AuthOrchestrationOperateScope,

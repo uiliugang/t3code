@@ -39,6 +39,7 @@ import { skillReloadRefresh } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
+  type ChatImageAttachment,
   type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
@@ -66,7 +67,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { createModelSelection } from "@t3tools/shared/model";
+import { createModelSelection, providerTextGenerationAcceptsImages } from "@t3tools/shared/model";
 import { type SetStateAction, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -694,9 +695,18 @@ export function useComposerSend(input: ComposerSendInput) {
         input.runtimeDebug.show();
         return;
       }
+      if (countPreparingComposerImages(composerTargetKey(composerDraftTarget)) > 0) {
+        toastManager.add({
+          type: "warning",
+          title: m(
+            msg(
+              "Debugging can't send while attached images are still preparing. Wait for them to finish, then send again. Your draft was not changed.",
+            ),
+          ),
+        });
+        return;
+      }
       if (
-        countPreparingComposerImages(composerTargetKey(composerDraftTarget)) > 0 ||
-        ctx.images.length ||
         ctx.files.length ||
         ctx.previewAnnotations.length ||
         ctx.reviewComments.length ||
@@ -715,6 +725,18 @@ export function useComposerSend(input: ComposerSendInput) {
         });
         return;
       }
+      const debugImages = ctx.images;
+      if (debugImages.length > 0 && !providerTextGenerationAcceptsImages(ctx.selectedProvider)) {
+        toastManager.add({
+          type: "warning",
+          title: m(
+            msg(
+              "Debugging cannot analyze images on the selected model channel. Remove the images or choose another model. Your draft was not changed.",
+            ),
+          ),
+        });
+        return;
+      }
       if (
         isLocalDraftThread &&
         ((resolvedEnvMode !== "local" && !resolvedWorktreePath) ||
@@ -728,9 +750,51 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       const problem = [promptAtSend, ...ctx.terminalContexts.map((c) => c.text)].join("\n").trim();
       if (!problem || !input.runtimeDebug.validateTarget()) return;
+      const debugImageIds = debugImages.map((image) => image.id);
+      const debugImagesUnchanged = () => {
+        const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+        const ids = draft?.images.map((image) => image.id) ?? [];
+        return (
+          ids.length === debugImageIds.length &&
+          ids.every((id, index) => id === debugImageIds[index])
+        );
+      };
       const ref = scopeThreadRef(environmentId, activeThread.id);
       const { result, draftReady, sameRoute } = await waitBeforeSend(
         (async () => {
+          let uploadedImages: ReadonlyArray<ChatImageAttachment> | undefined;
+          if (debugImages.length > 0) {
+            for (const image of debugImages) {
+              const upload =
+                readAttachmentUpload(image.id)?.status === "failed"
+                  ? retryAttachmentUpload
+                  : startAttachmentUpload;
+              upload({ environmentId, image, draftTarget: composerDraftTarget });
+            }
+            await refreshExpiredAttachmentUploads({
+              environmentId,
+              images: debugImages,
+              draftTarget: composerDraftTarget,
+            });
+            const uploaded = getUploadedAttachments({ environmentId, images: debugImages });
+            if (
+              uploaded === null ||
+              uploaded.length !== debugImages.length ||
+              uploaded.some((attachment) => attachment.type !== "image")
+            ) {
+              toastManager.add({
+                type: "warning",
+                title: m(
+                  msg(
+                    "Debugging could not prepare the attached images. Check the upload and try again. Your draft was not changed.",
+                  ),
+                ),
+              });
+              return false;
+            }
+            uploadedImages = uploaded as ReadonlyArray<ChatImageAttachment>;
+            if (!sendTargetUnchanged() || !debugImagesUnchanged()) return false;
+          }
           if (isLocalDraftThread) {
             const created = await createDebugThread({
               environmentId,
@@ -747,12 +811,13 @@ export function useComposerSend(input: ComposerSendInput) {
             });
             if (created._tag === "Failure" || !sendTargetUnchanged()) return false;
           }
-          return input.runtimeDebug.submit(problem, ctx.selectedModelSelection);
+          return input.runtimeDebug.submit(problem, ctx.selectedModelSelection, uploadedImages);
         })(),
       );
       if (result && draftReady && sameRoute) {
         clearComposerDraftContent(composerDraftTarget);
         writeToEditor("");
+        if (debugImages.length > 0) releaseDraftAttachments(debugImages);
         if (isLocalDraftThread) {
           markPromotedDraftThreadByRef(ref);
           await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });

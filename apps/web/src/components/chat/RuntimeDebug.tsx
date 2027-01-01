@@ -9,6 +9,7 @@ import {
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   AuthPreviewOperateScope,
+  type ChatImageAttachment,
   type DebugPlan,
   type ModelSelection,
   type RuntimeDebugAction,
@@ -91,11 +92,16 @@ export function useRuntimeDebug(
     }
     return true;
   };
-  const submit = async (problem: string, model: ModelSelection) => {
+  const submit = async (
+    problem: string,
+    model: ModelSelection,
+    attachments?: ReadonlyArray<ChatImageAttachment>,
+  ) => {
     if (!problem.trim() || busy) return false;
+    const images = attachments === undefined || attachments.length === 0 ? {} : { attachments };
     if (active) {
       setOpen(route);
-      return act({ type: "report", source: "manual", evidence: problem });
+      return act({ type: "report", source: "manual", evidence: problem, ...images });
     }
     if (!selected || !validateTarget()) return false;
     const ok = await act({
@@ -105,6 +111,7 @@ export function useRuntimeDebug(
       target: selected.target.trim(),
       repository: selected.repository.trim(),
       file: selected.file.trim(),
+      ...images,
     });
     if (ok) setOpen(route);
     return ok;
@@ -214,7 +221,7 @@ export function useRuntimeDebug(
         ) : null}
         {error && opened !== route ? <span role="alert">{error}</span> : null}
         {selected ? (
-          <p className="w-full text-muted-foreground">{gt`Send a symptom and relevant text. Redacted evidence and the selected source file go to this model. No edits or commands until approved.`}</p>
+          <p className="w-full text-muted-foreground">{gt`Describe the problem. The model receives redacted evidence, selected source files and any attached images. Check images for sensitive information before sending. Edits and commands require approval.`}</p>
         ) : null}
       </div>
     ) : null;
@@ -235,12 +242,32 @@ function PlanView({ plan, file }: { plan: DebugPlan; file: string }) {
       <h3 className="font-medium">
         {plan.kind === "probe" ? gt`Temporary logging` : gt`Permanent fix`}
       </h3>
+      {plan.files?.length ? (
+        <p>
+          {gt`Files`}: <code>{plan.files.map((entry) => entry.path).join(", ")}</code>
+        </p>
+      ) : null}
+      {plan.kind === "probe" && plan.fields?.length ? (
+        <p>
+          {gt`Observed fields`}: <code>{plan.fields.join(", ")}</code>
+        </p>
+      ) : null}
+      {(plan.runs ?? 1) > 1 ? (
+        <p>
+          {gt`Remaining rounds`}: {plan.runs}
+        </p>
+      ) : null}
       {plan.edits.map((edit) => (
-        <div key={edit.line}>
+        <div key={`${edit.file ?? plan.file}:${edit.line}`}>
           <code>
-            {file}:{edit.line}
+            {edit.file ?? file}:{edit.line}
           </code>
           <p>{edit.purpose}</p>
+          {edit.fields?.length ? (
+            <p className="text-xs text-muted-foreground">
+              {gt`Fields`}: {edit.fields.join(", ")}
+            </p>
+          ) : null}
           <pre className="my-1 whitespace-pre-wrap rounded-md bg-muted p-2 text-xs">
             {plan.kind === "fix" ? "- " + edit.before + "\n" : ""}
             {"+ " + edit.after}
@@ -261,6 +288,91 @@ function PlanView({ plan, file }: { plan: DebugPlan; file: string }) {
         </>
       ) : null}
     </section>
+  );
+}
+
+function ExpansionChanges({ base, next }: { base: DebugPlan; next: DebugPlan }) {
+  const gt = useGT();
+  const changes: Array<{ key: string; label: string; detail: string }> = [];
+  const baseFields = new Set(base.fields ?? []);
+  const addedFields = (next.fields ?? []).filter((field) => !baseFields.has(field));
+  if (addedFields.length)
+    changes.push({
+      key: "fields",
+      label: gt`New fields`,
+      detail: addedFields.join(", "),
+    });
+  const baseFiles = new Set([
+    ...(base.files ?? []).map((entry) => entry.path),
+    ...base.edits.map((edit) => edit.file ?? base.file),
+  ]);
+  const addedFiles = [
+    ...new Set([
+      ...(next.files ?? []).map((entry) => entry.path),
+      ...next.edits.map((edit) => edit.file ?? next.file),
+    ]),
+  ].filter((file) => !baseFiles.has(file));
+  if (addedFiles.length)
+    changes.push({ key: "files", label: gt`Added files`, detail: addedFiles.join(", ") });
+  const baseEdits = new Map(
+    base.edits.map((edit) => [`${edit.file ?? base.file}:${edit.line}`, edit]),
+  );
+  const changedLocations = [
+    ...new Set(
+      next.edits
+        .filter((edit) => {
+          const key = `${edit.file ?? next.file}:${edit.line}`;
+          const previous = baseEdits.get(key);
+          return (
+            !previous ||
+            previous.after !== edit.after ||
+            previous.before !== edit.before ||
+            previous.action !== edit.action ||
+            (previous.fields ?? []).join(",") !== (edit.fields ?? []).join(",")
+          );
+        })
+        .map((edit) => `${edit.file ?? next.file}:${edit.line}`),
+    ),
+  ];
+  if (changedLocations.length)
+    changes.push({
+      key: "edits",
+      label: gt`Added or changed locations`,
+      detail: changedLocations.join(", "),
+    });
+  if (next.deadline !== base.deadline)
+    changes.push({
+      key: "deadline",
+      label: gt`Deadline`,
+      detail: new Date(next.deadline).toLocaleString(),
+    });
+  if ((next.runs ?? 1) !== (base.runs ?? 1))
+    changes.push({
+      key: "runs",
+      label: gt`Rounds`,
+      detail: String(next.runs ?? 1),
+    });
+  if (next.command !== base.command || next.browser !== base.browser)
+    changes.push({
+      key: "command",
+      label: next.browser ? gt`Browser steps` : gt`Command`,
+      detail: next.command,
+    });
+  return (
+    <div className="space-y-1">
+      <h4 className="font-medium">{gt`Changes`}</h4>
+      {changes.length ? (
+        <ul className="list-disc space-y-1 ps-5">
+          {changes.map((change) => (
+            <li key={change.key}>
+              {change.label}: <code className="whitespace-pre-wrap">{change.detail}</code>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>{gt`The updated plan keeps the same boundaries. Review the complete scope below.`}</p>
+      )}
+    </div>
   );
 }
 
@@ -286,7 +398,10 @@ function DebugDetails({
   end: () => Promise<void>;
 }) {
   const gt = useGT();
-  const [file, setFile] = useState(s.file);
+  const initialFiles =
+    s.plan?.files?.map((entry) => entry.path) ??
+    (s.files?.length ? s.files : s.file ? [s.file] : []);
+  const [sourceText, setSourceText] = useState(initialFiles.join("\n"));
   const [command, setCommand] = useState(
     (s.plan?.browser ? undefined : s.plan?.command) ??
       s.rounds.findLast((r) => r.source === "terminal")?.command ??
@@ -298,18 +413,41 @@ function DebugDetails({
       "",
   );
   const [note, setNote] = useState("");
+  const [browserOutput, setBrowserOutput] = useState(s.plan?.browser ?? false);
+  const [extendDeadline, setExtendDeadline] = useState(false);
+  const [additionalRounds, setAdditionalRounds] = useState(0);
   const { phase, plan } = s;
   const active = enabled && phase !== "ended";
   const problem = s.cleanup === "manual" || s.cleanup === "unknown";
+  const selectedFiles = sourceText
+    .split(/[\n,]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const file = selectedFiles[0] ?? "";
   const analyze = (intent: "review" | "probe" | "fix", browser = false) =>
     void act({
       type: "analyze",
       intent,
-      file: file.trim(),
+      file,
+      ...(selectedFiles.length > 1 ? { files: selectedFiles } : {}),
       command: browser ? steps.trim() : command.trim(),
       browser,
       instructions: note,
     });
+  const expand = () => {
+    if (!plan || !file) return;
+    void act({
+      type: "expand",
+      intent: "probe",
+      file,
+      ...(selectedFiles.length > 1 ? { files: selectedFiles } : {}),
+      command: browserOutput ? steps.trim() : command.trim(),
+      browser: browserOutput,
+      instructions: note,
+      extendDeadline,
+      additionalRounds,
+    });
+  };
   const launch = async (cmd: string, browser = false) => {
     if (browser) {
       if (
@@ -348,6 +486,20 @@ function DebugDetails({
     unverified: gt`Unverified`,
     aborted: gt`Verification aborted`,
   };
+  const notices: Record<string, string> = {
+    "Scope change declined. Original plan unchanged.": gt`Scope change declined. Original plan unchanged.`,
+    "Scope confirmed. Allow the file change to apply it.": gt`Scope confirmed. Allow the file change to apply it.`,
+    "Scope expanded. Temporary logging remains active.": gt`Scope expanded. Temporary logging remains active.`,
+    "No safe scope change proposed. Check the evidence, files and requested scope.": gt`No safe scope change proposed. Check the evidence, files and requested scope.`,
+    "Plan declined.": gt`Plan declined.`,
+    "Stopped.": gt`Stopped.`,
+    "Stopped. Check cleanup before starting another run.": gt`Stopped. Check cleanup before starting another run.`,
+    "Verification aborted.": gt`Verification aborted.`,
+    "Plan expired. Verification aborted.": gt`Plan expired. Verification aborted.`,
+    "Permanent change applied. Repeat the original steps.": gt`Permanent change applied. Repeat the original steps.`,
+    "Finished one run. Analyze the observed result.": gt`Finished one run. Analyze the observed result.`,
+    "Access ended.": gt`Access ended.`,
+  };
   const cleanup = {
     none: gt`No temporary edits`,
     clean: gt`Cleaned up`,
@@ -370,13 +522,12 @@ function DebugDetails({
         </p>
       ) : null}
       <p role="status">
-        {cleanup[s.cleanup]} {s.notice}
+        {cleanup[s.cleanup]} {Object.hasOwn(notices, s.notice) ? notices[s.notice] : s.notice}
       </p>
       {s.details ? (
         <pre className="whitespace-pre-wrap">
-          {s.file}
-          {"\n"}
-          {s.details}
+          {s.files?.length ? s.files.join("\n") : s.file}
+          {s.details ? "\n" + s.details : ""}
         </pre>
       ) : null}
       {problem ? (
@@ -453,13 +604,35 @@ function DebugDetails({
         </>
       ) : null}
       {plan && (enabled || problem) ? <PlanView plan={plan} file={s.file} /> : null}
+      {plan && s.expansion && (enabled || problem) ? (
+        <section className="space-y-2 rounded-lg border p-3">
+          <h3 className="font-medium">{gt`Scope change awaiting confirmation`}</h3>
+          <ExpansionChanges base={plan} next={s.expansion} />
+          <h4 className="font-medium">{gt`Full updated scope`}</h4>
+          <PlanView plan={s.expansion} file={s.expansion.file} />
+          {active && operate && !problem ? (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                disabled={!write}
+                onClick={() => void act({ type: "confirmExpansion", planId: s.expansion!.id })}
+              >{gt`Confirm scope change`}</Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void act({ type: "rejectExpansion", planId: s.expansion!.id })}
+              >{gt`Decline scope change`}</Button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
       {active && operate && !problem ? (
         <div className="space-y-3">
           {plan && (phase === "proposed" || phase === "approved") ? (
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
-                disabled={!write}
+                disabled={!write || !!s.expansion}
                 onClick={() =>
                   void act({ type: phase === "proposed" ? "confirm" : "write", planId: plan.id })
                 }
@@ -475,7 +648,7 @@ function DebugDetails({
           ) : null}
           {phase === "armed" && plan ? (
             <Button
-              disabled={plan.browser ? !preview : !terminal}
+              disabled={(plan.browser ? !preview : !terminal) || !!s.expansion}
               onClick={() => void launch(plan.command, plan.browser)}
             >{gt`Approve command and run once`}</Button>
           ) : null}
@@ -525,16 +698,17 @@ function DebugDetails({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={!write || !steps.trim() || !file.trim()}
+                      disabled={!write || !steps.trim() || !file}
                       onClick={() => analyze("probe", true)}
                     >{gt`Propose browser logs`}</Button>
                   </div>
                 </details>
               ) : null}
-              <Input
-                value={file}
-                onChange={(e) => setFile(e.target.value)}
-                placeholder={gt`Relative source path (optional)`}
+              <Textarea
+                rows={2}
+                value={sourceText}
+                onChange={(e) => setSourceText(e.target.value)}
+                placeholder={gt`Relative JS/TS source paths, one per line`}
               />
               <Input
                 value={command}
@@ -559,20 +733,96 @@ function DebugDetails({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!write || !terminal || !file.trim() || !command.trim()}
+                  disabled={!write || !terminal || !file || !command.trim()}
                   onClick={() => analyze("probe")}
                 >{gt`Propose temporary logs`}</Button>
                 {s.rounds.at(-1)?.assessment?.causes.some((c) => c.status === "confirmed") ? (
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!write || !file.trim()}
+                    disabled={!write || !file}
                     onClick={() => analyze("fix")}
                   >{gt`Propose fix`}</Button>
                 ) : null}
               </div>
-              <p className="text-xs text-muted-foreground">{gt`For temporary logs, enter a JS or TS file and a single Node.js command. You can also use the project browser or terminal and add your observations here.`}</p>
+              <p className="text-xs text-muted-foreground">{gt`For temporary logs, enter one or more JS or TS files and a single Node.js command. You can also use the project browser or terminal and add your observations here.`}</p>
             </>
+          ) : null}
+          {plan?.kind === "probe" &&
+          !s.expansion &&
+          ["proposed", "approved", "armed"].includes(phase) ? (
+            <details className="space-y-2 rounded-lg border p-3">
+              <summary className="cursor-pointer font-medium">{gt`Adjust scope and confirm again`}</summary>
+              <p className="text-xs text-muted-foreground">{gt`Adding files, fields or locations, changing output, extending the deadline or adding rounds requires a new confirmation. The current plan stays active until you confirm the change.`}</p>
+              <Textarea
+                rows={2}
+                value={sourceText}
+                onChange={(e) => setSourceText(e.target.value)}
+                placeholder={gt`Relative JS/TS source paths, one per line`}
+              />
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={browserOutput}
+                  onChange={(e) => setBrowserOutput(e.target.checked)}
+                />
+                {gt`Use built-in browser output`}
+              </label>
+              {browserOutput ? (
+                <Textarea
+                  rows={3}
+                  value={steps}
+                  onChange={(e) => setSteps(e.target.value)}
+                  placeholder={gt`Browser steps, ending with read`}
+                />
+              ) : (
+                <Input
+                  value={command}
+                  onChange={(e) => setCommand(e.target.value)}
+                  placeholder={gt`One reproduction command`}
+                />
+              )}
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={extendDeadline}
+                    onChange={(e) => setExtendDeadline(e.target.checked)}
+                  />
+                  {gt`Extend collection to 10 minutes from confirmation`}
+                </label>
+                <label className="flex items-center gap-2">
+                  {gt`Additional rounds`}
+                  <Input
+                    type="number"
+                    min={0}
+                    max={3}
+                    className="w-20"
+                    value={additionalRounds}
+                    onChange={(e) =>
+                      setAdditionalRounds(Math.max(0, Math.min(3, Number(e.target.value) || 0)))
+                    }
+                  />
+                </label>
+              </div>
+              <Textarea
+                rows={2}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder={gt`Describe the scope change, for example add an elapsed field or another output location`}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={
+                  !write ||
+                  !file ||
+                  !(browserOutput ? steps.trim() : command.trim()) ||
+                  (!browserOutput && !terminal)
+                }
+                onClick={() => expand()}
+              >{gt`Propose scope change`}</Button>
+            </details>
           ) : null}
         </div>
       ) : null}

@@ -360,7 +360,9 @@ it("keeps diagnostic text and preparing images when debugging cannot proceed", a
   addPreparingComposerImages(draftId, [image]);
   try {
     await userEvent.keyboard("{Enter}");
-    await expect.element(page.getByText(/^Debugging accepts one model/)).toBeVisible();
+    await expect
+      .element(page.getByText(/^Debugging can't send while attached images/))
+      .toBeVisible();
     expect(getPreparingComposerImages(draftId)).toEqual([image]);
     await expect.element(editor).toHaveTextContent("diagnostic report");
   } finally {
