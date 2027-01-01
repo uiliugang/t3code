@@ -2,7 +2,20 @@ import { MessageId, type VerificationStartInput } from "@t3tools/contracts";
 import type { RepoTrack } from "./VerificationRepoTrackStore.ts";
 import type { StoredRun } from "./VerificationStore.ts";
 
-export function validAssignment({ spec, participant, repoParticipants }: VerificationStartInput) {
+export function validAssignment({
+  spec,
+  participant,
+  repoParticipants,
+  tracks,
+}: VerificationStartInput) {
+  if (spec.blindReview?.enabled && (tracks || repoParticipants || spec.optimization)) return false;
+  if (tracks)
+    return (
+      !repoParticipants &&
+      !participant &&
+      !spec.optimization &&
+      tracks.participants.length <= spec.budget.maxAttempts
+    );
   if (!repoParticipants) return !!participant;
   const writable = spec.repositories.filter((r) => !r.readOnly);
   return (

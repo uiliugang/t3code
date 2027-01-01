@@ -1,3 +1,6 @@
+import * as Schema from "effect/Schema";
+import * as Parallel from "./VerificationParallelTracks.ts";
+import { trackDetails } from "./parallelTrackResources.ts";
 import * as DateTime from "effect/DateTime";
 import {
   CommandId,
@@ -16,7 +19,7 @@ import {
   type VerificationListAttemptsResult,
   type VerificationReverifyInput,
   type VerificationRunActionInput,
-  type VerificationStartInput,
+  VerificationStartInput,
   type WorkItemError,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -33,6 +36,7 @@ import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import * as RepoTracks from "./VerificationRepoTracks.ts";
 import { executionRuns, validAssignment } from "./repoTrack.ts";
+import * as Review from "./VerificationBlindReview.ts";
 import {
   VerificationCommandApprovals,
   isVerificationError,
@@ -78,6 +82,7 @@ const conflict = new VerificationError({
   code: "conflict",
   message: "Verification has changed. Refresh the run.",
 });
+const isStartInput = Schema.is(VerificationStartInput);
 const terminal = (run: Run) => ["passed", "failed", "cancelled"].includes(run.status);
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const attemptId = (run: Run, n: number) => VerificationAttemptId.make(run.id + "-" + n);
@@ -92,6 +97,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const tracks = yield* RepoTracks.make;
   const { checks, executor } = tracks;
+  const reviewer = yield* Review.make;
   const fibers = yield* FiberMap.make<VerificationRunId, void, never>();
   const runLocks = yield* KeyedLock.make<VerificationRunId>();
   const updates = yield* PubSub.unbounded<VerificationRunId>();
@@ -109,10 +115,11 @@ const make = Effect.gen(function* () {
     yield* items.notifyVerificationChanged();
     return run;
   });
+  const parallel = yield* Parallel.make(read, changed);
   const transition = Effect.fn("VerificationService.transition")(function* (
     run: Run,
     patch: Patch,
-    attempt?: VerificationAttempt,
+    attempt?: Store.AttemptUpdate,
   ) {
     const rotateTracks =
       run.repoTracks && patch.hostBindings === null && patch.threadId === undefined;
@@ -243,8 +250,12 @@ const make = Effect.gen(function* () {
   });
   const finishStop = Effect.fn("VerificationService.finishStop")(function* (run: Run) {
     if (run.status !== "stopping") return run;
-    yield* tracks.interrupt(run);
-    yield* tracks.cleanup(run);
+    if (run.parallelStrategy) run = yield* parallel.retire(run, true);
+    else {
+      yield* reviewer.interrupt(run.id);
+      yield* tracks.interrupt(run);
+      yield* tracks.cleanup(run);
+    }
     yield* workspaces.reclaimPendingCleanups(run.id).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Verification cleanup deferred during stop", {
@@ -294,7 +305,7 @@ const make = Effect.gen(function* () {
               endedAt,
             },
           });
-          yield* enqueueRunArtifactsCleanup(stopped, {});
+          if (!stopped.parallelStrategy) yield* enqueueRunArtifactsCleanup(stopped, {});
           return stopped;
         }),
       )
@@ -330,7 +341,11 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(itemError));
     yield* PubSub.publish(updates, run.id);
-    if (run.parentRunId) yield* PubSub.publish(updates, run.parentRunId);
+    if (run.parentRunId) {
+      yield* PubSub.publish(updates, run.parentRunId);
+      if (finished.status === "passed")
+        yield* workspaces.reclaimPendingCleanups(run.parentRunId).pipe(Effect.ignore);
+    }
     if (finished.status === "failed" && !finished.baselineManifest) {
       yield* tracks.cleanup(finished);
     }
@@ -531,7 +546,7 @@ const make = Effect.gen(function* () {
   );
   const step = Effect.fn("VerificationService.step")(function* (
     run: Run,
-    attempt: VerificationAttempt,
+    attempt: Store.AttemptUpdate,
     recovering: boolean,
   ): Effect.fn.Return<Run, VerificationError> {
     const deadline = Math.min(
@@ -543,7 +558,51 @@ const make = Effect.gen(function* () {
       yield* discardUnpublishedRefs(run, attempt.sequence);
       return yield* finalize(run, { ...attempt, reasonCode: "crash_during_check" });
     }
+    const review = run.frozenSpec.blindReview;
+    if (run.status === "reviewing") {
+      if (
+        !review?.enabled ||
+        attempt.phase !== "reviewing" ||
+        attempt.reasonCode ||
+        !Review.checksPassed(run, attempt) ||
+        !attempt.reviewThreadId
+      ) {
+        return yield* finalize(run, { ...attempt, reasonCode: "review_unavailable" });
+      }
+      const authorize = checks.authorize(run.projectId, run.frozenSpec);
+      const blindReview = yield* Review.resolveReview(
+        attempt.reviewThreadId,
+        attempt.blindReview,
+        recovering,
+        Math.min(remaining, review.timeoutSeconds * 1000),
+        Effect.gen(function* () {
+          yield* authorize;
+          const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
+          return yield* reviewer.execute(run, attempt, item, authorize);
+        }),
+      );
+      yield* authorize;
+      return yield* transition(
+        run,
+        { status: "finalizing" },
+        {
+          ...attempt,
+          blindReview,
+          reasonCode: blindReview.verdict === "fail" ? "review_rejected" : null,
+        },
+      );
+    }
     if (run.status === "finalizing") {
+      if (review?.enabled && !attempt.reasonCode) {
+        if (
+          attempt.blindReview?.verdict !== "pass" ||
+          !attempt.reviewThreadId ||
+          attempt.blindReview.reviewThreadId !== attempt.reviewThreadId ||
+          !Review.checksPassed(run, attempt)
+        )
+          return yield* finalize(run, { ...attempt, reasonCode: "review_unavailable" });
+        yield* checks.authorize(run.projectId, run.frozenSpec);
+      }
       if (
         !attempt.reasonCode &&
         (!attempt.manifest || attempt.checks.length !== run.frozenSpec.checks.length)
@@ -814,6 +873,11 @@ const make = Effect.gen(function* () {
               }),
             )
           : tracks.checkAssembly(run, attempt, deadline);
+        if (review?.enabled && !result.reasonCode && Review.checksPassed(run, result)) {
+          if ((yield* executor.driftedRepositories(run, result)).length)
+            return yield* finalize(run, { ...result, reasonCode: "workspace_changed" });
+          return yield* transition(run, { status: "reviewing" }, yield* reviewer.prepare(result));
+        }
         return yield* transition(run, { status: "finalizing" }, result);
       }
       default:
@@ -825,6 +889,7 @@ const make = Effect.gen(function* () {
     recovering: boolean,
   ) {
     let run = yield* read(id);
+    if (run.parallelStrategy) return yield* parallel.drive(run, recovering);
     while (!terminal(run) && run.status !== "stopping") {
       if (run.status === "paused") {
         if (recovering && run.repoTracks) yield* tracks.interrupt(run).pipe(Effect.ignore);
@@ -979,10 +1044,21 @@ const make = Effect.gen(function* () {
                   }
                 : {
                     mode: input.spec.optimization ? ("optimize" as const) : ("agent_loop" as const),
-                    participant: input.participant ?? null,
-                    threadId: ThreadId.make(yield* random.uuidV4()),
-                    launchCommandId: CommandId.make("verification:" + id + ":launch"),
-                    initialMessageId: MessageId.make("verification:" + id + ":1"),
+                    ...(input.tracks
+                      ? {
+                          tracks: {
+                            ...input.tracks,
+                            threadIds: yield* Effect.forEach(input.tracks.participants, () =>
+                              random.uuidV4().pipe(Effect.map((id) => ThreadId.make(id))),
+                            ),
+                          },
+                        }
+                      : {
+                          participant: input.participant ?? null,
+                          threadId: ThreadId.make(yield* random.uuidV4()),
+                          launchCommandId: CommandId.make("verification:" + id + ":launch"),
+                          initialMessageId: MessageId.make("verification:" + id + ":1"),
+                        }),
                   }),
           })
           .pipe(Effect.mapError(itemError));
@@ -1058,12 +1134,35 @@ const make = Effect.gen(function* () {
         return yield* conflict;
       return { run, driftedRepoKeys: yield* executor.checkAcceptedTrees(run, attempt) };
     }
+    if (run.parallelStrategy)
+      return { run: { ...run, tracks: trackDetails(yield* store.listTracks(runId)) } };
     return { run };
   });
   return VerificationService.of({
-    start: Effect.fn("VerificationService.start")((input) => begin(input)),
-    reverify: Effect.fn("VerificationService.reverify")(function* ({ parentRunId, commandId }) {
-      const parent = yield* read(parentRunId);
+    start: Effect.fn("VerificationService.start")((input) =>
+      isStartInput(input)
+        ? begin(input)
+        : Effect.fail(
+            new VerificationError({
+              code: "invalid_request",
+              message:
+                "Choose one participant for blind review, or two to four tracks without blind review within the attempt budget.",
+            }),
+          ),
+    ),
+    reverify: Effect.fn("VerificationService.reverify")(function* ({
+      parentRunId,
+      commandId,
+      trackId,
+    }) {
+      let parent = yield* read(parentRunId);
+      if (parent.parallelStrategy === "all_complete") {
+        const track = (yield* store.listTracks(parentRunId)).find(
+          (t) => t.trackId === trackId && t.status === "passed",
+        );
+        if (!track?.hostBindings) return yield* conflict;
+        parent = { ...parent, hostBindings: track.hostBindings, threadId: track.threadId };
+      } else if (trackId) return yield* conflict;
       if (
         parent.status !== "passed" ||
         !parent.baselineManifest ||
@@ -1091,13 +1190,30 @@ const make = Effect.gen(function* () {
         Effect.uninterruptible(
           Effect.gen(function* () {
             const run = yield* actionRun(input, "pause");
-            if (run.status === "paused") return yield* conflict;
+            if (
+              run.status === "paused" ||
+              (run.parallelStrategy && (!run.baselineManifest || run.status === "finalizing"))
+            )
+              return yield* conflict;
+            if (run.status === "reviewing") {
+              // Removing the worker waits for the scoped request and checkout to close.
+              yield* FiberMap.remove(fibers, run.id);
+              yield* reviewer.interrupt(run.id);
+              const paused = yield* transition(run, {
+                status: "paused",
+                pauseMessage: "Paused by user.",
+              }).pipe(Effect.onError(() => schedule(run, true)));
+              yield* schedule(paused);
+              return { run: paused };
+            }
             const paused = yield* transition(run, {
               status: "paused",
               pauseMessage: "Paused by user.",
             });
             yield* FiberMap.remove(fibers, run.id);
-            yield* tracks.interrupt(paused).pipe(
+            yield* (
+              paused.parallelStrategy ? parallel.interrupt(paused) : tracks.interrupt(paused)
+            ).pipe(
               Effect.catch((error) =>
                 Effect.logWarning("Verification interrupt failed during pause", {
                   runId: paused.id,
@@ -1120,6 +1236,13 @@ const make = Effect.gen(function* () {
             if (run.status !== "paused" || run.staleReason) return yield* conflict;
             yield* restore(checks.authorize(run.projectId, run.frozenSpec));
             yield* restore(executor.admit(run.projectId, run.frozenSpec));
+            if (run.parallelStrategy) {
+              yield* restore(parallel.interrupt(run));
+              const next = yield* transition(run, { status: "agent_running", pauseMessage: null });
+              yield* FiberMap.remove(fibers, run.id);
+              yield* schedule(next);
+              return { run: next };
+            }
             yield* restore(tracks.interrupt(run));
             const previous = yield* store.getAttempt(attemptId(run, run.attemptCount + 1));
             const reworkProtectedPath =
@@ -1171,6 +1294,10 @@ const make = Effect.gen(function* () {
                     ...(nextStatus === "agent_running" ? { executorRunId: null } : {}),
                     startedAt: iso(yield* Clock.currentTimeMillis),
                     manifest: null,
+                    blindReview: null,
+                    reviewThreadId: null,
+                    reviewCommandId: null,
+                    reviewMessageId: null,
                     changedPaths: [],
                     violatedPaths: [],
                     reasonCode: null,
@@ -1221,6 +1348,7 @@ const make = Effect.gen(function* () {
       return yield* executor.inspectProject(projectId).pipe(
         Effect.match({
           onSuccess: ({ repositories, ineligibleRepositories }) => ({
+            supportsBlindReview: true,
             eligible: repositories.length > 0,
             supportsRepoParticipants: true,
             reason: repositories.length > 0 ? null : (ineligibleRepositories[0]?.reason ?? null),

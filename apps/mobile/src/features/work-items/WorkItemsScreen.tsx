@@ -385,7 +385,16 @@ export function TaskDetail(props: {
   );
   const gt = useGT();
   const config = useEnvironmentServerConfig(environmentId);
-  const review = verificationReview(item);
+  const [selectedTrack, setSelectedTrack] = useState<{ runId: string; trackId: string }>();
+  const evidence = item.submission?.verificationEvidence;
+  const trackId =
+    evidence?.requiresTrackSelection && selectedTrack?.runId === evidence.runId
+      ? selectedTrack.trackId
+      : undefined;
+  const selectTrack = (trackId: string) => {
+    if (evidence?.requiresTrackSelection) setSelectedTrack({ runId: evidence.runId, trackId });
+  };
+  const review = verificationReview(item, trackId);
   const canAssign =
     !item.archived && item.status !== "done" && !workItemBlockedByVerification(item);
   const active = item.executions.some(workItemExecutionIsActive);
@@ -517,6 +526,12 @@ export function TaskDetail(props: {
               accepted={
                 !!item.submission?.verificationEvidence?.acceptedBundleSha &&
                 item.submission.verificationEvidence.runId === item.verification.runId
+              }
+              trackId={trackId}
+              selectTrack={
+                item.submission?.verificationEvidence?.requiresTrackSelection
+                  ? selectTrack
+                  : undefined
               }
               openThread={openThread}
             />
@@ -650,7 +665,8 @@ export function TaskDetail(props: {
             </Text>
           ))}
           <Text className="text-sm text-foreground-muted">v{item.submission.specRevision}</Text>
-          {item.submission.verificationEvidence ? (
+          {item.submission.verificationEvidence &&
+          !item.submission.verificationEvidence.requiresTrackSelection ? (
             <View className="gap-1.5 border-t border-border-subtle py-3">
               <Text className="font-t3-medium">
                 {gt`Host verification`} ·{" "}
@@ -726,6 +742,7 @@ export function TaskDetail(props: {
                       id: item.id,
                       expectedVersion: item.version,
                       decision: "accept",
+                      ...(trackId ? { trackId } : {}),
                       note: reviewNote,
                     })
                   }

@@ -14,6 +14,7 @@ import {
   VerificationRunId,
   WorkItemId,
 } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { WorkItemParticipant } from "./workItemParticipant.ts";
 
 export const VerificationRunMode = Schema.Literals(["agent_loop", "verify_only", "optimize"]);
@@ -24,6 +25,7 @@ export const VerificationRunStatus = Schema.Literals([
   "agent_running",
   "checkpoint_wait",
   "checking",
+  "reviewing",
   "finalizing",
   "paused",
   "stopping",
@@ -34,6 +36,8 @@ export const VerificationRunStatus = Schema.Literals([
 export type VerificationRunStatus = typeof VerificationRunStatus.Type;
 export const VerificationReasonCode = Schema.Literals([
   "check_failed",
+  "review_rejected",
+  "review_unavailable",
   "check_timed_out",
   "output_guard_failed",
   "no_changes",
@@ -197,7 +201,28 @@ export const VerificationOptimizationSpec = Schema.Struct({
   minImprovementDelta: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type VerificationOptimizationSpec = typeof VerificationOptimizationSpec.Type;
+export const VerificationBlindReviewSpec = Schema.Struct({
+  enabled: Schema.Boolean,
+  modelSelection: ModelSelection,
+  timeoutSeconds: boundedInt(30, 600),
+});
+export type VerificationBlindReviewSpec = typeof VerificationBlindReviewSpec.Type;
+export const VerificationBlindReviewResult = Schema.Struct({
+  verdict: Schema.Literals(["pass", "fail"]),
+  summary: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
+  findings: Schema.Array(
+    Schema.Struct({
+      severity: Schema.Literals(["blocking", "warning"]),
+      file: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
+      message: TrimmedNonEmptyString.check(Schema.isMaxLength(1000)),
+    }),
+  ).check(Schema.isMaxLength(32)),
+  reviewThreadId: Schema.NullOr(ThreadId),
+  durationMs: NonNegativeInt,
+});
+export type VerificationBlindReviewResult = typeof VerificationBlindReviewResult.Type;
 export const VerificationSpec = Schema.Struct({
+  blindReview: Schema.optionalKey(VerificationBlindReviewSpec),
   digestVersion: DigestVersion,
   repositories: Schema.Array(VerificationRepoTarget).check(
     Schema.isMinLength(1),
@@ -236,7 +261,8 @@ export const VerificationAttempt = Schema.Struct({
   sequence: boundedInt(1, 20),
   metricValue: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
   kept: Schema.optionalKey(Schema.Boolean),
-  phase: Schema.Literals(["editing", "capturing", "checking", "decided"]),
+  phase: Schema.Literals(["editing", "capturing", "checking", "reviewing", "decided"]),
+  blindReview: Schema.optionalKey(Schema.NullOr(VerificationBlindReviewResult)),
   threadId: Schema.NullOr(ThreadId),
   executorRunId: Schema.NullOr(RunId),
   manifest: Schema.NullOr(VerificationCandidateManifest),
@@ -284,7 +310,21 @@ export const VerificationRepoTrack = Schema.Struct({
     "failed",
   ]),
 });
+export const VerificationTrackStrategy = Schema.Literals(["first_pass", "all_complete"]);
+export const VerificationTrack = Schema.Struct({
+  trackId: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  modelSelection: WorkItemParticipant.fields.modelSelection,
+  status: VerificationRunStatus,
+  latestAttemptId: Schema.NullOr(VerificationAttemptId),
+  startedAt: IsoDateTime,
+  endedAt: Schema.NullOr(IsoDateTime),
+});
+export type VerificationTrack = typeof VerificationTrack.Type;
 export const VerificationRun = Schema.Struct({
+  parallelStrategy: Schema.optionalKey(Schema.NullOr(VerificationTrackStrategy)),
+  tracks: Schema.optionalKey(Schema.Array(VerificationTrack).check(Schema.isMaxLength(4))),
   repoTracks: Schema.optionalKey(Schema.Array(VerificationRepoTrack).check(Schema.isMaxLength(32))),
   id: VerificationRunId,
   version: PositiveInt,
@@ -316,11 +356,14 @@ export const WorkItemVerificationSummary = Schema.Struct({
 });
 export type WorkItemVerificationSummary = typeof WorkItemVerificationSummary.Type;
 export const WorkItemVerificationEvidence = Schema.Struct({
+  blindReview: Schema.optionalKey(VerificationBlindReviewResult),
   runId: VerificationRunId,
   attemptId: VerificationAttemptId,
   specHash: Digest,
   manifest: VerificationCandidateManifest,
   verifiedAt: IsoDateTime,
+  trackId: Schema.optionalKey(TrimmedNonEmptyString),
+  requiresTrackSelection: Schema.optionalKey(Schema.Boolean),
   acceptedBundleSha: Schema.optionalKey(Digest),
   acceptedVerifiedAt: Schema.optionalKey(IsoDateTime),
 });
@@ -366,13 +409,34 @@ export const VerificationStartInput = Schema.Struct({
   spec: VerificationSpec,
   participant: Schema.optionalKey(WorkItemParticipant),
   repoParticipants: Schema.optionalKey(Schema.Record(VerificationRepoKey, WorkItemParticipant)),
-});
+  tracks: Schema.optionalKey(
+    Schema.Struct({
+      strategy: VerificationTrackStrategy,
+      participants: Schema.Array(WorkItemParticipant).check(
+        Schema.isMinLength(2),
+        Schema.isMaxLength(4),
+      ),
+    }),
+  ),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      [input.tracks, input.participant, input.repoParticipants].filter(Boolean).length === 1 &&
+      (!input.spec.optimization || !input.spec.blindReview?.enabled) &&
+      (!(input.tracks || input.repoParticipants) ||
+        !(input.spec.optimization || input.spec.blindReview?.enabled)) &&
+      (!input.tracks ||
+        (!input.spec.blindReview?.enabled &&
+          input.tracks.participants.length <= input.spec.budget.maxAttempts)),
+  ),
+);
 export type VerificationStartInput = typeof VerificationStartInput.Type;
 export const VerificationStartResult = Schema.Struct({ run: VerificationRun });
 export type VerificationStartResult = typeof VerificationStartResult.Type;
 export const VerificationReverifyInput = Schema.Struct({
   commandId: CommandId,
   parentRunId: VerificationRunId,
+  trackId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type VerificationReverifyInput = typeof VerificationReverifyInput.Type;
 export const VerificationReverifyResult = VerificationStartResult;
@@ -402,6 +466,7 @@ export const VerificationInspectedRepository = Schema.Struct({
 });
 export type VerificationInspectedRepository = typeof VerificationInspectedRepository.Type;
 export const VerificationInspectProjectResult = Schema.Struct({
+  supportsBlindReview: Schema.optionalKey(Schema.Boolean),
   eligible: Schema.Boolean,
   supportsRepoParticipants: Schema.optionalKey(Schema.Boolean),
   reason: Schema.NullOr(Schema.String),

@@ -147,6 +147,8 @@ describe("V2 preview upgrade", () => {
           [238, "RuntimeDebug"],
           [239, "DeveloperIncidents"],
           [240, "VerificationOptimization"],
+          [241, "VerificationBlindReview"],
+          [242, "VerificationParallelTracks"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -265,6 +267,8 @@ describe("V2 preview upgrade", () => {
             { name: "RuntimeDebug" },
             { name: "DeveloperIncidents" },
             { name: "VerificationOptimization" },
+            { name: "VerificationBlindReview" },
+            { name: "VerificationParallelTracks" },
           ],
         );
         assert.deepStrictEqual(
@@ -399,6 +403,8 @@ describe("V2 preview upgrade", () => {
                 [238, "RuntimeDebug"],
                 [239, "DeveloperIncidents"],
                 [240, "VerificationOptimization"],
+                [241, "VerificationBlindReview"],
+                [242, "VerificationParallelTracks"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -501,6 +507,8 @@ describe("V2 preview upgrade", () => {
                 [238, "RuntimeDebug"],
                 [239, "DeveloperIncidents"],
                 [240, "VerificationOptimization"],
+                [241, "VerificationBlindReview"],
+                [242, "VerificationParallelTracks"],
               ],
         );
         assert.deepStrictEqual(
@@ -607,6 +615,8 @@ describe("V2 preview upgrade", () => {
             { name: "RuntimeDebug" },
             { name: "DeveloperIncidents" },
             { name: "VerificationOptimization" },
+            { name: "VerificationBlindReview" },
+            { name: "VerificationParallelTracks" },
           ],
         );
         assert.deepStrictEqual(
@@ -814,6 +824,8 @@ describe("V2 preview upgrade", () => {
         [238, "RuntimeDebug"],
         [239, "DeveloperIncidents"],
         [240, "VerificationOptimization"],
+        [241, "VerificationBlindReview"],
+        [242, "VerificationParallelTracks"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1082,6 +1094,8 @@ describe("V2 preview upgrade", () => {
         [238, "RuntimeDebug"],
         [239, "DeveloperIncidents"],
         [240, "VerificationOptimization"],
+        [241, "VerificationBlindReview"],
+        [242, "VerificationParallelTracks"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

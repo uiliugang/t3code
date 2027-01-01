@@ -629,12 +629,13 @@ export function verificationTaskLink(
     : null;
 }
 
-const verificationStatus = {
+export const verificationStatus = {
   queued: msg("Queued"),
   preparing: msg("Preparing worktree"),
   agent_running: msg("Agent running"),
   checkpoint_wait: msg("Waiting for checkpoint"),
   checking: msg("Verifying"),
+  reviewing: msg("Blind review in progress"),
   finalizing: msg("Finalizing"),
   paused: msg("Paused"),
   stopping: msg("Stopping"),
@@ -645,6 +646,8 @@ const verificationStatus = {
 
 export const verificationReason = {
   check_failed: msg("Check failed"),
+  review_rejected: msg("Blind review rejected the changes"),
+  review_unavailable: msg("Blind review unavailable"),
   check_timed_out: msg("Check timed out"),
   output_guard_failed: msg("Output guard failed"),
   no_changes: msg("No changes"),
@@ -729,7 +732,7 @@ export function workItemNeedsDeliveryAcceptance(item: WorkItem | WorkItemSummary
   return item.deliveryAcceptanceRequired === true || workItemBlockedByVerification(item);
 }
 
-export function verificationReview(item: WorkItem) {
+export function verificationReview(item: WorkItem, selectedTrackId?: string) {
   const summary = item.verification;
   const evidence = item.submission?.verificationEvidence;
   const active = verificationActive(summary?.status);
@@ -742,6 +745,7 @@ export function verificationReview(item: WorkItem) {
     canStart: available && item.status !== "done" && !(item.status === "in_review" && evidence),
     canAccept:
       review &&
+      (!evidence?.requiresTrackSelection || !!selectedTrackId) &&
       (!evidence ||
         (current &&
           summary.status === "passed" &&
@@ -760,6 +764,26 @@ export function verificationReview(item: WorkItem) {
   };
 }
 
+export function verificationTrackDetails(
+  run: VerificationRun | undefined,
+  attempts: ReadonlyArray<VerificationAttempt> | undefined,
+) {
+  return run?.tracks?.map((track) => {
+    const attempt = attempts?.find((a) => a.id === track.latestAttemptId);
+    return {
+      track,
+      attempt,
+      seconds: track.endedAt
+        ? Math.max(0, Math.round((Date.parse(track.endedAt) - Date.parse(track.startedAt)) / 1000))
+        : null,
+      selectable:
+        run.parallelStrategy === "all_complete" &&
+        run.status === "passed" &&
+        track.status === "passed" &&
+        !!attempt?.passed,
+    };
+  });
+}
 export function verificationProgress(
   summary: WorkItemVerificationSummary,
   run: VerificationRun | undefined,
@@ -770,7 +794,8 @@ export function verificationProgress(
     current.status === "paused"
       ? Math.max(current.attemptCount, current.latestReasonCode ? 1 : current.attemptCount)
       : current.attemptCount +
-          (verificationActive(current.status) &&
+          (!run?.parallelStrategy &&
+          verificationActive(current.status) &&
           current.status !== "queued" &&
           current.status !== "stopping"
             ? 1
@@ -794,8 +819,10 @@ export function verificationActions(run: VerificationRun): VerificationRunAction
   if (!verificationActive(run.status) || run.status === "stopping") return [];
   const target = { runId: run.id, expectedVersion: run.version };
   const actions: VerificationRunActionInput[] = [];
-  if (run.status !== "paused") actions.push({ ...target, action: "pause" });
-  else if (!run.staleReason) actions.push({ ...target, action: "resume" });
+  if (run.status === "paused") {
+    if (!run.staleReason) actions.push({ ...target, action: "resume" });
+  } else if (!run.parallelStrategy || run.status === "agent_running")
+    actions.push({ ...target, action: "pause" });
   actions.push({ ...target, action: "stop" });
   return actions;
 }

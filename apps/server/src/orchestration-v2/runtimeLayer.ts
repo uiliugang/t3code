@@ -404,6 +404,8 @@ const layerTextGenerationProvided = TextGeneration.layer.pipe(
   Layer.provide(ProviderInstallationGate.layer),
 );
 const layerWorkItemsProvided = WorkItems.layer.pipe(
+  Layer.provide(VerificationWorkspaceMaterializer.layer),
+  Layer.provide(layerOrchestratorProvided),
   Layer.provide(layerCheckpointServiceProvided),
   Layer.provide(ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided))),
   Layer.provide(

@@ -429,6 +429,24 @@ export const make = Effect.gen(function* () {
     Effect.mapError(blocked),
   );
 
+  const verifyBaseline = Effect.fn("VerificationExecutor.verifyBaseline")(
+    function* (run: StoredRun) {
+      if (!run.hostBindings || !run.baselineManifest) return yield* failure("candidate_incomplete");
+      for (const repo of run.hostBindings) {
+        const snap = run.baselineManifest.repoSnapshots.find((s) => s.repoKey === repo.repoKey);
+        const head = (yield* verificationGit(repo.cwd, ["rev-parse", "--verify", "HEAD"])).trim();
+        if (snap?.baseCommitSha !== head) return yield* failure("environment_blocked");
+      }
+      const result = yield* checkpoints.verifyVerificationManifest({
+        repositories: run.hostBindings,
+        manifest: run.baselineManifest,
+      });
+      if (!result.unchanged) return yield* failure("environment_blocked");
+    },
+    withGit,
+    Effect.mapError(blocked),
+  );
+
   const dispatch = Effect.fn("VerificationExecutor.dispatch")(
     function* (run: StoredRun, item: WorkItem, prev: VerificationAttempt | string | undefined) {
       const { threadId, projectId, baselineManifest, hostBindings } = run;
@@ -440,7 +458,7 @@ export const make = Effect.gen(function* () {
         !run.participant ||
         !baselineManifest ||
         !hostBindings?.length ||
-        (sequence > 1 && !prev)
+        (!run.parallelStrategy && sequence > 1 && !prev)
       )
         return yield* failure("executor_interfered");
       const projection = yield* threads.getThreadProjection(threadId);
@@ -593,7 +611,7 @@ export const make = Effect.gen(function* () {
       }
     }
     const shell = yield* threads.getThreadShell(threadId);
-    if (shell?.verificationRun?.runId !== run.id) return;
+    if (shell?.verificationRun?.runId !== run.id || shell.deletedAt) return;
     const projection = yield* threads.getThreadProjection(threadId);
     const activeRun =
       (run.executorRunId
@@ -940,6 +958,7 @@ export const make = Effect.gen(function* () {
     admit,
     prepareWorkspace,
     captureBaseline,
+    verifyBaseline,
     assertThreadIdle,
     dispatch,
     wait,

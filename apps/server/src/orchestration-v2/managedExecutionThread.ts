@@ -28,7 +28,7 @@ export const makeVerificationGuard = Effect.gen(function* () {
     }>`SELECT 1 AS found FROM verification_runs
       WHERE (id = ${thread.verificationRun.runId} OR executor_thread_id = ${thread.id}
         OR id IN (SELECT run_id FROM verification_repo_tracks WHERE thread_id = ${thread.id}))
-        AND status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
+        AND status IN ('queued','preparing','agent_running','checkpoint_wait','checking','reviewing','finalizing','paused','stopping')
       LIMIT 1`.pipe(Effect.orElseSucceed(() => [{ found: 1 }]));
     return rows.length > 0;
   });

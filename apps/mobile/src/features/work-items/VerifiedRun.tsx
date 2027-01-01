@@ -7,6 +7,8 @@ import {
 } from "@t3tools/contracts";
 import {
   verificationBadge,
+  verificationStatus,
+  verificationTrackDetails,
   verificationProgress,
   verificationActions,
   verificationActionLabels,
@@ -45,11 +47,15 @@ export function VerifiedRun({
   summary,
   parent,
   accepted,
+  trackId,
+  selectTrack,
   openThread,
 }: {
   environmentId: EnvironmentId;
   summary: WorkItemVerificationSummary;
   accepted: boolean;
+  trackId: string | undefined;
+  selectTrack: ((id: string) => void) | undefined;
   parent: WorkItemVerificationSummary["runId"] | undefined;
   openThread: (id: ThreadId) => void;
 }) {
@@ -69,6 +75,20 @@ export function VerifiedRun({
   );
   const drift = preflight.data?.driftedRepoKeys;
   const attempts = useEnvironmentQuery(run ? rpc.verificationAttempts(target) : null);
+  const trackRun = useEnvironmentQuery(
+    parent && parent !== summary.runId && selectTrack
+      ? rpc.verificationRun({ environmentId, input: { runId: parent } })
+      : null,
+  );
+  const trackAttempts = useEnvironmentQuery(
+    trackRun.data
+      ? rpc.verificationAttempts({ environmentId, input: { runId: trackRun.data.run.id } })
+      : null,
+  );
+  const tracks = verificationTrackDetails(
+    trackRun.data?.run ?? run,
+    trackAttempts.data?.attempts ?? attempts.data?.attempts,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pause = useAtomCommand(rpc.verificationPause);
@@ -130,12 +150,16 @@ export function VerifiedRun({
           <Button
             tone="primary"
             label={gt`Rerun verification only`}
-            disabled={busy || !allowed.reverify}
+            disabled={busy || !allowed.reverify || (!!selectTrack && !trackId)}
             onPress={() =>
               void perform(
                 reverify({
                   environmentId,
-                  input: { commandId: CommandId.make(uuidv4()), parentRunId: parent },
+                  input: {
+                    commandId: CommandId.make(uuidv4()),
+                    parentRunId: parent,
+                    ...(trackId ? { trackId } : {}),
+                  },
                 }),
               )
             }
@@ -176,6 +200,38 @@ export function VerifiedRun({
           {gt`Baseline ${{ baseline: run.baselineMetricValue }} · Best ${{ best: run.bestMetricValue ?? run.baselineMetricValue }}`}
         </Text>
       ) : null}
+      {tracks?.map(({ track, attempt, seconds, selectable }) => (
+        <View key={track.trackId} className="gap-1 rounded-md bg-subtle p-3">
+          <Text selectable className="font-t3-semibold text-foreground">
+            {track.label} · {track.modelSelection.model}
+          </Text>
+          <Text>
+            {m(verificationStatus[track.status])}{" "}
+            {seconds !== null ? gt`${{ seconds }} seconds` : null}
+          </Text>
+          {attempt?.changedPaths.map(({ repoKey, path }) => (
+            <Text selectable key={JSON.stringify([repoKey, path])}>
+              {repoKey}/{path}
+            </Text>
+          ))}
+          {attempt?.checks.map((check) => (
+            <Text key={check.checkId}>
+              {check.checkId} · {m(verificationCheckStatus(check))} · {check.durationMs} ms
+            </Text>
+          ))}
+          {selectable && selectTrack ? (
+            <Button
+              tone={trackId === track.trackId ? "primary" : "secondary"}
+              onPress={() => selectTrack(track.trackId)}
+              label={
+                trackId === track.trackId
+                  ? gt`Selected track ${{ label: track.label }}`
+                  : gt`Select track ${{ label: track.label }}`
+              }
+            />
+          ) : null}
+        </View>
+      ))}
       {attempts.data?.attempts.map((attempt) => (
         <View key={attempt.id} className="gap-2 border-l-2 border-border-subtle pl-3">
           <Text className="text-sm font-t3-semibold text-foreground">
@@ -189,6 +245,24 @@ export function VerifiedRun({
                 : gt`Metric ${{ value: attempt.metricValue }} · Baseline ${{ baseline: run.baselineMetricValue }}`}
               {attempt.kept === undefined ? null : <> · {attempt.kept ? gt`Kept` : gt`Reverted`}</>}
             </Text>
+          ) : null}
+          {attempt.blindReview ? (
+            <View className="gap-1">
+              <Text className="text-xs font-t3-semibold text-foreground">
+                {attempt.blindReview.verdict === "pass"
+                  ? gt`Blind review passed`
+                  : gt`Blind review failed`}
+              </Text>
+              <Text selectable className="text-xs text-foreground">
+                {attempt.blindReview.summary}
+              </Text>
+              {attempt.blindReview.findings.map((finding) => (
+                <Text key={JSON.stringify(finding)} selectable className="text-xs text-foreground">
+                  {finding.severity === "blocking" ? gt`Blocking` : gt`Warning`}
+                  {finding.file ? ` · ${finding.file}` : ""} · {finding.message}
+                </Text>
+              ))}
+            </View>
           ) : null}
           {verificationRepositoryGroups(attempt, run?.frozenSpec).map((group) => (
             <View className="gap-1" key={group.repoKey ?? ""}>

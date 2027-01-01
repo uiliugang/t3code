@@ -1,3 +1,5 @@
+import * as Materializer from "../verification/VerificationWorkspaceMaterializer.ts";
+import { registerTrackCleanups } from "../verification/parallelTrackResources.ts";
 import {
   type ChatAttachment,
   ChatImageAttachment,
@@ -334,6 +336,9 @@ const make = Effect.gen(function* () {
   const verificationStore = yield* VerificationStore.VerificationStore;
   const taskFolders = yield* TaskFolderStore.TaskFolderStore;
   const verificationPath = yield* Path.Path;
+  const verificationCleanup = yield* Effect.serviceOption(
+    Materializer.VerificationWorkspaceMaterializer,
+  );
   const checkpoints = yield* Checkpoints.CheckpointServiceV2;
   const vcsProcess = yield* VcsProcess.VcsProcess;
   const verificationStops = yield* PubSub.unbounded<VerificationRunId>();
@@ -1519,7 +1524,11 @@ const make = Effect.gen(function* () {
       return yield* verificationConflict();
     if (run.status === status) {
       const recorded = yield* verificationStore.getAttempt(attempt.id);
-      if (recorded && run.version === expectedRunVersion + 1 && sameAttempt(recorded, attempt))
+      if (
+        recorded &&
+        run.version === expectedRunVersion + 1 &&
+        sameAttempt(recorded, { ...attempt, blindReview: attempt.blindReview ?? null })
+      )
         return run;
       return yield* verificationConflict();
     }
@@ -1552,7 +1561,62 @@ const make = Effect.gen(function* () {
         run.bestMetricValue !== attempt.metricValue)
     )
       return yield* verificationConflict();
+    const candidate = run.parallelStrategy
+      ? (yield* verificationStore.listTracks(runId)).find(
+          (track) =>
+            track.status === "passed" &&
+            track.latestAttemptId === attempt.id &&
+            track.threadId === attempt.threadId,
+        )
+      : undefined;
+    const recordedCandidate = candidate
+      ? yield* verificationStore.getAttempt(attempt.id)
+      : undefined;
+    if (
+      run.parallelStrategy &&
+      (!candidate?.hostBindings ||
+        !recordedCandidate ||
+        run.status !== "finalizing" ||
+        !sameAttempt(recordedCandidate, attempt))
+    )
+      return yield* verificationConflict();
+    let reverifiedTrackId: string | undefined;
+    if (passed && run.mode === "verify_only" && run.parentRunId) {
+      const parent = yield* verificationStore.getRun(run.parentRunId);
+      if (parent?.parallelStrategy === "all_complete") {
+        const tracks = yield* verificationStore.listTracks(parent.id);
+        const selected = tracks.find(
+          (track) => track.threadId === run.threadId && track.status === "passed",
+        );
+        if (!selected?.latestAttemptId) return yield* verificationConflict();
+        reverifiedTrackId = selected.trackId;
+        yield* registerTrackCleanups(parent, tracks, new Set([selected.latestAttemptId])).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+        );
+      } else {
+        reverifiedTrackId = item.submission?.verificationEvidence?.trackId;
+      }
+    }
     if (passed) {
+      if (run.frozenSpec.blindReview?.enabled) {
+        const reviewed = yield* verificationStore.getAttempt(attempt.id);
+        if (
+          run.status !== "finalizing" ||
+          reviewed?.phase !== "reviewing" ||
+          !reviewed.reviewThreadId ||
+          reviewed.blindReview?.reviewThreadId !== reviewed.reviewThreadId ||
+          reviewed.blindReview.verdict !== "pass" ||
+          reviewed.blindReview.findings.some((f) => f.severity === "blocking") ||
+          !sameAttempt(reviewed, {
+            ...attempt,
+            phase: "reviewing",
+            decision: null,
+            passed: null,
+            finishedAt: null,
+          })
+        )
+          return yield* verificationConflict();
+      } else if (attempt.blindReview) return yield* verificationConflict();
       if (
         !manifest ||
         (run.frozenSpec.optimization &&
@@ -1591,9 +1655,16 @@ const make = Effect.gen(function* () {
             verificationEvidence: {
               runId,
               attemptId: attempt.id,
+              ...(reverifiedTrackId ? { trackId: reverifiedTrackId } : {}),
+              ...(candidate
+                ? run.parallelStrategy === "all_complete"
+                  ? { requiresTrackSelection: true }
+                  : { trackId: candidate.trackId }
+                : {}),
               specHash: run.specHash,
               manifest,
               verifiedAt: now,
+              ...(attempt.blindReview ? { blindReview: attempt.blindReview } : {}),
             },
           },
         },
@@ -1619,12 +1690,21 @@ const make = Effect.gen(function* () {
       patch: {
         status,
         endedAt: now,
-        attemptCount: lastAttempt?.sequence ?? attempt.sequence,
+        attemptCount: run.parallelStrategy
+          ? run.attemptCount
+          : (lastAttempt?.sequence ?? attempt.sequence),
         ...(passed && run.frozenSpec.optimization && attempt.metricValue != null && manifest
           ? {
               bestAttemptId: attempt.id,
               bestMetricValue: attempt.metricValue,
               bestBundleSha: manifest.candidateBundleSha,
+            }
+          : {}),
+        ...(candidate
+          ? {
+              threadId: candidate.threadId,
+              hostBindings: candidate.hostBindings,
+              executorRunId: attempt.executorRunId,
             }
           : {}),
         latestReasonCode: attempt.reasonCode,
@@ -1684,13 +1764,12 @@ const make = Effect.gen(function* () {
     }, verificationTransaction);
 
   const taskFolderUnchanged = Effect.fn("WorkItemService.taskFolderUnchanged")(
-    function* (run: VerificationStore.StoredRun) {
-      const bindings = run.hostBindings;
+    function* (projectId: ProjectId, bindings: VerificationStore.StoredRun["hostBindings"]) {
       const first = bindings?.[0];
       if (!first || !bindings) return false;
       const folder = yield* taskFolders.findContaining(first.cwd);
       if (!folder) return true;
-      if (folder.projectId !== run.projectId) return false;
+      if (folder.projectId !== projectId) return false;
       const paths = yield* verificationTaskFolderPaths(folder).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, verificationPath),
@@ -1738,15 +1817,50 @@ const make = Effect.gen(function* () {
         message: "Verification is outdated. Run verification only before accepting.",
       });
     }
+    const select = run.parallelStrategy === "all_complete";
+    if (select !== !!input.trackId) return yield* verificationConflict();
+    const selected = select
+      ? (yield* verificationStore.listTracks(run.id)).find(
+          (track) => track.trackId === input.trackId && track.status === "passed",
+        )
+      : undefined;
+    const candidate = selected?.latestAttemptId
+      ? yield* verificationStore.getAttempt(selected.latestAttemptId)
+      : undefined;
+    if (
+      select &&
+      (!selected?.hostBindings ||
+        !candidate?.manifest ||
+        !candidate.passed ||
+        candidate.reasonCode !== null ||
+        candidate.violatedPaths.length > 0 ||
+        candidate.checks.length !== run.frozenSpec.checks.length ||
+        !run.frozenSpec.checks.every((spec) =>
+          candidate.checks.some(
+            (check) => check.checkId === spec.id && check.passed && !check.skipped,
+          ),
+        ) ||
+        computeRepoIdentitiesHash(candidate.manifest.repoSnapshots) !== run.repoIdentitiesHash ||
+        candidate.runId !== run.id ||
+        candidate.threadId !== selected.threadId ||
+        candidate.decision !== "accept_for_review" ||
+        candidate.manifest.baselineBundleSha !== run.baselineBundleSha ||
+        computeRepoIdentitiesHash(selected.hostBindings) !== run.repoIdentitiesHash)
+    )
+      return yield* verificationConflict();
+    const manifest = candidate?.manifest ?? evidence.manifest;
+    const bindings = selected?.hostBindings ?? run.hostBindings;
     const checked =
       !run.staleReason &&
-      run.hostBindings &&
-      computeCandidateBundleSha(evidence.manifest.repoSnapshots) === run.verifiedBundleSha &&
-      (yield* Effect.forEach(executionRuns(run), taskFolderUnchanged)).every(Boolean) &&
+      bindings &&
+      computeCandidateBundleSha(manifest.repoSnapshots) === manifest.candidateBundleSha &&
+      (yield* Effect.forEach(executionRuns({ ...run, hostBindings: bindings }), (part) =>
+        taskFolderUnchanged(part.projectId, part.hostBindings),
+      )).every(Boolean) &&
       (yield* checkpoints
         .verifyVerificationManifest({
-          repositories: run.hostBindings,
-          manifest: evidence.manifest,
+          repositories: bindings,
+          manifest,
         })
         .pipe(Effect.provideService(VcsProcess.VcsProcess, vcsProcess)));
     if (!checked || !checked.unchanged) {
@@ -1764,7 +1878,11 @@ const make = Effect.gen(function* () {
       runId: run.id,
       version: run.version,
       specRevision: run.specRevision,
-      bundleSha: run.verifiedBundleSha,
+      originalBundleSha: run.verifiedBundleSha,
+      bundleSha: manifest.candidateBundleSha,
+      selected,
+      candidate,
+      manifest,
     };
   }, Effect.mapError(persistenceError));
 
@@ -1892,11 +2010,52 @@ const make = Effect.gen(function* () {
                   current.version !== proof.version ||
                   current.status !== "passed" ||
                   current.staleReason ||
-                  current.verifiedBundleSha !== proof.bundleSha ||
+                  current.verifiedBundleSha !== proof.originalBundleSha ||
                   item.specRevision !== proof.specRevision ||
                   item.submission?.verificationEvidence?.runId !== proof.runId
                 )
                   return yield* verificationConflict();
+                const { selected, candidate, manifest } = proof;
+                if (selected && candidate && item.submission?.verificationEvidence) {
+                  const tracks = yield* verificationStore.listTracks(current.id);
+                  if (
+                    !tracks.some(
+                      (track) =>
+                        track.trackId === selected.trackId &&
+                        track.status === "passed" &&
+                        track.latestAttemptId === candidate.id,
+                    )
+                  )
+                    return yield* verificationConflict();
+                  yield* verificationStore.transitionRun({
+                    runId: current.id,
+                    expectedStatus: "passed",
+                    expectedVersion: current.version,
+                    patch: {
+                      verifiedAttemptId: candidate.id,
+                      verifiedBundleSha: proof.bundleSha,
+                      threadId: selected.threadId,
+                      executorRunId: candidate.executorRunId,
+                      hostBindings: selected.hostBindings,
+                    },
+                  });
+                  yield* registerTrackCleanups(current, tracks, new Set([candidate.id])).pipe(
+                    Effect.provideService(SqlClient.SqlClient, sql),
+                  );
+                  item = {
+                    ...item,
+                    submission: {
+                      ...item.submission,
+                      verificationEvidence: {
+                        ...item.submission.verificationEvidence,
+                        requiresTrackSelection: false,
+                        trackId: selected.trackId,
+                        attemptId: candidate.id,
+                        manifest,
+                      },
+                    },
+                  };
+                }
               }
               yield* requireProject(item.projectId);
               if (
@@ -2147,6 +2306,8 @@ const make = Effect.gen(function* () {
       ? effects.withPermits(1)(operation)
       : operation;
     if (interruptedRunId) yield* PubSub.publish(verificationStops, interruptedRunId);
+    if (mutated && proof?.selected && Option.isSome(verificationCleanup))
+      yield* verificationCleanup.value.reclaimPendingCleanups(proof.runId).pipe(Effect.ignore);
     if (mutated) {
       yield* syncThreadIssues(previousItem, result.item, callerThreadId).pipe(
         Effect.mapError(persistenceError),
