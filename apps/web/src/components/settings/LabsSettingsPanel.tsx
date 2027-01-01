@@ -1,3 +1,4 @@
+import { useMessageBookmarks } from "../chat/MessageBookmarks";
 import { useDevelopmentPresets } from "../../hooks/useDevelopmentPresets";
 import { restoreDraftPresets } from "../chat/developmentPresetDraft";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
@@ -50,6 +51,7 @@ const LabsWarningAccepted = Schema.Boolean;
 /** Features still settling in. */
 export function LabsSettingsPanel() {
   const subsection = useSettingsSubsection();
+  const [bookmarks, setBookmarks] = useMessageBookmarks();
   const [enabled, setEnabled] = useDevelopmentPresets();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -57,6 +59,18 @@ export function LabsSettingsPanel() {
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection {...subsection("beta")}>
         <ModelComparisonRow />
+        <SettingsRow
+          {...searchableSetting("message-bookmarks")}
+          devicePreference
+          description={gt`Save private notes and jump back to messages on your devices.`}
+          control={
+            <Switch
+              checked={bookmarks}
+              aria-label={gt`Message bookmarks`}
+              onCheckedChange={setBookmarks}
+            />
+          }
+        />
         <IncrementalPrReviewRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <TaskBudgetRow />

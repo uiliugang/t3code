@@ -124,6 +124,12 @@ const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRun
 
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
 export const saveMobilePreferences = mobilePreferencesState.savePreferences;
+export const messageBookmarksEnabledAtom = Atom.make((get) => {
+  const preferences = get(mobilePreferencesAtom);
+  return AsyncResult.isSuccess(preferences)
+    ? preferences.value.messageBookmarksEnabled === true
+    : null;
+});
 export const developmentPresetsEnabledAtom = Atom.make((get) => {
   const preferences = get(mobilePreferencesAtom);
   return AsyncResult.isSuccess(preferences)

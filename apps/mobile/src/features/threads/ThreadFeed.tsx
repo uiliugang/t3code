@@ -1,3 +1,4 @@
+import { BookmarkActions, MobileBookmarkSource } from "./MessageBookmarks";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkPastedSecretReferences,
@@ -2992,27 +2993,33 @@ function renderFeedEntry(
                     <MarkdownImageAvailableWidthContext
                       value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
                     >
-                      <CollapsibleUserMessageBody
-                        collapsible={foldRowId === null}
-                        expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
-                        onToggle={() =>
-                          props.onToggleUserMessage(`message:${message.id}`, entry.id)
-                        }
-                        bubbleColor={userBubbleColor}
+                      <MobileBookmarkSource
+                        messageId={message.id}
+                        threadId={props.threadId}
+                        text={presentation.text}
                       >
-                        <UserMessageContent
-                          text={presentation.text}
-                          environmentId={props.environmentId}
-                          context={message.context}
-                          markdownStyles={styles}
-                          reviewCommentColors={props.reviewCommentColors}
-                          skills={props.skills}
-                          linkHandlers={props.markdownLinkHandlers}
-                          renderImage={props.renderMarkdownImage}
-                          onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
-                          reply={message.projectedItem}
-                        />
-                      </CollapsibleUserMessageBody>
+                        <CollapsibleUserMessageBody
+                          collapsible={foldRowId === null}
+                          expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
+                          onToggle={() =>
+                            props.onToggleUserMessage(`message:${message.id}`, entry.id)
+                          }
+                          bubbleColor={userBubbleColor}
+                        >
+                          <UserMessageContent
+                            text={presentation.text}
+                            environmentId={props.environmentId}
+                            context={message.context}
+                            markdownStyles={styles}
+                            reviewCommentColors={props.reviewCommentColors}
+                            skills={props.skills}
+                            linkHandlers={props.markdownLinkHandlers}
+                            renderImage={props.renderMarkdownImage}
+                            onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
+                            reply={message.projectedItem}
+                          />
+                        </CollapsibleUserMessageBody>
+                      </MobileBookmarkSource>
                     </MarkdownImageAvailableWidthContext>
                   ) : null}
                 </View>
@@ -3077,21 +3084,24 @@ function renderFeedEntry(
                 </Pressable>
               ) : null}
               {presentation.text.trim().length > 0 ? (
-                <UserMessageCopyButton
-                  text={presentation.text}
-                  onBeforeCopy={props.onCancelPendingWorkRowCopy}
-                  onCopy={
-                    message.context && presentation.attribution !== "guest"
-                      ? () =>
-                          writeComposerContextClipboard(message.text, {
-                            version: 1,
-                            source: { environmentId: props.environmentId, messageId: message.id },
-                            records: message.context!.records,
-                          })
-                      : undefined
-                  }
-                  tintColor={iconSubtleColor}
-                />
+                <>
+                  <BookmarkActions messageId={message.id} threadId={props.threadId} />
+                  <UserMessageCopyButton
+                    text={presentation.text}
+                    onBeforeCopy={props.onCancelPendingWorkRowCopy}
+                    onCopy={
+                      message.context && presentation.attribution !== "guest"
+                        ? () =>
+                            writeComposerContextClipboard(message.text, {
+                              version: 1,
+                              source: { environmentId: props.environmentId, messageId: message.id },
+                              records: message.context!.records,
+                            })
+                        : undefined
+                    }
+                    tintColor={iconSubtleColor}
+                  />
+                </>
               ) : null}
             </View>
           ) : null}
@@ -3114,20 +3124,26 @@ function renderFeedEntry(
       >
         {renderedText.trim().length > 0 ? (
           <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
-            <AssistantMarkdownContent
-              markdown={blankCodexQuestionFences(renderedText)}
-              environmentId={props.environmentId}
-              citationSource={{ threadId: props.threadId, messageId: message.id }}
-              onCiteAssistantText={props.onCiteAssistantText}
-              markdownStyles={styles}
-              linkHandlers={props.markdownLinkHandlers}
-              reply={message.projectedItem}
-              onUseArtifactTemplate={props.onUseArtifactTemplate}
-              renderImage={props.renderMarkdownImage}
-              skills={props.skills}
-              citeFormulas={!message.streaming}
-              streaming={message.streaming}
-            />
+            <MobileBookmarkSource
+              messageId={message.id}
+              threadId={props.threadId}
+              text={renderedText}
+            >
+              <AssistantMarkdownContent
+                markdown={blankCodexQuestionFences(renderedText)}
+                environmentId={props.environmentId}
+                citationSource={{ threadId: props.threadId, messageId: message.id }}
+                onCiteAssistantText={props.onCiteAssistantText}
+                markdownStyles={styles}
+                linkHandlers={props.markdownLinkHandlers}
+                reply={message.projectedItem}
+                onUseArtifactTemplate={props.onUseArtifactTemplate}
+                renderImage={props.renderMarkdownImage}
+                skills={props.skills}
+                citeFormulas={!message.streaming}
+                streaming={message.streaming}
+              />
+            </MobileBookmarkSource>
           </MarkdownImageAvailableWidthContext>
         ) : null}
         <MessageAttachmentList
@@ -3138,6 +3154,9 @@ function renderFeedEntry(
         />
         {showAssistantMeta ? (
           <View className="mt-1 flex-row flex-wrap items-center gap-1">
+            {!message.streaming ? (
+              <BookmarkActions messageId={message.id} threadId={props.threadId} />
+            ) : null}
             <CopyTextButton
               accessibilityLabel={t("Copy message")}
               text={renderedText}

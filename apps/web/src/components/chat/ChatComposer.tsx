@@ -340,7 +340,11 @@ const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidErro
 import { toastManager } from "../ui/toast";
 import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import {
+  assistantCitationLabel,
+  expandAssistantCitationsForProvider,
+} from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
@@ -485,6 +489,7 @@ export interface ChatComposerHandle {
     clipboardData: DataTransfer,
     options: { bypassAutoAttachment: boolean },
   ) => boolean;
+  insertBookmarkedPassage?: (citation: AssistantCitation) => boolean;
   citeAssistantText: (
     citation: AssistantCitation,
     sourceAnchor?: AssistantCitationSourceAnchor,
@@ -4838,6 +4843,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           return true;
         }
         return insertComposerTextAtEndStable(paste.text);
+      },
+      insertBookmarkedPassage: (citation) => {
+        const value = formatAssistantCitationForComposer(citation);
+        const next = promptRef.current + " " + value;
+        return (
+          next.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS &&
+          expandAssistantCitationsForProvider(next).length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS &&
+          insertComposerTextStable(value, "end", { ensureLeadingBoundary: true })
+        );
       },
       citeAssistantText: (citation, sourceAnchor) =>
         insertComposerTextStable(

@@ -724,6 +724,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("terminal background completion")],
   },
   {
+    id: "message-bookmarks",
+    title: msg("Message bookmarks"),
+    to: "/settings/labs",
+    searchTerms: [msg("My bookmarks")],
+  },
+  {
     id: "development-presets",
     title: msg("Development presets"),
     to: "/settings/labs",
@@ -2493,6 +2499,7 @@ const SETTINGS_SUBSECTIONS = {
       "task-budgets",
       "terminal-command-blocks",
       "terminal-command-notifications",
+      "message-bookmarks",
       "development-presets",
       "remote-browsing",
       "selective-undo",

@@ -105,6 +105,7 @@ export function observeAssistantCitationCommentSource({
 
 export interface AssistantCitationRequest {
   citation: AssistantCitation;
+  bookmark?: { kind: "message" | "paragraph" | "code"; index: number };
   key: string;
 }
 
@@ -117,6 +118,20 @@ export interface AssistantCitationTarget extends AssistantCitationRequest {
     pulse?: { startedAt: number; reducedMotion: boolean };
   }>;
   onComplete: () => void;
+}
+
+function bookmarkRange(
+  root: HTMLElement,
+  position: NonNullable<AssistantCitationRequest["bookmark"]>,
+) {
+  const block =
+    position.kind === "message"
+      ? root
+      : root.querySelectorAll(position.kind === "code" ? "pre" : "p")[position.index - 1];
+  if (!block) return null;
+  const range = root.ownerDocument.createRange();
+  range.selectNodeContents(block);
+  return range;
 }
 
 function observeAssistantCitationSource({
@@ -190,7 +205,9 @@ function observeAssistantCitationSource({
     const state = list.getState();
     const index = state.indexByKey(itemKey);
     if (index === undefined || !(state.sizeAtIndex(index) > 0)) return;
-    const range = resolveAssistantCitationRange(root, request.citation);
+    const range = request.bookmark
+      ? bookmarkRange(root, request.bookmark)
+      : resolveAssistantCitationRange(root, request.citation);
     const rect = (range ?? root).getBoundingClientRect();
     if (rect.height <= 0 || scrollNode.clientHeight <= 0) {
       clear();

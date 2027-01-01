@@ -1,3 +1,4 @@
+import { BookmarkEntry } from "./MessageBookmarks";
 import { formatProjectDisplayName } from "@t3tools/shared/projectPresentation";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -1068,6 +1069,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     return (
       <>
         {header}
+        <BookmarkEntry
+          environmentId={options.selectedEnvironmentId ?? searchEnvironmentIds[0] ?? null}
+        />
         <View ref={bindContainer} className="flex-1">
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -1126,6 +1130,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   return (
     <View testID="thread-navigation-sidebar" className="flex-1 bg-header">
       {header}
+      <BookmarkEntry
+        environmentId={options.selectedEnvironmentId ?? searchEnvironmentIds[0] ?? null}
+      />
       <View
         ref={bindContainer}
         className="flex-1"

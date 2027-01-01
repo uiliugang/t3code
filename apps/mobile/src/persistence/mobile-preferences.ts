@@ -185,6 +185,7 @@ export interface Preferences {
   readonly markdownFontSize?: number;
   readonly codeFontSize?: number | null;
   readonly codeWordBreak?: boolean;
+  readonly messageBookmarksEnabled?: boolean;
   readonly developmentPresetsEnabled?: boolean;
   readonly developmentPresets?: typeof PresetsByOwner.Type;
   readonly usageLimitsShowUsed?: boolean;
@@ -331,6 +332,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     markdownFontSize?: number;
     codeFontSize?: number | null;
     codeWordBreak?: boolean;
+    messageBookmarksEnabled?: boolean;
     developmentPresetsEnabled?: boolean;
     developmentPresets?: typeof PresetsByOwner.Type;
     usageLimitsShowUsed?: boolean;
@@ -495,6 +497,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.codeFontSize = parsed.codeFontSize;
   }
   if (typeof parsed.codeWordBreak === "boolean") preferences.codeWordBreak = parsed.codeWordBreak;
+  if (typeof parsed.messageBookmarksEnabled === "boolean")
+    preferences.messageBookmarksEnabled = parsed.messageBookmarksEnabled;
   if (typeof parsed.developmentPresetsEnabled === "boolean")
     preferences.developmentPresetsEnabled = parsed.developmentPresetsEnabled;
   if (isPresetCollection(parsed.developmentPresets))
