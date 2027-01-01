@@ -4,7 +4,13 @@ import { browserSteps } from "./browserReplay.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId, type RuntimeDebugAction } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  EventId,
+  ProjectId,
+  ThreadId,
+  type RuntimeDebugAction,
+} from "@t3tools/contracts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -105,12 +111,9 @@ const fixture = Effect.gen(function* () {
   );
   const context = yield* Layer.build(RuntimeDebug.layer.pipe(Layer.provideMerge(services)));
   const projection = yield* ProjectionStore.ProjectionStoreV2.pipe(Effect.provide(context));
-  yield* projection.apply(
-    threadCreatedEvent(
-      "thread",
-      makeThread(threadId, DateTime.makeUnsafe("2026-03-01T12:00:00Z"), { worktreePath: root }),
-    ),
-  );
+  const now = DateTime.makeUnsafe("2026-03-01T12:00:00Z");
+  const thread = makeThread(threadId, now, { worktreePath: root });
+  yield* projection.apply(threadCreatedEvent("thread", thread));
   const sessions = yield* SessionStore.SessionStore.pipe(Effect.provide(context));
   const owner = (yield* sessions.issue({ subject: "debug-test" })).sessionId;
   const settings = yield* ServerSettings.ServerSettingsService.pipe(Effect.provide(context));
@@ -154,6 +157,26 @@ const fixture = Effect.gen(function* () {
     state,
     confirm,
     settings,
+    get: service.awaitCurrent(threadId).pipe(Effect.andThen(service.get(threadId))),
+    deleteThread: projection.apply({
+      id: EventId.make("delete"),
+      type: "thread.deleted",
+      threadId,
+      occurredAt: now,
+      payload: { ...thread, deletedAt: now },
+    }),
+    moveThread: projection.apply({
+      id: EventId.make("move"),
+      type: "thread.metadata-updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        ...thread,
+        projectId: ProjectId.make("other"),
+        worktreePath: paths.join(root, "other"),
+      },
+    }),
+    root,
     read: fs.readFileString(path),
     write: (text: string) => fs.writeFileString(path, text),
     approve: act({ type: "write", planId: proposed.plan!.id }),
@@ -223,6 +246,46 @@ it.effect("expires an armed plan without waiting for a client to reconnect", () 
     yield* TestClock.adjust("10 minutes");
     assert.equal((yield* state).cleanup, "clean");
     assert.equal(yield* read, source);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("expires probes in the original checkout even after the thread is deleted", () =>
+  Effect.gen(function* () {
+    const { confirm, approve, read, get, deleteThread, act } = yield* fixture;
+    yield* confirm;
+    yield* approve;
+    yield* deleteThread;
+    assert.isTrue(yield* Effect.isFailure(act({ type: "run", command })));
+    assert.include(yield* read, "T3_DEBUG_RUN");
+    yield* TestClock.adjust("10 minutes");
+    assert.isNull(yield* get);
+    assert.equal(yield* read, source);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("keeps a cleanup receipt after migration until the original checkout is restored", () =>
+  Effect.gen(function* () {
+    const { confirm, approve, read, get, act, state, moveThread, root } = yield* fixture;
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    const git = paths.join(root, ".git");
+    const backup = paths.join(root, "original-git");
+    yield* confirm;
+    yield* approve;
+    yield* moveThread;
+    yield* fs.rename(git, backup);
+    yield* fs.makeDirectory(git);
+    yield* act({ type: "end" });
+    const recovery = yield* state;
+    assert.equal(recovery.cleanup, "unknown");
+    assert.deepEqual(recovery.rounds, []);
+    assert.equal(recovery.problem, "");
+    assert.include(yield* read, "T3_DEBUG_RUN");
+    yield* fs.remove(git);
+    yield* fs.rename(backup, git);
+    yield* act({ type: "cleanup" });
+    assert.equal(yield* read, source);
+    assert.isNull(yield* get);
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 

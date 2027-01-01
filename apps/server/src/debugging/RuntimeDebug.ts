@@ -131,13 +131,29 @@ const make = Effect.gen(function* () {
     yield* PubSub.publish(updates, state.threadId);
     return next;
   });
+  const targetStatus = Effect.fn("RuntimeDebug.targetStatus")(function* (s: Stored) {
+    const thread = yield* projection.findThread(s.threadId);
+    if (!thread || thread.deletedAt) return "deleted";
+    if (thread.projectId !== s.projectId || (thread.workspace?.id ?? "") !== s.workspace)
+      return "moved";
+    if (!thread.workspace) {
+      const root =
+        thread.worktreePath ??
+        thread.projectWorkspaceRoot ??
+        Option.getOrUndefined(yield* projects.getShell(thread.projectId))?.workspaceRoot;
+      if (root !== s.root) return "moved";
+    }
+    return "current";
+  });
   const get = Effect.fn("RuntimeDebug.get")(function* (id: ThreadId) {
     const state = yield* load(id);
     if (!state) return null;
-    const thread = yield* projection.getThread(id);
-    if (thread.deletedAt || thread.projectId !== state.projectId) return null;
+    const status = yield* targetStatus(state);
+    const recoveryOnly = status !== "current";
+    if (recoveryOnly && !pending(state) && (status === "deleted" || state.phase === "ended"))
+      return null;
     const { owner: _owner, identity: _identity, workspace: _workspace, ...view } = state;
-    return (yield* settings.getSettings).runtimeDebugEnabled
+    return !recoveryOnly && (yield* settings.getSettings).runtimeDebugEnabled
       ? view
       : {
           ...view,
@@ -145,7 +161,7 @@ const make = Effect.gen(function* () {
           problem: "",
           target: "",
           fix: null,
-          plan: pending(state) ? view.plan : null,
+          plan: !recoveryOnly && pending(state) ? view.plan : null,
         };
   }, Effect.mapError(mapError));
 
@@ -193,13 +209,9 @@ const make = Effect.gen(function* () {
     const identity = yield* disk(() => checkoutIdentity(root));
     return { root, projectId: thread.projectId, identity, workspace: thread.workspace?.id ?? "" };
   });
-  const check = Effect.fn("RuntimeDebug.check")(function* (
-    s: Stored,
-    owner: AuthSessionId,
-    cleanup = false,
-  ) {
+  const check = Effect.fn("RuntimeDebug.check")(function* (s: Stored, owner: AuthSessionId) {
     if (!(yield* sessions.isSessionActive(owner))) return yield* blocked;
-    if (!cleanup && !(yield* settings.getSettings).runtimeDebugEnabled) return yield* blocked;
+    if (!(yield* settings.getSettings).runtimeDebugEnabled) return yield* blocked;
     const t = yield* resolve(s.threadId, s.repository);
     if (
       s.root !== t.root ||
@@ -230,7 +242,7 @@ const make = Effect.gen(function* () {
     },
     Effect.orElseSucceed(() => "Version unavailable"),
   );
-  const snapshot = Effect.fn("RuntimeDebug.snapshot")(function* (s: Stored) {
+  const readSource = Effect.fn("RuntimeDebug.readSource")(function* (s: Stored) {
     if (
       !s.file ||
       !/[.](?:[cm]?[jt]sx?|py|go|rs|java|rb|kt|swift|cpp|c|php|vue|svelte)$/.test(s.file) ||
@@ -241,9 +253,13 @@ const make = Effect.gen(function* () {
     if (yield* internal(path)) return yield* blocked;
     const current = yield* disk(() => readDisk(path));
     if (current.text === null) return yield* unavailable;
+    return { current, text: current.text };
+  });
+  const snapshot = Effect.fn("RuntimeDebug.snapshot")(function* (s: Stored) {
+    const { current, text } = yield* readSource(s);
     return {
       current,
-      text: current.text,
+      text,
       hash: fingerprint([s.root, s.file, s.identity, current, yield* version(s)]),
     };
   });
@@ -254,8 +270,12 @@ const make = Effect.gen(function* () {
       .withWriteLock(
         paths.join(s.root, s.file),
         Effect.gen(function* () {
-          yield* check(s, owner, true);
-          const snap = yield* snapshot(s);
+          // A deleted or moved thread no longer names the checkout that received these probes.
+          if (!(yield* sessions.isSessionActive(owner))) return yield* blocked;
+          yield* workspaces.assertContains(s.root);
+          if (plan.file !== s.file || (yield* disk(() => checkoutIdentity(s.root))) !== s.identity)
+            return yield* stale;
+          const snap = yield* readSource(s);
           const { text, conflicts } = removeProbes(snap.text, plan);
           if (text !== snap.text) {
             const result = yield* disk(() =>
@@ -290,7 +310,8 @@ const make = Effect.gen(function* () {
     if (timer) yield* Fiber.interrupt(timer);
     timers.delete(s.threadId);
     const cleaned = yield* cleanup(s, owner);
-    yield* save({ ...cleaned, phase: end ? "ended" : "ready", notice });
+    const ended = end || (yield* targetStatus(s)) !== "current";
+    yield* save({ ...cleaned, phase: ended ? "ended" : "ready", notice });
   });
   const stopAll = Effect.fn("RuntimeDebug.stopAll")(function* () {
     const rows = yield* sql<{ data: string }>`SELECT data FROM runtime_debug WHERE active=1`;
@@ -541,11 +562,14 @@ const make = Effect.gen(function* () {
       if (!(yield* sessions.isSessionActive(owner))) return yield* blocked;
       if (request.type === "start") {
         if (!(yield* settings.getSettings).runtimeDebugEnabled) return yield* blocked;
-        if (
-          s &&
-          (s.phase !== "ended" || pending(s) || s.revision !== input.revision || s.id !== input.id)
-        )
-          return yield* stale;
+        if (s) {
+          if (s.phase !== "ended" || pending(s)) return yield* stale;
+          if (s.revision !== input.revision || s.id !== input.id) {
+            // The new project sees no previous session once the original checkout is clean.
+            if (input.id || input.revision !== 0 || (yield* targetStatus(s)) !== "moved")
+              return yield* stale;
+          }
+        }
         if (
           !request.problem.trim() ||
           !request.target.trim() ||
