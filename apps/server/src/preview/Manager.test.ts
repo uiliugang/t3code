@@ -194,6 +194,35 @@ it.layer(layer)("PreviewManager", (it) => {
       }),
   );
 
+  it.effect(
+    "ignores status reports for closed or unknown tabs without changing state or emitting events",
+    () =>
+      Effect.gen(function* () {
+        const threadId = freshThreadId();
+        const manager = yield* PreviewManager.PreviewManager;
+        const collector = yield* collectEvents;
+        const opened = yield* manager.open({ threadId, url: "http://localhost:5173" });
+        yield* manager.close({ threadId, tabId: opened.tabId });
+        yield* collector.drain;
+
+        const before = yield* manager.list({ threadId });
+        const report = {
+          navStatus: {
+            _tag: "Success" as const,
+            url: "http://localhost:5173/late",
+            title: "Late",
+          },
+          canGoBack: false,
+          canGoForward: false,
+        };
+        yield* manager.reportStatus({ ...report, threadId, tabId: opened.tabId });
+        yield* manager.reportStatus({ ...report, threadId, tabId: "tab_missing" });
+
+        expect(yield* manager.list({ threadId })).toEqual(before);
+        expect(yield* collector.drain).toEqual([]);
+      }),
+  );
+
   it.effect("failed events carry the current Back/Forward availability", () =>
     Effect.gen(function* () {
       const threadId = freshThreadId();
