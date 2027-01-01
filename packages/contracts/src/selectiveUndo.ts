@@ -69,6 +69,7 @@ export const SelectiveUndoResult = Schema.Struct({
   repository: Schema.String,
   token: Schema.optional(Schema.String),
   receipt: Schema.optional(Schema.String),
+  replacesReceipt: Schema.optional(Schema.Boolean),
   restorePaths: Schema.Array(Schema.String),
   restoring: Schema.Boolean,
   stale: Schema.Boolean,

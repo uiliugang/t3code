@@ -431,6 +431,9 @@ it.live("restores only the chosen hunk and rejects an edit made during restore p
     assert.equal(yield* read(), edited.replace("style=red", "style=blue"));
     const status = yield* execute({ type: "status" });
     assert.equal(status.receipt, done.receipt);
+    const another = yield* execute({ type: "preview", files: [{ path: "new.css" }] });
+    assert.isTrue(another.replacesReceipt);
+    assert.equal((yield* execute({ type: "status" })).receipt, done.receipt);
     assert.equal((yield* preview).token, undefined);
     const restore = execute({ type: "restore", receipt: done.receipt! });
     const old = yield* restore;

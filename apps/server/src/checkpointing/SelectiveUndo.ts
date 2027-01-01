@@ -462,7 +462,7 @@ const make = Effect.gen(function* () {
       if (!permitted) return result(files, restoring);
       const id = NodeCrypto.randomUUID();
       remember(previews, id, { key, request, fingerprint: digest }, 128);
-      return { ...result(files, restoring), token: id };
+      return { ...result(files, restoring), token: id, replacesReceipt: !restoring && !!last };
     }
     if (!permitted || preview.fingerprint !== digest) return result(files, restoring, true);
     const remaining = new Map((restoring ? last!.files : []).map((file) => [file.path, file]));

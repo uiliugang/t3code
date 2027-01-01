@@ -13,9 +13,19 @@ import type {
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { Undo2Icon } from "lucide-react";
-import { createContext, use, useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { useConnectedEnvironmentIds } from "~/state/environments";
+import { useEnvironmentSessionId } from "~/state/session";
 import { reviewEnvironment } from "~/state/review";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
@@ -151,6 +161,7 @@ export function SelectiveUndoBoundary({
 }
 
 function AuthorizedUndo({ target, children }: { target: UndoTarget; children: ReactNode }) {
+  const sessionId = useEnvironmentSessionId(target.environmentId);
   const allowed = useAtomValue(
     reviewEnvironment.selectiveUndo.permissionAtom(target.environmentId),
   );
@@ -167,7 +178,11 @@ function AuthorizedUndo({ target, children }: { target: UndoTarget; children: Re
         {children}
       </>
     );
-  return <UndoPanel target={target}>{children}</UndoPanel>;
+  return (
+    <UndoPanel key={sessionId} target={target}>
+      {children}
+    </UndoPanel>
+  );
 }
 
 function UndoPanel({ target, children }: { target: UndoTarget; children: ReactNode }) {
@@ -192,27 +207,37 @@ function UndoPanel({ target, children }: { target: UndoTarget; children: ReactNo
     return prefix ? prefix + "/" + path : path;
   };
   const repositories = sections.length ? sections.map((section) => section.repositoryPath) : [null];
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore receipts belong to the authenticated server session and survive a panel remount.
-  useEffect(() => {
-    let cancelled = false;
-    const roots = sections.length ? sections.map((section) => section.repositoryPath) : [null];
-    for (const repositoryPath of roots) {
-      void execute({
+  const connected = useConnectedEnvironmentIds().includes(environmentId);
+  const pendingStatus = useRef(new Map<string | null, symbol>());
+  const readReceipt = async (repositoryPath: string | null, signal?: AbortSignal) => {
+    const id = Symbol();
+    pendingStatus.current.set(repositoryPath, id);
+    const response = await execute(
+      {
         environmentId,
         input: { scope: { ...target.scope, repositoryPath }, request: { type: "status" } },
-      }).then((response) => {
-        if (cancelled || response._tag !== "Success") return;
-        setReceipts((previous) =>
-          previous.has(repositoryPath)
-            ? previous
-            : new Map(previous).set(repositoryPath, response.value),
-        );
-      });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId, execute, sections, target.scope]);
+      },
+      signal ? { signal } : undefined,
+    );
+    if (signal?.aborted || pendingStatus.current.get(repositoryPath) !== id) return;
+    pendingStatus.current.delete(repositoryPath);
+    setReceipts((previous) => {
+      const next = new Map(previous);
+      if (response._tag === "Success") next.set(repositoryPath, response.value);
+      else next.delete(repositoryPath);
+      return next;
+    });
+  };
+  const refreshReceipts = useEffectEvent((signal: AbortSignal) => {
+    for (const repositoryPath of repositories) void readReceipt(repositoryPath, signal);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the server receipt after a lost reply without replaying a write. The boundary keys scope and repositories.
+  useEffect(() => {
+    if (!connected) return;
+    const controller = new AbortController();
+    refreshReceipts(controller.signal);
+    return () => controller.abort();
+  }, [connected]);
 
   const toggle = async (path: string) => {
     if (selected.includes(path)) {
@@ -255,9 +280,14 @@ function UndoPanel({ target, children }: { target: UndoTarget; children: ReactNo
     setError(undefined);
     setScope(nextScope);
     const response = await execute({ environmentId, input: { scope: nextScope, request } });
+    pendingStatus.current.delete(repositoryPath);
     setBusy(false);
     if (response._tag !== "Success") {
       setDialog(undefined);
+      if (confirming) {
+        target.refresh();
+        if (connected) void readReceipt(repositoryPath);
+      }
       setError(
         confirming
           ? gt`Result unverified. Check the workspace before continuing.`
@@ -410,7 +440,7 @@ function UndoPanel({ target, children }: { target: UndoTarget; children: ReactNo
                   <T>The workspace changed. Review a new preview before continuing.</T>
                 </p>
               ) : null}
-              {!dialog.restoring && dialog.receipt && dialog.token ? (
+              {!dialog.restoring && (dialog.replacesReceipt ?? dialog.receipt) && dialog.token ? (
                 <p>
                   <T>This will replace the previous restore entry.</T>
                 </p>
