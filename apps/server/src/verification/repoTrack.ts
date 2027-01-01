@@ -6,6 +6,7 @@ export function validAssignment({ spec, participant, repoParticipants }: Verific
   if (!repoParticipants) return !!participant;
   const writable = spec.repositories.filter((r) => !r.readOnly);
   return (
+    !spec.optimization &&
     !participant &&
     writable.length > 0 &&
     Object.keys(repoParticipants).length === writable.length &&

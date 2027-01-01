@@ -28,6 +28,7 @@ import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import { OptimizationEditor } from "./OptimizationEditor";
 import { AgentPermissions, WorkItemSelect, useWorkItemModels } from "./WorkItemAgent";
 
 type Target = { environmentId: EnvironmentId; item: WorkItem };
@@ -117,6 +118,7 @@ export function ConfigureVerification({ environmentId, item }: Target) {
           repositories={inspection.repositories ?? [inspection.repository!]}
           supportsCombined={inspection.repositories !== undefined}
           supportsRepoParticipants={inspection.supportsRepoParticipants === true}
+          supportsOptimization={inspection.supportsOptimization === true}
           approvedSpecs={inspection.approvedSpecs ?? []}
           onApproved={upsertApproved}
           onRevoked={removeApproved}
@@ -172,6 +174,7 @@ function ApprovedSpecsList({
               {entry.spec.checks.map((c) => c.command).join(" && ")}
             </p>
             <p className="text-muted-foreground">
+              {entry.spec.optimization ? <>{gt`Optimize a metric`} · </> : null}
               <code>{entry.specHash.slice(0, 12)}</code> ·{" "}
               {new Date(entry.approvedAt).toLocaleString()}
             </p>
@@ -479,6 +482,7 @@ function VerificationForm({
   repositories,
   supportsCombined,
   supportsRepoParticipants,
+  supportsOptimization,
   approvedSpecs,
   onApproved,
   onRevoked,
@@ -486,6 +490,7 @@ function VerificationForm({
   repositories: ReadonlyArray<VerificationRepoTarget>;
   supportsCombined: boolean;
   supportsRepoParticipants: boolean;
+  supportsOptimization: boolean;
   approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
   onApproved: (entry: VerificationApprovedSpec) => void;
   onRevoked: (specHash: string) => void;
@@ -522,7 +527,7 @@ function VerificationForm({
   const [split, setSplit] = useState(false);
   const [agents, setAgents] = useState(new Map<string, { model?: string; assignment?: string }>());
   const writable = (approval?.spec.repositories ?? selected).filter((r) => !r.readOnly);
-  const canSplit = supportsRepoParticipants && writable.length > 1;
+  const canSplit = supportsRepoParticipants && !activeSpec?.optimization && writable.length > 1;
   const useTracks = canSplit && split;
   const assignments = writable.map(({ repoKey }) => {
     const agent = agents.get(repoKey);
@@ -705,7 +710,13 @@ function VerificationForm({
             }
             remove={
               checks.length > 1
-                ? () => change({ checks: checks.filter((row) => row.id !== check.id) })
+                ? () =>
+                    change({
+                      checks: checks.filter((row) => row.id !== check.id),
+                      ...(draft.optimization?.metricCheckId === check.id
+                        ? { optimization: undefined }
+                        : {}),
+                    })
                 : undefined
             }
           />
@@ -720,6 +731,14 @@ function VerificationForm({
             })
           }
         >{gt`Add check`}</Button>
+        {supportsOptimization ? (
+          <OptimizationEditor
+            checks={checks}
+            disabled={disabled}
+            value={draft.optimization}
+            onChange={(optimization) => change({ optimization })}
+          />
+        ) : null}
         {supportsCombined ? (
           <details className="space-y-2">
             <summary className="cursor-pointer font-medium">

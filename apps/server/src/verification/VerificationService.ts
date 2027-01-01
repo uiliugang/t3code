@@ -40,6 +40,7 @@ import {
 import * as Store from "./VerificationStore.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 import { decideVerificationAttempt } from "./decide.ts";
+import { evaluateOptimization, improvesMetric } from "./optimization.ts";
 import { computeRepoKeyHash } from "./hash.ts";
 
 type Query<T = VerificationGetRunResult> = Effect.Effect<T, VerificationError>;
@@ -184,7 +185,7 @@ const make = Effect.gen(function* () {
             );
         for (const binding of run.hostBindings) {
           const repoHash = computeRepoKeyHash(binding.repoKey);
-          for (let seq = run.mode === "agent_loop" ? 0 : 1; seq <= maxSequence; seq++) {
+          for (let seq = run.mode === "verify_only" ? 1 : 0; seq <= maxSequence; seq++) {
             const refName = `refs/t3/verification/${run.id}/${repoHash}/attempt-${seq}`;
             if (!keepRefs.has(refName))
               entries.push({ kind: "git_ref", targetPath: binding.identity.commonDir, refName });
@@ -313,10 +314,166 @@ const make = Effect.gen(function* () {
     yield* reclaimRunArtifacts(cancelled);
     return cancelled;
   });
+  const finish = Effect.fn("VerificationService.finish")(function* (
+    run: Run,
+    decided: VerificationAttempt,
+    lastAttempt?: VerificationAttempt,
+  ) {
+    const finished = yield* items
+      .finishVerification({
+        workItemId: run.workItemId,
+        runId: run.id,
+        expectedRunVersion: run.version,
+        attempt: decided,
+        ...(lastAttempt ? { lastAttempt } : {}),
+        status: decided.decision === "stop" ? "failed" : "passed",
+      })
+      .pipe(Effect.mapError(itemError));
+    yield* PubSub.publish(updates, run.id);
+    if (run.parentRunId) yield* PubSub.publish(updates, run.parentRunId);
+    if (finished.status === "failed" && !finished.baselineManifest) {
+      yield* tracks.cleanup(finished);
+    }
+    yield* registerRunArtifactsCleanup(finished, {
+      keepVerifiedRefs: finished.status === "passed",
+    }).pipe(Effect.ignore);
+    return finished;
+  });
+  const optimize = Effect.fn("VerificationService.optimize")(function* (
+    run: Run,
+    attempt: VerificationAttempt,
+  ) {
+    const { optimization, budget } = run.frozenSpec;
+    const { baselineManifest, bestMetricValue } = run;
+    if (!optimization || !baselineManifest || bestMetricValue === undefined) return yield* conflict;
+    const best = run.bestAttemptId ? yield* store.getAttempt(run.bestAttemptId) : undefined;
+    if (
+      run.bestAttemptId &&
+      (!best?.kept ||
+        !best.manifest ||
+        best.runId !== run.id ||
+        best.metricValue !== bestMetricValue ||
+        best.manifest.candidateBundleSha !== run.bestBundleSha)
+    )
+      return yield* new VerificationError({
+        code: "execution",
+        reasonCode: "candidate_incomplete",
+        message: "Best checkpoint is unavailable.",
+      });
+    yield* checks.authorize(run.projectId, run.frozenSpec);
+    const deadline = Date.parse(run.deadlineAt);
+    const { value, kept, targetReached, reasonCode } = evaluateOptimization(
+      optimization,
+      attempt,
+      bestMetricValue,
+      run.frozenSpec.checks.map((check) => check.id),
+      yield* Clock.currentTimeMillis,
+      deadline,
+      budget.attemptTimeoutMinutes,
+    );
+    if (!kept) yield* executor.restoreBest(run, best?.manifest ?? baselineManifest);
+    const finishedAt = yield* Clock.currentTimeMillis;
+    const done = attempt.sequence >= budget.maxAttempts || finishedAt >= deadline || targetReached;
+    const decisionMessage = clampMessage(
+      `${kept ? "Keep" : "Revert"}: metric ${value ?? "unavailable"}, previous best ${bestMetricValue}. ${reasonCode ?? (kept ? "Improved." : "Insufficient improvement.")} ${attempt.decisionMessage ?? ""}`,
+    );
+    const decided: VerificationAttempt = {
+      ...attempt,
+      metricValue: value,
+      kept,
+      decisionMessage,
+      reasonCode,
+      phase: "decided",
+      decision: done ? (kept ? "accept_for_review" : "stop") : "rework",
+      passed: kept,
+      finishedAt: iso(finishedAt),
+    };
+    if (done) {
+      const winner = kept ? decided : best;
+      if (!winner) return yield* finish(run, { ...decided, reasonCode: "budget_exhausted" });
+      // Finalizing verified the candidate, or restoreBest re-snapshotted every checkout under lease.
+      yield* checks.authorize(run.projectId, run.frozenSpec);
+      return yield* finish(
+        run,
+        { ...winner, decision: "accept_for_review" },
+        kept ? undefined : decided,
+      );
+    }
+    const consecutiveCodeFailures =
+      reasonCode &&
+      ["check_failed", "check_timed_out", "output_guard_failed", "no_changes"].includes(reasonCode)
+        ? run.consecutiveCodeFailures + 1
+        : 0;
+    const pause = consecutiveCodeFailures >= budget.maxConsecutiveFailures;
+    return yield* transition(
+      run,
+      {
+        status: pause ? "paused" : "agent_running",
+        attemptCount: attempt.sequence,
+        executorRunId: null,
+        pauseMessage: pause ? decisionMessage : null,
+        latestReasonCode: reasonCode,
+        consecutiveCodeFailures,
+        ...(kept && value !== null && attempt.manifest
+          ? {
+              bestAttemptId: attempt.id,
+              bestMetricValue: value,
+              bestBundleSha: attempt.manifest.candidateBundleSha,
+            }
+          : {}),
+      },
+      pause ? { ...decided, decision: "pause" } : decided,
+    );
+  });
   const finalize = Effect.fn("VerificationService.finalize")(function* (
     run: Run,
     attempt: VerificationAttempt,
   ) {
+    if (
+      run.mode === "optimize" &&
+      run.baselineMetricValue !== undefined &&
+      (attempt.reasonCode === null ||
+        [
+          "budget_exhausted",
+          "check_timed_out",
+          "check_failed",
+          "output_guard_failed",
+          "no_changes",
+          "protected_path_changed",
+          "workspace_changed",
+        ].includes(attempt.reasonCode))
+    ) {
+      const result = yield* Effect.result(optimize(run, attempt));
+      if (result._tag === "Success") return result.success;
+      const error = result.failure;
+      if (error.code === "conflict" || error.code === "persistence") return yield* error;
+      if (error.reasonCode !== "approval_revoked")
+        return yield* transition(run, {
+          status: "paused",
+          latestReasonCode: error.reasonCode ?? "infrastructure_error",
+          pauseMessage: clampMessage(error.message),
+        });
+      attempt = { ...attempt, reasonCode: "approval_revoked", decisionMessage: error.message };
+    }
+    if (run.mode === "verify_only" && run.frozenSpec.optimization && !attempt.reasonCode) {
+      const spec = run.frozenSpec.optimization;
+      const previous = run.parentRunId
+        ? (yield* store.getRun(run.parentRunId))?.bestMetricValue
+        : undefined;
+      if (
+        !improvesMetric(spec, attempt.metricValue, run.baselineMetricValue) ||
+        previous === undefined ||
+        attempt.metricValue == null ||
+        (spec.direction === "minimize"
+          ? attempt.metricValue > previous
+          : attempt.metricValue < previous)
+      )
+        attempt = {
+          ...attempt,
+          reasonCode: "output_guard_failed",
+          decisionMessage: "The metric did not reproduce the verified improvement.",
+        };
+    }
     const nowMs = yield* Clock.currentTimeMillis;
     const { decision, reasonCode, consecutiveCodeFailures } = decideVerificationAttempt({
       mode: run.mode,
@@ -348,24 +505,7 @@ const make = Effect.gen(function* () {
         });
     }
     if (decision === "stop" || decision === "accept_for_review") {
-      const finished = yield* items
-        .finishVerification({
-          workItemId: run.workItemId,
-          runId: run.id,
-          expectedRunVersion: run.version,
-          attempt: decided,
-          status: decision === "stop" ? "failed" : "passed",
-        })
-        .pipe(Effect.mapError(itemError));
-      yield* PubSub.publish(updates, run.id);
-      if (run.parentRunId) yield* PubSub.publish(updates, run.parentRunId);
-      if (finished.status === "failed" && !finished.baselineManifest) {
-        yield* tracks.cleanup(finished);
-      }
-      yield* registerRunArtifactsCleanup(finished, {
-        keepVerifiedRefs: finished.status === "passed",
-      }).pipe(Effect.ignore);
-      return finished;
+      return yield* finish(run, decided);
     }
     const advance = decision === "rework" || consecutiveCodeFailures > run.consecutiveCodeFailures;
     return yield* transition(
@@ -409,7 +549,11 @@ const make = Effect.gen(function* () {
         (!attempt.manifest || attempt.checks.length !== run.frozenSpec.checks.length)
       )
         return yield* finalize(run, { ...attempt, reasonCode: "candidate_incomplete" });
-      if (attempt.manifest && attempt.checks.length > 0) {
+      if (
+        attempt.manifest &&
+        attempt.checks.length > 0 &&
+        (run.mode !== "optimize" || !attempt.reasonCode)
+      ) {
         const drifted = yield* executor.driftedRepositories(run, attempt);
         if (drifted.length)
           return yield* finalize(run, {
@@ -444,6 +588,53 @@ const make = Effect.gen(function* () {
             { status: "checkpoint_wait" },
             { ...attempt, phase: "capturing" },
           );
+        if (run.mode === "optimize" && run.baselineManifest) {
+          const measured = yield* Effect.result(
+            checks
+              .execute(
+                run,
+                { ...attempt, manifest: run.baselineManifest },
+                deadline,
+                undefined,
+                true,
+              )
+              .pipe(Effect.timeout(remaining)),
+          );
+          if (
+            measured._tag === "Failure" &&
+            measured.failure._tag === "VerificationError" &&
+            measured.failure.reasonCode === "approval_revoked"
+          )
+            return yield* measured.failure;
+          if (
+            measured._tag === "Failure" ||
+            measured.success.reasonCode ||
+            measured.success.metricValue == null
+          )
+            return yield* transition(run, {
+              status: "paused",
+              latestReasonCode: "environment_blocked",
+              pauseMessage: "Baseline metric unavailable.",
+            });
+          if (
+            (yield* executor.driftedRepositories(run, {
+              ...attempt,
+              manifest: run.baselineManifest,
+            })).length
+          )
+            return yield* transition(run, {
+              status: "paused",
+              latestReasonCode: "workspace_changed",
+              pauseMessage: "Workspace changed while measuring the baseline.",
+            });
+          const baselineMetricValue = measured.success.metricValue;
+          return yield* transition(run, {
+            status: "agent_running",
+            baselineMetricValue,
+            bestMetricValue: baselineMetricValue,
+            latestReasonCode: null,
+          });
+        }
         if (recovering && !run.baselineManifest) {
           if (run.repoTracks) {
             yield* tracks.interrupt(run);
@@ -509,7 +700,10 @@ const make = Effect.gen(function* () {
           }
           return yield* baseline.failure;
         }
-        return yield* transition(run, { ...baseline.success, status: "agent_running" });
+        return yield* transition(run, {
+          ...baseline.success,
+          status: run.mode === "optimize" ? "preparing" : "agent_running",
+        });
       }
       case "agent_running": {
         if (run.repoTracks) {
@@ -597,7 +791,8 @@ const make = Effect.gen(function* () {
               Effect.fail(
                 new VerificationError({
                   code: "execution",
-                  reasonCode: "checkpoint_unavailable",
+                  reasonCode:
+                    run.mode === "optimize" ? "check_timed_out" : "checkpoint_unavailable",
                   message: "Checkpoint timed out.",
                 }),
               ),
@@ -610,7 +805,15 @@ const make = Effect.gen(function* () {
         );
       }
       case "checking": {
-        const result = yield* tracks.checkAssembly(run, attempt, deadline);
+        const result = yield* run.mode === "optimize"
+          ? checks.execute(run, attempt, deadline).pipe(
+              Effect.timeout(remaining),
+              Effect.catchTags({
+                TimeoutError: () =>
+                  Effect.succeed({ ...attempt, reasonCode: "check_timed_out" as const }),
+              }),
+            )
+          : tracks.checkAssembly(run, attempt, deadline);
         return yield* transition(run, { status: "finalizing" }, result);
       }
       default:
@@ -765,6 +968,9 @@ const make = Effect.gen(function* () {
                   threadId: parent.threadId,
                   hostBindings: parent.hostBindings,
                   baselineManifest: parent.baselineManifest,
+                  ...(parent.baselineMetricValue !== undefined
+                    ? { baselineMetricValue: parent.baselineMetricValue }
+                    : {}),
                 }
               : input.repoParticipants
                 ? {
@@ -772,7 +978,7 @@ const make = Effect.gen(function* () {
                     repoTracks: yield* tracks.create(id, input.repoParticipants),
                   }
                 : {
-                    mode: "agent_loop" as const,
+                    mode: input.spec.optimization ? ("optimize" as const) : ("agent_loop" as const),
                     participant: input.participant ?? null,
                     threadId: ThreadId.make(yield* random.uuidV4()),
                     launchCommandId: CommandId.make("verification:" + id + ":launch"),
@@ -925,12 +1131,14 @@ const make = Effect.gen(function* () {
               (yield* restore(executor.driftedRepositories(run, previous))).length === 0;
             const nextStatus = reworkProtectedPath
               ? "agent_running"
-              : !run.baselineManifest
+              : !run.baselineManifest ||
+                  (run.mode === "optimize" && run.baselineMetricValue === undefined)
                 ? "preparing"
                 : run.mode === "verify_only" || (!run.repoTracks && previous?.manifest)
                   ? "checkpoint_wait"
                   : "agent_running";
-            const rotatedPreparing = nextStatus === "preparing" && run.mode === "agent_loop";
+            const rotatedPreparing =
+              nextStatus === "preparing" && run.mode !== "verify_only" && !run.baselineManifest;
             if (rotatedPreparing && run.hostBindings) {
               yield* registerRunArtifactsCleanup(run, { baselineOnly: true }).pipe(Effect.ignore);
             }
@@ -1021,6 +1229,7 @@ const make = Effect.gen(function* () {
                 ? { repoKey: repositories[0]!.repoKey, repoIdentity: repositories[0]!.repoIdentity }
                 : null,
             repositories,
+            supportsOptimization: true,
             ...(ineligibleRepositories.length ? { ineligibleRepositories } : {}),
             ...(approvedSpecs.length > 0 ? { approvedSpecs } : {}),
           }),

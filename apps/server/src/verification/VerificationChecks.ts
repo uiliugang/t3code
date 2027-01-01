@@ -25,6 +25,7 @@ import * as Approvals from "./VerificationCommandApprovals.ts";
 import * as ManagedServices from "./VerificationManagedServices.ts";
 import * as Store from "./VerificationStore.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
+import { extractMetric } from "./optimization.ts";
 import { verificationGit } from "./git.ts";
 
 const blocked = (cause?: unknown) =>
@@ -83,6 +84,7 @@ function captureOutput(check: VerificationCheckSpec) {
     onStdoutChunk: stream(),
     onStderrChunk: stream(),
     bytes: () => log.subarray(0, length),
+    truncated: () => truncated,
     failed: () =>
       mustContain.some((_, i) => !found.has(i)) ||
       mustNotContain.some((_, i) => found.has(mustContain.length + i)),
@@ -189,6 +191,7 @@ export const make = Effect.gen(function* () {
       attempt: VerificationAttempt,
       deadline: number,
       selected = run.frozenSpec.checks,
+      baseline = false,
     ) {
       const { manifest } = attempt;
       const repositories = run.hostBindings;
@@ -209,7 +212,11 @@ export const make = Effect.gen(function* () {
       let watch: Effect.Effect<never, VerificationError> | undefined;
       const checks: VerificationCheckResult[] = [];
       let reasonCode: VerificationReasonCode | null = null;
+      const { optimization } = run.frozenSpec;
+      let metricValue: number | null = null;
       for (const check of selected) {
+        const metric = optimization?.metricCheckId === check.id;
+        if (baseline && !metric) continue;
         if (reasonCode) {
           checks.push({
             checkId: check.id,
@@ -225,7 +232,7 @@ export const make = Effect.gen(function* () {
           continue;
         }
         const cwd = yield* materializer.resolveCheckCwd(rootDir, repoDirsByKey, check);
-        const file = yield* logPath(attempt, check.id, true);
+        const file = baseline ? null : yield* logPath(attempt, check.id, true);
         if (check.repoKey === null && services.length && !watch) {
           watch = yield* managed.start({
             runId: run.id,
@@ -259,6 +266,7 @@ export const make = Effect.gen(function* () {
         }
         let logId: string | null = null;
         const writeLog = Effect.gen(function* () {
+          if (!file) return;
           const temp = yield* fs.makeTempFile({ directory: path.dirname(file) });
           yield* fs.writeFile(temp, output.bytes());
           yield* fs.rename(temp, file);
@@ -289,6 +297,13 @@ export const make = Effect.gen(function* () {
             ),
           );
         const result = yield* watch ? Effect.raceFirst(watch, command) : command;
+        if (
+          metric &&
+          optimization &&
+          !result.timedOut &&
+          (optimization.extractor.type === "regex" || !output.truncated())
+        )
+          metricValue = yield* extractMetric(optimization.extractor, output.bytes());
         const outputGuardFailed = output.failed();
         reasonCode = result.timedOut
           ? "check_timed_out"
@@ -327,7 +342,7 @@ export const make = Effect.gen(function* () {
           logTail: output.bytes().subarray(-32768).toString().slice(-4096),
         });
       }
-      return { ...attempt, checks, reasonCode };
+      return { ...attempt, checks, reasonCode, ...(optimization ? { metricValue } : {}) };
     },
     Effect.scoped,
     Effect.mapError(blocked),

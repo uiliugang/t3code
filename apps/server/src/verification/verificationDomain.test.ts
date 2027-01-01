@@ -17,7 +17,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Store from "./VerificationStore.ts";
-import repoTracksMigration from "../persistence/Migrations/235_VerificationRepoTracks.ts";
+import optimizationMigration from "../persistence/Migrations/240_VerificationOptimization.ts";
+import repoTracksMigration from "../persistence/Migrations/236_VerificationRepoTracks.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import { decideVerificationAttempt, formatReworkFeedback } from "./decide.ts";
 import {
@@ -27,6 +28,7 @@ import {
   computeSpecHash,
   normalizeVerificationSpec,
 } from "./hash.ts";
+import { extractMetric, improvesMetric, reachedTarget } from "./optimization.ts";
 import { evaluateVerificationScope } from "./scopeGuard.ts";
 
 const api = { repoKey: "api", repoIdentity: { kind: "remote", canonicalId: "A" } } as const;
@@ -203,6 +205,58 @@ describe("verification approval and evidence", () => {
   });
 });
 
+describe("metric verification", () => {
+  const optimization = {
+    metricCheckId: "unit",
+    extractor: { type: "json_path", path: "metrics.p95Ms" },
+    direction: "maximize",
+    minImprovementDelta: 2,
+    targetValue: 95,
+  } as const;
+
+  it("binds the extraction and comparison rules to approval and rejects dangling or unsafe extractors", () => {
+    const hash = (value: VerificationSpec) =>
+      computeSpecHash({ projectId: ProjectId.make("project"), spec: value });
+    const approved = hash({ ...spec, optimization });
+    expect(approved).not.toBe(hash(spec));
+    for (const change of [
+      { targetValue: 90 },
+      { minImprovementDelta: 1 },
+      { direction: "minimize" as const },
+      { extractor: { type: "json_path" as const, path: "metrics.total" } },
+    ])
+      expect(hash({ ...spec, optimization: { ...optimization, ...change } })).not.toBe(approved);
+    expect(() =>
+      hash({ ...spec, optimization: { ...optimization, metricCheckId: "absent" } }),
+    ).toThrow(VerificationError);
+    for (const pattern of ["(", "x".repeat(201)])
+      expect(() =>
+        hash({
+          ...spec,
+          optimization: { ...optimization, extractor: { type: "regex", pattern, group: 1 } },
+        }),
+      ).toThrow(VerificationError);
+  });
+
+  it.live("extracts only finite values and cuts off malicious patterns", () =>
+    Effect.gen(function* () {
+      const read = (text: string) => extractMetric(optimization.extractor, Buffer.from(text));
+      expect(yield* read('{"metrics":{"p95Ms":0}}')).toBe(0);
+      for (const text of ['{"metrics":{"p95Ms":"90"}}', '{"metrics":{"p95Ms":1e999}}', "NaN", "{}"])
+        expect(yield* read(text)).toBeNull();
+      expect(
+        yield* extractMetric(
+          { type: "regex", pattern: "(a+)+$", group: 1 },
+          Buffer.from("a".repeat(60000) + "!"),
+        ),
+      ).toBeNull();
+      expect(improvesMetric(optimization, 91, 90)).toBe(false);
+      expect(improvesMetric(optimization, 92, 90)).toBe(true);
+      expect(reachedTarget(optimization, 95)).toBe(true);
+    }),
+  );
+});
+
 describe("verification scope", () => {
   const added = { repoKey: "api", status: "added", isSymlink: false } as const;
   it("allows new tests and catches replacements, mode changes and the deleted side of renames", () => {
@@ -340,6 +394,7 @@ describe("verification decisions", () => {
 
   it("bounds feedback and quotes log output and repository paths", () => {
     const feedback = formatReworkFeedback({
+      decisionMessage: null,
       reasonCode: "check_failed",
       violatedPaths: [{ repoKey: "api", path: "package.json" }],
       checks: Array.from({ length: 8 }, (_, i) => ({
@@ -406,6 +461,8 @@ it.effect(
       } as const;
       expect(yield* store.listActiveRunsForRecovery()).toEqual([]);
       const run = yield* store.createRun(input);
+      yield* optimizationMigration;
+      expect(yield* store.getRun(run.id)).toEqual(run);
       const second = { ...input, id: VerificationRunId.make("second"), requestKey: "second" };
       expect(yield* store.createRun({ ...input, id: second.id })).toEqual(run);
       const cas = {

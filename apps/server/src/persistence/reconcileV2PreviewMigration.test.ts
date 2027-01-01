@@ -143,6 +143,7 @@ describe("V2 preview upgrade", () => {
           [234, "PullRequestReviewProgress"],
           [235, "MessageBookmarks"],
           [236, "VerificationRepoTracks"],
+          [240, "VerificationOptimization"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -257,6 +258,7 @@ describe("V2 preview upgrade", () => {
             { name: "PullRequestReviewProgress" },
             { name: "MessageBookmarks" },
             { name: "VerificationRepoTracks" },
+            { name: "VerificationOptimization" },
           ],
         );
         assert.deepStrictEqual(
@@ -387,6 +389,7 @@ describe("V2 preview upgrade", () => {
                 [234, "PullRequestReviewProgress"],
                 [235, "MessageBookmarks"],
                 [236, "VerificationRepoTracks"],
+                [240, "VerificationOptimization"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -485,6 +488,7 @@ describe("V2 preview upgrade", () => {
                 [234, "PullRequestReviewProgress"],
                 [235, "MessageBookmarks"],
                 [236, "VerificationRepoTracks"],
+                [240, "VerificationOptimization"],
               ],
         );
         assert.deepStrictEqual(
@@ -587,6 +591,7 @@ describe("V2 preview upgrade", () => {
             { name: "PullRequestReviewProgress" },
             { name: "MessageBookmarks" },
             { name: "VerificationRepoTracks" },
+            { name: "VerificationOptimization" },
           ],
         );
         assert.deepStrictEqual(
@@ -790,6 +795,7 @@ describe("V2 preview upgrade", () => {
         [234, "PullRequestReviewProgress"],
         [235, "MessageBookmarks"],
         [236, "VerificationRepoTracks"],
+        [240, "VerificationOptimization"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1054,6 +1060,7 @@ describe("V2 preview upgrade", () => {
         [234, "PullRequestReviewProgress"],
         [235, "MessageBookmarks"],
         [236, "VerificationRepoTracks"],
+        [240, "VerificationOptimization"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

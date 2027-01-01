@@ -171,12 +171,25 @@ export function VerifiedRun({
       {summary.repoCount > 1 ? (
         <Text className="text-xs text-foreground-muted">{gt`${{ count: summary.repoCount }} repositories · baseline → candidate`}</Text>
       ) : null}
+      {run?.baselineMetricValue !== undefined ? (
+        <Text className="text-xs text-foreground">
+          {gt`Baseline ${{ baseline: run.baselineMetricValue }} · Best ${{ best: run.bestMetricValue ?? run.baselineMetricValue }}`}
+        </Text>
+      ) : null}
       {attempts.data?.attempts.map((attempt) => (
         <View key={attempt.id} className="gap-2 border-l-2 border-border-subtle pl-3">
           <Text className="text-sm font-t3-semibold text-foreground">
             {gt`Attempt ${{ number: attempt.sequence }}`}
             {attempt.reasonCode ? ` · ${m(verificationReason[attempt.reasonCode])}` : ""}
           </Text>
+          {run?.baselineMetricValue !== undefined && attempt.phase === "decided" ? (
+            <Text className="text-xs text-foreground">
+              {attempt.metricValue == null
+                ? gt`Metric unavailable`
+                : gt`Metric ${{ value: attempt.metricValue }} · Baseline ${{ baseline: run.baselineMetricValue }}`}
+              {attempt.kept === undefined ? null : <> · {attempt.kept ? gt`Kept` : gt`Reverted`}</>}
+            </Text>
+          ) : null}
           {verificationRepositoryGroups(attempt, run?.frozenSpec).map((group) => (
             <View className="gap-1" key={group.repoKey ?? ""}>
               <Text selectable className="text-xs font-t3-medium text-foreground">

@@ -264,12 +264,25 @@ function RunDetails({
         </div>
       ) : null}
       {revoked ? <p className="text-muted-foreground">{gt`Command approval revoked.`}</p> : null}
+      {run?.baselineMetricValue !== undefined ? (
+        <p className="break-words text-xs tabular-nums" data-privacy="message">
+          {gt`Baseline ${{ baseline: run.baselineMetricValue }} · Best ${{ best: run.bestMetricValue ?? run.baselineMetricValue }}`}
+        </p>
+      ) : null}
       {attempts.data?.attempts.map((attempt) => (
         <div key={attempt.id} className="space-y-1 border-l-2 border-border pl-3">
           <p className="font-medium">
             {gt`Attempt ${{ number: attempt.sequence }}`}{" "}
             {attempt.reasonCode ? m(verificationReason[attempt.reasonCode]) : null}
           </p>
+          {run?.baselineMetricValue !== undefined && attempt.phase === "decided" ? (
+            <p className="break-words text-xs tabular-nums" data-privacy="message">
+              {attempt.metricValue == null
+                ? gt`Metric unavailable`
+                : gt`Metric ${{ value: attempt.metricValue }} · Baseline ${{ baseline: run.baselineMetricValue }}`}
+              {attempt.kept === undefined ? null : <> · {attempt.kept ? gt`Kept` : gt`Reverted`}</>}
+            </p>
+          ) : null}
           {verificationRepositoryGroups(attempt, run?.frozenSpec).map((group) => (
             <div className="space-y-1 py-1" key={group.repoKey ?? ""}>
               <p className="break-all font-medium" data-privacy="project">

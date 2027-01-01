@@ -830,6 +830,7 @@ export function newVerificationCheck(
 }
 export function verificationDefaults(name: string) {
   return {
+    optimization: undefined as VerificationSpec["optimization"],
     checks: [newVerificationCheck([], name)],
     services: [] as ReadonlyArray<
       NonNullable<VerificationSpec["services"]>[number] & { rowKey: string }
@@ -844,6 +845,7 @@ export function verificationDefaults(name: string) {
 
 export function verificationDraftFromSpec(spec: VerificationSpec): VerificationDraft {
   return {
+    optimization: spec.optimization,
     checks: spec.checks.map((check) => ({
       id: check.id,
       name: check.name,
@@ -913,6 +915,8 @@ export function buildVerificationSpec(
   );
   const services = draft.services.map(({ rowKey: _rowKey, ...service }) => service);
   if (
+    (draft.optimization &&
+      !checks.some((check) => check.id === draft.optimization?.metricCheckId)) ||
     checks.some((check) => check.repoKey !== null && !keys.has(check.repoKey)) ||
     (services.length > 0 && !checks.some((check) => check.repoKey === null)) ||
     services.some((service) => !keys.has(service.repoKey) || service.id.toUpperCase() === "BASE") ||
@@ -941,6 +945,7 @@ export function buildVerificationSpec(
     protectBaselineTests: draft.protectBaselineTests,
     requireChanges: draft.requireChanges,
     budget: draft.budget,
+    ...(draft.optimization ? { optimization: draft.optimization } : {}),
   };
   return validSpec(spec) ? spec : null;
 }

@@ -250,9 +250,10 @@ import Migration0230 from "./Migrations/230_VerificationRuns.ts";
 import Migration0231 from "./Migrations/231_ScheduledTaskSilentWhenNoOp.ts";
 import Migration0232 from "./Migrations/232_ModelComparisons.ts";
 import Migration0233 from "./Migrations/233_TaskBudgets.ts";
+import Migration0234 from "./Migrations/234_PullRequestReviewProgress.ts";
 import Migration0235 from "./Migrations/235_MessageBookmarks.ts";
 import Migration0236 from "./Migrations/236_VerificationRepoTracks.ts";
-import Migration0234 from "./Migrations/234_PullRequestReviewProgress.ts";
+import Migration0240 from "./Migrations/240_VerificationOptimization.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -494,6 +495,7 @@ const migrationEntries = [
   [234, "PullRequestReviewProgress", Migration0234],
   [235, "MessageBookmarks", Migration0235],
   [236, "VerificationRepoTracks", Migration0236],
+  [240, "VerificationOptimization", Migration0240],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
