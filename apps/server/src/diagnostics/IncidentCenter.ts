@@ -36,7 +36,7 @@ import {
   observe,
   permissions,
   retryAllowed,
-  ruleCount,
+  ruleWindow,
   sameTarget,
   type RepairConfig,
 } from "./incidentPolicy.ts";
@@ -279,8 +279,9 @@ const make = Effect.gen(function* () {
     key: string,
     round: IncidentRound,
     config: RepairConfig,
+    trigger?: IncidentEvent,
   ) {
-    const [event] = yield* evidence(key);
+    const event = trigger ?? (yield* evidence(key))[0];
     if (!event) return yield* stale;
     const suspects = event.build ? yield* repair.suspects(config, event.site, event.build) : null;
     const prepared = yield* repair.prepare(config, round.id);
@@ -342,6 +343,7 @@ const make = Effect.gen(function* () {
     config: RepairConfig,
     rule: IncidentRule | null,
     matches: number,
+    trigger?: IncidentEvent,
   ) {
     const round: IncidentRound = {
       id: yield* uuid,
@@ -360,7 +362,7 @@ const make = Effect.gen(function* () {
     };
     yield* save(updated(state, { ...item, rounds: [...item.rounds, round], decision: "started" }));
     preparing.add(round.id);
-    return dispatch(item.key, round, config).pipe(
+    return dispatch(item.key, round, config, trigger).pipe(
       Effect.ensuring(Effect.sync(() => preparing.delete(round.id))),
     );
   });
@@ -516,28 +518,58 @@ const make = Effect.gen(function* () {
         for (const rule of fresh.rules) {
           if (rule.site !== item.site || rule.enabledAt === null) continue;
           decision = "unmatched";
-          const start = Math.max(
-            rule.enabledAt,
-            now - rule.minutes * 60000,
-            prior?.recurrence?.at ?? 0,
-          );
-          if (!events.some((e) => e.at >= start)) continue;
-          const rows = yield* sql<{ occurred: number }>`SELECT occurred FROM developer_runtime_log
-            WHERE environment=${environment} AND incident=${item.key} AND collected IS NOT NULL
-            AND occurred BETWEEN ${start} AND ${now} ORDER BY occurred DESC LIMIT 100`;
-          const matches = ruleCount(
-            rule,
-            rows.map((r) => r.occurred),
-            now,
-            prior,
-          );
-          if (matches < rule.count) continue;
+          const window = ruleWindow(rule, events, prior);
+          if (!window) continue;
+          const history = sql`environment=${environment} AND incident=${item.key}
+            AND collected IS NOT NULL AND occurred BETWEEN ${window.start} AND ${window.end}`;
+          let verified = sql``;
+          if (prior) {
+            const merge = prior.report.pr?.merge;
+            const rights = yield* access(prior.author);
+            const config = rights?.config;
+            if (
+              !rights?.pullRequests ||
+              !merge ||
+              !config ||
+              config.target.repository !== prior.target.repository
+            )
+              continue;
+            const builds = yield* sql<{
+              build: string | null;
+            }>`SELECT DISTINCT json_extract(event,'$.build') AS build
+              FROM developer_runtime_log WHERE ${history}`;
+            const confirmed: string[] = [];
+            for (const { build } of builds) {
+              if (isCommit(build) && (yield* repair.contains(config, merge, build)))
+                confirmed.push(build);
+            }
+            if (!confirmed.length) continue;
+            verified = sql`AND json_extract(event,'$.build') IN ${sql.in(confirmed)}`;
+          }
+          // History contributes to each window, but only a new event may trigger a repair.
+          const [match] = yield* sql<{ matches: number; id: string }>`
+            SELECT id, matches FROM (
+              SELECT id, occurred, COUNT(*) OVER (
+                ORDER BY occurred RANGE BETWEEN ${window.duration} PRECEDING AND CURRENT ROW
+              ) AS matches FROM developer_runtime_log WHERE ${history} ${verified}
+            ) WHERE ${sql.in("id", window.ids)} ORDER BY matches DESC, occurred DESC LIMIT 1`;
+          if (!match || match.matches < rule.count) continue;
           const rights = yield* access(rule.author);
           if (!rights?.repair || !rights.config || !sameTarget(rights.config.target, rule.target)) {
             decision = "denied";
             continue;
           }
-          jobs.push(yield* reserve(fresh, item, rule.author, rights.config, rule, matches));
+          jobs.push(
+            yield* reserve(
+              fresh,
+              item,
+              rule.author,
+              rights.config,
+              rule,
+              match.matches,
+              events.find((e) => e.id === match.id),
+            ),
+          );
           decision = "started";
           break;
         }

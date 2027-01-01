@@ -83,23 +83,27 @@ export function retryAllowed(round: IncidentRound) {
   return !pr || pr.state === "closed" || round.recurrence !== null;
 }
 
-export function ruleCount(
+export function ruleWindow(
   rule: IncidentRule,
-  times: readonly number[],
-  now: number,
+  events: readonly IncidentEvent[],
   previous?: IncidentRound,
 ) {
   if (
     rule.enabledAt === null ||
     (previous && (!previous.recurrence || !rule.recurrence || !retryAllowed(previous)))
   )
-    return 0;
-  const start = Math.max(
-    rule.enabledAt,
-    now - rule.minutes * 60_000,
-    previous?.recurrence?.at ?? 0,
-  );
-  return times.filter((time) => time >= start && time <= now).length;
+    return null;
+  const since = Math.max(rule.enabledAt, previous?.recurrence?.at ?? 0);
+  const fresh = events.filter((event) => event.at >= since);
+  if (!fresh.length) return null;
+  const times = fresh.map((event) => event.at);
+  const duration = rule.minutes * 60_000;
+  return {
+    start: Math.max(since, Math.min(...times) - duration),
+    end: Math.max(...times),
+    duration,
+    ids: fresh.map((event) => event.id),
+  };
 }
 
 export function observe(

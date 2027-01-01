@@ -9,6 +9,7 @@ import {
   type IncidentReport,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -25,7 +26,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as IncidentCenter from "./IncidentCenter.ts";
 import * as IncidentLog from "./IncidentLog.ts";
-import { observe, ruleCount, retryAllowed } from "./incidentPolicy.ts";
+import { observe, ruleWindow, retryAllowed } from "./incidentPolicy.ts";
 
 const manager = { sessionId: AuthSessionId.make("maintainer"), scopes: AuthStandardClientScopes };
 const reader = { ...manager, sessionId: AuthSessionId.make("reader") };
@@ -117,7 +118,11 @@ it.effect(
               Effect.sync(() => {
                 if (input.args[0] === "start") launches.push(input);
                 return {
-                  code: ChildProcessSpawner.ExitCode(0),
+                  code: ChildProcessSpawner.ExitCode(
+                    input.args.includes("--is-ancestor") && input.args.at(-1) === target.base
+                      ? 1
+                      : 0,
+                  ),
                   stdout: input.args.includes("remote")
                     ? target.repository
                     : input.args.includes("rev-parse")
@@ -239,9 +244,66 @@ it.effect(
         expect((yield* detail)!.incidents.find((item) => item.key === other)?.rounds).toHaveLength(
           2,
         );
+        const burst = "SessionStore.markConnected";
+        yield* center.change(manager, { ...rule, site: burst, recurrence: true });
+        const start = yield* Clock.currentTimeMillis;
+        const log = Effect.fn("test.log")(function* (
+          id: string,
+          minute: number,
+          build: string | null,
+        ) {
+          const at = start + minute * 60_000;
+          const event = { id, at, site: burst, version: "1", build, trace: null };
+          yield* sql`INSERT INTO developer_runtime_log(environment,id,incident,occurred,event) VALUES(${environment},${id},${burst},${at},${yield* encode(event)})`;
+        });
+        const rounds = center
+          .read(manager, { session: manager.sessionId, key: burst })
+          .pipe(
+            Effect.map((result) => result?.incidents.find((item) => item.key === burst)?.rounds),
+          );
+        yield* TestClock.adjust("15 minutes");
+        yield* scan;
+        for (const minute of [1, 4, 8, 15]) yield* log(String(minute), minute, null);
+        yield* scan;
+        expect(yield* rounds).toMatchObject([{ matches: 3 }]);
+        expect(launches.at(-1)?.stdin).toContain('"id":"8"');
+
+        // Resume from a merged repair that has already been deployed by a previous process.
+        const build = "b".repeat(40);
+        const merged = {
+          ...report,
+          session: "completed",
+          pr: { number: 1, state: "merged", mergedAt: start + 15 * 60_000, merge: "c".repeat(40) },
+        };
+        const first = (yield* rounds)![0]!;
+        const deployed = {
+          ...first,
+          syncFailed: false,
+          report: merged,
+          deployment: { at: start + 15 * 60_000, build },
+        };
+        yield* sql`UPDATE developer_incident_state SET state=json_set(state,
+          (SELECT fullkey FROM json_each(state,'$.incidents') WHERE json_extract(value,'$.key')=${burst})
+          || '.rounds[0]',json(${yield* encode(deployed)})) WHERE environment=${environment}`;
+        expect((yield* rounds)?.[0]?.deployment).toEqual(deployed.deployment);
+        yield* log("confirmed", 16, build);
+        yield* TestClock.adjust("1 minute");
+        yield* scan;
+        expect(yield* rounds).toMatchObject([{ recurrence: { id: "confirmed" } }]);
+        yield* log("rollback", 17, target.base);
+        yield* log("unknown", 18, null);
+        yield* TestClock.adjust("2 minutes");
+        yield* scan;
+        expect(yield* rounds).toHaveLength(1);
+        yield* log("second", 19, build);
+        yield* log("third", 20, "d".repeat(40));
+        yield* TestClock.adjust("2 minutes");
+        yield* scan;
+        expect(yield* rounds).toMatchObject([{ matches: 3 }, { matches: 3 }]);
+        const count = (yield* sql`SELECT id FROM developer_runtime_log`).length;
         yield* sessions.revoke({ sessionId: manager.sessionId, revokedAt: yield* DateTime.now });
         yield* record;
-        expect(yield* sql`SELECT id FROM developer_runtime_log`).toHaveLength(5);
+        expect(yield* sql`SELECT id FROM developer_runtime_log`).toHaveLength(count);
         expect(yield* center.available(manager)).toBe(false);
       }).pipe(Effect.provide(layer));
     }).pipe(
@@ -314,6 +376,11 @@ it("requires a merged ancestor in this runtime and continuous coverage, excludes
   expect(retryAllowed(passed)).toBe(false);
   expect(retryAllowed(reopened)).toBe(true);
   const current = { ...rule, enabledAt: 0, id: "1", author: manager.sessionId };
-  expect(ruleCount(current, [1, 2, 11, 12], 13, reopened)).toBe(0);
-  expect(ruleCount({ ...current, recurrence: true }, [1, 2, 11, 12], 13, reopened)).toBe(2);
+  const events = [1, 2, 11, 12].map((at) => ({ ...event, at, id: String(at) }));
+  expect(ruleWindow(current, events, reopened)).toBeNull();
+  expect(ruleWindow({ ...current, recurrence: true }, events, reopened)).toMatchObject({
+    start: 11,
+    end: 12,
+    ids: ["11", "12"],
+  });
 });

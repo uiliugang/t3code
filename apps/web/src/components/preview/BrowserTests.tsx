@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type {
   BrowserTestCommand,
   BrowserTestDraft,
@@ -118,11 +119,14 @@ export function BrowserTests(props: Props) {
   const project = useProject(
     projectId ? scopeProjectRef(threadRef.environmentId, projectId) : null,
   );
+  const run = useAtomCommand(previewEnvironment.tests, { reportFailure: false });
   return enabled && projectId && permitted ? (
     <ProjectTests
-      key={projectId}
+      key={JSON.stringify([threadRef.environmentId, projectId])}
       {...props}
-      projectId={projectId}
+      send={(action) =>
+        run({ environmentId: threadRef.environmentId, input: { projectId, action } })
+      }
       title={project?.title ?? projectId}
     />
   ) : null;
@@ -138,13 +142,40 @@ function download(test: BrowserTestVersion) {
   setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
 }
 
-function ProjectTests({
+function Parameters({
+  test,
+  values,
+  setValues,
+}: {
+  test: BrowserTestVersion;
+  values: Record<string, string>;
+  setValues: (values: Record<string, string>) => void;
+}) {
+  return test.parameters.map((p) => (
+    <label key={p.name} className="block text-xs">
+      {p.name} · {p.kind}
+      <Input
+        type={p.kind === "secret" ? "password" : "text"}
+        autoComplete="off"
+        value={Object.hasOwn(values, p.name) ? values[p.name] : p.value}
+        onChange={(e) => setValues({ ...values, [p.name]: e.target.value })}
+      />
+    </label>
+  ));
+}
+
+export function ProjectTests({
   threadRef,
-  projectId,
+  send,
   title,
   tabId,
   url,
-}: Props & { projectId: ProjectId; title: string }) {
+}: Props & {
+  send: (
+    action: BrowserTestCommand["action"],
+  ) => Promise<AtomCommandResult<BrowserTestResult, unknown>>;
+  title: string;
+}) {
   const gt = useGT();
   const labels = {
     click: gt`Click`,
@@ -170,10 +201,13 @@ function ProjectTests({
   const [selected, select] = useState<BrowserTestVersion | null>(null);
   const [origin, setOrigin] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
+  const [retry, setRetry] = useState<{
+    run: BrowserTestRun;
+    values: Record<string, string>;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
-  const run = useAtomCommand(previewEnvironment.tests, { reportFailure: false });
   const command = useStableCallback(async (action: BrowserTestCommand["action"]) => {
-    const result = await run({ environmentId, input: { projectId, action } });
+    const result = await send(action);
     if (result._tag === "Failure") {
       const failure = Cause.squash(result.cause);
       setError(
@@ -309,20 +343,24 @@ function ProjectTests({
     }
     setBusy(false);
   };
-  const replay = async (test: BrowserTestVersion, previous?: BrowserTestRun) => {
+  const replay = async (
+    target: { test: BrowserTestVersion; origin: string; runId?: string },
+    input: Record<string, string>,
+  ) => {
     setBusy(true);
     setError("");
     const result = await command({
       kind: "run",
-      id: test.id,
-      version: test.version,
-      origin: previous?.origin ?? origin,
-      values,
+      id: target.test.id,
+      version: target.test.version,
+      origin: target.origin,
+      values: input,
       requestId: SecureRandom.uuidV4Unsafe(),
-      ...(previous ? { previous: previous.runId } : {}),
+      ...(target.runId ? { previous: target.runId } : {}),
     });
     if (result) {
-      setValues({});
+      if (target.runId) setRetry(null);
+      else setValues({});
       await refresh();
     }
     setBusy(false);
@@ -481,7 +519,7 @@ function ProjectTests({
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
-            {error ? (
+            {error && !retry ? (
               <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
@@ -719,18 +757,11 @@ function ProjectTests({
                       {origin}
                       {URL.parse(selected.start)?.pathname}
                     </code>
-                    {selected.parameters.map((p) => (
-                      <label key={p.name} className="block text-xs">
-                        {p.name} · {p.kind}
-                        <Input
-                          type={p.kind === "secret" ? "password" : "text"}
-                          autoComplete="off"
-                          value={values[p.name] ?? p.value}
-                          onChange={(e) => setValues({ ...values, [p.name]: e.target.value })}
-                        />
-                      </label>
-                    ))}
-                    <Button disabled={busy} onClick={() => void replay(selected)}>
+                    <Parameters test={selected} values={values} setValues={setValues} />
+                    <Button
+                      disabled={busy}
+                      onClick={() => void replay({ test: selected, origin }, values)}
+                    >
                       <T>Run test</T>
                     </Button>
                     <div className="space-y-2 border-y py-3">
@@ -871,7 +902,10 @@ function ProjectTests({
                             size="sm"
                             variant="outline"
                             disabled={busy}
-                            onClick={() => void replay(r.test, r)}
+                            onClick={() => {
+                              setError("");
+                              setRetry({ run: r, values: {} });
+                            }}
                           >
                             <T>Retry original version</T>
                           </Button>
@@ -904,6 +938,59 @@ function ProjectTests({
               </>
             )}
           </DialogPanel>
+          {retry ? (
+            <Dialog
+              open
+              onOpenChange={(v) => {
+                if (!v) setRetry(null);
+              }}
+            >
+              <DialogPopup>
+                <DialogHeader>
+                  <DialogTitle>
+                    <T>Retry original version</T>
+                  </DialogTitle>
+                  <DialogDescription>
+                    {retry.run.test.name} · {versionLabel(retry.run.test.version)} · {environmentId}
+                  </DialogDescription>
+                </DialogHeader>
+                <DialogPanel>
+                  <code className="block break-all text-xs">
+                    {retry.run.origin}
+                    {URL.parse(retry.run.test.start)?.pathname}
+                  </code>
+                  <Parameters
+                    test={retry.run.test}
+                    values={retry.values}
+                    setValues={(values) => setRetry({ ...retry, values })}
+                  />
+                  {error ? (
+                    <p role="alert" className="text-sm text-destructive">
+                      {error}
+                    </p>
+                  ) : null}
+                  <div className="flex gap-2">
+                    <Button
+                      disabled={
+                        busy ||
+                        retry.run.test.parameters.some(
+                          (p) =>
+                            p.kind !== "default" &&
+                            (!Object.hasOwn(retry.values, p.name) || !retry.values[p.name]),
+                        )
+                      }
+                      onClick={() => void replay(retry.run, retry.values)}
+                    >
+                      <T>Confirm</T>
+                    </Button>
+                    <Button variant="ghost" onClick={() => setRetry(null)}>
+                      <T>Cancel</T>
+                    </Button>
+                  </div>
+                </DialogPanel>
+              </DialogPopup>
+            </Dialog>
+          ) : null}
         </DialogPopup>
       </Dialog>
     </>
