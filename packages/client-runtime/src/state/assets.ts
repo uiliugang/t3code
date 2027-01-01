@@ -36,7 +36,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { isRpcClientError, request, requestInSession, sessionHasRpcMethod } from "../rpc/client.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import type { ProjectFaviconCache, ProjectFaviconTarget } from "../projectFaviconCache.ts";
-import { createEnvironmentQueryAtomFamily } from "./runtime.ts";
+import { createEnvironmentQueryAtomFamily, queryVisibilityAtom } from "./runtime.ts";
 
 const ASSET_URL_REFRESH_INTERVAL_MS = 30 * 60_000;
 const ASSET_URL_IDLE_TTL_MS = 60 * 60_000;
@@ -288,6 +288,7 @@ function keepUnchangedFile(
   now: number,
 ) {
   if (
+    shown === next ||
     shown._tag !== "Success" ||
     next._tag !== "Success" ||
     shown.value.relativeUrl.startsWith("blob:") ||
@@ -304,13 +305,15 @@ function keepUnchangedFile(
 /**
  * Shares one minted URL across revisions and re-mints when the revision changes.
  * Missing assets back off exponentially across automatic workspace mutations;
- * explicit refresh revisions bypass the cooldown.
+ * automatic refreshes while hidden wait until visible again; explicit refresh
+ * revisions bypass both.
  */
 export function makeRevisionedAssetUrlFamily(
   createUrl: (
     target: AssetUrlTarget,
   ) => Atom.Atom<AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>>,
   now: () => number = Date.now,
+  visibleAtom?: Atom.Atom<boolean>,
 ) {
   // Outside the nodes: a node is dropped once unmounted, and the next read of
   // its revision must still see the revisions minted since. Never pruned on
@@ -330,6 +333,7 @@ export function makeRevisionedAssetUrlFamily(
     return Atom.transform(
       query,
       (get) => {
+        const visible = visibleAtom === undefined ? true : get(visibleAtom);
         let minted = mintedUnder.get(get.registry);
         if (minted === undefined) {
           minted = new Map();
@@ -364,6 +368,7 @@ export function makeRevisionedAssetUrlFamily(
         const previousRevision = minted.get(resourceKey);
         const firstRead = !minted.has(resourceKey);
         const explicitRefresh = isExplicitRefreshRevision(previousRevision, revision);
+        const deferredWhileHidden = !visible && !explicitRefresh;
         let pending = previousRevision !== revision;
         const current = get.once(query);
         observeResult(current);
@@ -377,9 +382,16 @@ export function makeRevisionedAssetUrlFamily(
           return backoff === undefined || now() >= backoff.nextAllowedAt;
         };
         if (pending && (firstRead || isSettled(current))) {
-          pending = false;
-          minted.set(resourceKey, revision);
-          if (isSettled(current) && shouldRefresh(current)) get.refresh(query);
+          if (isSettled(current)) {
+            if (!deferredWhileHidden) {
+              pending = false;
+              minted.set(resourceKey, revision);
+              if (shouldRefresh(current)) get.refresh(query);
+            }
+          } else {
+            pending = false;
+            minted.set(resourceKey, revision);
+          }
         }
         let shownByResource = shownUnder.get(get.registry);
         if (shownByResource === undefined) {
@@ -395,7 +407,7 @@ export function makeRevisionedAssetUrlFamily(
         get.subscribe(query, (value) => {
           observeResult(value);
           get.setSelf(show(value));
-          if (!pending || !isSettled(value)) return;
+          if (!pending || !isSettled(value) || deferredWhileHidden) return;
           pending = false;
           minted.set(resourceKey, revision);
           if (shouldRefresh(value)) get.refresh(query);
@@ -732,6 +744,7 @@ export function createAssetEnvironmentAtoms<R, E>(
       readonly environmentId: EnvironmentId;
       readonly resources: ReadonlyArray<AssetResource>;
     }) => createUrlsFamily(JSON.stringify([target.environmentId, target.resources])),
+    visibleAtom: queryVisibilityAtom(runtime),
   };
 }
 

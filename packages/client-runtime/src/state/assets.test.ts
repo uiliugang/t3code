@@ -883,7 +883,7 @@ const minted = (n: number, fileRevision?: string): MintResult =>
 
 // A stand-in for the asset URL query: a refresh starts a mint (counted, shown as
 // waiting) and `settle` completes the latest one.
-function setup(initial: MintResult, now: () => number = () => 0) {
+function setup(initial: MintResult, now: () => number = () => 0, visibleAtom?: Atom.Atom<boolean>) {
   let mints = 0;
   // Node removal runs on the registry's scheduler; `unmount` flushes it so the
   // next mount of the same revision builds a fresh node.
@@ -902,7 +902,7 @@ function setup(initial: MintResult, now: () => number = () => 0) {
       registry.set(server, AsyncResult.waiting(registry.get(server)));
     },
   ).pipe(Atom.keepAlive);
-  const revisioned = makeRevisionedAssetUrlFamily(() => query, now);
+  const revisioned = makeRevisionedAssetUrlFamily(() => query, now, visibleAtom);
   const atom = (revision: string | null) =>
     revisioned({
       environmentId: revisionedEnvironmentId,
@@ -930,7 +930,15 @@ function setup(initial: MintResult, now: () => number = () => 0) {
     const result = registry.get(atom(revision));
     return result._tag === "Success" ? result.value.relativeUrl : null;
   };
-  return { mount, settle, settleNotFound, settleTransientFailure, url, mints: () => mints };
+  return {
+    registry,
+    mount,
+    settle,
+    settleNotFound,
+    settleTransientFailure,
+    url,
+    mints: () => mints,
+  };
 }
 
 describe("makeRevisionedAssetUrlFamily", () => {
@@ -1042,6 +1050,56 @@ describe("makeRevisionedAssetUrlFamily", () => {
     // After recovery, automatic workspace mutations re-mint immediately again.
     mount("mutation-8:refresh:1")();
     expect(mints()).toBe(5);
+  });
+
+  it("defers automatic workspace re-mints while hidden and coalesces them on return to foreground", () => {
+    const visible = Atom.make(true).pipe(Atom.keepAlive);
+    const { registry, mount, settle, mints } = setup(minted(0, "file-a"), () => 0, visible);
+
+    const first = mount("mutation-1");
+    expect(mints()).toBe(1);
+    settle("file-a");
+    first();
+
+    // Hiding and returning without a new mutation triggers no re-mint.
+    const idle = mount("mutation-1");
+    registry.set(visible, false);
+    registry.set(visible, true);
+    expect(mints()).toBe(1);
+    idle();
+
+    // Multiple workspace mutations while hidden coalesce into a single re-mint when visible again.
+    registry.set(visible, false);
+    mount("mutation-2")();
+    mount("mutation-3")();
+    const latestWhileHidden = mount("mutation-4");
+    expect(mints()).toBe(1);
+
+    registry.set(visible, true);
+    expect(mints()).toBe(2);
+    settle("file-b");
+    latestWhileHidden();
+
+    // An in-flight mint settling while hidden waits until foreground before catching up.
+    const inFlight = mount("mutation-5");
+    expect(mints()).toBe(3);
+    registry.set(visible, false);
+    inFlight();
+    const queuedWhileInFlight = mount("mutation-6");
+    settle("file-b");
+    expect(mints()).toBe(3);
+
+    registry.set(visible, true);
+    expect(mints()).toBe(4);
+    settle("file-c");
+    queuedWhileInFlight();
+
+    // Explicit manual refreshes bypass hidden deferral immediately.
+    registry.set(visible, false);
+    const manual = mount("mutation-6:refresh:1");
+    expect(mints()).toBe(5);
+    settle("file-d");
+    manual();
   });
 });
 
