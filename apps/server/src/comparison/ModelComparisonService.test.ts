@@ -79,12 +79,29 @@ it.effect(
           attempt: 1,
           outcome: "failed",
         });
-        const claim = service
-          .receipt({ type: "retry", threadId: second, attempt: 1 })
-          .pipe(Effect.result);
-        const results = yield* Effect.all([claim, claim], { concurrency: 2 });
+        const claim = (requestId: string) =>
+          service
+            .receipt({ type: "retry", threadId: second, attempt: 1, requestId })
+            .pipe(Effect.result);
+        const results = yield* Effect.all([claim("a"), claim("b")], { concurrency: 2 });
         expect(results.filter((item) => item._tag === "Success")).toHaveLength(1);
-        expect((yield* service.load(first))?.candidates[1]?.attempt).toBe(2);
+        const winner = results[0]._tag === "Success" ? "a" : "b";
+        // Lose the winning response, then replay the same claim after rebuilding the store.
+        const reopened = yield* Comparison.makeComparisonStore;
+        yield* reopened.receipt({ type: "retry", threadId: second, attempt: 1, requestId: winner });
+        expect((yield* service.load(first))?.candidates[1]).toMatchObject({
+          attempt: 2,
+          status: "preparing",
+        });
+        yield* reopened.receipt({
+          type: "receipt",
+          threadId: second,
+          attempt: 2,
+          outcome: "failed",
+        });
+        expect((yield* claim(winner))._tag).toBe("Failure");
+        yield* reopened.receipt({ type: "retry", threadId: second, attempt: 2, requestId: "next" });
+        expect((yield* service.load(first))?.candidates[1]?.attempt).toBe(3);
 
         yield* fs.writeFileString(path.join(cwd, "added"), "addition\n");
         yield* run("add", "added");

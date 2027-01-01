@@ -39,6 +39,7 @@ export const ComparisonAction = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("retry"),
+    requestId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
     threadId: ThreadId,
     attempt: Schema.Int,
   }),

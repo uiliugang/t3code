@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { isMainWorktreeBase } from "../git/worktreeBranchPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -31,6 +32,7 @@ import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { worktreeDependencyEnvironment } from "../workspace/worktreeDependencyEnvironment.ts";
+import { makeComparisonLoader, matchesBaselines, StoredComparison } from "./comparisonStore.ts";
 import { executionStatus, modelUsage, readChanges, selfTests, versionOf } from "./evidence.ts";
 import * as FileSystem from "effect/FileSystem";
 
@@ -47,8 +49,7 @@ export class ModelComparisonService extends Context.Service<
   }
 >()("t3/comparison/ModelComparisonService") {}
 
-const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelComparison));
-const encode = Schema.encodeEffect(Schema.fromJsonString(ModelComparison));
+const encode = Schema.encodeEffect(Schema.fromJsonString(StoredComparison));
 const denied = new ModelComparisonError({
   message: "Multi-model comparison is disabled on this environment.",
 });
@@ -66,17 +67,12 @@ const reviewOutput = Schema.Struct({ report: Schema.String.check(Schema.isMinLen
 
 export const makeComparisonStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const load = Effect.fn("ModelComparison.load")(function* (threadId: ThreadId) {
-    const [row] = yield* sql<{ data: string }>`
-      SELECT data FROM model_comparisons WHERE id = (
-        SELECT comparison_id FROM model_comparison_candidates WHERE thread_id = ${threadId}
-      )`;
-    return row ? yield* decode(row.data) : null;
-  });
+  const load = yield* makeComparisonLoader;
+  const git = yield* GitVcsDriver.GitVcsDriver;
 
   const update = Effect.fn("ModelComparison.update")(function* (
     id: ThreadId,
-    edit: (batch: ModelComparison) => ModelComparison | null,
+    edit: (batch: typeof StoredComparison.Type) => typeof StoredComparison.Type | null,
     requestId?: string,
   ) {
     const current = yield* load(id);
@@ -98,14 +94,24 @@ export const makeComparisonStore = Effect.gen(function* () {
 
   const insert = Effect.fn("ModelComparison.insert")(function* (
     input: ComparisonCreate,
-    baselines: ModelComparison["baselines"],
+    pins: ReadonlyArray<{ path: string; commit: string; revision?: string }>,
   ) {
+    // A branch can advance between registration and checkout. Only trust the exact tip we verified.
+    const mainBranchBaseline = (yield* Effect.forEach(
+      pins,
+      ({ path, commit, revision = input.branch }) =>
+        Effect.gen(function* () {
+          if (!(yield* isMainWorktreeBase(git, path, revision))) return false;
+          return (yield* git.resolveCommit({ cwd: path, revision })).commitSha === commit;
+        }).pipe(Effect.orElseSucceed(() => false)),
+      { concurrency: 3 },
+    )).every(Boolean);
     const batch: ModelComparison = {
       id: input.candidates[0]!.threadId,
       projectId: input.projectId,
       task: input.task,
       branch: input.branch,
-      baselines,
+      baselines: pins.map(({ path, commit }) => ({ path, commit })),
       review: null,
       version: "",
       candidates: input.candidates.map((candidate) => ({
@@ -128,7 +134,7 @@ export const makeComparisonStore = Effect.gen(function* () {
     };
     yield* sql.withTransaction(
       Effect.gen(function* () {
-        yield* sql`INSERT INTO model_comparisons (id,data) VALUES (${batch.id}, ${yield* encode(batch)})`;
+        yield* sql`INSERT INTO model_comparisons (id,data) VALUES (${batch.id}, ${yield* encode({ ...batch, mainBranchBaseline })})`;
         for (const candidate of batch.candidates) {
           yield* sql`INSERT INTO model_comparison_candidates (thread_id,comparison_id) VALUES (${candidate.threadId}, ${batch.id})`;
         }
@@ -141,15 +147,31 @@ export const makeComparisonStore = Effect.gen(function* () {
   ) {
     return yield* update(input.threadId, (batch) => {
       const original = batch.candidates.find((item) => item.threadId === input.threadId);
-      if (!original || original.attempt !== input.attempt) return null;
+      if (!original) return null;
+      if (
+        input.type === "retry" &&
+        input.requestId !== undefined &&
+        original.retryRequestId === input.requestId &&
+        original.attempt === input.attempt + 1 &&
+        original.status === "preparing"
+      )
+        return batch;
+      if (original.attempt !== input.attempt) return null;
       if (input.type === "retry") {
         if (original.status !== "startup-failed" && original.status !== "uncertain") return null;
       } else if (original.status !== "preparing") return batch;
-      const next: ComparisonCandidate =
+      const next: typeof original =
         input.type === "retry"
-          ? { ...original, status: "preparing", attempt: original.attempt + 1, reason: null }
+          ? {
+              ...original,
+              status: "preparing",
+              attempt: original.attempt + 1,
+              reason: null,
+              retryRequestId: input.requestId,
+            }
           : {
               ...original,
+              retryRequestId: undefined,
               status:
                 input.outcome === "started"
                   ? "running"
@@ -221,7 +243,13 @@ const make = Effect.gen(function* () {
             const remote = input.startFromOrigin
               ? yield* git.fetchWorktreeBaseCommit({ cwd: path, refName: requested })
               : null;
-            if (remote) return { path, commit: remote.commitSha, selected: true };
+            if (remote)
+              return {
+                path,
+                commit: remote.commitSha,
+                revision: `refs/remotes/${remote.remoteRefName}`,
+                selected: true,
+              };
             const resolved = yield* git
               .resolveCommit({ cwd: path, revision: requested })
               .pipe(Effect.option);
@@ -231,6 +259,7 @@ const make = Effect.gen(function* () {
               : (fallback ?? (yield* git.resolveDefaultBranchName(path, "origin")) ?? "HEAD");
             return {
               path,
+              revision,
               commit: Option.isSome(resolved)
                 ? resolved.value.commitSha
                 : (yield* git.resolveCommit({ cwd: path, revision })).commitSha,
@@ -244,7 +273,7 @@ const make = Effect.gen(function* () {
         return yield* new ModelComparisonError({
           message: "The requested comparison base branch is unavailable.",
         });
-      return pins.map(({ path, commit }) => ({ path, commit }));
+      return pins;
     },
     Effect.mapError((cause) =>
       isComparisonError(cause)
@@ -293,7 +322,20 @@ const make = Effect.gen(function* () {
       runForMessageId: messageId,
     });
     const run = runs[0];
-    if (!run) return { ...candidate, status: "unavailable" as const, verification: null };
+    const strategy = run?.workspacePreparation;
+    const pins = strategy?.type === "worktree" ? strategy.pinnedCommits : undefined;
+    if (
+      !run ||
+      run.userMessageId !== messageId ||
+      !matchesBaselines(batch.baselines, pins) ||
+      (shell.workspace &&
+        !batch.baselines.every(({ path, commit }) =>
+          shell.workspace?.bindings.some(
+            (binding) => binding.sourcePathAtBind === path && binding.launchBaseCommit === commit,
+          ),
+        ))
+    )
+      return { ...candidate, status: "unavailable" as const, verification: null };
     const worktree = shell.workspace
       ? (resolveWorkspaceCwd(shell.workspace) ?? null)
       : shell.worktreePath;
@@ -373,11 +415,12 @@ const make = Effect.gen(function* () {
 
   const get = Effect.fn("ModelComparison.get")(function* ({ threadId, evidence }: ComparisonQuery) {
     const current = yield* enabled;
-    const batch = yield* load(threadId);
-    if (!batch) return null;
+    const stored = yield* load(threadId);
+    if (!stored) return null;
+    const { mainBranchBaseline: _mainBranchBaseline, ...batch } = stored;
     const entries = yield* Effect.forEach(
       batch.candidates,
-      (candidate) =>
+      ({ retryRequestId: _retryRequestId, ...candidate }) =>
         inspect(batch, candidate, evidence, current.usagePriceOverrides).pipe(
           Effect.orElseSucceed((): ComparisonCandidate => ({
             ...candidate,

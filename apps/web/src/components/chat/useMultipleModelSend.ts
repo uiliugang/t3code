@@ -17,7 +17,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
-import { newMessageId, newThreadId } from "~/lib/utils";
+import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import {
   type ComposerThreadTarget,
@@ -58,11 +58,15 @@ import {
 } from "./chatViewSend";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 
+interface RetryBatch {
+  readonly key: string;
+  readonly batch: ModelComparison;
+  // A lost claim response must replay with the same id for that candidate and attempt.
+  readonly requestId: string;
+}
+
 // Only a restored set of failed selections can resume a batch. Picking models again starts a fresh one.
-const retryBatches = new WeakMap<
-  ReadonlyArray<ModelSelection>,
-  { key: string; batch: ModelComparison }
->();
+const retryBatches = new WeakMap<ReadonlyArray<ModelSelection>, RetryBatch>();
 
 interface MultipleModelSendInput {
   readonly environmentId: EnvironmentId;
@@ -150,7 +154,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
   }) => {
     const { attachments: attachmentsSnapshot } = sendSnapshot;
     const failedSelections: ModelSelection[] = [];
-    let recovery: { key: string; batch: ModelComparison } | null = null;
+    let recovery: RetryBatch | null = null;
     let clearedDraft = false;
     let releasedComposer = false;
     let canRestoreDraft = () => false;
@@ -278,7 +282,12 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           if (candidate && retrying && !uncertain) {
             const claim = await comparisonAction({
               environmentId,
-              input: { type: "retry", threadId: candidate.threadId, attempt: candidate.attempt },
+              input: {
+                type: "retry",
+                threadId: candidate.threadId,
+                attempt: candidate.attempt,
+                requestId: restored.requestId,
+              },
             });
             if (claim._tag === "Failure") {
               failedSelections.push(target.selection);
@@ -421,6 +430,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         } else {
           recovery = {
             key,
+            requestId: retrying ? restored.requestId : randomUUID(),
             batch: {
               ...batch,
               candidates: batch.candidates.map((candidate) =>

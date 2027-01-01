@@ -63,6 +63,7 @@ import {
   isTemporaryWorktreeBranch,
 } from "@t3tools/shared/git";
 
+import { makeComparisonLoader, matchesBaselines } from "../comparison/comparisonStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -431,7 +432,8 @@ const make = Effect.gen(function* () {
   const workspaceProvisioner = yield* Effect.serviceOption(
     WorkspaceProvisioner.WorkspaceProvisioner,
   );
-  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const sql = yield* SqlClient.SqlClient;
+  const loadComparison = yield* makeComparisonLoader;
   const platform = yield* HostProcess.Platform;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -805,8 +807,8 @@ const make = Effect.gen(function* () {
     }) {
       const { cwd, sourceThreadId, sourceBranch, missingWorktreePath } = args;
       const snapshotResources =
-        sourceThreadId !== undefined && Option.isSome(sql)
-          ? yield* loadManagedWorktreeSnapshotResources(sql.value, sourceThreadId)
+        sourceThreadId !== undefined
+          ? yield* loadManagedWorktreeSnapshotResources(sql, sourceThreadId)
           : [];
       const snapshotResource = yield* findMatchingSnapshotResource({
         fs: fileSystem,
@@ -869,6 +871,24 @@ const make = Effect.gen(function* () {
       (yield* isChildWorktree(workspaceThread, projections.findThread).pipe(
         Effect.mapError(mapError(input, "update-thread", threadId)),
       ));
+    const pins =
+      input.workspaceStrategy.type === "worktree"
+        ? input.workspaceStrategy.pinnedCommits
+        : undefined;
+    const comparison = pins
+      ? yield* loadComparison(threadId).pipe(
+          Effect.mapError(mapError(input, "provision-worktree", threadId)),
+        )
+      : null;
+    const mainBranchBaseline =
+      comparison?.mainBranchBaseline === true &&
+      comparison.projectId === input.projectId &&
+      comparison.candidates.some(
+        (candidate) =>
+          candidate.threadId === threadId &&
+          candidate.messageId === input.initialMessage?.messageId,
+      ) &&
+      matchesBaselines(comparison.baselines, pins);
     const carryChanges =
       input.workspaceStrategy.type === "worktree" &&
       input.forkFrom?.carryChanges === true &&
@@ -1029,6 +1049,7 @@ const make = Effect.gen(function* () {
               : config,
             scripts: project.scripts,
             strategy: input.workspaceStrategy,
+            mainBranchBaseline,
             ...(childWorktree ? { childWorktree: true } : {}),
             ...(readOnlySharedWorkspace ? { skipTaskBranch: true } : {}),
             ...(canSwitchTaskBranch === undefined ? {} : { canSwitchTaskBranch }),
@@ -1349,11 +1370,11 @@ const make = Effect.gen(function* () {
         const carrySourceCwd = carrySourceExists ? rawCarrySourceCwd : null;
         const missingCarrySource = rawCarrySourceCwd !== null && carrySourceCwd === null;
         const requestedBaseRef = input.workspaceStrategy.baseRef;
-        const pins = input.workspaceStrategy.pinnedCommits;
         const pinned = pins?.find((item) => item.path === project.workspaceRoot);
         if (
           pins &&
-          ((projectIsRepository && !pinned) ||
+          (pins.length !== (projectIsRepository ? 1 : 0) + (taskPlan?.repositories.length ?? 0) ||
+            (projectIsRepository && !pinned) ||
             taskPlan?.repositories.some((repo) => !pins.some((item) => item.path === repo.path)))
         ) {
           return yield* new ThreadLaunchBaseRefError({
@@ -1558,7 +1579,7 @@ const make = Effect.gen(function* () {
                   {
                     projectId: input.projectId,
                     ...(carrySourceCwd === null ? {} : { carryChangesFromCwd: carrySourceCwd }),
-                    ...(missingCarrySource && inheritedSourceBase
+                    ...(mainBranchBaseline || (missingCarrySource && inheritedSourceBase)
                       ? { inheritedSourceBase: true }
                       : {}),
                     ...(childWorktree ? { childWorktree: true } : {}),
@@ -1584,15 +1605,15 @@ const make = Effect.gen(function* () {
                 )).worktree
             : yield* taskFolders
                 .create({
-                  plan: taskPlan,
-                  ...(pins ? { pinnedCommits: pins } : {}),
+                  plan: pins ? { ...taskPlan, optionalRepositories: [] } : taskPlan,
+                  ...(pins ? { pinnedCommits: pins, mainBranchBaseline } : {}),
                   branch: branch!,
                   ...(rawCarrySourceCwd === null ? {} : { carrySourcePath: rawCarrySourceCwd }),
                   ...(carrySourceCwd === null ? {} : { carryChangesFromCwd: carrySourceCwd }),
                   ...(carryChanges && carrySourceThread?.branch != null
                     ? { inheritedSourceBranch: carrySourceThread.branch }
                     : {}),
-                  ...(missingCarrySource && inheritedSourceBase
+                  ...(mainBranchBaseline || (missingCarrySource && inheritedSourceBase)
                     ? { inheritedProjectBase: true }
                     : {}),
                   ...(childWorktree ? { childWorktree: true } : {}),
@@ -2146,6 +2167,35 @@ const make = Effect.gen(function* () {
         (yield* managedFolders.isScratchProject(request.projectId))
           ? { ...request, workspaceStrategy: { type: "root" } }
           : request;
+      if (input.threadId !== undefined && input.initialMessage?.messageId !== undefined) {
+        const batch = yield* loadComparison(input.threadId).pipe(
+          Effect.mapError(mapError(input, "create-thread", input.threadId)),
+        );
+        const candidate = batch?.candidates.find((item) => item.threadId === input.threadId);
+        if (batch && candidate?.messageId === input.initialMessage.messageId) {
+          if (
+            input.projectId !== batch.projectId ||
+            input.workspaceStrategy.type !== "worktree" ||
+            input.forkFrom ||
+            input.reuseExistingThread ||
+            input.verificationRun
+          )
+            return yield* mapError(
+              input,
+              "create-thread",
+              input.threadId,
+            )("A comparison candidate requires an isolated worktree in its original project.");
+          input = {
+            ...input,
+            workspaceStrategy: {
+              ...input.workspaceStrategy,
+              baseRef: batch.branch,
+              startFromOrigin: false,
+              pinnedCommits: batch.baselines,
+            },
+          };
+        }
+      }
       const requested: SettingsModelSelection = input.modelSelection;
       if (requested.virtualModelId) {
         const settings = resolveProjectSettings(
@@ -2696,6 +2746,7 @@ const make = Effect.gen(function* () {
           ? {}
           : {
               initialMessage: {
+                messageId: message.id,
                 text: message.text,
                 attachments: message.attachments,
                 ...(message.scheduledTaskId === undefined

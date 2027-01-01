@@ -163,6 +163,7 @@ export class TaskFolders extends Context.Service<
      */
     readonly create: (input: {
       readonly plan: TaskFolderPlan;
+      readonly mainBranchBaseline?: boolean;
       readonly pinnedCommits?: ReadonlyArray<import("@t3tools/contracts").ComparisonBaseline>;
       readonly branch: string;
       /** Where the project folder's branch starts; unused when it is not a repository. */
@@ -1312,6 +1313,7 @@ const make = Effect.gen(function* () {
       readonly childWorktree?: boolean;
       readonly carryChangesFromCwd?: string;
       readonly missingCarrySourcePath?: string;
+      readonly mainBranchBaseline?: boolean;
       readonly pinnedCommit?: string | undefined;
       readonly inheritedSourceBranch?: string | null;
     },
@@ -1398,7 +1400,9 @@ const make = Effect.gen(function* () {
           ...(options.carryChangesFromCwd === undefined
             ? {}
             : { carryChangesFromCwd: options.carryChangesFromCwd }),
-          ...(inheritedSourceBase ? { inheritedSourceBase: true } : {}),
+          ...(inheritedSourceBase || options.mainBranchBaseline
+            ? { inheritedSourceBase: true }
+            : {}),
           progress: {
             onBranchCreated: () =>
               Effect.sync(() => {
@@ -1876,6 +1880,7 @@ const make = Effect.gen(function* () {
                       input.startFromOrigin,
                       baseBranch,
                       {
+                        ...(input.mainBranchBaseline ? { mainBranchBaseline: true } : {}),
                         pinnedCommit: input.pinnedCommits?.find(
                           (item) => item.path === repository.path,
                         )?.commit,
