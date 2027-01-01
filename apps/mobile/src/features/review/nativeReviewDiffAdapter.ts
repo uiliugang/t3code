@@ -316,6 +316,9 @@ function noticeRowsForFile(
       },
     ];
   }
+  if (file.hiddenRowIds?.size === file.rows.length) {
+    return [createNoticeRow(file.id, "whitespace", m(msg("Whitespace changes hidden.")))];
+  }
   if (file.rows.length > 0) {
     return [];
   }
@@ -479,8 +482,16 @@ function prepareFileRows(
       ? file.rows.slice(0, NATIVE_REVIEW_MAX_FILE_ROWS)
       : file.rows;
   const lineRows = sourceRows.filter((row): row is ReviewRenderableLineRow => row.kind === "line");
+  const { hiddenRowIds } = file;
+  const visibleLines = hiddenRowIds
+    ? lineRows.filter((line) => !hiddenRowIds.has(line.id))
+    : lineRows;
   let lineIndex = 0;
   sourceRows.forEach((row, rowIndex) => {
+    if (hiddenRowIds?.has(row.id)) {
+      if (row.kind === "line") lineIndex++;
+      return;
+    }
     if (row.kind === "hunk") {
       rows.push({
         kind: "hunk",
@@ -521,7 +532,7 @@ function prepareFileRows(
     changeMarkers: lineRows.map((line) => diffChangeMarker(line.change)).join(""),
     lines: lineRows,
     // Pair source lines before inserting comments so comment rows cannot affect matching.
-    rows: addNativeWordDiffRanges(rows, lineRows),
+    rows: addNativeWordDiffRanges(rows, visibleLines),
     commentTargetsByRowId,
     rowIdByCommentLineId,
     commentedRows: null,
@@ -558,10 +569,10 @@ function insertFileComments(
     }
   }
   const rows: NativeReviewDiffRow[] = [];
-  let lineIndex = 0;
   for (const row of file.rows) {
     rows.push(row);
     if (row.kind !== "line") continue;
+    const lineIndex = file.commentTargetsByRowId.get(row.id)!.lineIndex;
     for (const comment of commentsByEndIndex.get(lineIndex) ?? []) {
       rows.push({
         kind: "comment",
@@ -573,7 +584,6 @@ function insertFileComments(
         commentSectionTitle: comment.sectionTitle,
       });
     }
-    lineIndex += 1;
   }
   file.commentedRows = { commentsKey, rows };
   return rows;

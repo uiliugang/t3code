@@ -385,6 +385,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
           selectedProjectKey !== null ? { value: projectLabel } : undefined,
         ),
         serverPage("SettingsWorktrees", "square.on.square", gt`Worktrees`),
+        page("SettingsDiffs", "file.diff", gt`Diffs`),
       ],
     },
     {

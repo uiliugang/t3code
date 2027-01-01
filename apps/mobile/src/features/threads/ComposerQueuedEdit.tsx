@@ -2,7 +2,8 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { Button } from "../../components/ui/Button";
 import type { ChatAttachment, EnvironmentId } from "@t3tools/contracts";
 import { Image } from "expo-image";
-import { useGT } from "gt-react-native";
+import { detachedQueuedEditMessage } from "@t3tools/client-runtime/queued-run-edit";
+import { useGT, useMessages } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -12,20 +13,24 @@ import { assetImageSource } from "../../lib/assetImageSource";
 
 export function ComposerQueuedEditBanner(props: {
   readonly saving: boolean;
+  readonly detached: boolean;
   readonly onCancel: () => void;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
+  const m = useMessages();
+  const discard = gt`Discard`;
 
   return (
     <View className="flex-row items-center gap-2 px-4 pb-2">
       <SymbolView name="pencil" size={12} tintColorClassName="accent-foreground-muted" />
-      <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-        {t("Editing queued message")}
+      <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+        {props.detached ? m(detachedQueuedEditMessage) : t("Editing queued message")}
       </Text>
       <Button
-        label={t("Cancel")}
+        label={props.detached ? discard : t("Cancel")}
         tone="text"
-        accessibilityLabel={t("Cancel editing queued message")}
+        accessibilityLabel={props.detached ? discard : t("Cancel editing queued message")}
         disabled={props.saving}
         onPress={props.onCancel}
       />

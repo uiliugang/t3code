@@ -29,14 +29,16 @@ import {
 import { referencedComposerContext, uploadedComposerContext } from "../lib/composerContext";
 import { appAtomRegistry } from "./atom-registry";
 import {
-  abortComposerDraftOperations,
   hasComposerAttachmentImports,
+  hasComposerDraftOperations,
   moveComposerAttachmentImports,
 } from "./composerDraftOperations";
 import { queuedEditDraftKey } from "./queued-edit-draft-key";
 import { setThreadComposerError } from "./thread-composer-error";
 import {
   clearComposerDraft,
+  composerDraftHasUserContent,
+  type ComposerDraft,
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
   removeComposerDraftAttachment,
@@ -46,6 +48,7 @@ import {
 } from "./use-composer-drafts";
 
 export interface QueuedRunEdit {
+  readonly detached?: true;
   readonly modelSelection?: ModelSelection;
   readonly followsThreadSelection?: boolean;
   readonly runId: RunId;
@@ -104,12 +107,20 @@ export function useQueuedRunEditSaving(threadKey: string | null): boolean {
   return threadKey !== null && saving[threadKey] === true;
 }
 
-/**
- * The run started or was cancelled elsewhere. A changed edit goes back into
- * the thread's composer when that is empty; otherwise it is dropped. Either
- * way the thread says so, wherever the user is when it happens.
- */
-function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
+export function queuedRunEditChanged(edit: QueuedRunEdit, draft: ComposerDraft) {
+  return (
+    draft.text !== edit.originalText ||
+    draft.attachments.length > 0 ||
+    edit.removedExistingAttachment === true ||
+    keptQueuedEditAttachments(edit, draft.context).length !== edit.existingAttachments.length ||
+    (draft.modelSelection !== undefined && !Equal.equals(draft.modelSelection, edit.modelSelection))
+  );
+}
+
+function exitQueuedRunEdit(
+  threadKey: string,
+  edit: QueuedRunEdit,
+): ReturnType<typeof resolveQueuedEditExit> {
   const editDraftKey = queuedEditDraftKey(threadKey, edit.runId);
   const editDraft = getComposerDraftSnapshot(editDraftKey);
   const threadDraft = getComposerDraftSnapshot(threadKey);
@@ -121,25 +132,21 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
     startedIds.has(ref.contextId) ? "" : ref.source,
   );
   const importing = hasComposerAttachmentImports(editDraftKey);
-  const editRestorable =
-    recoveredText.trim().length > 0 || editDraft.attachments.length > 0 || importing;
+  const pending = hasComposerDraftOperations(editDraftKey);
+  const editRestorable = recoveredText.length > 0 || editDraft.attachments.length > 0 || pending;
   const modelChanged =
     editDraft.modelSelection !== undefined &&
     !Equal.equals(editDraft.modelSelection, edit.modelSelection);
   const recovery = resolveQueuedEditExit({
-    editChanged:
-      modelChanged ||
-      editDraft.text !== edit.originalText ||
-      editDraft.attachments.length > 0 ||
-      importing ||
-      edit.removedExistingAttachment === true,
-    // A cleared edit has nothing to put back, so it can only be discarded.
+    editChanged: queuedRunEditChanged(edit, editDraft) || pending,
+    restorable: editRestorable,
     threadDraftEmpty:
-      editRestorable &&
-      threadDraft.text.trim().length === 0 &&
-      threadDraft.attachments.length === 0 &&
-      !hasComposerAttachmentImports(threadKey),
+      (!pending || importing) &&
+      threadDraft.text.length === 0 &&
+      !composerDraftHasUserContent(threadDraft) &&
+      !hasComposerDraftOperations(threadKey),
   });
+  if (recovery === "detached") return recovery;
   if (recovery === "kept") {
     if (modelChanged)
       updateComposerDraftSettings(threadKey, { modelSelection: editDraft.modelSelection });
@@ -154,13 +161,14 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
     moveComposerAttachmentImports(editDraftKey, threadKey);
   }
   clearComposerDraft(editDraftKey, { deferAttachmentCleanup: recovery === "kept" });
-  if (recovery === "clean") return;
+  if (recovery === "clean") return recovery;
   setThreadComposerError(
     threadKey,
     recovery === "kept"
       ? msg("That message already started. Your edit is back in the composer.")
       : msg("That message already started, so the edit was discarded."),
   );
+  return recovery;
 }
 
 /** `runs` is the thread's runs; the edit ends when its run leaves the queue. */
@@ -169,13 +177,21 @@ export function beginQueuedRunEdit(
   edit: QueuedRunEdit,
   runs: QueuedRunsAtom,
   isLeadingSlashSkill?: (name: string) => boolean,
-): void {
+): boolean {
   const previous = getQueuedRunEdit(threadKey);
-  if (previous !== null && previous.runId !== edit.runId) {
+  if (
+    !queuedRunEdits.canSwitch(threadKey, edit.runId, (current) => {
+      const key = queuedEditDraftKey(threadKey, current.runId);
+      return (
+        hasComposerDraftOperations(key) ||
+        queuedRunEditChanged(current, getComposerDraftSnapshot(key))
+      );
+    })
+  )
+    return false;
+  if (previous !== null) {
     clearComposerDraft(queuedEditDraftKey(threadKey, previous.runId));
   }
-  // The composer moves off the thread draft, so a paste or pick still running for it is dropped.
-  abortComposerDraftOperations(threadKey);
   const draftKey = queuedEditDraftKey(threadKey, edit.runId);
   const originalText = restoreTrailingTokenSpace(
     stripAttachmentOnlyBootstrapPrompt(edit.originalText),
@@ -199,6 +215,7 @@ export function beginQueuedRunEdit(
     { ...edit, originalText },
     { runs, onRunLeftQueue: exitQueuedRunEdit },
   );
+  return true;
 }
 
 export function removeQueuedRunEditAttachment(threadKey: string, attachmentId: string): void {
@@ -230,6 +247,7 @@ export function endQueuedRunEdit(
  * edit's fate. Null when there is no edit or a save is already in flight.
  */
 export const startQueuedRunEditSave = queuedRunEdits.startSave;
+export const canSaveQueuedRunEdit = queuedRunEdits.canSave;
 
 const attachmentIdsInContext = (context: OrchestrationMessageContext | undefined) =>
   new Set(

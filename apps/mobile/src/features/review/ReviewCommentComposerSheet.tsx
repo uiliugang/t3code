@@ -39,6 +39,7 @@ import {
 import { useAppearanceCodeSurface } from "../settings/appearance/useAppearanceCodeSurface";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { changeTone, DiffTokenText, ReviewChangeBar } from "./reviewDiffRendering";
+import { useDiffColorOverrides } from "../diffs/useDiffColorOverrides";
 import { highlightReviewSelectedLines } from "./highlightReviewSelectedLines";
 import type { ReviewRenderableLineRow } from "./reviewModel";
 
@@ -58,6 +59,7 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
   const gt = useGT();
   const { width } = useWindowDimensions();
   const { themeAppearance: selectedTheme } = useAppearancePreferences();
+  const colors = useDiffColorOverrides();
   const target = useReviewCommentTarget();
   const { codeSurface } = useAppearanceCodeSurface();
   const { environmentId, threadId } = props.route.params;
@@ -290,14 +292,24 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
                         <View
                           key={line.id}
                           className={cn("flex-row items-start", changeTone(line.change))}
-                          style={{ height: codeSurface.rowHeight }}
+                          style={{
+                            height: codeSurface.rowHeight,
+                            ...(colors && line.change !== "context"
+                              ? { backgroundColor: colors[`${line.change}Background`] }
+                              : {}),
+                          }}
                         >
-                          <ReviewChangeBar change={line.change} height={codeSurface.rowHeight} />
+                          <ReviewChangeBar
+                            change={line.change}
+                            height={codeSurface.rowHeight}
+                            colors={colors}
+                          />
                           <Text className="w-9 py-1 pr-1 text-right text-2xs font-mono text-foreground-muted">
                             {lineNumber ?? ""}
                           </Text>
                           <View className="min-w-0 flex-1 shrink-0 px-1 py-1">
                             <DiffTokenText
+                              colors={colors}
                               fallback={line.content}
                               tokens={highlightedLinesById[line.id] ?? null}
                               change={line.change}
