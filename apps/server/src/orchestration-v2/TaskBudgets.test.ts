@@ -589,6 +589,7 @@ it.effect(
         SELECT state FROM task_budgets WHERE root_id = ${root}
       `;
       const legacy = JSON.parse(legacyRow!.state) as Record<string, unknown>;
+      delete legacy.ownershipVerified;
       delete legacy.linked;
       delete legacy.uncertainPending;
       yield* sql`
@@ -605,7 +606,11 @@ it.effect(
             },
           })})
       `;
-      for (const prior of [legacy, { ...legacy, linked: false }]) {
+      for (const prior of [
+        legacy,
+        { ...legacy, linked: false },
+        { ...legacy, linked: false, uncertainPending: [] },
+      ]) {
         yield* sql`UPDATE task_budgets SET state = ${JSON.stringify(prior)} WHERE root_id = ${root}`;
         const repaired = yield* read(budgets);
         assert.isUndefined(repaired.defaults.tokens);

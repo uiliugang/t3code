@@ -59,6 +59,7 @@ const Budget = Schema.Struct({
   blockedByFailure: Schema.Boolean,
   started: Schema.Boolean,
   linked: Schema.optionalKey(Schema.Boolean),
+  ownershipVerified: Schema.optionalKey(Schema.Boolean),
   uncertainPending: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 type Budget = typeof Budget.Type;
@@ -106,6 +107,7 @@ function initialBudget(
     blockedByFailure: false,
     started: false,
     linked,
+    ownershipVerified: true,
     uncertainPending: [],
     remote: [],
     pending: [],
@@ -373,7 +375,12 @@ const make = Effect.gen(function* () {
   // defaults, and keep the user's explicit overrides.
   const repair = Effect.fnUntraced(function* (state: string, persist = true) {
     const budget = decodeBudget(state);
-    if (budget.linked !== undefined && budget.uncertainPending !== undefined) return budget;
+    if (
+      budget.ownershipVerified &&
+      budget.linked !== undefined &&
+      budget.uncertainPending !== undefined
+    )
+      return budget;
     let next = budget;
     // The previous decoder also wrote missing linked flags back as false.
     if (next.linked !== true) {
@@ -390,13 +397,10 @@ const make = Effect.gen(function* () {
     if (next.uncertainPending === undefined) {
       next = { ...next, uncertainPending: [...next.pending] };
     }
+    next = { ...next, ownershipVerified: true };
     if (persist) {
       yield* sql`
-        UPDATE task_budgets SET state = ${encodeBudget({
-          ...next,
-          linked: next.linked === true,
-          uncertainPending: [...(next.uncertainPending ?? [])],
-        })} WHERE root_id = ${next.view.threadId} AND state = ${state}
+        UPDATE task_budgets SET state = ${encodeBudget(next)} WHERE root_id = ${next.view.threadId} AND state = ${state}
       `;
     }
     return next;
