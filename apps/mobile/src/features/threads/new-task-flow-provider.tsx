@@ -1286,6 +1286,9 @@ export function NewTaskFlowProvider(
         branch: selectedBranchName,
         worktreePath: selectedWorktreePath,
         startFromOrigin: value,
+        ...(workspaceSelection.baseRefByRootId
+          ? { baseRefByRootId: workspaceSelection.baseRefByRootId }
+          : {}),
         ...(draftRepositories !== undefined ? { repositories: draftRepositories } : {}),
         ...(selectedBranchName === null && workspaceSelection.followsCurrentCheckout
           ? { followsCurrentCheckout: true }

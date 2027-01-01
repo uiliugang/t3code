@@ -607,6 +607,11 @@ it("sends restored per-root base refs and drops them when the branch changes", a
     r1: "main",
     r2: "release",
   });
+  act(() => screen.current.setStartFromOrigin(true));
+  expect(screen.current.buildPendingTaskMessage(metadata)?.creation).toMatchObject({
+    startFromOrigin: true,
+    baseRefByRootId: { r1: "main", r2: "release" },
+  });
 
   act(() =>
     screen.current.selectBranch({
