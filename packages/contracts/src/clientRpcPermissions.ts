@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
+  AuthFilesystemWriteScope,
   AuthFilesystemReadScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
@@ -21,6 +22,7 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.reviewSelectiveUndo]: AuthFilesystemWriteScope,
   [WS_METHODS.usageLimitLogin]: AuthProvidersManageScope,
   [WS_METHODS.serverGetAgentActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.assetsReadWorkspaceChunk]: AuthFilesystemReadScope,
@@ -229,6 +231,8 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (method === WS_METHODS.reviewSelectiveUndo)
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthFilesystemWriteScope];
   if (
     method === WS_METHODS.verificationStart ||
     method === WS_METHODS.verificationReverify ||

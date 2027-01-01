@@ -50,9 +50,33 @@ export function LabsSettingsPanel() {
       <SettingsSection {...subsection("beta")}>
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <RemoteBrowsingSettings />
+        <SelectiveUndoRow />
         <MeituanIntegrationBetaRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function SelectiveUndoRow() {
+  const setting = useSearchableSetting()("selective-undo");
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting}
+      settingKeys={["selectiveUndoEnabled"]}
+      description={gt`Preview and undo verified, unstaged edits in a turn diff. You can restore the last undo in this workspace.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["selectiveUndoEnabled"]}
+          checked={settings.selectiveUndoEnabled}
+          onCheckedChange={(checked) => updateSettings({ selectiveUndoEnabled: Boolean(checked) })}
+          aria-label={setting.title}
+        />
+      }
+    />
   );
 }
 

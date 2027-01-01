@@ -776,6 +776,13 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("remote browsing phone approval preview tunnel intranet")],
   },
   {
+    id: "selective-undo",
+    title: msg("Undo turn changes by file or hunk"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("diff restore unstaged changes"), "撤销 文件 代码块 差异 恢复"],
+  },
+  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
@@ -2436,7 +2443,12 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "remote-browsing", "meituan-integration-beta"],
+    rows: [
+      "thread-popout-windows",
+      "remote-browsing",
+      "selective-undo",
+      "meituan-integration-beta",
+    ],
   },
   about: {
     title: msg("App"),

@@ -1,3 +1,4 @@
+import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
 import * as Verification from "./verification.ts";
 import {
   BotMemoryListInput,
@@ -881,6 +882,7 @@ export const WS_METHODS = {
 
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
+  reviewSelectiveUndo: "review.selectiveUndo",
   reviewGetDiffFileContents: "review.getDiffFileContents",
 
   terminalOpen: "terminal.open",
@@ -3255,6 +3257,12 @@ const WsReviewGetDiffPreviewRpc = Rpc.make(WS_METHODS.reviewGetDiffPreview, {
   error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
 });
 
+const WsReviewSelectiveUndoRpc = Rpc.make(WS_METHODS.reviewSelectiveUndo, {
+  payload: SelectiveUndoInput,
+  success: SelectiveUndoResult,
+  error: Schema.Union([SelectiveUndoError, EnvironmentAuthorizationError]),
+});
+
 const WsReviewGetDiffFileContentsRpc = Rpc.make(WS_METHODS.reviewGetDiffFileContents, {
   payload: ReviewDiffFileContentsInput,
   success: ReviewDiffFileContentsResult,
@@ -4314,6 +4322,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceCheckoutRpc,
   WsReviewGetBranchCommitsRpc,
   WsReviewGetDiffPreviewRpc,
+  WsReviewSelectiveUndoRpc,
   WsReviewGetDiffFileContentsRpc,
   WsTerminalOpenRpc,
   WsTerminalAttachRpc,

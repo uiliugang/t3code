@@ -182,6 +182,7 @@ import {
 } from "effect/http";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
+import * as SelectiveUndo from "./checkpointing/SelectiveUndo.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
@@ -3993,6 +3994,7 @@ const layerWsRpc = (
           yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
         const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
+        const selectiveUndo = yield* SelectiveUndo.SelectiveUndo;
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
         const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
@@ -5546,6 +5548,8 @@ const layerWsRpc = (
             workspaceAccess
               .validate(input, false)
               .pipe(Effect.andThen(review.getBranchCommits(input))),
+          [WS_METHODS.reviewSelectiveUndo]: (input) =>
+            selectiveUndo.execute(currentSessionId, input),
           [WS_METHODS.reviewGetDiffFileContents]: (input) =>
             workspaceAccess
               .validate(input, false)
