@@ -164,6 +164,7 @@ import {
   ChatAttachmentId,
   PersistChatAttachmentsError,
   RpcClientId,
+  AuthAccessWriteScope,
   AuthSettingsWriteScope,
   DeviceOperationError,
   EnvironmentAuthorizationError,
@@ -295,6 +296,7 @@ import * as TerminalManager from "./terminal/Manager.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
+import { RemoteBrowsing } from "./preview/RemoteBrowsing.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
@@ -399,7 +401,11 @@ import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
-import { isDirectRouteRequest, isTailscalePeerRequest } from "./auth/utils.ts";
+import {
+  allowsBrowsingTransport,
+  isDirectRouteRequest,
+  isTailscalePeerRequest,
+} from "./auth/utils.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as RelayClient from "@t3tools/shared/relayClient";
@@ -2624,6 +2630,17 @@ export const layerServerConfigWsRpc = (options: {
             sparseResult,
             settingsDefaultsDigest,
           }) {
+            if (
+              currentSession.subject !== "desktop-bootstrap" &&
+              (patch.remoteBrowsingApprover !== undefined ||
+                patch.remoteBrowsingIdleMinutes !== undefined ||
+                patch.remoteBrowsingMaxMinutes !== undefined)
+            ) {
+              return yield* new EnvironmentAuthorizationError({
+                message: "Only this host’s desktop can configure remote browsing.",
+                requiredScope: AuthAccessWriteScope,
+              });
+            }
             const deviceHosts = patch.deviceHosts
               ? yield* remoteSshDeviceHosts(patch.deviceHosts).pipe(
                   Effect.provide(deviceHostContext),
@@ -3894,6 +3911,8 @@ const layerWsRpc = (
           currentSession.subject === SessionStore.NOISE_SESSION_SUBJECT
             ? noiseAssetSigningContext(currentSession)
             : undefined;
+        const remoteBrowsing = yield* RemoteBrowsing;
+        const browsingConnection = socketScope ?? (yield* Effect.scope);
         const previewLifetime = yield* Effect.abortSignal.pipe(
           Effect.provideService(Scope.Scope, socketScope ?? (yield* Effect.scope)),
         );
@@ -5531,6 +5550,20 @@ const layerWsRpc = (
             workspaceAccess
               .validate(input, false)
               .pipe(Effect.andThen(review.getDiffFileContents(input))),
+          [WS_METHODS.previewRemoteBrowsing]: (input) =>
+            remoteBrowsing.control(
+              currentSession,
+              browsingConnection,
+              serverAuth.listClientSessions(currentSessionId).pipe(
+                Effect.map((sessions) =>
+                  EnvironmentAuth.clientSessionLabel(
+                    sessions.find((session) => session.current)?.client,
+                  ),
+                ),
+                Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
+              ),
+              input,
+            ),
           [WS_METHODS.previewOpen]: Effect.fn("preview.open")(function* (input) {
             const entry = input.url && URL.parse(input.url);
             if (entry && entry.origin === NOISE_PREVIEW_ORIGIN) {
@@ -5847,7 +5880,9 @@ export const makeWsRoute = <E, R>(
         url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
       );
       const middleware = Layer.merge(
-        RpcAuthorization.layer(session.scopes),
+        RpcAuthorization.layer(session.scopes, {
+          browsingTransport: allowsBrowsingTransport(request),
+        }),
         RpcInstrumentation.makeRpcInstrumentationLayer({
           userAgent: request.headers["user-agent"],
           surface: undefined,

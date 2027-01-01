@@ -4720,6 +4720,24 @@
   ],
   "5a8fe9ec38fb777e": "Reads its session history.",
   "5aa9b027828a7375": "For official and older hosts. Without end-to-end encryption, the tunnel provider can read chats, files, and terminal traffic.",
+  "2ff7021743cc9fca": "This browsing session is no longer available.",
+  "48ae46d46471a8e5": "Could not confirm the change. Check the session in connection details.",
+  "cd3af8e526af8b94": ["Revoke browsing access for ", ["device"], "?"],
+  "fe97e0ce3826dfa7": [
+    "This disconnects all tabs in this session from the network on ",
+    ["environment"],
+    "."
+  ],
+  "36546c7ec98dbbb5": "Remote browsing request",
+  "ee5e2ee510a1ab61": [
+    "Match the code on ",
+    ["device"],
+    " before ",
+    ["time"],
+    ". All tabs in this session can use the network on ",
+    ["environment"],
+    " to visit public and internal sites without further approval. Access ends when the last tab closes or the computers disconnect."
+  ],
   "5ab61492f25b40ff": [
     [
       "status",
@@ -12852,6 +12870,24 @@
   "e81ec06986c421be": "Search labels…",
   "e8218ab1e3f848fe": [["count"], "m ago"],
   "e821adbeb7085e2f": "Later",
+  "dd43f721fd1cfcc4": "Allow this session",
+  "a8bb4338d4d0b74e": "Remote browsing",
+  "3fa92881d0921e04": "Pair this phone again with a DPoP connection to approve browsing sessions.",
+  "4a44b94aad1aa056": "Retry loading browsing sessions",
+  "f9b35a06d18ec1f5": "This phone approves browsing requests. Keep T3 Code open to receive them.",
+  "d75ae5a037ca13c8": [
+    "To approve requests on this phone, paste its key into Settings → Labs on ",
+    ["environment"],
+    "."
+  ],
+  "abd459132d2430e4": "Key copied",
+  "9f27e0412e3109db": "Copy this phone’s key",
+  "e6cb9fe0f7755f3d": "Could not copy the key.",
+  "4946a859a3399c6d": "No pending or active sessions.",
+  "0370c3844fefd0ac": ["Code ", ["code"], " · Respond by ", ["time"]],
+  "1d6a5e2c04c777a4": ["Active until ", ["time"]],
+  "8f8f343c71bbf387": "Review request",
+  "4a13faf9059c88a7": "Revoke access",
   "e8285376d9d0b861": "Daily Brief",
   "e829707b333ba513": ["Show ", ["item"], " as"],
   "e83195b8efce45d6": "The side chat is no longer available.",

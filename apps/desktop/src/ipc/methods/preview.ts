@@ -41,6 +41,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as NodeURL from "node:url";
+import { webContents } from "electron";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
+import * as RemoteBrowsing from "../../preview/RemoteBrowsing.ts";
+import { ownsNoiseTunnel } from "./noiseMedia.ts";
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
@@ -388,6 +393,33 @@ export const getPreviewConfig = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const prepareRemoteBrowsing = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_PREPARE_REMOTE_BROWSING_CHANNEL,
+  traced: false,
+  payload: Schema.Struct({
+    environmentId: Schema.NonEmptyString,
+    sessionId: Schema.NonEmptyString,
+  }),
+  result: Schema.Struct({ partition: Schema.String }),
+  handler: Effect.fn("desktop.ipc.preview.prepareRemoteBrowsing")(function* (input, event) {
+    const owner = event && webContents.fromId(event.sender.id);
+    const platform = yield* HostProcess.Platform;
+    if (!owner || (platform !== "darwin" && platform !== "linux")) {
+      return yield* new LoopbackTunnel.LoopbackTunnelUnavailableError({
+        environmentId: input.environmentId,
+      });
+    }
+    return yield* RemoteBrowsing.prepare(owner, input, (url) => ownsNoiseTunnel(owner.id, url));
+  }),
+});
+
+const endRemoteBrowsing = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_END_REMOTE_BROWSING_CHANNEL,
+  payload: Schema.NonEmptyString,
+  result: Schema.Void,
+  handler: (id, event) => (event ? RemoteBrowsing.end(event.sender.id, id) : Effect.void),
+});
+
 const resolveTunnelAccess = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_TUNNEL_ACCESS_RESOLVE_CHANNEL,
   payload: DesktopPreviewTunnelAccessResolutionInputSchema,
@@ -631,6 +663,8 @@ export const methods = [
   clearCookies,
   clearCache,
   getPreviewConfig,
+  prepareRemoteBrowsing,
+  endRemoteBrowsing,
   resolveTunnelAccess,
   forwardPort,
   stopPortForward,

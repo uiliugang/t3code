@@ -5339,7 +5339,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <div className="relative">
         {backgroundThread || props.hideBotBadge ? null : (
           <BotComposerBadge
+            key={composerDraftTargetKey}
             hasLeadingShoulder={stashQueue.length > 0}
+            scrollToEndShown={props.scrollToEndShown}
+            dictationShown={dictationPillHost !== null}
             environmentId={environmentId}
             hidden={hideBotBadgeForDockContent}
           />

@@ -332,6 +332,7 @@ export const make = Effect.gen(function* () {
       localServerStop: true,
       threadWorkspaceMoves: true,
       previewTunnelSetting: true,
+      remoteBrowsing: true,
       environmentIcon: true,
       environmentName: true,
       projectCloneTracking: true,

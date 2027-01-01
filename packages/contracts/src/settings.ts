@@ -1899,6 +1899,9 @@ export const PullRequestReviewersSettingsPatch = Schema.Struct({
 });
 export type PullRequestReviewersSettingsPatch = typeof PullRequestReviewersSettingsPatch.Type;
 
+const RemoteBrowsingApprover = Schema.String.check(Schema.isPattern(/^(?:[A-Za-z0-9_-]{43})?$/));
+const RemoteBrowsingMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1440 }));
+
 export const ServerSettings = Schema.Struct({
   subagentDelegationMode: SubagentDelegationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SUBAGENT_DELEGATION_MODE)),
@@ -1959,6 +1962,15 @@ export const ServerSettings = Schema.Struct({
    */
   zenCookieAutoSync: ZenCookieAutoSyncSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_ZEN_COOKIE_AUTO_SYNC)),
+  ),
+  remoteBrowsingApprover: RemoteBrowsingApprover.pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  remoteBrowsingIdleMinutes: RemoteBrowsingMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(15)),
+  ),
+  remoteBrowsingMaxMinutes: RemoteBrowsingMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(120)),
   ),
   /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -2979,6 +2991,9 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultBrowserBackendId: Schema.optionalKey(Schema.NullOr(BrowserBackendId)),
   externalChromiumCdpEndpoint: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   zenCookieAutoSync: Schema.optionalKey(ZenCookieAutoSyncSettings),
+  remoteBrowsingApprover: Schema.optionalKey(RemoteBrowsingApprover),
+  remoteBrowsingIdleMinutes: Schema.optionalKey(RemoteBrowsingMinutes),
+  remoteBrowsingMaxMinutes: Schema.optionalKey(RemoteBrowsingMinutes),
   enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
   cloudSpeechCredentials: Schema.optionalKey(
     Schema.Struct({
@@ -3275,7 +3290,13 @@ export function requiredScopesForServerSettingsPatch(
   let changesAccess = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
+    if (
+      key === "requireConnectDeviceApproval" ||
+      key === "enablePreviewTunnel" ||
+      key === "remoteBrowsingApprover" ||
+      key === "remoteBrowsingIdleMinutes" ||
+      key === "remoteBrowsingMaxMinutes"
+    ) {
       changesAccess = true;
     } else if (
       key === "providers" ||

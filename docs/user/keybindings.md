@@ -37,6 +37,8 @@ In the model picker, use `Up`/`Down`/`Enter` to move through the models and sele
 
 Remap under **Copy Link or Thread** and **Copy Number** in **Settings → Keybindings**.
 
+In the web and desktop command palette, `mod+c` copies the highlighted thread's link and closes the palette, even if the thread has a linked PR. If you select search text, `mod+c` copies just that text and leaves the palette open.
+
 ## Find
 
 - **Current thread** (`chat.find`, default `mod+f` outside terminals/previews): Searches all messages and plans in the thread (requires an up-to-date server). Use `Enter` / `Shift+Enter` to step through matches and `Esc` to close.

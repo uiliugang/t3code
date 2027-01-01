@@ -480,3 +480,43 @@ export const PreviewError = Schema.Union([
   PreviewControlRequiredError,
 ]);
 export type PreviewError = typeof PreviewError.Type;
+
+export const remoteBrowsingApprovalProof = (id: string, code: string) => ({
+  method: "POST" as const,
+  url: "https://t3.invalid/preview/remote-browsing/approve",
+  nonce: JSON.stringify([id, code]),
+});
+
+export const RemoteBrowsingAction = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("status") }),
+  Schema.Struct({ action: Schema.Literal("request") }),
+  Schema.Struct({ action: Schema.Literal("connect"), id: PreviewTabId }),
+  Schema.Struct({ action: Schema.Literal("activity"), id: PreviewTabId }),
+  Schema.Struct({ action: Schema.Literal("end"), id: PreviewTabId }),
+  Schema.Struct({
+    action: Schema.Literal("approve"),
+    id: PreviewTabId,
+    code: Schema.String.check(Schema.isPattern(/^\d{6}$/)),
+    proof: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(8192)),
+  }),
+  Schema.Struct({ action: Schema.Literal("reject"), id: PreviewTabId }),
+]);
+export type RemoteBrowsingAction = typeof RemoteBrowsingAction.Type;
+
+const RemoteBrowsingSession = Schema.Struct({
+  id: Schema.String,
+  device: Schema.String,
+  code: Schema.String,
+  phase: Schema.Literals(["pending", "active"]),
+  expiresAt: Schema.Number,
+  token: Schema.optionalKey(Schema.String),
+});
+export type RemoteBrowsingSession = typeof RemoteBrowsingSession.Type;
+
+export const RemoteBrowsingState = Schema.Struct({
+  role: Schema.Literals(["host", "approver", "client", "unavailable"]),
+  key: Schema.String,
+  sessions: Schema.Array(RemoteBrowsingSession),
+  error: Schema.optionalKey(Schema.Literals(["disabled", "expired", "forbidden", "busy"])),
+});
+export type RemoteBrowsingState = typeof RemoteBrowsingState.Type;

@@ -79,6 +79,10 @@ export function createPreviewEnvironmentAtoms<R, E>(
       // unmounted projects stop contributing probe candidates on the server.
       idleTtlMs: 0,
     }),
+    remoteBrowsing: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:remote-browsing",
+      tag: WS_METHODS.previewRemoteBrowsing,
+    }),
     open: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:open",
       tag: WS_METHODS.previewOpen,

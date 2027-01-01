@@ -78,6 +78,7 @@ import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewHandoffBanner } from "./PreviewHandoffBanner";
+import { useRemoteBrowsing } from "./RemoteBrowsingDialog";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { commitBrowserViewportChange } from "~/browser/browserViewportActions";
 import { browserResponsiveViewportForToggle, useBrowserDefaults } from "~/browser/browserDefaults";
@@ -229,7 +230,8 @@ export function PreviewView({
   const addImage = useComposerDraftStore((store) => store.addImage);
   const open = useAtomCommand(previewEnvironment.open);
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
-  const environmentLabel = useEnvironment(threadRef.environmentId)?.label ?? null;
+  const environment = useEnvironment(threadRef.environmentId);
+  const environmentLabel = environment?.label ?? null;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const isRemoteEnvironment = threadRef.environmentId !== primaryEnvironmentId;
   const openInSystemBrowser = useOpenInSystemBrowser(threadRef.environmentId);
@@ -1012,8 +1014,13 @@ export function PreviewView({
 
   // Subscribe only while visible; ChatView always owns URL-aware toggle-panel handling.
   const view = useOwnerWindow();
+  const remoteBrowsing = useRemoteBrowsing(
+    threadRef.environmentId,
+    isRemoteEnvironment && view === window ? environment : null,
+  );
   const onPreviewAction = useEffectEvent(
     (action: Parameters<Parameters<typeof subscribePreviewAction>[0]>[0]) => {
+      if (remoteBrowsing.dialog) return;
       switch (action) {
         case "refresh":
           handleRefresh();
@@ -1158,6 +1165,7 @@ export function PreviewView({
                   : serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
               }
               actions={moreMenuActions}
+              remoteBrowsing={remoteBrowsing.menu}
               {...(moveTarget
                 ? {
                     move: {
@@ -1189,6 +1197,7 @@ export function PreviewView({
         }
       />
 
+      {remoteBrowsing.dialog}
       <PreviewHandoffBanner threadRef={threadRef} snapshot={snapshot} />
 
       <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">

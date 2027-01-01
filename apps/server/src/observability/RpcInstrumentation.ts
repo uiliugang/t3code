@@ -391,6 +391,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeHtmlPreviewTheme]: "preview",
   [WS_METHODS.subscribeDiscoveredLocalServers]: "preview",
   [WS_METHODS.previewStopLocalServer]: "preview",
+  [WS_METHODS.previewRemoteBrowsing]: "preview",
   [WS_METHODS.previewListBackends]: "preview",
   [WS_METHODS.previewProbeChromiumCdp]: "preview",
   [WS_METHODS.previewResolveHandoff]: "preview",

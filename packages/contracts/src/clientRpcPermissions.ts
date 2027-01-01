@@ -73,6 +73,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.mcpGatewaySignOut]: AuthProvidersManageScope,
   [WS_METHODS.providerMcpSignInComplete]: AuthProvidersManageScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
+  [WS_METHODS.previewRemoteBrowsing]: AuthPreviewOperateScope,
   [WS_METHODS.previewListBackends]: AuthOrchestrationReadScope,
   [WS_METHODS.previewProbeChromiumCdp]: AuthOrchestrationReadScope,
   [WS_METHODS.previewResolveHandoff]: AuthPreviewOperateScope,

@@ -1,3 +1,4 @@
+import { useStableCallback } from "../../lib/useStableCallback";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { isDraftThreadRoute } from "./thread-route-state";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -53,6 +54,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import {
   isAtomCommandInterrupted,
@@ -86,9 +88,11 @@ import { uuidv4 } from "../../lib/uuid";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   createNewTaskDraft,
+  getComposerDraftSnapshot,
   retargetSavedNewTaskDraft,
   setComposerDraftInitialScratchTagIds,
   useComposerDraft,
+  waitForComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
 import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
@@ -241,6 +245,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const m = useMessages();
   const projects = useProjects();
   const tagRegistry = useMergedTagRegistry();
+  const readTagRegistry = useStableCallback(() => tagRegistry);
   const [searchText, setSearchText] = useState("");
   const [choosingMultiple, setChoosingMultiple] = useState(false);
   const rawExpandTags = Array.isArray(route.params?.expandTags)
@@ -295,6 +300,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const precedingThreadRoute = rootNavState?.routes[rootNavState.index - 1];
   const draft = useComposerDraft(
     routeDraftId ?? (isDraftThreadRoute(precedingThreadRoute) ? (flow.draftKey ?? null) : null),
+  );
+  const isCurrentPickerDraft = useStableCallback((draftKey: string) =>
+    routeDraftId !== undefined
+      ? routeDraftId === draftKey
+      : isDraftThreadRoute(precedingThreadRoute) && flow.draftKey === draftKey && !flow.submitting,
   );
   const lockedEnvironmentId =
     routeDraftId === undefined && isDraftThreadRoute(precedingThreadRoute) && flow.hasSecuredKeys
@@ -575,30 +585,32 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     scratchOption !== null &&
     serverConfigs.get(scratchOption.environmentId)?.environment.capabilities.repositoryTags ===
       true;
-  const pendingScratchRef = useRef<AbortController | null>(null);
-  const cancelPendingScratch = useCallback(() => {
-    pendingScratchRef.current?.abort();
-    pendingScratchRef.current = null;
+  const pendingSelectionRef = useRef<{ controller: AbortController; scratch: boolean } | null>(
+    null,
+  );
+  const cancelPendingSelection = useCallback(() => {
+    pendingSelectionRef.current?.controller.abort();
+    pendingSelectionRef.current = null;
   }, []);
-  useFocusEffect(useCallback(() => cancelPendingScratch, [cancelPendingScratch]));
+  useFocusEffect(useCallback(() => cancelPendingSelection, [cancelPendingSelection]));
 
   async function selectProject(
     project: EnvironmentProject,
-    signal?: AbortSignal,
+    signal: AbortSignal,
     options?: { readonly isScratch?: boolean },
   ): Promise<void> {
     if (incomingShare?.destination && !reservedDestinationProject) {
       try {
         await releaseShareReservation(incomingShare.id, incomingShare.destination);
       } catch (error) {
-        if (signal?.aborted) return;
+        if (signal.aborted) return;
         Dialog.alert(
           gt`Could not change project`,
           errorDisplayMessage(error, m) ?? gt`The shared content reservation could not be updated.`,
         );
         return;
       }
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
     }
     const projectSupportsTags =
       serverConfigs.get(project.environmentId)?.environment.capabilities.repositoryTags === true;
@@ -622,7 +634,13 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
           keys.some((key) => !tagRegistry.tagIdsByRepositoryKey.get(key)?.includes(activeTag.id)))
       )
         return;
-      const update = buildTagSelectionUpdate(activeTag, true, project.environmentId, keys);
+      const update = buildTagSelectionUpdate(
+        activeTag,
+        true,
+        project.environmentId,
+        keys,
+        readTagRegistry(),
+      );
       if (!update) return;
       void updateTag(update).then((saved) => {
         if (saved._tag === "Failure" && !isAtomCommandInterrupted(saved)) {
@@ -638,7 +656,43 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       : navigation.getParent();
     const rootState = root?.getState();
     const threadRoute = rootState?.routes[rootState.index - 1];
-    if (routeDraftId === undefined && isDraftThreadRoute(threadRoute)) {
+    const liveDraft = routeDraftId === undefined && isDraftThreadRoute(threadRoute);
+    const draftKey = routeDraftId ?? (liveDraft ? flow.draftKey : null);
+    if (routeDraftId !== undefined) {
+      // The persisted prompt determines whether the destination needs a triage session.
+      const loaded = await waitForComposerDraftsLoaded().then(
+        () => true,
+        () => false,
+      );
+      if (signal.aborted) return;
+      if (!loaded) {
+        Dialog.alert(
+          gt`Could not change project`,
+          gt`Saved drafts could not be loaded. Try again.`,
+        );
+        return;
+      }
+    }
+    let applyTriage: (() => void) | null = null;
+    if (draftKey !== null) {
+      const { project: source, text } = getComposerDraftSnapshot(draftKey);
+      if (source && source.environmentId !== project.environmentId && isTriagePrompt(text)) {
+        const isCurrent = () => {
+          const current = getComposerDraftSnapshot(draftKey);
+          return (
+            !signal.aborted &&
+            isCurrentPickerDraft(draftKey) &&
+            current.project?.environmentId === source.environmentId &&
+            current.project.projectId === source.projectId &&
+            pastedSecretReferenceFiles(current.text).length === 0
+          );
+        };
+        if (!isCurrent()) return;
+        applyTriage = await flow.prepareTriageMove(draftKey, project.environmentId, isCurrent);
+        if (!applyTriage || !isCurrent()) return;
+      }
+    }
+    if (liveDraft) {
       if (options?.isScratch) {
         if (initialScratchTagIds !== null && initialScratchTagIds.length > 0) {
           setProject(project, { initialScratchTagIds });
@@ -650,6 +704,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       } else {
         setProject(project);
       }
+      applyTriage?.();
       rememberSelection();
       root?.goBack();
       return;
@@ -671,7 +726,8 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
             (found) => found,
             () => null,
           );
-    if (signal?.aborted) return;
+    if (retargeted) applyTriage?.();
+    if (signal.aborted || (applyTriage && retargeted === false)) return;
     if (retargeted === null) {
       Dialog.alert(gt`Could not change project`, gt`Saved drafts could not be loaded. Try again.`);
       return;
@@ -705,11 +761,19 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   }
 
   function chooseProject(project: EnvironmentProject): void {
-    cancelPendingScratch();
+    cancelPendingSelection();
     const keepExplicitTarget =
       lockedEnvironmentId !== null ||
       (activeTagPreferredEnvId !== null && project.environmentId === activeTagPreferredEnvId);
-    void selectProject(keepExplicitTarget ? project : readNewThreadProject(project));
+    const controller = new AbortController();
+    pendingSelectionRef.current = { controller, scratch: false };
+    void selectProject(
+      keepExplicitTarget ? project : readNewThreadProject(project),
+      controller.signal,
+    ).finally(() => {
+      if (pendingSelectionRef.current?.controller === controller)
+        pendingSelectionRef.current = null;
+    });
   }
 
   async function applyProjectSelection(
@@ -762,14 +826,15 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   }
 
   async function startScratch(): Promise<void> {
-    if (!canStartScratch || !scratchOption || pendingScratchRef.current) return;
+    if (!canStartScratch || !scratchOption || pendingSelectionRef.current?.scratch) return;
+    cancelPendingSelection();
     const environmentId = scratchOption.environmentId;
     const request = new AbortController();
-    pendingScratchRef.current = request;
+    pendingSelectionRef.current = { controller: request, scratch: true };
     const result = await openScratch({ environmentId, input: {} });
     if (request.signal.aborted) return;
     if (result._tag === "Failure") {
-      pendingScratchRef.current = null;
+      pendingSelectionRef.current = null;
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
@@ -781,7 +846,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       return;
     }
     await selectProject(result.value, request.signal, { isScratch: true });
-    if (pendingScratchRef.current === request) pendingScratchRef.current = null;
+    if (pendingSelectionRef.current?.controller === request) pendingSelectionRef.current = null;
   }
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- navigates to the incoming share's reserved destination draft once its project loads and the screen is focused
@@ -994,7 +1059,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 <SymbolView name="folder" size={18} tintColorClassName="accent-icon-muted" />
               }
               onPress={() => {
-                cancelPendingScratch();
+                cancelPendingSelection();
                 setChoosingMultiple(true);
               }}
             />

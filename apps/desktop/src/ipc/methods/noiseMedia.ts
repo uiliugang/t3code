@@ -11,6 +11,17 @@ const listeners = new Map<
   string,
   { owner: number; media: LocalNoiseMediaListener; release(): void }
 >();
+export function ownsNoiseTunnel(ownerId: number, url: URL) {
+  const path = "http://" + url.host + url.pathname;
+  for (const { owner, media } of listeners.values()) {
+    if (owner !== ownerId) continue;
+    if (path === media.origins.tunnel + "/api/preview/tunnel") return true;
+    if (media.origins.bridge && path.startsWith(media.origins.bridge + "/api/ssh-bridge/"))
+      return true;
+  }
+  return false;
+}
+
 const channel = { listener: Schema.String, id: Schema.Number };
 class MediaListenerError extends Schema.TaggedError<
   MediaListenerError,

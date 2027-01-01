@@ -614,12 +614,18 @@ describe("releaseManagedTunnelOnShutdown", () => {
         yield* link.checkRelayFailover;
         expect(applyConfigCalls).toEqual([]);
         yield* TestClock.adjust("15 seconds");
+        yield* link.checkRelayFailover;
+        expect(requests).toHaveLength(1);
+        yield* TestClock.adjust("45 seconds");
         const transfer = yield* link.checkRelayFailover.pipe(Effect.forkChild);
-        yield* Deferred.await(checking);
+        yield* Effect.raceFirst(Deferred.await(checking), Fiber.join(transfer));
+        expect(applyConfigCalls).toEqual([null, backup.endpointRuntime]);
         yield* TestClock.adjust("26 seconds");
         yield* Fiber.join(transfer);
         expect(applyConfigCalls).toEqual([null, backup.endpointRuntime, null, null, nextRuntime]);
         expect((yield* link.linkState()).relayUrl).toBe(nextUrl);
+        yield* TestClock.adjust("15 seconds");
+        yield* link.checkRelayFailover;
         expect(requests.map((request) => new URL(request.url).origin)).toEqual([
           primaryUrl,
           primaryUrl,
@@ -639,7 +645,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
           ),
           respond: () =>
             requests.at(-1)?.url.startsWith(primaryUrl)
-              ? new Response(null, { status: 503 })
+              ? new Response(null, { status: 503, headers: { "Retry-After": "60" } })
               : Response.json({ status: "ready" }),
         }),
       );

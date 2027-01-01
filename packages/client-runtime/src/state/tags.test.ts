@@ -46,6 +46,7 @@ import * as Persistence from "../platform/persistence.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { runAtomCommand } from "./runtime.ts";
 import {
+  buildTagEditorScopePatch,
   buildTagSelectionUpdate,
   createTagAtoms,
   createTagFanoutWriter,
@@ -94,7 +95,7 @@ it("only remembers a common tag and restores its fixed preferences when disabled
   expect(getSelectionTags(registry, null, entries)).toEqual([a]);
   expect(getSelectionTags(registry, b.id, entries)).toEqual([]);
   expect(getSelectionTags(registry, null, [])).toEqual([]);
-  const update = buildTagSelectionUpdate(a, true, envRemoteA, ["one", "two"]);
+  const update = buildTagSelectionUpdate(a, true, envRemoteA, ["one", "two"], registry);
   const lastSelection = { environmentId: envRemoteA, repositoryKeys: ["one", "two"] };
   expect(update?.draftScopeDefault).toEqual({
     ...fixed,
@@ -102,11 +103,31 @@ it("only remembers a common tag and restores its fixed preferences when disabled
     lastSelection,
   });
   const saved = { ...a, draftScopeDefault: update?.draftScopeDefault ?? null };
-  expect(buildTagSelectionUpdate(saved, true, envRemoteA, ["two", "one"])).toBeNull();
-  expect(buildTagSelectionUpdate(saved, false, envRemoteB, [])?.draftScopeDefault).toEqual({
+  const editor = {
+    initial: fixed,
     ...fixed,
-    lastSelection,
+    rememberLastSelection: false,
+    repositoryKeys: [],
+    activeRepositoryKeys: [],
+    lastSelection: saved.draftScopeDefault?.lastSelection,
+    selectionCleared: false,
+  };
+  expect(buildTagEditorScopePatch(editor)).toEqual({});
+  expect(buildTagEditorScopePatch({ ...editor, mode: "ask" })).toEqual({
+    draftScopeDefault: { ...fixed, mode: "ask", lastSelection },
   });
+  expect(buildTagEditorScopePatch({ ...editor, selectionCleared: true })).toEqual({
+    draftScopeDefault: fixed,
+  });
+  const current = deriveMergedTagRegistry([{ tags: [saved], repositoryTags: [] }]);
+  expect(buildTagSelectionUpdate(saved, true, envRemoteB, ["three"], registry)).toBeNull();
+  expect(buildTagSelectionUpdate(saved, true, envRemoteA, ["two", "one"], current)).toBeNull();
+  expect(buildTagSelectionUpdate(saved, false, envRemoteB, [], current)?.draftScopeDefault).toEqual(
+    {
+      ...fixed,
+      lastSelection,
+    },
+  );
 });
 
 describe("deriveMergedTagRegistry", () => {

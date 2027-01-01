@@ -446,6 +446,7 @@ describe("pull request list answers across a reload", () => {
   const mergedAt = "2026-07-03T00:00:00Z";
   const mergedMergeRequest = {
     ...openMergeRequest,
+    checks: [{ name: "build", status: "success", description: null, url: null }],
     state: "merged",
     updatedAt: mergedAt,
     closedAt: mergedAt,
@@ -500,8 +501,11 @@ describe("pull request list answers across a reload", () => {
           useSharedPullRequestSummary(environmentId, checkout, { restoreDetail: true })?.state,
         ).toBe("merged");
         expect(
-          useSharedPullRequestSummary(environmentId, hosted, { restoreDetail: true })?.state,
-        ).toBe("merged");
+          useSharedPullRequestSummary(environmentId, hosted, { restoreDetail: true }),
+        ).toMatchObject({
+          state: "merged",
+          checksState: "passing",
+        });
       } finally {
         vi.unstubAllGlobals();
         projectLookup.mockRestore();

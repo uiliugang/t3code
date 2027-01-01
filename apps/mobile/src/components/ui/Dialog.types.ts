@@ -1,3 +1,15 @@
+import type { AlertButton } from "react-native";
+
+export type CodeVerificationRequest = {
+  readonly title: string;
+  readonly code: string;
+  readonly message: string;
+  readonly later: AlertButton;
+  readonly reject: AlertButton;
+  readonly approve: AlertButton;
+  readonly onDismiss?: () => void;
+};
+
 export type ConfirmDialogRequest = {
   readonly title: string;
   readonly message?: string;

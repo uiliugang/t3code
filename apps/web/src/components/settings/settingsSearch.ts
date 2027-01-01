@@ -769,6 +769,13 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "remote-browsing",
+    title: msg("Allow other devices to browse through this machine’s network"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("remote browsing phone approval preview tunnel intranet")],
+  },
+  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
@@ -2429,7 +2436,7 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "meituan-integration-beta"],
+    rows: ["thread-popout-windows", "remote-browsing", "meituan-integration-beta"],
   },
   about: {
     title: msg("App"),

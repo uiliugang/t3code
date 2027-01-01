@@ -205,6 +205,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   localServerStop: Schema.optionalKey(Schema.Boolean),
   /** Honors `enablePreviewTunnel`; hide the switch where absent, since the tunnel stays on there. */
   previewTunnelSetting: Schema.optionalKey(Schema.Boolean),
+  remoteBrowsing: Schema.optionalKey(Schema.Boolean),
   threadPullRequests: Schema.optionalKey(Schema.Boolean),
   multiRepositoryWorkspaces: Schema.optionalKey(Schema.Boolean),
   /** Server supports Repo Tags (`tags.*` RPCs, `thread.setScratchTags`, peerless multi-root workspaces). */

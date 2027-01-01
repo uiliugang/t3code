@@ -6,6 +6,7 @@ import {
   spawnAndCollect,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import { AgentScope, createScopeStopper, trackAgentProcess } from "@t3tools/shared/AgentScope";
+import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Context from "effect/Context";
@@ -488,10 +489,21 @@ export const copilotInstanceEnvironment = Effect.fn("CopilotSdk.instanceEnvironm
   environment: ProviderInstanceEnvironment | undefined,
 ) {
   // A token inherited from the server would override the CLI login on every instance.
+  const host = yield* HostProcess.Environment;
   const baseEnv = Object.fromEntries(
-    Object.entries(yield* HostProcess.Environment).filter(([name]) => !GITHUB_TOKEN.test(name)),
+    Object.entries(host).filter(([name]) => !GITHUB_TOKEN.test(name)),
   );
-  return yield* mergeProviderInstanceEnvironment(environment, baseEnv);
+  const instance = yield* mergeProviderInstanceEnvironment(environment, baseEnv);
+  // Desktop can discover the login shell after this driver has already been created.
+  for (const key of ["PATH", "SSH_AUTH_SOCK"] as const) {
+    if (environment?.some((variable) => variable.name === key)) continue;
+    Object.defineProperty(instance, key, {
+      configurable: true,
+      enumerable: true,
+      get: () => (key === "PATH" ? stripAppImageRuntimeEnv(host).PATH : host.SSH_AUTH_SOCK),
+    });
+  }
+  return instance;
 });
 
 const WITHHELD_VARIABLES: ReadonlySet<string> = new Set([

@@ -1347,6 +1347,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <ThreadPullRequestBadgeControl
         render={<InlineButton />}
         badge={prBadgeShape}
+        checksState={
+          prBadgeShape !== null
+            ? prBadgeShape.checksState
+            : pr?.state === "open"
+              ? linkedPullRequestStatus?.checksState
+              : null
+        }
         environmentId={thread.environmentId}
         projectId={thread.projectId}
         pullRequests={thread.pullRequests}

@@ -6,23 +6,31 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Fiber from "effect/Fiber";
+import * as NodeEvents from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ZenCookieAutoSync from "../../preview/BrowserImport/ZenCookieAutoSync.ts";
 import * as LoopbackTunnel from "../../preview/LoopbackTunnel.ts";
+import * as RemoteBrowsing from "../../preview/RemoteBrowsing.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
 import * as PreviewIpc from "./preview.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import * as DesktopClientSettings from "../../settings/DesktopClientSettings.ts";
 
 const { fromPartition } = vi.hoisted(() => ({
-  fromPartition: vi.fn(() => {
+  fromPartition: vi.fn<typeof Electron.session.fromPartition>(() => {
     throw new Error("Session can only be received when app is ready");
   }),
 }));
 
 vi.mock("electron", () => ({
+  app: {
+    getAppMetrics: () => [
+      { type: "Utility", serviceName: "network.mojom.NetworkService", pid: 123 },
+    ],
+  },
   BrowserWindow: {
     getAllWindows: vi.fn(() => []),
   },
@@ -105,6 +113,79 @@ describe("preview IPC methods", () => {
   beforeEach(() => {
     fromPartition.mockClear();
   });
+
+  effectIt.effect(
+    "only publishes a routed partition to its owner and revokes it on renderer loss",
+    () =>
+      Effect.gen(function* () {
+        const owner = Object.assign(new NodeEvents.EventEmitter(), {
+          id: 3,
+          isDestroyed: () => false,
+        });
+        const host = owner as unknown as Electron.WebContents;
+        const pending = Promise.withResolvers<Electron.ProxyConfig>();
+        const routed = Promise.withResolvers<void>();
+        const cleared = Promise.withResolvers<void>();
+        const session = Object.assign(new NodeEvents.EventEmitter(), {
+          setPermissionCheckHandler: vi.fn(),
+          setPermissionRequestHandler: vi.fn(),
+          webRequest: {
+            onBeforeRequest: vi.fn(),
+            onHeadersReceived: vi.fn(),
+            onBeforeRedirect: vi.fn(),
+            onCompleted: vi.fn(),
+            onErrorOccurred: vi.fn(),
+          },
+          setProxy: (config: Electron.ProxyConfig) => {
+            pending.resolve(config);
+            return routed.promise;
+          },
+          closeAllConnections: async () => {},
+          clearStorageData: async () => cleared.resolve(),
+          clearAuthCache: async () => {},
+        });
+        fromPartition.mockReturnValueOnce(session as unknown as Electron.Session);
+        const input = { environmentId: "env", sessionId: "session" };
+        const start = yield* RemoteBrowsing.prepare(host, input, () => false).pipe(
+          Effect.forkChild,
+        );
+        const config = yield* Effect.promise(() => pending.promise);
+        expect(config).toEqual({
+          mode: "fixed_servers",
+          proxyRules: expect.stringMatching(/^socks5:\/\/127\.0\.0\.1:\d+$/),
+          proxyBypassRules: "<-loopback>",
+        });
+        const partition = fromPartition.mock.calls[0]![0];
+        expect(partition.startsWith("persist:")).toBe(false);
+        expect(RemoteBrowsing.ownsPartition(host, partition)).toBe(false);
+        routed.resolve();
+        expect(yield* Fiber.join(start)).toEqual({ partition });
+        yield* RemoteBrowsing.end(4, input.sessionId);
+        expect(RemoteBrowsing.ownsPartition(host, partition)).toBe(true);
+        const preventDefault = vi.fn();
+        session.emit("will-download", { preventDefault });
+        expect(preventDefault).toHaveBeenCalled();
+        const guest = Object.assign(new NodeEvents.EventEmitter(), {
+          session,
+          hostWebContents: host,
+          isDestroyed: () => false,
+          close: vi.fn(),
+          setWindowOpenHandler: vi.fn(),
+          setWebRTCIPHandlingPolicy: vi.fn(),
+        });
+        RemoteBrowsing.hardenGuest(guest as unknown as Electron.WebContents);
+        expect(guest.setWindowOpenHandler.mock.calls[0]![0]()).toEqual({ action: "deny" });
+        expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith("disable_non_proxied_udp");
+        owner.emit("render-process-gone");
+        yield* Effect.promise(() => cleared.promise);
+        expect(guest.close).toHaveBeenCalled();
+        expect(RemoteBrowsing.ownsPartition(host, partition)).toBe(false);
+      }).pipe(
+        Effect.provideService(LoopbackTunnel.LoopbackTunnel, {
+          requestAccess: () => Effect.succeed("wss://remote.test/api/preview/tunnel"),
+        } as unknown as LoopbackTunnel.LoopbackTunnel["Service"]),
+      ),
+  );
 
   it("keeps the legacy default partition scope and incognito persistence", () => {
     expect(PreviewIpc.resolvePartitionScope("environment::legacy", undefined)).toEqual({

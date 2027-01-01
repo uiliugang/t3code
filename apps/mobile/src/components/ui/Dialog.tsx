@@ -4,7 +4,11 @@ import { translateUi } from "@t3tools/shared/uiLocale";
 import { AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
+import type {
+  CodeVerificationRequest,
+  ConfirmDialogRequest,
+  TextInputDialogRequest,
+} from "./Dialog.types";
 
 export type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
 
@@ -18,6 +22,28 @@ function defaultButtonText(message: "Cancel") {
 
 export function alert(...args: Parameters<typeof Alert.alert>): void {
   Alert.alert(...args);
+}
+
+// Native alerts manage their own presentation outside the shared Android host.
+export function subscribe(_listener: () => void) {
+  return () => {};
+}
+
+export function isPresenting() {
+  return false;
+}
+
+export function verifyCode({
+  title,
+  code,
+  message,
+  later,
+  reject,
+  approve,
+  onDismiss,
+}: CodeVerificationRequest): boolean {
+  Alert.alert(title, `${code}\n\n${message}`, [later, reject, approve], { onDismiss });
+  return true;
 }
 
 export function choose(title: string, choices: readonly AlertButton[]): void {

@@ -571,6 +571,8 @@ import {
   PreviewResizeInput,
   PreviewAdjustInput,
   PreviewSessionSnapshot,
+  RemoteBrowsingAction,
+  RemoteBrowsingState,
 } from "./preview.ts";
 import {
   PreviewListBackendsResult,
@@ -898,6 +900,7 @@ export const WS_METHODS = {
   previewReportProfiles: "preview.reportProfiles",
   previewReportStatus: "preview.reportStatus",
   previewStopLocalServer: "preview.stopLocalServer",
+  previewRemoteBrowsing: "preview.remoteBrowsing",
   previewListBackends: "preview.listBackends",
   previewProbeChromiumCdp: "preview.probeChromiumCdp",
   previewResolveHandoff: "preview.resolveHandoff",
@@ -3361,6 +3364,12 @@ const WsPreviewStopLocalServerRpc = Rpc.make(WS_METHODS.previewStopLocalServer, 
   error: Schema.Union([PreviewStopLocalServerError, EnvironmentAuthorizationError]),
 });
 
+const WsPreviewRemoteBrowsingRpc = Rpc.make(WS_METHODS.previewRemoteBrowsing, {
+  payload: RemoteBrowsingAction,
+  success: RemoteBrowsingState,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsPreviewListBackendsRpc = Rpc.make(WS_METHODS.previewListBackends, {
   payload: Schema.Struct({}),
   success: PreviewListBackendsResult,
@@ -4325,6 +4334,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribePreviewEventsRpc,
   WsSubscribeHtmlPreviewThemeRpc,
   WsPreviewStopLocalServerRpc,
+  WsPreviewRemoteBrowsingRpc,
   WsPreviewListBackendsRpc,
   WsPreviewProbeChromiumCdpRpc,
   WsPreviewResolveHandoffRpc,

@@ -167,6 +167,7 @@ import * as ServerSshEnvironmentManager from "./ssh/ServerSshEnvironmentManager.
 import * as SshBridgeProxy from "./ssh/SshBridgeProxy.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
+import * as RemoteBrowsing from "./preview/RemoteBrowsing.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
@@ -689,6 +690,7 @@ const layerTerminal = TerminalManager.layer(
 
 const layerPreview = Layer.empty.pipe(
   Layer.provideMerge(PreviewTunnel.layer),
+  Layer.provideMerge(RemoteBrowsing.layer),
   Layer.provideMerge(PreviewManager.layer),
   Layer.provideMerge(layerPortScanner),
 );

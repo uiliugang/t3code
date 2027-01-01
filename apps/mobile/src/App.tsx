@@ -91,6 +91,7 @@ import { installUiRuntimeMemoryWarningGc } from "./lib/useUiRuntimeMemoryWarning
 import { SubscriptionUsageCoordinator } from "./widgets/SubscriptionUsageCoordinator";
 import { DeliveryNotificationCoordinator } from "./features/requirements/DeliveryNotificationCoordinator";
 import { RequirementPrefetchCoordinator } from "./features/requirements/RequirementPrefetchCoordinator";
+import { RemoteBrowsingCoordinator } from "./features/connection/RemoteBrowsing";
 import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectDeviceApprovalCoordinator";
 import { installSubscriptionUsageRefresh } from "./widgets/useSubscriptionUsage";
 import { GlobalVoiceInputControl } from "./features/voice-input/GlobalVoiceInputControl";
@@ -363,6 +364,7 @@ function AppContent() {
       <DeliveryNotificationCoordinator />
       <RequirementPrefetchCoordinator />
       <ConnectDeviceApprovalCoordinator />
+      <RemoteBrowsingCoordinator />
       <GestureHandlerRootView
         className="flex-1"
         style={

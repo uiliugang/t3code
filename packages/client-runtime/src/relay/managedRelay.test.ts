@@ -22,6 +22,7 @@ function layerManagedRelayTest(
   relayUrl = "https://relay.example.test",
   accessTokenStore?: ManagedRelay.ManagedRelayAccessTokenStore,
   additionalRelays?: ManagedRelay.ManagedRelayClientLayerOptions["additionalRelays"],
+  rememberEnvironmentSource?: ManagedRelay.ManagedRelayClientLayerOptions["rememberEnvironmentSource"],
 ) {
   const layerHttpClient = RpcHttp.layerRemoteHttpClient(fetchFn);
   const layerSigner = Layer.succeed(
@@ -37,6 +38,7 @@ function layerManagedRelayTest(
     clientId: "t3-mobile",
     ...(accessTokenStore ? { accessTokenStore } : {}),
     ...(additionalRelays ? { additionalRelays } : {}),
+    ...(rememberEnvironmentSource ? { rememberEnvironmentSource } : {}),
   }).pipe(Layer.provide(layerSigner), Layer.provide(layerHttpClient));
 }
 
@@ -508,7 +510,9 @@ describe("multiple managed relays", () => {
     scopes: [RelayEnvironmentStatusScope, RelayEnvironmentConnectScope],
   } as const;
 
-  function setup() {
+  function setup(
+    rememberEnvironmentSource?: ManagedRelay.ManagedRelayClientLayerOptions["rememberEnvironmentSource"],
+  ) {
     const mints: string[] = [];
     const listings: string[] = [];
     const exchanges: string[] = [];
@@ -561,15 +565,21 @@ describe("multiple managed relays", () => {
       if (failMint.has(origin)) return new Response(null, { status: 503 });
       return Response.json({ ...record, credential: origin, expiresAt: record.linkedAt });
     };
-    const layer = layerManagedRelayTest(fetchFn, primary, undefined, () => [
-      {
-        relayUrl: backup,
-        accountId,
-        resolveClerkToken: Effect.succeed(clerkToken(accountId, backup)),
-      },
-      { relayUrl: backup + "/", accountId, resolveClerkToken: Effect.die("duplicate") },
-      { relayUrl: "http://insecure.test", accountId, resolveClerkToken: Effect.die("unsafe") },
-    ]);
+    const layer = layerManagedRelayTest(
+      fetchFn,
+      primary,
+      undefined,
+      () => [
+        {
+          relayUrl: backup,
+          accountId,
+          resolveClerkToken: Effect.succeed(clerkToken(accountId, backup)),
+        },
+        { relayUrl: backup + "/", accountId, resolveClerkToken: Effect.die("duplicate") },
+        { relayUrl: "http://insecure.test", accountId, resolveClerkToken: Effect.die("unsafe") },
+      ],
+      rememberEnvironmentSource,
+    );
     return { layer, mints, listings, exchanges, errors, offline, failMint, unlinked };
   }
 
@@ -628,7 +638,14 @@ describe("multiple managed relays", () => {
   it.effect(
     "uses a backup when the primary token is unavailable without declaring missing links removed",
     () => {
-      const test = setup();
+      let writes = 0;
+      const test = setup(() =>
+        ++writes === 1
+          ? Effect.fail(
+              new ConnectionTransientError({ reason: "network", detail: "store offline" }),
+            )
+          : Effect.void,
+      );
       return Effect.gen(function* () {
         const client = yield* ManagedRelay.ManagedRelayClient;
         const discovery = yield* Discovery.make().pipe(
@@ -652,14 +669,17 @@ describe("multiple managed relays", () => {
           availability: "online",
           environment: { label: backup },
         });
-        const connected = yield* client.connectEnvironment({
+        const connect = client.connectEnvironment({
           accountId,
           resolveClerkToken: Effect.fail("offline" as const),
           environmentId,
           scopes: [RelayEnvironmentConnectScope],
         });
+        expect(yield* Effect.isFailure(connect)).toBe(true);
+        const connected = yield* connect;
+        expect(writes).toBe(2);
         expect(connected.credential).toBe(backup);
-        expect(test.mints).toEqual([backup]);
+        expect(test.mints).toEqual([backup, backup]);
         expect(
           client.canReuseEnvironmentToken!(accountId, environmentId, connected.relaySource!),
         ).toBe(true);
@@ -668,7 +688,14 @@ describe("multiple managed relays", () => {
         expect(
           client.canReuseEnvironmentToken!(accountId, environmentId, connected.relaySource!),
         ).toBe(false);
+        expect(client.environmentSource!(accountId, environmentId)).toBe(connected.relaySource);
+        expect(client.environmentSource!("other", environmentId)).toBeUndefined();
         expect((yield* client.connectEnvironment(input)).credential).toBe(primary);
+        expect(client.environmentSource!(accountId, environmentId)).toBe(
+          JSON.stringify([primary, accountId]),
+        );
+        yield* client.resetTokenCache;
+        expect(client.environmentSource!(accountId, environmentId)).toBeUndefined();
         expect(test.errors).toEqual([]);
       }).pipe(Effect.provide(test.layer));
     },

@@ -502,10 +502,23 @@ export const layer = (
   options?: {
     readonly onAuthorized?: (method: string, payload: unknown) => Effect.Effect<void>;
     readonly noiseSession?: boolean;
+    readonly browsingTransport?: boolean;
   },
 ) =>
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     const onAuthorized = options?.onAuthorized;
+    if (
+      rpc._tag === WS_METHODS.previewRemoteBrowsing &&
+      !options?.noiseSession &&
+      !options?.browsingTransport
+    ) {
+      return Effect.fail(
+        new EnvironmentAuthorizationError({
+          message: "Remote browsing requires a secure connection to the host.",
+          ...authScopeRequiredResponse(AuthPreviewOperateScope),
+        }),
+      );
+    }
     if (!options?.noiseSession && rpcMethodsRequiringNoise.has(rpc._tag)) {
       return Effect.fail(
         new EnvironmentAuthorizationError({

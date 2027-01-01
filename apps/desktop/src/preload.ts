@@ -458,6 +458,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     },
   },
   preview: {
+    prepareRemoteBrowsing: (input) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_PREPARE_REMOTE_BROWSING_CHANNEL, input),
+    endRemoteBrowsing: (sessionId) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_END_REMOTE_BROWSING_CHANNEL, sessionId),
     setForwardedShortcuts: (shortcuts) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL, shortcuts),
     createTab: (tabId, defaults) =>
@@ -535,8 +539,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
           wrappedListener,
         );
     },
-    resolveTunnelAccess: (requestId, url) =>
-      ipcRenderer.invoke(IpcChannels.PREVIEW_TUNNEL_ACCESS_RESOLVE_CHANNEL, { requestId, url }),
+    resolveTunnelAccess: (requestId, url, browsingTicket) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_TUNNEL_ACCESS_RESOLVE_CHANNEL, {
+        requestId,
+        url,
+        ...(browsingTicket ? { browsingTicket } : {}),
+      }),
     forwardPort: (environmentId, remotePort) =>
       ipcRenderer.invoke(IpcChannels.PORT_FORWARD_START_CHANNEL, { environmentId, remotePort }),
     stopPortForward: (environmentId, remotePort) =>

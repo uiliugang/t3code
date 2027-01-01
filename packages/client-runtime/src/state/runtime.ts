@@ -600,34 +600,63 @@ function runInEnvironment<A, E, R>(
 }
 
 /**
- * `Atom.makeRefreshOnSignal` subscribes to the signal, so a query that outlives its view on an
- * idle TTL still re-runs on every change. Reading the signal as a dependency instead lets the
- * registry re-run a mounted query right away and only mark an idle one stale, which then
- * refreshes on its next read.
+ * Reads `signal` as a dependency so idle queries stay quiet until read again rather than re-running
+ * on every change, and defers signal refreshes while hidden into one catch-up refresh on return.
  */
 const refreshOnSignalWhileRead =
-  <V>(signal: Atom.Atom<unknown>, isFinal: (value: V) => boolean) =>
+  <V>(
+    signal: Atom.Atom<unknown>,
+    isFinal: (value: V) => boolean,
+    visibleAtom?: Atom.Atom<boolean>,
+  ) =>
   <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> => {
     // The signal value each registry's data was read under. Held outside the node because the
     // registry can sweep this node while `self` keeps the data, and the rebuilt node must still
     // see a change it missed.
-    const readUnder = new WeakMap<AtomRegistry.AtomRegistry, unknown>();
+    const states = new WeakMap<
+      AtomRegistry.AtomRegistry,
+      {
+        hasRead: boolean;
+        readUnder: unknown;
+        pendingWhileHidden: boolean;
+      }
+    >();
     return Atom.transform(
       self,
       (get) => {
         const current = get(signal);
+        const visible = visibleAtom === undefined ? true : get(visibleAtom);
         const cacheAtom = self.initialValueTarget ?? self;
         // The held value, without building: an idle query can be stale already, and building it
         // here to refresh it right after would start two reads.
         const held = get.registry.getNodes().get(cacheAtom)?.valueOption() as
           | Option.Option<A>
           | undefined;
+        let state = states.get(get.registry);
+        if (state === undefined) {
+          state = { hasRead: false, readUnder: undefined, pendingWhileHidden: false };
+          states.set(get.registry, state);
+        }
         const changed =
+          held !== undefined && state.hasRead && !signal.equals(state.readUnder, current);
+        if (!visible) {
+          if (held === undefined) {
+            state.pendingWhileHidden = false;
+          } else if (changed && !Option.exists(held, isFinal)) {
+            state.pendingWhileHidden = true;
+          }
+          state.hasRead = true;
+          state.readUnder = current;
+          return get(self);
+        }
+        const shouldRefresh =
           held !== undefined &&
-          readUnder.has(get.registry) &&
-          !signal.equals(readUnder.get(get.registry), current);
-        readUnder.set(get.registry, current);
-        if (changed && !Option.exists(held, isFinal)) get.refresh(self);
+          (changed || state.pendingWhileHidden) &&
+          !Option.exists(held, isFinal);
+        state.hasRead = true;
+        state.readUnder = current;
+        state.pendingWhileHidden = false;
+        if (shouldRefresh) get.refresh(self);
         // A dependency, not a subscription: that would keep `self` observed, and polling, for as
         // long as an idle reader above holds this node.
         return get(self);
@@ -1131,23 +1160,23 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
       const stopIntervalRefresh = (result: AsyncResult.AsyncResult<A, unknown>) =>
         isFinal(result) ||
         (options.shouldRefreshOnInterval !== undefined && !options.shouldRefreshOnInterval(result));
+      const refreshTrigger = options.refreshTrigger?.(target, cache);
+      const visibleAtom =
+        options.refreshIntervalMs !== undefined || refreshTrigger !== undefined
+          ? queryVisibilityAtom(runtime)
+          : undefined;
       // Interval and trigger wrappers stay outside the cache TTL so unmounted queries stop
       // polling and drop their subscription to `cache` immediately while `cache` stays warm.
       const intervalQuery =
         options.refreshIntervalMs === undefined
           ? cache
           : cache.pipe(
-              refreshEveryUntilFinal(
-                options.refreshIntervalMs,
-                stopIntervalRefresh,
-                queryVisibilityAtom(runtime),
-              ),
+              refreshEveryUntilFinal(options.refreshIntervalMs, stopIntervalRefresh, visibleAtom),
             );
-      const refreshTrigger = options.refreshTrigger?.(target, cache);
       const active =
         refreshTrigger === undefined
           ? intervalQuery
-          : intervalQuery.pipe(refreshOnSignalWhileRead(refreshTrigger, isFinal));
+          : intervalQuery.pipe(refreshOnSignalWhileRead(refreshTrigger, isFinal, visibleAtom));
       entry = { active, members: new Map() };
       entriesByCache.set(cache, entry);
     }

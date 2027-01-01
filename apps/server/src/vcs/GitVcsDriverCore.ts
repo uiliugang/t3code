@@ -396,6 +396,7 @@ interface GitRefsSnapshot {
   readonly hasPrimaryRemote: boolean;
   readonly mergedRemoteBranches: Effect.Effect<ReadonlySet<string>, GitCommandError>;
   readonly worktreeStamp: string | null;
+  readonly checkoutBranches: ReadonlyMap<string, string> | null;
 }
 
 interface ExecuteGitOptions {
@@ -2583,10 +2584,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ),
       { concurrency: 16 },
     );
-    const entries = [...worktreePaths, ...busyBranches.flat()].map(
-      ([branchName, worktreePath]) =>
-        [branchName, path.normalize(path.resolve(worktreePath))] as const,
-    );
+    // A rebase or bisect reserves a branch, but status still reports a detached HEAD.
+    const checkoutBranches = new Map<string, string>();
+    const entries = Array.from(worktreePaths, ([branch, worktreePath]) => {
+      const root = path.resolve(worktreePath);
+      checkoutBranches.set(root, branch);
+      return [branch, root] as const;
+    });
+    for (const [branch, worktreePath] of busyBranches.flat()) {
+      entries.push([branch, path.resolve(worktreePath)]);
+    }
     // Without core.worktree, Git reports a separate git dir as the main checkout.
     const normalizedGitCommonDir = path.normalize(path.resolve(gitCommonDir));
     const existing = yield* Effect.filter(
@@ -2602,6 +2609,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
     return {
       paths: new Map(existing),
+      checkoutBranches,
       stamp: existing
         .map((entry) => JSON.stringify(entry))
         .sort()
@@ -10651,13 +10659,30 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // already wants hideMergedRemoteBranches, while keeping a single snapshot cache entry per epoch.
   const eagerMergedRemoteByCommonDir = new Set<string>();
 
-  const readGitRefsSnapshot = Effect.fn("readGitRefsSnapshot")(function* (gitCommonDir: string) {
+  // Keep the checkouts each in-flight scan actually read, even when a faster local scan
+  // has already observed an outside checkout. The enclosing scan owns the span and lifetime.
+  const loadingSnapshotBranches = new Map<GitRefsSnapshotCacheKey, ReadonlyMap<string, string>>();
+  const snapshotWorktrees = Effect.fnUntraced(function* (key: GitRefsSnapshotCacheKey) {
+    const worktrees = yield* Cache.get(worktreeBranchPathsCache, key.gitCommonDir);
+    if (worktrees !== null) {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => loadingSnapshotBranches.set(key, worktrees.checkoutBranches)),
+        () => Effect.sync(() => loadingSnapshotBranches.delete(key)),
+      );
+    }
+    return worktrees;
+  });
+
+  const readGitRefsSnapshot = Effect.fn("readGitRefsSnapshot")(function* (
+    key: GitRefsSnapshotCacheKey,
+  ) {
+    const { gitCommonDir } = key;
     const eagerMergedRemote = eagerMergedRemoteByCommonDir.delete(gitCommonDir);
     const fetchCwd =
       path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
     const gitDirArgs = ["--git-dir", gitCommonDir] as const;
     // Read occupancy first so a concurrent worktree addition changes the cached stamp.
-    const worktrees = yield* Cache.get(worktreeBranchPathsCache, gitCommonDir);
+    const worktrees = yield* snapshotWorktrees(key);
     const [refsResult, remoteAndMerged] = yield* Effect.all(
       [
         executeGitWithStableDiagnostics(
@@ -10781,17 +10806,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       hasPrimaryRemote: remoteNames.length > 0,
       mergedRemoteBranches,
       worktreeStamp: worktrees?.stamp ?? null,
+      checkoutBranches: worktrees?.checkoutBranches ?? null,
     } satisfies GitRefsSnapshot;
   });
 
   // Scans only refs/heads + primary remote HEAD so local-only queries skip thousands of remote refs.
   const readLocalGitRefsSnapshot = Effect.fn("readLocalGitRefsSnapshot")(function* (
-    gitCommonDir: string,
+    key: GitRefsSnapshotCacheKey,
   ) {
+    const { gitCommonDir } = key;
     const fetchCwd =
       path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
     const gitDirArgs = ["--git-dir", gitCommonDir] as const;
-    const worktrees = yield* Cache.get(worktreeBranchPathsCache, gitCommonDir);
+    const worktrees = yield* snapshotWorktrees(key);
     const [refsResult, remoteNamesResult] = yield* Effect.all(
       [
         executeGitWithStableDiagnostics(
@@ -10871,6 +10898,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       hasPrimaryRemote: remoteNames.length > 0,
       mergedRemoteBranches: Effect.succeed(new Set<string>()),
       worktreeStamp: worktrees?.stamp ?? null,
+      checkoutBranches: worktrees?.checkoutBranches ?? null,
     } satisfies GitRefsSnapshot;
   });
 
@@ -10907,32 +10935,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ? setListRefsGeneration(gitCommonDir, ++listRefsGenerationSequence)
       : setListRefsGeneration(gitCommonDir, current);
   };
-  // Remembers each worktree's last observed branch so an outside checkout can invalidate a ref
-  // snapshot that is still loading instead of waiting for it.
-  const lastObservedCheckoutBranchByWorktree = new Map<string, string | null>();
-  const observeCheckoutBranch = (worktreeRoot: string, branch: string | null) => {
-    const previous = lastObservedCheckoutBranchByWorktree.get(worktreeRoot);
-    lastObservedCheckoutBranchByWorktree.delete(worktreeRoot);
-    lastObservedCheckoutBranchByWorktree.set(worktreeRoot, branch);
-    if (lastObservedCheckoutBranchByWorktree.size > REPOSITORY_PATHS_CACHE_CAPACITY) {
-      const oldestKey = lastObservedCheckoutBranchByWorktree.keys().next().value;
-      if (oldestKey !== undefined) {
-        lastObservedCheckoutBranchByWorktree.delete(oldestKey);
-      }
-    }
-    return previous;
-  };
   const bumpListRefsGeneration = (gitCommonDir: string): number =>
     setListRefsGeneration(gitCommonDir, ++listRefsGenerationSequence);
   const listRefsSnapshotCache = yield* Cache.makeWith(
-    (cacheKey: GitRefsSnapshotCacheKey) => readGitRefsSnapshot(cacheKey.gitCommonDir),
+    (cacheKey: GitRefsSnapshotCacheKey) => Effect.scoped(readGitRefsSnapshot(cacheKey)),
     {
       capacity: LIST_REFS_SNAPSHOT_CACHE_CAPACITY,
       timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_REFS_SNAPSHOT_CACHE_TTL : Duration.zero),
     },
   );
   const listLocalRefsSnapshotCache = yield* Cache.makeWith(
-    (cacheKey: GitRefsSnapshotCacheKey) => readLocalGitRefsSnapshot(cacheKey.gitCommonDir),
+    (cacheKey: GitRefsSnapshotCacheKey) => Effect.scoped(readLocalGitRefsSnapshot(cacheKey)),
     {
       capacity: LIST_REFS_SNAPSHOT_CACHE_CAPACITY,
       timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_REFS_SNAPSHOT_CACHE_TTL : Duration.zero),
@@ -11096,25 +11109,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     if (repositoryPaths === null || repositoryPaths.worktreeRoot === null) return;
     const { gitCommonDir, worktreeRoot } = repositoryPaths;
-    const previousBranch = observeCheckoutBranch(worktreeRoot, branch);
     const epoch = listRefsEpochByCommonDir.get(gitCommonDir);
     if (epoch === undefined) return;
+    for (const [key, branches] of loadingSnapshotBranches) {
+      if (key.gitCommonDir !== gitCommonDir || key.epoch !== epoch) continue;
+      if ((branches.get(worktreeRoot) ?? null) !== branch) {
+        return yield* invalidateListRefsSnapshot(cwd, gitCommonDir);
+      }
+    }
     const cacheKey = new GitRefsSnapshotCacheKey({ gitCommonDir, epoch });
     const fullSnapshot = yield* Cache.getSuccess(listRefsSnapshotCache, cacheKey);
     const snapshot = Option.isSome(fullSnapshot)
       ? fullSnapshot
       : yield* Cache.getSuccess(listLocalRefsSnapshotCache, cacheKey);
-    if (Option.isSome(snapshot)) {
-      const cachedBranch =
-        snapshot.value.localBranches.find((ref) => ref.worktreePath === worktreeRoot)?.name ?? null;
-      if (cachedBranch !== branch) yield* invalidateListRefsSnapshot(cwd, gitCommonDir);
-      return;
+    if (
+      Option.isSome(snapshot) &&
+      (snapshot.value.checkoutBranches?.get(worktreeRoot) ?? null) !== branch
+    ) {
+      yield* invalidateListRefsSnapshot(cwd, gitCommonDir);
     }
-    if (previousBranch === undefined || previousBranch === branch) return;
-    const hasPendingSnapshot =
-      (yield* Cache.has(listRefsSnapshotCache, cacheKey)) ||
-      (yield* Cache.has(listLocalRefsSnapshotCache, cacheKey));
-    if (hasPendingSnapshot) yield* invalidateListRefsSnapshot(cwd, gitCommonDir);
   });
   // Single-flight only: concurrent ref lists share one read, and none outlives a checkout.
   const listRefsCurrentBranchCache = yield* Cache.makeWith(
@@ -11142,7 +11155,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
       // Both caches outlive a checkout made outside T3 Code, so this checkout's branch is read
       // on every call and replaces whatever the cached snapshot claims for it.
-      const [snapshot, currentBranch] = yield* Effect.all(
+      const generation = currentListRefsGeneration(repositoryPaths.gitCommonDir);
+      const readBranch = Cache.get(
+        listRefsCurrentBranchCache,
+        normalizeRepositoryPathsCacheKey(input.cwd),
+      ).pipe(Effect.orElseSucceed(() => null));
+      const [snapshot, initialBranch] = yield* Effect.all(
         [
           input.refKind === "local"
             ? resolveLocalListRefsSnapshot(repositoryPaths.gitCommonDir, input.refresh === true)
@@ -11151,12 +11169,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 input.refresh === true,
                 options?.hideMergedRemoteBranches === true,
               ),
-          Cache.get(listRefsCurrentBranchCache, normalizeRepositoryPathsCacheKey(input.cwd)).pipe(
-            Effect.orElseSucceed(() => null),
-          ),
+          readBranch,
         ],
         { concurrency: 2 },
       );
+      const currentBranch =
+        listRefsGenerationByCommonDir.get(repositoryPaths.gitCommonDir) === generation
+          ? initialBranch
+          : yield* readBranch;
       const { worktreeRoot } = repositoryPaths;
       // The snapshot misses a branch created outside T3 Code until it refreshes. An unborn HEAD
       // names a branch with no ref yet, so the ref must exist before it is listed.

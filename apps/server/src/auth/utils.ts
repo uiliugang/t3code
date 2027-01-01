@@ -195,6 +195,12 @@ function isForwarded(request: HttpServerRequest.HttpServerRequest): boolean {
   );
 }
 
+/** TLS may terminate at a local Tailscale Serve, SSH or tunnel endpoint. Never trust a LAN client's forwarded headers. */
+export function allowsBrowsingTransport(request: HttpServerRequest.HttpServerRequest): boolean {
+  const peer = readRemoteAddressFromSource(request.source);
+  return request.protocol === "https" || (peer !== undefined && isLoopbackIpAddress(peer));
+}
+
 export function isDirectRouteRequest(request: HttpServerRequest.HttpServerRequest): boolean {
   // Cloudflare tunnels and SSH bridges can look like loopback even with no forwarded address.
   if (

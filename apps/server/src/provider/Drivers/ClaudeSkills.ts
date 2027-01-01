@@ -441,6 +441,8 @@ function isInsideDirectory(path: Path.Path, directory: string, candidate: string
 const MAX_PLUGIN_MANIFEST_CACHE_ENTRIES = 512;
 
 type CachedPluginManifest = {
+  readonly dev: bigint;
+  readonly ino: bigint | undefined;
   readonly mtimeMs: number;
   readonly size: bigint;
   readonly manifest: typeof PluginManifest.Type | undefined;
@@ -472,6 +474,8 @@ const readPluginManifest = Effect.fn("readPluginManifest", { attributes: routine
     const cached = cache.get(manifestPath);
     if (
       cached !== undefined &&
+      cached.dev === stat.value.dev &&
+      cached.ino === Option.getOrUndefined(stat.value.ino) &&
       cached.mtimeMs === mtime.value.getTime() &&
       cached.size === stat.value.size
     ) {
@@ -494,6 +498,8 @@ const readPluginManifest = Effect.fn("readPluginManifest", { attributes: routine
       if (oldest !== undefined) cache.delete(oldest);
     }
     cache.set(manifestPath, {
+      dev: stat.value.dev,
+      ino: Option.getOrUndefined(stat.value.ino),
       mtimeMs: mtime.value.getTime(),
       size: stat.value.size,
       manifest,

@@ -2531,9 +2531,9 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       }),
   );
 
-  it.effect(
-    "invalidates the no-PR fingerprint cache when switching upstream between existing remotes at unchanged SHAs",
-    () =>
+  it.effect.each(["upstream", "repository"] as const)(
+    "invalidates the no-PR fingerprint cache when switching %s at unchanged SHAs",
+    (change) =>
       Effect.gen(function* () {
         yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
         const branch = "feature/switch-upstream";
@@ -2547,6 +2547,15 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         > = [];
         const sha = "a".repeat(40);
         let upstreamRef = `refs/remotes/origin/${branch}`;
+        let identity =
+          change === "repository"
+            ? {
+                ...acmeIdentity,
+                canonicalKey: "github.com/old/project",
+                owner: "old",
+                locator: { ...acmeIdentity.locator, remoteUrl: "git@github.com:old/project.git" },
+              }
+            : acmeIdentity;
         let prAvailable = false;
         const detected = {
           number: 9,
@@ -2603,7 +2612,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
                 stderrTruncated: false,
               }),
           },
-          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          resolveRepositoryIdentity: () => Effect.succeed(identity),
           backgroundPolicy: {
             shouldRunOpportunisticWork: Effect.succeed(false),
           },
@@ -2615,10 +2624,10 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           yield* service.drain;
           expect(refreshOptions).toHaveLength(1);
 
-          // Switching upstream to fork without moving either remote ref must miss the negative cache.
-          upstreamRef = `refs/remotes/fork/${branch}`;
+          if (change === "upstream") upstreamRef = `refs/remotes/fork/${branch}`;
+          else identity = acmeIdentity;
           prAvailable = true;
-          yield* Queue.offer(domainEvents, threadUnarchived("upstream-switched"));
+          yield* Queue.offer(domainEvents, threadUnarchived(change));
           yield* Queue.take(sweeps);
           yield* service.drain;
           expect(refreshOptions.length).toBeGreaterThanOrEqual(2);

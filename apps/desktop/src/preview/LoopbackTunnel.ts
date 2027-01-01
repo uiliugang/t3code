@@ -61,7 +61,7 @@ const REPLY_NOT_ALLOWED = 2;
 const REPLY_COMMAND_NOT_SUPPORTED = 7;
 const REPLY_ADDRESS_NOT_SUPPORTED = 8;
 
-const socksReply = (code: number) => Uint8Array.of(5, code, 0, 1, 0, 0, 0, 0, 0, 0);
+export const socksReply = (code: number) => Uint8Array.of(5, code, 0, 1, 0, 0, 0, 0, 0, 0);
 
 // Chromium names the host as typed, so IP literals also arrive as domain names, and a fully
 // qualified `localhost.` keeps its trailing dot.
@@ -94,10 +94,10 @@ const sendUnspecifiedToLocalhost = (
   callback({ redirectURL: url.toString() });
 };
 
-type SocksRequest = { readonly port: number } | { readonly refusal: number };
+type SocksRequest = { readonly host: string; readonly port: number } | { readonly refusal: number };
 
 /** Undefined until the whole request has arrived. */
-const parseConnect = (data: Buffer): SocksRequest | undefined => {
+const parseConnect = (data: Buffer, mode: "loopback" | "browse"): SocksRequest | undefined => {
   if (data.length < 5) return undefined;
   const addressType = data[3];
   const hostLength =
@@ -106,17 +106,19 @@ const parseConnect = (data: Buffer): SocksRequest | undefined => {
   if (data.length < 4 + hostLength + 2) return undefined;
   if (data[0] !== 5 || data[1] !== 1) return { refusal: REPLY_COMMAND_NOT_SUPPORTED };
   const host = data.subarray(4, 4 + hostLength);
-  const loopback =
+  const name =
     addressType === 1
-      ? NetAddress.isLoopback(NetAddress.ipv4FromBytesUnsafe(host))
+      ? NetAddress.ipv4FromBytesUnsafe(host).toString()
       : addressType === 4
-        ? NetAddress.isLoopback(NetAddress.ipv6FromBytesUnsafe(host))
-        : isLoopbackName(host.subarray(1).toString("latin1").toLowerCase());
-  return loopback ? { port: data.readUInt16BE(4 + hostLength) } : { refusal: REPLY_NOT_ALLOWED };
+        ? NetAddress.ipv6FromBytesUnsafe(host).toString()
+        : host.subarray(1).toString("latin1").toLowerCase();
+  if (mode === "loopback" && !isLoopbackName(name)) return { refusal: REPLY_NOT_ALLOWED };
+  return { host: name, port: data.readUInt16BE(4 + hostLength) };
 };
 
 /** Answers the greeting and reads the CONNECT; undefined when the client offers no usable auth. */
-const readSocksRequest = Effect.fn("LoopbackTunnel.readSocksRequest")(function* (
+export const readSocksRequest = Effect.fn("LoopbackTunnel.readSocksRequest")(function* (
+  mode: "loopback" | "browse",
   pull: Effect.Effect<NonEmptyReadonlyArray<Uint8Array>, Socket.SocketError>,
   writer: Socket.Writer,
 ) {
@@ -135,7 +137,7 @@ const readSocksRequest = Effect.fn("LoopbackTunnel.readSocksRequest")(function* 
       received = received.subarray(2 + methods);
       greeted = true;
     }
-    const request = parseConnect(received);
+    const request = parseConnect(received, mode);
     if (request !== undefined) return request;
   }
 });
@@ -268,7 +270,7 @@ const procAddresses = (ip: string, port: number) => {
 };
 
 /** The owner of the row whose local end is the client and remote end is the listener. */
-const connectionOwner = (
+const connectionRow = (
   tables: ReadonlyArray<string>,
   client: { readonly address: string; readonly port: number },
   listener: { readonly address: string; readonly port: number },
@@ -276,14 +278,15 @@ const connectionOwner = (
   const clientEnds = procAddresses(client.address, client.port);
   const listenerEnds = procAddresses(listener.address, listener.port);
   for (const line of tables.flatMap((table) => table.split("\n").slice(1))) {
-    const [, local, remote, , , , , uid] = line.trim().split(/\s+/);
+    const columns = line.trim().split(/\s+/);
+    const [, local, remote] = columns;
     if (
       local !== undefined &&
       remote !== undefined &&
       clientEnds.includes(local.toUpperCase()) &&
       listenerEnds.includes(remote.toUpperCase())
     ) {
-      return Number(uid);
+      return columns;
     }
   }
   return undefined;
@@ -310,7 +313,7 @@ const lsofConnectionOwner = (output: string, client: ConnectionEnd, listener: Co
   return undefined;
 };
 
-const pump =
+export const pump =
   /* Runs for the life of the connection; a span per direction adds no diagnostic value. */
   Effect.fnUntraced(function* (
     pull: Effect.Effect<NonEmptyReadonlyArray<Uint8Array>, Socket.SocketError>,
@@ -357,6 +360,7 @@ export class LoopbackTunnelSameMachineError extends Schema.TaggedError<LoopbackT
   }
 }
 
+type Access = { readonly url: string | null; readonly browsingTicket?: string };
 export class LoopbackTunnel extends Context.Service<
   LoopbackTunnel,
   {
@@ -366,10 +370,18 @@ export class LoopbackTunnel extends Context.Service<
       readonly session: Electron.Session;
       readonly tunnelled: boolean;
     }) => Effect.Effect<void, LoopbackTunnelRouteError>;
-    readonly resolveAccess: (input: {
-      readonly requestId: string;
-      readonly url: string | null;
-    }) => Effect.Effect<void>;
+    readonly requestBrowsingAccess: (
+      environmentId: string,
+      sessionId: string,
+    ) => Effect.Effect<Access | null>;
+    readonly requestAccess: (environmentId: string) => Effect.Effect<string | null>;
+    readonly isBrowserConnection: (pid: number) => Effect.Effect<boolean>;
+    readonly resolveAccess: (
+      input: Access & {
+        readonly requestId: string;
+        readonly url: string | null;
+      },
+    ) => Effect.Effect<void>;
     /** Listens on this machine's loopback, on the same port when it is free. */
     readonly forward: (input: {
       readonly environmentId: EnvironmentId;
@@ -412,24 +424,26 @@ const make = Effect.gen(function* () {
   const forwardListeners = new Set<
     (forwards: ReadonlyArray<DesktopPortForward>) => Effect.Effect<void>
   >();
-  const pending = new Map<string, Deferred.Deferred<string | null>>();
+  const pending = new Map<string, Deferred.Deferred<Access>>();
   const listenerPorts = new Map<string, number>();
   const routed = new WeakSet<Electron.Session>();
   let requestCount = 0;
 
   // The renderer owns environment credentials and the selected route, so it is asked per
   // connection; it decides how long a ticket is reused.
-  const requestAccess = Effect.fn("LoopbackTunnel.requestAccess")(function* (
+  const requestBrowsingAccess = Effect.fn("LoopbackTunnel.requestAccess")(function* (
     environmentId: string,
+    browsingSessionId?: string,
   ) {
     const window = yield* electronWindow.currentMainOrFirst;
     if (Option.isNone(window) || window.value.isDestroyed()) return null;
     const requestId = `preview-tunnel-${requestCount++}`;
-    const answer = yield* Deferred.make<string | null>();
+    const answer = yield* Deferred.make<Access>();
     pending.set(requestId, answer);
     window.value.webContents.send(PREVIEW_TUNNEL_ACCESS_REQUEST_CHANNEL, {
       requestId,
       environmentId,
+      ...(browsingSessionId ? { browsingSessionId } : {}),
     } as DesktopPreviewTunnelAccessRequest);
     return yield* Deferred.await(answer).pipe(
       Effect.timeoutOption(ACCESS_TIMEOUT),
@@ -437,6 +451,9 @@ const make = Effect.gen(function* () {
       Effect.ensuring(Effect.sync(() => pending.delete(requestId))),
     );
   });
+
+  const requestAccess = (environmentId: string) =>
+    requestBrowsingAccess(environmentId).pipe(Effect.map((access) => access?.url ?? null));
 
   /** What the command printed, or nothing when it could not run or took too long. */
   const commandOutput = (command: string, args: ReadonlyArray<string>) =>
@@ -449,20 +466,36 @@ const make = Effect.gen(function* () {
   const isOwnLinuxConnection = Effect.fn("LoopbackTunnel.isOwnLinuxConnection")(function* (
     client: ConnectionEnd,
     listener: ConnectionEnd,
+    pid?: number,
   ) {
     const tables = yield* Effect.forEach(TCP_TABLES, (path) =>
       fileSystem.readFileString(path).pipe(Effect.orElseSucceed(() => "")),
     );
-    const owner = connectionOwner(tables, client, listener);
-    return owner !== undefined && owner === userId;
+    const row = connectionRow(tables, client, listener);
+    if (!row || Number(row[7]) !== userId) return false;
+    if (pid === undefined) return true;
+    const inode = row[9];
+    if (!inode || inode === "0") return false;
+    const directory = `/proc/${pid}/fd`;
+    const descriptors = yield* fileSystem
+      .readDirectory(directory)
+      .pipe(Effect.orElseSucceed(() => []));
+    return yield* Effect.findFirst(descriptors, (fd) =>
+      fileSystem.readLink(`${directory}/${fd}`).pipe(
+        Effect.map((link) => link === `socket:[${inode}]`),
+        Effect.orElseSucceed(() => false),
+      ),
+    ).pipe(Effect.map(Option.isSome));
   });
 
   const isOwnMacConnection = Effect.fn("LoopbackTunnel.isOwnMacConnection")(function* (
     client: ConnectionEnd,
     listener: ConnectionEnd,
+    pid?: number,
   ) {
     const sockets = yield* commandOutput("/usr/sbin/lsof", [
       "-nP",
+      ...(pid === undefined ? [] : ["-a", "-p", String(pid)]),
       `-iTCP@${client.address}:${client.port}`,
       "-F",
       "un",
@@ -474,7 +507,7 @@ const make = Effect.gen(function* () {
   // Neither Chromium's SOCKS client nor a plain forwarded port can authenticate, so on Linux and
   // macOS a listener serves only clients of this OS user, and a connection whose owner cannot be
   // read is refused.
-  const isOwnConnection = Effect.fn("LoopbackTunnel.isOwnConnection")(function* () {
+  const isOwnConnection = Effect.fn("LoopbackTunnel.isOwnConnection")(function* (pid?: number) {
     if (platform !== "linux" && platform !== "darwin") return false;
     const connection = yield* Effect.serviceOption(NodeSocket.NetSocket);
     if (Option.isNone(connection)) return false;
@@ -485,8 +518,8 @@ const make = Effect.gen(function* () {
     const client = { address: plain(remoteAddress), port: remotePort };
     const listener = { address: plain(localAddress), port: localPort };
     return platform === "linux"
-      ? yield* isOwnLinuxConnection(client, listener)
-      : yield* isOwnMacConnection(client, listener);
+      ? yield* isOwnLinuxConnection(client, listener, pid)
+      : yield* isOwnMacConnection(client, listener, pid);
   });
 
   /** Serves one SOCKS connection; never falls back to a direct local connection. */
@@ -501,7 +534,7 @@ const make = Effect.gen(function* () {
           yield* pull.pipe(Effect.timeoutOption("1 second"), Effect.ignore);
           return yield* writer.write(Uint8Array.of(5, 0xff));
         }
-        const request = yield* readSocksRequest(pull, writer);
+        const request = yield* readSocksRequest("loopback", pull, writer);
         if (request === undefined) return;
         if ("refusal" in request) return yield* writer.write(socksReply(request.refusal));
         const tunnelUrl = yield* requestAccess(environmentId);
@@ -814,13 +847,18 @@ const make = Effect.gen(function* () {
     }
   }, routing.withPermits(1));
 
-  const resolveAccess: LoopbackTunnel["Service"]["resolveAccess"] = ({ requestId, url }) => {
+  const resolveAccess: LoopbackTunnel["Service"]["resolveAccess"] = ({ requestId, ...access }) => {
     const answer = pending.get(requestId);
-    return answer ? Deferred.succeed(answer, url).pipe(Effect.asVoid) : Effect.void;
+    return answer ? Deferred.succeed(answer, access).pipe(Effect.asVoid) : Effect.void;
   };
 
   return LoopbackTunnel.of({
     route,
+    requestAccess,
+    requestBrowsingAccess,
+    isBrowserConnection: Effect.fn("LoopbackTunnel.isBrowserConnection")((pid) =>
+      Number.isSafeInteger(pid) && pid > 0 ? isOwnConnection(pid) : Effect.succeed(false),
+    ),
     resolveAccess,
     forward,
     stopForward,

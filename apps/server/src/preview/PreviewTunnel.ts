@@ -1,9 +1,14 @@
-// Carries a remote desktop's preview traffic to this machine's loopback ports, one TCP
+// Carries a remote desktop's preview traffic to loopback or approved web destinations, one TCP
 // connection per WebSocket. Raw bytes, so pages keep their own origin, HMR sockets and TLS.
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
-import { allowsPreviewTunnel, AuthTerminalOperateScope } from "@t3tools/contracts";
+import {
+  allowsPreviewTunnel,
+  AuthPreviewOperateScope,
+  AuthTerminalOperateScope,
+} from "@t3tools/contracts";
 import type * as NodeNet from "node:net";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,12 +17,15 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
-import type * as Socket from "effect/socket/Socket";
+import * as Socket from "effect/socket/Socket";
 
+import { allowsBrowsingTransport } from "../auth/utils.ts";
 import { authenticateMediaRequest } from "../auth/http.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { connectBrowse } from "./browseEgress.ts";
+import { RemoteBrowsing } from "./RemoteBrowsing.ts";
 
 const PREVIEW_TUNNEL_ROUTE = "/api/preview/tunnel";
 /**
@@ -146,11 +154,14 @@ const pump =
   Effect.fnUntraced(function* (
     reader: Socket.Reader,
     writer: Socket.Writer,
-    backpressure: Effect.Effect<void> = Effect.void,
+    afterWrite: Effect.Effect<void> = Effect.void,
+    binaryOnly = false,
   ) {
     while (true) {
-      yield* writer.writeAll(yield* reader.pull);
-      yield* backpressure;
+      const frames = yield* reader.pull;
+      if (binaryOnly && frames.some((frame) => typeof frame === "string")) return;
+      yield* writer.writeAll(frames);
+      yield* afterWrite;
     }
   });
 
@@ -215,4 +226,75 @@ const handler = Effect.gen(function* () {
 const PORT_REFUSED_HEADERS = { [PREVIEW_TUNNEL_PORT_REFUSED_HEADER]: "1" };
 const DISABLED_HEADERS = { [PREVIEW_TUNNEL_DISABLED_HEADER]: "1" };
 
-export const routeLayer = HttpRouter.add("GET", PREVIEW_TUNNEL_ROUTE, handler);
+const decodeBrowseRequest = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ token: Schema.NonEmptyString, host: Schema.NonEmptyString, port: Schema.Int }),
+  ),
+);
+const IDLE_TIMEOUT_MS = 120_000;
+
+const browseHandler = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  if (request.headers.upgrade?.toLowerCase() !== "websocket") {
+    return HttpServerResponse.empty({ status: 400 });
+  }
+  const session = yield* authenticateMediaRequest(AuthPreviewOperateScope);
+  if (session.subject !== SessionStore.NOISE_SESSION_SUBJECT && !allowsBrowsingTransport(request)) {
+    return HttpServerResponse.empty({ status: 403 });
+  }
+  const browsing = yield* RemoteBrowsing;
+  const sessions = yield* SessionStore.SessionStore;
+  const connection = NodeHttpServerRequest.toIncomingMessage(request).socket;
+  const serve = Effect.gen(function* () {
+    const client = yield* request.upgrade;
+    const reader = yield* client.reader;
+    const writer = yield* client.writer;
+    const first = yield* reader.pull.pipe(Effect.timeout(CONNECT_TIMEOUT));
+    const hello = first[0];
+    if (first.length !== 1 || typeof hello !== "string" || Buffer.byteLength(hello) > 4096) return;
+    const decoded = decodeBrowseRequest(hello);
+    if (Option.isNone(decoded)) return;
+    const { token, host, port } = decoded.value;
+    const revoked = yield* browsing.authorize(session, token);
+    yield* Effect.raceFirst(
+      revoked,
+      Effect.gen(function* () {
+        const upstream = yield* connectBrowse(host, port).pipe(Effect.timeout(CONNECT_TIMEOUT));
+        if (!upstream) return;
+        // A revoked grant must also discard queued writes to a stalled destination.
+        yield* Effect.addFinalizer(() =>
+          upstream.writer.write(new Socket.CloseEvent()).pipe(Effect.ignore),
+        );
+        yield* writer.write(Uint8Array.of(1));
+
+        // One deadline for both directions so a long download needs no client traffic.
+        let deadline = (yield* Clock.currentTimeMillis) + IDLE_TIMEOUT_MS;
+        const activity = Effect.map(Clock.currentTimeMillis, (now) => {
+          deadline = now + IDLE_TIMEOUT_MS;
+        });
+        const idle = Effect.gen(function* () {
+          while (true) {
+            const remaining = deadline - (yield* Clock.currentTimeMillis);
+            if (remaining <= 0) return;
+            yield* Effect.sleep(remaining);
+          }
+        });
+        yield* Effect.raceAllFirst([
+          pump(upstream.reader, writer, Effect.andThen(drained(connection), activity)),
+          pump(reader, upstream.writer, activity, true),
+          idle,
+        ]);
+      }),
+    );
+  });
+  yield* Effect.raceFirst(
+    sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint),
+    serve,
+  ).pipe(Effect.scoped, Effect.ignoreCause);
+  return HttpServerResponse.empty();
+});
+
+export const routeLayer = Layer.merge(
+  HttpRouter.add("GET", PREVIEW_TUNNEL_ROUTE, handler),
+  HttpRouter.add("GET", "/api/preview/browse", browseHandler),
+);
