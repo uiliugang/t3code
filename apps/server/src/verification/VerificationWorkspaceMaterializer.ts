@@ -467,9 +467,12 @@ const make = Effect.gen(function* () {
               if (yield* isOccupied(resolvedPath))
                 return yield* legacyFailure("Verification track worktree is still occupied.");
               const results = yield* managed
-                .removeResiduals({
-                  targets: targets.map(({ id, fingerprint }) => ({ id, fingerprint })),
-                })
+                .removeResiduals(
+                  {
+                    targets: targets.map(({ id, fingerprint }) => ({ id, fingerprint })),
+                  },
+                  { emptyFoldersOnly: true },
+                )
                 .pipe(
                   Effect.mapError((cause) =>
                     legacyFailure("Managed worktree cleanup failed.", cause),

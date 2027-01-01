@@ -1613,6 +1613,14 @@ it.live(
       });
       yield* registerTrackCleanup(sql, { id: "cleanup:task-folder", runId, threadId });
       const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      const note = path.join(taskFolder, "notes.txt");
+      yield* fs.writeFileString(note, "user note");
+      expect((yield* Effect.result(service.reclaimPendingCleanups(runId)))._tag).toBe("Failure");
+      expect(yield* fs.readFileString(note)).toBe("user note");
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toHaveLength(1);
+      yield* fs.remove(note);
       yield* service.reclaimPendingCleanups(runId);
       expect(yield* fs.exists(taskFolder)).toBe(false);
       for (const checkout of checkouts) expect(yield* fs.exists(checkout)).toBe(false);

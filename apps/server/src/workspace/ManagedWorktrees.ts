@@ -206,6 +206,7 @@ export class ManagedWorktrees extends Context.Service<
     readonly listResiduals: Effect.Effect<ResidualWorktreesListResult, ManagedWorktreeError>;
     readonly removeResiduals: (
       input: ResidualWorktreesRemoveInput,
+      options?: { readonly emptyFoldersOnly: true },
     ) => Effect.Effect<ReadonlyArray<ManagedWorktreeResult>, ManagedWorktreeError>;
   }
 >()("t3/workspace/ManagedWorktrees") {}
@@ -2885,6 +2886,7 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.mapError(failure));
   const removeResiduals = Effect.fn("ManagedWorktrees.removeResiduals")(function* (
     input: ResidualWorktreesRemoveInput,
+    options?: { readonly emptyFoldersOnly: true },
   ) {
     const resolveCanonical = makeCanonicalCache();
     const rootCommonByRoot = new Map<string, string | null>();
@@ -2988,6 +2990,12 @@ const make = Effect.gen(function* () {
                   Effect.provideService(Path.Path, path),
                   Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 );
+              } else if (options?.emptyFoldersOnly) {
+                // A verification container may hold unrelated files added after inspection.
+                yield* Effect.tryPromise({
+                  try: () => NodeFSP.rmdir(checked.path),
+                  catch: failure,
+                });
               } else
                 yield* fs.remove(checked.path, { recursive: true }).pipe(
                   Effect.catch((firstError) =>
