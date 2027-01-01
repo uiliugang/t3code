@@ -3,6 +3,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ProjectId, type BrowserTestRule } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as SqlClient from "effect/sql/SqlClient";
 import migration from "../persistence/Migrations/237_BrowserTests.ts";
@@ -10,22 +11,17 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as BrowserTests from "./BrowserTests.ts";
 
-const fixture = BrowserTests.layer.pipe(
-  Layer.provide(
-    Layer.succeed(PreviewBrowser.PreviewBrowser, {
-      executable: Effect.succeed("/unavailable/chromium"),
-      installed: Effect.succeedNone,
-    }),
-  ),
-  Layer.provideMerge(
-    ServerSettings.layerTest({ enableAgentBrowserAccess: false, workflowsEnabled: true }),
-  ),
-  Layer.provideMerge(
-    Layer.effectDiscard(migration).pipe(
-      Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
-    ),
+const dependencies = Layer.mergeAll(
+  Layer.succeed(PreviewBrowser.PreviewBrowser, {
+    executable: Effect.succeed("/unavailable/chromium"),
+    installed: Effect.succeedNone,
+  }),
+  ServerSettings.layerTest({ enableAgentBrowserAccess: false, workflowsEnabled: true }),
+  Layer.effectDiscard(migration).pipe(
+    Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
   ),
 );
+const fixture = BrowserTests.layer.pipe(Layer.provideMerge(dependencies));
 it.live(
   "keeps projects and rules separate, deduplicates deliveries and preserves pinned history through edits and removal",
   () =>
@@ -112,4 +108,65 @@ it.live(
       assert.equal((yield* sql`SELECT run_id FROM browser_test_runs`).length, 2);
       assert.isTrue(yield* Effect.isFailure(agent));
     }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("never treats a PR opened while disabled as new after restarting with saved rules", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({ browserTestsEnabled: true });
+    const projectId = ProjectId.make("p");
+    const origin = "https://example.invalid";
+    yield* Effect.gen(function* () {
+      const tests = yield* BrowserTests.BrowserTests;
+      const saved = yield* tests.command(
+        {
+          projectId,
+          action: {
+            kind: "save",
+            draft: {
+              name: "Theme",
+              start: origin,
+              timeout: 1,
+              parameters: [],
+              steps: [{ kind: "reload", target: "", value: "" }],
+            },
+          },
+        },
+        "human",
+      );
+      const { id, version } = saved.tests![0]!;
+      yield* tests.command(
+        {
+          projectId,
+          action: {
+            kind: "rule",
+            enabled: true,
+            rule: {
+              id,
+              version,
+              source: "pr",
+              repository: "forge/owner/repo",
+              origin,
+              opened: true,
+              updated: true,
+              workflow: "",
+              step: "",
+              values: {},
+              retry: false,
+            },
+          },
+        },
+        "human",
+      );
+      yield* settings.updateSettings({ browserTestsEnabled: false });
+      yield* TestClock.adjust("1 minute");
+      yield* settings.updateSettings({ browserTestsEnabled: true });
+    }).pipe(Effect.provide(BrowserTests.layer));
+    yield* TestClock.adjust("1 minute");
+    const [rule] = yield* Effect.gen(function* () {
+      return yield* (yield* BrowserTests.BrowserTests).pullRequests;
+    }).pipe(Effect.provide(BrowserTests.layer));
+    assert.isAtLeast(rule!.enabledAt, 60_000);
+    assert.isAtMost(rule!.enabledAt, yield* Clock.currentTimeMillis);
+  }).pipe(Effect.provide(dependencies)),
 );

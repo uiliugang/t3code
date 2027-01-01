@@ -85,6 +85,8 @@ const make = Effect.gen(function* () {
   const config = settings.getSettings.pipe(Effect.mapError(safeError));
   let enabled = (yield* Effect.orDie(config)).browserTestsEnabled;
   let generation = 0;
+  // The PR scanner loses its seen heads on restart. Older PRs can only establish a baseline.
+  const scannerStarted = yield* Clock.currentTimeMillis;
   let since = 0;
   const cleanup = Effect.fn("BrowserTests.cleanup")(function* (all: boolean) {
     const now = yield* Clock.currentTimeMillis;
@@ -135,7 +137,7 @@ const make = Effect.gen(function* () {
     return rows.map((row) => ({
       projectId: ProjectId.make(row.project_id),
       rule: readRule(row.rule),
-      enabledAt: Math.max(since, Number(row.enabled_at)),
+      enabledAt: Math.max(since, Number(row.enabled_at), source === "pr" ? scannerStarted : 0),
     }));
   }, Effect.mapError(safeError));
   const persist = Effect.fn("BrowserTests.persist")(function* (run: BrowserTestRun) {
