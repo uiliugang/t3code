@@ -198,16 +198,6 @@ const layerProviderAuthServiceProvided = ProviderAuthService.layer.pipe(
   Layer.provide(layerProviderSessionManagerProvided),
 );
 
-const layerVerificationWorkspaceMaterializer = VerificationWorkspaceMaterializer.layer.pipe(
-  Layer.provide(layerProviderSessionManagerProvided),
-  Layer.provide(
-    WorkspaceCleanup.layer.pipe(
-      Layer.provide(layerWorkspaceResolver),
-      Layer.provide(GitVcsDriver.layer),
-    ),
-  ),
-);
-
 const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   Layer.provide(TaskBudgets.layer),
   Layer.provide(
@@ -340,6 +330,16 @@ const layerManagedWorktreesProvided = ManagedWorktrees.layer.pipe(
       ProjectStore.layer,
       GitVcsDriver.layer,
       layerWorkspaceResolver,
+    ),
+  ),
+);
+const layerVerificationWorkspaceMaterializer = VerificationWorkspaceMaterializer.layer.pipe(
+  Layer.provide(layerProviderSessionManagerProvided),
+  Layer.provide(layerManagedWorktreesProvided),
+  Layer.provide(
+    WorkspaceCleanup.layer.pipe(
+      Layer.provide(layerWorkspaceResolver),
+      Layer.provide(GitVcsDriver.layer),
     ),
   ),
 );

@@ -1,7 +1,15 @@
+import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
+import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, VerificationError, VerificationRunId } from "@t3tools/contracts";
+import {
+  OrchestrationV2AppThread,
+  ProjectId,
+  VerificationError,
+  VerificationRunId,
+  WorkItemId,
+} from "@t3tools/contracts";
 import {
   ExecutionResourceId,
   ProviderSessionId,
@@ -10,6 +18,7 @@ import {
   WorkspaceRevisionId,
   WorkspaceRootId,
   type OrchestrationV2ThreadProjection,
+  type TerminalSummary,
   type ThreadWorkspaceRevision,
   type WorkspaceCheckoutIdentity,
 } from "@t3tools/contracts";
@@ -23,18 +32,26 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as ManagedWorktrees from "../workspace/ManagedWorktrees.ts";
 import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
+import { workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 import { hasVerificationGitlink, verificationGit } from "./git.ts";
 import * as ManagedServices from "./VerificationManagedServices.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
@@ -77,6 +94,19 @@ const occupancyLayer = (state: TrackCleanupState) =>
   Layer.mergeAll(
     Layer.succeed(TerminalManager.TerminalManager, {
       listMetadata: Effect.sync(() => state.terminals),
+      subscribeMetadata: (
+        listener: (event: {
+          readonly type: "snapshot";
+          readonly terminals: ReadonlyArray<TerminalSummary>;
+        }) => Effect.Effect<void>,
+      ) =>
+        Effect.gen(function* () {
+          yield* listener({
+            type: "snapshot",
+            terminals: state.terminals as unknown as ReadonlyArray<TerminalSummary>,
+          });
+          return () => {};
+        }),
     } as unknown as TerminalManager.TerminalManager["Service"]),
     Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
       isLive: (sessionId: ProviderSessionId) =>
@@ -530,49 +560,56 @@ it.live(
     }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+const trackThreadManagementLayer = (state: TrackCleanupState) =>
+  Layer.effect(
+    ThreadManagement.ThreadManagementService,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const service = {
+        getThreadRecords: (threadId: ThreadId) =>
+          Effect.suspend(() => {
+            const projection = state.projections.get(threadId);
+            return projection
+              ? Effect.succeed(projection)
+              : Effect.fail(
+                  new OrchestratorProjectionError({
+                    threadId,
+                    cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                  }),
+                );
+          }),
+        dispatch: (command: { readonly type: string; readonly threadId?: ThreadId }) =>
+          command.type === "thread.delete" && command.threadId
+            ? Effect.gen(function* () {
+                const threadId = command.threadId!;
+                state.deleteCalls.set(threadId, (state.deleteCalls.get(threadId) ?? 0) + 1);
+                if (state.refusedDeletes.has(threadId)) return { sequence: 1, storedEvents: [] };
+                const projection = state.projections.get(threadId);
+                if (projection) {
+                  state.projections.set(threadId, {
+                    ...projection,
+                    thread: {
+                      ...projection.thread,
+                      deletedAt: DateTime.makeUnsafe(TRACK_NOW),
+                    },
+                  });
+                  yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at=${TRACK_NOW}, payload_json=json_set(payload_json, '$.deletedAt', ${TRACK_NOW}) WHERE thread_id=${threadId}`;
+                }
+                return { sequence: 1, storedEvents: [] };
+              })
+            : Effect.die(new Error("Unexpected thread command.")),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"];
+      return ThreadManagement.ThreadManagementService.of(service);
+    }),
+  );
+
 const trackLayer = (state: TrackCleanupState) =>
   Materializer.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         occupancyLayer(state),
         WorkspaceCleanup.layer.pipe(Layer.provideMerge(verificationCheckpoints)),
-        Layer.effect(
-          ThreadManagement.ThreadManagementService,
-          Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            const service = {
-              getThreadRecords: (threadId: ThreadId) =>
-                Effect.suspend(() => {
-                  const projection = state.projections.get(threadId);
-                  return projection
-                    ? Effect.succeed(projection)
-                    : Effect.die(new Error("Missing track projection."));
-                }),
-              dispatch: (command: { readonly type: string; readonly threadId?: ThreadId }) =>
-                command.type === "thread.delete" && command.threadId
-                  ? Effect.gen(function* () {
-                      const threadId = command.threadId!;
-                      state.deleteCalls.set(threadId, (state.deleteCalls.get(threadId) ?? 0) + 1);
-                      if (state.refusedDeletes.has(threadId))
-                        return { sequence: 1, storedEvents: [] };
-                      const projection = state.projections.get(threadId);
-                      if (projection) {
-                        state.projections.set(threadId, {
-                          ...projection,
-                          thread: {
-                            ...projection.thread,
-                            deletedAt: DateTime.makeUnsafe(TRACK_NOW),
-                          },
-                        });
-                        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at=${TRACK_NOW} WHERE thread_id=${threadId}`;
-                      }
-                      return { sequence: 1, storedEvents: [] };
-                    })
-                  : Effect.die(new Error("Unexpected thread command.")),
-            } as unknown as ThreadManagement.ThreadManagementService["Service"];
-            return ThreadManagement.ThreadManagementService.of(service);
-          }),
-        ),
+        trackThreadManagementLayer(state),
       ),
     ),
     Layer.provideMerge(Layer.mergeAll(ServerSettings.layerTest(), Sqlite.layerMemory)),
@@ -632,6 +669,7 @@ const trackProjection = (input: {
   readonly ownerRunId?: VerificationRunId | null;
   readonly workspace?: ThreadWorkspaceRevision;
   readonly worktreePath?: string | null;
+  readonly branch?: string | null;
   readonly runStatuses?: ReadonlyArray<string>;
 }) =>
   ({
@@ -644,6 +682,7 @@ const trackProjection = (input: {
           ? undefined
           : { runId: input.ownerRunId ?? input.runId, workItemId: "work-item" },
       deletedAt: null,
+      branch: input.branch ?? null,
       worktreePath: input.worktreePath ?? input.workspace?.resources[0]?.checkoutRoot ?? null,
     },
     runs: (input.runStatuses ?? []).map((status, index) => ({ id: `run-${index}`, status })),
@@ -726,11 +765,19 @@ it.live(
         },
       });
       yield* registerTrackCleanup(sql, { id: "track-cleanup", runId, threadId });
+      yield* registerTrackCleanup(sql, {
+        id: "never-launched",
+        runId,
+        threadId: ThreadId.make("track:never-launched"),
+      });
       const marker = path.join(checkoutRoot, "candidate.txt");
       yield* fs.writeFileString(marker, "candidate");
       yield* verificationGit(source, ["worktree", "lock", checkoutRoot]);
 
       const locked = yield* Effect.result(service.reclaimPendingCleanups(runId));
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE id = 'never-launched' AND cleaned_at IS NULL`,
+      ).toEqual([]);
       expect(locked._tag).toBe("Failure");
       if (locked._tag === "Failure") expect(locked.failure.reasonCode).toBe("environment_blocked");
       expect(yield* fs.exists(checkoutRoot)).toBe(true);
@@ -1119,6 +1166,24 @@ it.live(
       expect(yield* pending()).toHaveLength(1);
 
       state.pendingSettleScripts.delete(threadId);
+      const projection = state.projections.get(threadId)!;
+      state.projections.set(threadId, {
+        ...projection,
+        thread: {
+          ...projection.thread,
+          workspace: { ...projection.thread.workspace!, containerPath: path.dirname(checkoutRoot) },
+        },
+      });
+      state.terminals.push({
+        threadId,
+        terminalId: "terminal:container",
+        cwd: path.dirname(checkoutRoot),
+        worktreePath: null,
+        status: "running",
+      });
+      expect((yield* Effect.result(service.reclaimPendingCleanups(runId)))._tag).toBe("Failure");
+      expect(yield* fs.exists(checkoutRoot)).toBe(true);
+      state.terminals.length = 0;
       yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions ${sql.insert({
         provider_session_id: "session:unreadable",
         provider: "codex",
@@ -1126,6 +1191,7 @@ it.live(
         updated_at: TRACK_NOW,
         payload_json: '{"cwd":',
       })}`;
+      state.liveSessions.add(ProviderSessionId.make("session:unreadable"));
       const blockedByUnreadable = yield* Effect.result(service.reclaimPendingCleanups(runId));
       expect(blockedByUnreadable._tag).toBe("Failure");
       expect(yield* fs.exists(checkoutRoot)).toBe(true);
@@ -1135,7 +1201,7 @@ it.live(
       expect(state.deleteCalls.get(threadId)).toBe(1);
       expect(yield* pending()).toHaveLength(1);
 
-      yield* sql`UPDATE orchestration_v2_projection_provider_sessions SET status = 'stopped' WHERE provider_session_id = 'session:unreadable'`;
+      state.liveSessions.delete(ProviderSessionId.make("session:unreadable"));
       yield* service.reclaimPendingCleanups(runId);
       expect(yield* fs.exists(checkoutRoot)).toBe(false);
       expect(yield* pending()).toEqual([]);
@@ -1232,3 +1298,348 @@ it.live(
     }).pipe(Effect.scoped, Effect.provide(trackLayer(state)));
   },
 );
+
+const legacyManagedWorktreesLayer = (state: TrackCleanupState) =>
+  ManagedWorktrees.layer.pipe(
+    Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+    Layer.provide(
+      Layer.mergeAll(
+        occupancyLayer(state),
+        Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+          getThreadRecords: (threadId: ThreadId) =>
+            Effect.gen(function* () {
+              const projection = state.projections.get(threadId);
+              if (!projection) return yield* Effect.die(new Error("Missing track projection."));
+              return {
+                ...projection,
+                runtimeRequests: [],
+                subagents: [],
+                providerThreads: [],
+              } as unknown as OrchestrationV2ThreadProjection;
+            }),
+          getThreadShell: () => Effect.succeed(null),
+        } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+        Layer.succeed(Orchestrator.OrchestratorV2, {
+          dispatch: () => Effect.die(new Error("Unexpected orchestrator command.")),
+        } as unknown as Orchestrator.OrchestratorV2["Service"]),
+        ProjectStore.layer,
+        GitVcsDriver.layer,
+        WorkspaceRepositoryResolver.layer.pipe(
+          Layer.provide(GitVcsDriver.layer),
+          Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+        ),
+      ).pipe(Layer.provide(VcsProcess.layer)),
+    ),
+  );
+
+const legacyTrackLayer = (state: TrackCleanupState) =>
+  Materializer.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        occupancyLayer(state),
+        WorkspaceCleanup.layer.pipe(Layer.provideMerge(verificationCheckpoints)),
+        trackThreadManagementLayer(state),
+        legacyManagedWorktreesLayer(state),
+      ),
+    ),
+    Layer.provideMerge(Layer.mergeAll(ServerSettings.layerTest(), Sqlite.layerMemory)),
+    Layer.provideMerge(
+      ServerConfig.layerTest(process.cwd(), { prefix: "verification-legacy-track-" }),
+    ),
+    Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+  );
+
+const encodeLegacyThread = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2AppThread));
+
+const insertLegacyTrackThread = Effect.fn("test.insertLegacyTrackThread")(function* (
+  state: TrackCleanupState,
+  input: {
+    readonly projectId: ProjectId;
+    readonly threadId: ThreadId;
+    readonly runId: VerificationRunId;
+    readonly worktreePath: string;
+    readonly branch: string;
+  },
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const thread = {
+    ...workspaceThreadFixture(),
+    id: input.threadId,
+    projectId: input.projectId,
+    title: input.threadId,
+    branch: input.branch,
+    worktreePath: input.worktreePath,
+    verificationRun: { workItemId: WorkItemId.make("work-item"), runId: input.runId },
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: input.threadId,
+    },
+  };
+  const payload = yield* encodeLegacyThread(thread);
+  yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+    thread_id: input.threadId,
+    project_id: input.projectId,
+    title: input.threadId,
+    default_provider: "codex",
+    runtime_mode: "full-access",
+    interaction_mode: "default",
+    created_at: TRACK_NOW,
+    updated_at: TRACK_NOW,
+    archived_at: null,
+    deleted_at: null,
+    payload_json: payload,
+  })}`;
+  state.projections.set(
+    input.threadId,
+    trackProjection({
+      threadId: input.threadId,
+      projectId: input.projectId,
+      runId: input.runId,
+      worktreePath: input.worktreePath,
+      branch: input.branch,
+    }),
+  );
+});
+
+const prepareLegacyTrack = Effect.fn("test.prepareLegacyTrack")(function* (
+  state: TrackCleanupState,
+  name: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const sql = yield* SqlClient.SqlClient;
+  const config = yield* ServerConfig.ServerConfig;
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+  const source = path.join(root, "source");
+  yield* verificationGit(root, ["init", "source"]);
+  yield* verificationGit(source, [
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  ]);
+  const projectId = ProjectId.make("project:legacy-" + name);
+  const threadId = ThreadId.make("thread:legacy-" + name);
+  const runId = VerificationRunId.make("run:legacy-" + name);
+  const branch = "verification/" + name;
+  const checkoutRoot = path.join(config.worktreesDir, "source", name);
+  yield* fs.makeDirectory(path.dirname(checkoutRoot), { recursive: true });
+  yield* verificationGit(source, ["worktree", "add", "-b", branch, checkoutRoot, "HEAD"]);
+  yield* fs.writeFileString(path.join(checkoutRoot, "keep.txt"), name + "-candidate");
+  yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+    VALUES (${projectId}, 'Legacy track project', ${source}, '[]', ${TRACK_NOW}, ${TRACK_NOW})`;
+  yield* insertLegacyTrackThread(state, {
+    projectId,
+    threadId,
+    runId,
+    worktreePath: checkoutRoot,
+    branch,
+  });
+  yield* registerTrackCleanup(sql, { id: "cleanup:" + name, runId, threadId });
+  return { fs, path, sql, config, source, projectId, threadId, runId, branch, checkoutRoot };
+});
+
+it.live(
+  "reclaims a legacy verification track worktree without a workspace through ManagedWorktrees evidence",
+  () => {
+    const state = trackCleanupState();
+    return Effect.gen(function* () {
+      const setup = yield* prepareLegacyTrack(state, "legacy");
+      const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      yield* service.reclaimPendingCleanups(setup.runId);
+      expect(yield* setup.fs.exists(setup.checkoutRoot)).toBe(false);
+      expect(yield* setup.fs.exists(setup.source)).toBe(true);
+      expect(
+        yield* setup.sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toEqual([]);
+      expect(state.deleteCalls.get(setup.threadId)).toBe(1);
+      expect(
+        (yield* verificationGit(setup.source, ["worktree", "list", "--porcelain"])).split("\n"),
+      ).not.toContain("worktree " + setup.checkoutRoot);
+    }).pipe(Effect.scoped, Effect.provide(legacyTrackLayer(state)));
+  },
+);
+
+it.live(
+  "keeps a legacy verification track worktree pending while occupied or on a different branch",
+  () => {
+    const state = trackCleanupState();
+    return Effect.gen(function* () {
+      const setup = yield* prepareLegacyTrack(state, "occupied");
+      const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      const pending = () =>
+        setup.sql`SELECT id FROM verification_resource_cleanups WHERE id = 'cleanup:occupied' AND cleaned_at IS NULL`;
+
+      state.terminals.push({
+        threadId: setup.threadId,
+        terminalId: "terminal:legacy",
+        cwd: setup.checkoutRoot,
+        worktreePath: null,
+        status: "running",
+      });
+      const byTerminal = yield* Effect.result(service.reclaimPendingCleanups(setup.runId));
+      expect(byTerminal._tag).toBe("Failure");
+      if (byTerminal._tag === "Failure")
+        expect(byTerminal.failure.reasonCode).toBe("environment_blocked");
+      expect(yield* setup.fs.exists(setup.checkoutRoot)).toBe(true);
+      expect(yield* pending()).toHaveLength(1);
+
+      state.terminals.length = 0;
+      state.pendingSettleScripts.add(setup.threadId);
+      const bySettle = yield* Effect.result(service.reclaimPendingCleanups(setup.runId));
+      expect(bySettle._tag).toBe("Failure");
+      expect(yield* setup.fs.exists(setup.checkoutRoot)).toBe(true);
+      expect(yield* pending()).toHaveLength(1);
+
+      state.pendingSettleScripts.delete(setup.threadId);
+      yield* verificationGit(setup.checkoutRoot, ["checkout", "-b", "user/other-branch"]);
+      const byBranch = yield* Effect.result(service.reclaimPendingCleanups(setup.runId));
+      expect(byBranch._tag).toBe("Failure");
+      expect(yield* setup.fs.exists(setup.checkoutRoot)).toBe(true);
+      expect(yield* setup.fs.exists(setup.source)).toBe(true);
+      expect(yield* pending()).toHaveLength(1);
+
+      yield* verificationGit(setup.checkoutRoot, ["checkout", setup.branch]);
+      yield* service.reclaimPendingCleanups(setup.runId);
+      expect(yield* setup.fs.exists(setup.checkoutRoot)).toBe(false);
+      expect(yield* pending()).toEqual([]);
+      expect(state.deleteCalls.get(setup.threadId)).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(legacyTrackLayer(state)));
+  },
+);
+
+it.live("does not reclaim a legacy verification track pointing at the project checkout", () => {
+  const state = trackCleanupState();
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const sql = yield* SqlClient.SqlClient;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const source = path.join(root, "source");
+    yield* verificationGit(root, ["init", "source"]);
+    yield* verificationGit(source, [
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "base",
+    ]);
+    const branch = (yield* verificationGit(source, ["symbolic-ref", "--short", "HEAD"])).trim();
+    const projectId = ProjectId.make("project:legacy-project");
+    const threadId = ThreadId.make("thread:legacy-project");
+    const runId = VerificationRunId.make("run:legacy-project");
+    yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+        VALUES (${projectId}, 'Legacy project checkout', ${source}, '[]', ${TRACK_NOW}, ${TRACK_NOW})`;
+    yield* insertLegacyTrackThread(state, {
+      projectId,
+      threadId,
+      runId,
+      worktreePath: source,
+      branch,
+    });
+    yield* registerTrackCleanup(sql, { id: "cleanup:project", runId, threadId });
+    const service = yield* Materializer.VerificationWorkspaceMaterializer;
+    const result = yield* Effect.result(service.reclaimPendingCleanups(runId));
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") expect(result.failure.reasonCode).toBe("environment_blocked");
+    expect(yield* fs.exists(path.join(source, ".git"))).toBe(true);
+    expect(
+      yield* sql`SELECT id FROM verification_resource_cleanups WHERE id = 'cleanup:project' AND cleaned_at IS NULL`,
+    ).toHaveLength(1);
+  }).pipe(Effect.scoped, Effect.provide(legacyTrackLayer(state)));
+});
+
+it.live(
+  "reclaims a legacy task-folder verification track only after its nested worktrees are removed",
+  () => {
+    const state = trackCleanupState();
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      const config = yield* ServerConfig.ServerConfig;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const projectRoot = path.join(root, "project");
+      yield* fs.makeDirectory(projectRoot, { recursive: true });
+      const sources = ["api", "web"].map((name) => path.join(projectRoot, name));
+      for (const source of sources) {
+        yield* verificationGit(projectRoot, ["init", path.basename(source)]);
+        yield* verificationGit(source, [
+          "-c",
+          "user.name=test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "base",
+        ]);
+      }
+      const projectId = ProjectId.make("project:legacy-task-folder");
+      const threadId = ThreadId.make("thread:legacy-task-folder");
+      const runId = VerificationRunId.make("run:legacy-task-folder");
+      const branch = "verification/task-folder";
+      const taskFolder = path.join(config.worktreesDir, "project", "task-folder");
+      yield* fs.makeDirectory(taskFolder, { recursive: true });
+      const checkouts = sources.map((source) => path.join(taskFolder, path.basename(source)));
+      for (const [index, source] of sources.entries()) {
+        yield* verificationGit(source, [
+          "worktree",
+          "add",
+          "-b",
+          branch,
+          checkouts[index]!,
+          "HEAD",
+        ]);
+      }
+      yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+        VALUES (${projectId}, 'Legacy task folder project', ${projectRoot}, '[]', ${TRACK_NOW}, ${TRACK_NOW})`;
+      yield* sql`INSERT INTO task_folders (root, real_root, project_id, project_root, anchor, project_path, project_is_worktree, repositories_json, base_branch, created_at)
+        VALUES (${taskFolder}, ${taskFolder}, ${projectId}, ${projectRoot}, ${projectRoot}, ${taskFolder}, 0, '[]', ${branch}, ${TRACK_NOW})`;
+      yield* insertLegacyTrackThread(state, {
+        projectId,
+        threadId,
+        runId,
+        worktreePath: taskFolder,
+        branch,
+      });
+      yield* registerTrackCleanup(sql, { id: "cleanup:task-folder", runId, threadId });
+      const service = yield* Materializer.VerificationWorkspaceMaterializer;
+      yield* service.reclaimPendingCleanups(runId);
+      expect(yield* fs.exists(taskFolder)).toBe(false);
+      for (const checkout of checkouts) expect(yield* fs.exists(checkout)).toBe(false);
+      for (const source of sources) expect(yield* fs.exists(source)).toBe(true);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toEqual([]);
+      expect(state.deleteCalls.get(threadId)).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(legacyTrackLayer(state)));
+  },
+);
+
+it.live("keeps a legacy verification track pending when its worktree metadata is damaged", () => {
+  const state = trackCleanupState();
+  return Effect.gen(function* () {
+    const setup = yield* prepareLegacyTrack(state, "damaged");
+    const userFile = setup.path.join(setup.checkoutRoot, "user-notes.txt");
+    yield* setup.fs.writeFileString(userFile, "keep");
+    yield* setup.fs.remove(setup.path.join(setup.checkoutRoot, ".git"));
+    const service = yield* Materializer.VerificationWorkspaceMaterializer;
+    const result = yield* Effect.result(service.reclaimPendingCleanups(setup.runId));
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") expect(result.failure.reasonCode).toBe("environment_blocked");
+    expect(yield* setup.fs.exists(setup.checkoutRoot)).toBe(true);
+    expect(yield* setup.fs.readFileString(userFile)).toBe("keep");
+    expect(
+      yield* setup.sql`SELECT id FROM verification_resource_cleanups WHERE id = 'cleanup:damaged' AND cleaned_at IS NULL`,
+    ).toHaveLength(1);
+  }).pipe(Effect.scoped, Effect.provide(legacyTrackLayer(state)));
+});

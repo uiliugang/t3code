@@ -6,6 +6,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as Schema from "effect/Schema";
 import {
   CommandId,
+  type ResidualWorktree,
   ProviderSessionId,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   type OrchestrationV2ThreadProjection,
@@ -35,9 +36,11 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
+import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as ManagedWorktrees from "../workspace/ManagedWorktrees.ts";
 import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
 import { managedWorktreesDirectories } from "../worktreesDirectory.ts";
 import { worktreeDependencyEnvironment } from "../workspace/worktreeDependencyEnvironment.ts";
@@ -73,13 +76,17 @@ type Cleanup = {
 };
 const activeStatuses = new Set<string>(ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES);
 const hasActiveProjectionWork = (
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "subagents" | "providerThreads">,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "subagents" | "providerThreads"
+  >,
 ) =>
   projection.runs.some((run) => activeStatuses.has(run.status)) ||
   projection.subagents.some(subagentHoldsCompletion) ||
-  projection.providerThreads.some((thread) =>
-    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
-  );
+  (projection.thread.deletedAt === null &&
+    projection.providerThreads.some((thread) =>
+      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
+    ));
 export type VerificationResourceCleanupEntry =
   | { readonly kind: "git_ref"; readonly targetPath: string; readonly refName: string }
   | { readonly kind: "log_dir"; readonly targetPath?: string };
@@ -123,6 +130,7 @@ export class VerificationWorkspaceMaterializer extends Context.Service<
   }
 >()("t3/verification/VerificationWorkspaceMaterializer") {}
 
+const isMissingThread = Schema.is(ProjectionStoreThreadNotFoundError);
 const isVerificationError = Schema.is(VerificationError);
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -134,6 +142,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const vcs = yield* VcsProcess.VcsProcess;
   const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+  const managedWorktrees = yield* Effect.serviceOption(ManagedWorktrees.ManagedWorktrees);
   const workspaceCleanup = yield* Effect.serviceOption(WorkspaceCleanup.WorkspaceCleanup);
   const terminals = yield* TerminalManager.TerminalManager;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -219,6 +228,11 @@ const make = Effect.gen(function* () {
     return { canonicalDir: current, exists };
   });
 
+  const markCleaned = Effect.fnUntraced(function* (row: Cleanup) {
+    yield* sql`UPDATE verification_resource_cleanups SET cleaned_at=${DateTime.formatIso(yield* DateTime.now)} WHERE id=${row.id} AND cleaned_at IS NULL`.pipe(
+      Effect.mapError(persistence),
+    );
+  });
   const cleanup = Effect.fn("VerificationWorkspaceMaterializer.cleanup")(function* (row: Cleanup) {
     const target = row.target_path;
     if (!target) return yield* invalid;
@@ -239,7 +253,17 @@ const make = Effect.gen(function* () {
           return yield* invalid;
         return records.thread;
       });
-      let thread = yield* readIdleTrack;
+      // A cancelled track may have reserved its thread id without ever launching it.
+      let thread = yield* readIdleTrack.pipe(
+        Effect.catchIf(
+          (error) =>
+            error._tag === "OrchestratorProjectionError" &&
+            isMissingThread(error.cause) &&
+            error.cause.threadId === threadId,
+          () => Effect.succeed(null),
+        ),
+      );
+      if (!thread) return yield* markCleaned(row);
       if (thread.deletedAt === null) {
         yield* threads.value
           .dispatch({
@@ -252,25 +276,21 @@ const make = Effect.gen(function* () {
         if (thread.deletedAt === null) return yield* invalid;
       }
       const workspace = thread.workspace;
-      if (
-        !workspace ||
-        workspace.resources.length === 0 ||
-        workspace.mode !== "isolated" ||
-        workspace.resources.some((resource) => resource.ownership !== "managed")
-      )
-        return yield* invalid;
-      const managedRoots = yield* Effect.forEach(
-        managedWorktreesDirectories(yield* settings.getSettings, config.worktreesDir, path, home),
-        (root) => fs.realPath(root).pipe(Effect.orElseSucceed(() => path.resolve(root))),
-      );
       const isOccupied = Effect.fn("VerificationWorkspaceMaterializer.isOccupied")(function* (
         checkoutRoot: string,
       ) {
         const current = yield* readIdleTrack;
-        if (current.deletedAt === null || current.workspace?.id !== workspace.id) return true;
+        if (
+          current.deletedAt === null ||
+          current.workspace?.id !== workspace?.id ||
+          current.worktreePath !== thread.worktreePath ||
+          current.branch !== thread.branch
+        )
+          return true;
         // A settle script that is still queued or running can keep using the checkout.
         if (pendingSettleScripts.has(threadId)) return true;
         const checkoutPaths = [
+          ...(workspace?.containerPath ? [path.resolve(workspace.containerPath)] : []),
           path.resolve(checkoutRoot),
           yield* fs
             .realPath(checkoutRoot)
@@ -297,45 +317,225 @@ const make = Effect.gen(function* () {
           SELECT provider_session_id, payload_json FROM orchestration_v2_projection_provider_sessions WHERE status != 'stopped'
         `;
         for (const row of sessions) {
-          const parsed = decodeProviderSessionCwd(row.payload_json);
-          // An unreadable non-stopped session cannot be proven idle; keep the checkout for retry.
-          if (Option.isNone(parsed)) return true;
           const sessionId = ProviderSessionId.make(row.provider_session_id);
           if (!(yield* providerSessions.isLive(sessionId))) continue;
+          const parsed = decodeProviderSessionCwd(row.payload_json);
+          if (Option.isNone(parsed)) return true;
           if (!(yield* occupiesCanonical(parsed.value.cwd))) continue;
           if (!(yield* providerSessions.releaseIfIdle(sessionId))) return true;
         }
         return false;
       });
-      yield* workspaceCleanup.value
-        .remove({
-          threadId,
-          workspace,
-          managedRoots,
-          isOccupied: (checkoutRoot) =>
-            isOccupied(checkoutRoot).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkspaceCleanup.WorkspaceCleanupError({
-                    revisionId: workspace.id,
-                    detail: "Verification workspace occupancy could not be checked.",
-                    cause,
-                  }),
-              ),
-            ),
-          beforeRemove: Effect.void,
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new VerificationError({
-                code: "execution",
-                reasonCode: "environment_blocked",
-                message: "Verification worktree cleanup failed.",
-                cause,
-              }),
-          ),
+      if (workspace === undefined) {
+        const legacyFailure = (detail: string, cause?: unknown) =>
+          new VerificationError({
+            code: "execution",
+            reasonCode: "environment_blocked",
+            message: "Verification worktree cleanup failed: " + detail,
+            ...(cause === undefined ? {} : { cause }),
+          });
+        const readLegacyTrack = Effect.fnUntraced(function* () {
+          const current = yield* readIdleTrack;
+          if (current.deletedAt === null || current.workspace !== undefined)
+            return yield* legacyFailure("Verification track changed before cleanup.");
+          return current;
+        });
+        const assertDeletionSettled = Effect.gen(function* () {
+          const pendingEffects = yield* sql`
+            SELECT 1 FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId} AND status NOT IN ('succeeded', 'cancelled')
+            LIMIT 1`;
+          if (pendingEffects.length > 0)
+            return yield* legacyFailure("Thread deletion is still pending.");
+          const restores = yield* sql`
+            SELECT 1 FROM workspace_restores
+            WHERE thread_id = ${threadId} AND stage != 'complete'
+            LIMIT 1`;
+          if (restores.length > 0)
+            return yield* legacyFailure("The workspace has an unfinished restore.");
+        });
+        const initial = yield* readLegacyTrack();
+        if (initial.worktreePath === null || initial.worktreePath.trim() === "") {
+          yield* assertDeletionSettled;
+        } else {
+          if (initial.branch === null || initial.branch.trim() === "")
+            return yield* legacyFailure("Verification track branch is missing.");
+          const resolvedPath = path.resolve(initial.worktreePath);
+          if (!path.isAbsolute(initial.worktreePath) || resolvedPath !== initial.worktreePath)
+            return yield* legacyFailure("Verification track worktree path is not normalized.");
+          if (!(yield* fs.exists(resolvedPath))) {
+            yield* assertDeletionSettled;
+          } else {
+            const stat = yield* fs.lstat(resolvedPath);
+            if (stat.type !== "Directory" || (yield* fs.realPath(resolvedPath)) !== resolvedPath)
+              return yield* legacyFailure(
+                "Verification track worktree is not a canonical directory.",
+              );
+            const managed = Option.getOrNull(managedWorktrees);
+            if (managed === null)
+              return yield* legacyFailure("Managed worktree evidence is unavailable.");
+            let removed = false;
+            for (let iteration = 0; iteration < 8; iteration++) {
+              const current = yield* readLegacyTrack();
+              if (
+                current.worktreePath === null ||
+                path.resolve(current.worktreePath) !== resolvedPath ||
+                current.branch !== initial.branch
+              )
+                return yield* legacyFailure("Verification track changed before cleanup.");
+              if (!(yield* fs.exists(resolvedPath))) {
+                removed = true;
+                break;
+              }
+              yield* assertDeletionSettled;
+              if (yield* isOccupied(resolvedPath))
+                return yield* legacyFailure("Verification track worktree is still occupied.");
+              const listed = yield* managed.listResiduals.pipe(
+                Effect.mapError((cause) =>
+                  legacyFailure("Managed worktree evidence could not be read.", cause),
+                ),
+              );
+              const related = listed.directories.filter(
+                (entry) => entry.path === resolvedPath || contains(resolvedPath, entry.path),
+              );
+              const rootRow = related.find((entry) => entry.path === resolvedPath);
+              if (!rootRow)
+                return yield* legacyFailure(
+                  "Verification track worktree is not a managed worktree residual.",
+                );
+              for (const entry of related) {
+                if (
+                  entry.threads.length === 0 ||
+                  entry.threads.some((thread) => thread.id !== threadId || !thread.deleted)
+                )
+                  return yield* legacyFailure(
+                    "Verification track worktree is referenced by another thread.",
+                  );
+              }
+              const descendants = related.filter((entry) => entry.path !== resolvedPath);
+              const taskFolderRows = yield* sql<{ readonly project_id: string }>`
+                SELECT project_id FROM task_folders
+                WHERE root = ${resolvedPath} OR real_root = ${resolvedPath}
+                LIMIT 1`;
+              const taskFolder = taskFolderRows[0];
+              if (taskFolder !== undefined && taskFolder.project_id !== current.projectId)
+                return yield* legacyFailure(
+                  "The verification task folder belongs to another project.",
+                );
+              if (rootRow.kind === "repository")
+                return yield* legacyFailure(
+                  "Verification track target is a standalone repository.",
+                );
+              if (descendants.length > 0) {
+                if (taskFolder === undefined)
+                  return yield* legacyFailure(
+                    "Verification track worktree contains nested repositories.",
+                  );
+                if (
+                  rootRow.reason !==
+                  "This folder contains repositories. Select them separately before cleaning the parent folder."
+                )
+                  return yield* legacyFailure(
+                    rootRow.reason ?? "Verification track task folder cannot be cleaned safely.",
+                  );
+              } else {
+                if (rootRow.kind === "folder" && taskFolder === undefined)
+                  return yield* legacyFailure(
+                    "Verification track worktree is not a linked worktree.",
+                  );
+                if (rootRow.reason !== null) return yield* legacyFailure(rootRow.reason);
+              }
+              const worktreeRows =
+                rootRow.kind === "worktree" ? [rootRow, ...descendants] : descendants;
+              for (const entry of worktreeRows) {
+                if (entry.kind !== "worktree")
+                  return yield* legacyFailure(
+                    "Verification track task folder contains a non-worktree repository.",
+                  );
+                if (entry.reason !== null) return yield* legacyFailure(entry.reason);
+                const headBranch = (yield* git(entry.path, [
+                  "symbolic-ref",
+                  "--quiet",
+                  "--short",
+                  "HEAD",
+                ]).pipe(Effect.orElseSucceed(() => ""))).trim();
+                if (headBranch !== initial.branch)
+                  return yield* legacyFailure("Verification track worktree branch changed.");
+              }
+              const targets: ReadonlyArray<ResidualWorktree> =
+                descendants.length > 0 ? descendants : [rootRow];
+              if (yield* isOccupied(resolvedPath))
+                return yield* legacyFailure("Verification track worktree is still occupied.");
+              const results = yield* managed
+                .removeResiduals({
+                  targets: targets.map(({ id, fingerprint }) => ({ id, fingerprint })),
+                })
+                .pipe(
+                  Effect.mapError((cause) =>
+                    legacyFailure("Managed worktree cleanup failed.", cause),
+                  ),
+                );
+              if (results.length !== targets.length)
+                return yield* legacyFailure(
+                  "Managed worktree cleanup returned incomplete results.",
+                );
+              for (const result of results) {
+                if (result.outcome !== "removed") return yield* legacyFailure(result.detail);
+              }
+              if (descendants.length > 0) continue;
+              if (!(yield* fs.exists(resolvedPath))) {
+                removed = true;
+                break;
+              }
+              return yield* legacyFailure(
+                "Managed worktree cleanup did not remove the verification worktree.",
+              );
+            }
+            if (!removed)
+              return yield* legacyFailure("Verification track worktree cleanup did not converge.");
+          }
+        }
+      } else {
+        if (
+          workspace.resources.length === 0 ||
+          workspace.mode !== "isolated" ||
+          workspace.resources.some((resource) => resource.ownership !== "managed")
+        )
+          return yield* invalid;
+        const managedRoots = yield* Effect.forEach(
+          managedWorktreesDirectories(yield* settings.getSettings, config.worktreesDir, path, home),
+          (root) => fs.realPath(root).pipe(Effect.orElseSucceed(() => path.resolve(root))),
         );
+        yield* workspaceCleanup.value
+          .remove({
+            threadId,
+            workspace,
+            managedRoots,
+            isOccupied: (checkoutRoot) =>
+              isOccupied(checkoutRoot).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new WorkspaceCleanup.WorkspaceCleanupError({
+                      revisionId: workspace.id,
+                      detail: "Verification workspace occupancy could not be checked.",
+                      cause,
+                    }),
+                ),
+              ),
+            beforeRemove: Effect.void,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new VerificationError({
+                  code: "execution",
+                  reasonCode: "environment_blocked",
+                  message: "Verification worktree cleanup failed.",
+                  cause,
+                }),
+            ),
+          );
+      }
     } else if (row.kind === "service_group") {
       const pid = Number(target);
       if (!Number.isSafeInteger(pid) || pid <= 1 || !/^[0-9a-f-]{36}$/.test(row.id))
@@ -449,9 +649,7 @@ const make = Effect.gen(function* () {
         yield* fs.remove(canonicalTarget, { recursive: true, force: true });
       }
     }
-    yield* sql`UPDATE verification_resource_cleanups SET cleaned_at=${DateTime.formatIso(yield* DateTime.now)} WHERE id=${row.id} AND cleaned_at IS NULL`.pipe(
-      Effect.mapError(persistence),
-    );
+    yield* markCleaned(row);
   }, Effect.mapError(failure));
 
   const registerServiceGroup: VerificationWorkspaceMaterializer["Service"]["registerServiceGroup"] =
