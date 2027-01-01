@@ -141,6 +141,7 @@ describe("V2 preview upgrade", () => {
           [232, "ModelComparisons"],
           [233, "TaskBudgets"],
           [234, "PullRequestReviewProgress"],
+          [238, "RuntimeDebug"],
           [239, "DeveloperIncidents"],
         ]);
         assert.deepStrictEqual(
@@ -254,6 +255,7 @@ describe("V2 preview upgrade", () => {
             { name: "ModelComparisons" },
             { name: "TaskBudgets" },
             { name: "PullRequestReviewProgress" },
+            { name: "RuntimeDebug" },
             { name: "DeveloperIncidents" },
           ],
         );
@@ -383,6 +385,7 @@ describe("V2 preview upgrade", () => {
                 [232, "ModelComparisons"],
                 [233, "TaskBudgets"],
                 [234, "PullRequestReviewProgress"],
+                [238, "RuntimeDebug"],
                 [239, "DeveloperIncidents"],
               ]
             : [
@@ -480,6 +483,7 @@ describe("V2 preview upgrade", () => {
                 [232, "ModelComparisons"],
                 [233, "TaskBudgets"],
                 [234, "PullRequestReviewProgress"],
+                [238, "RuntimeDebug"],
                 [239, "DeveloperIncidents"],
               ],
         );
@@ -581,6 +585,7 @@ describe("V2 preview upgrade", () => {
             { name: "ModelComparisons" },
             { name: "TaskBudgets" },
             { name: "PullRequestReviewProgress" },
+            { name: "RuntimeDebug" },
             { name: "DeveloperIncidents" },
           ],
         );
@@ -783,6 +788,7 @@ describe("V2 preview upgrade", () => {
         [232, "ModelComparisons"],
         [233, "TaskBudgets"],
         [234, "PullRequestReviewProgress"],
+        [238, "RuntimeDebug"],
         [239, "DeveloperIncidents"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
@@ -1046,6 +1052,7 @@ describe("V2 preview upgrade", () => {
         [232, "ModelComparisons"],
         [233, "TaskBudgets"],
         [234, "PullRequestReviewProgress"],
+        [238, "RuntimeDebug"],
         [239, "DeveloperIncidents"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

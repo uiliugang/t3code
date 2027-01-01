@@ -132,6 +132,7 @@ const applicationServerSettingsTransferPolicy = {
   hideTaggedThreads: "portable",
   guestSharingEnabled: "portable",
   browserTestsEnabled: "local",
+  runtimeDebugEnabled: "local",
   selectiveUndoEnabled: "local",
   workflowsEnabled: "local",
   workflowSkippedRunsKept: "local",

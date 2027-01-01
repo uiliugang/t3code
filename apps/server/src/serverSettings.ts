@@ -1257,6 +1257,7 @@ function decodeSettingsFile(
           autoResumeLimitedThreads: false,
           promptSuggestionsEnabled: false,
           browserTestsEnabled: false,
+          runtimeDebugEnabled: false,
           selectiveUndoEnabled: false,
           workflowsEnabled: false,
           botEnabled: false,

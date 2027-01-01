@@ -186,6 +186,7 @@ import {
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
 import * as MessageBookmarks from "./MessageBookmarks.ts";
+import * as RuntimeDebug from "./debugging/RuntimeDebug.ts";
 import * as SelectiveUndo from "./checkpointing/SelectiveUndo.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -4005,6 +4006,7 @@ const layerWsRpc = (
         const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
         const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
         const messageBookmarks = yield* MessageBookmarks.MessageBookmarks;
+        const runtimeDebug = yield* RuntimeDebug.RuntimeDebug;
         const selectiveUndo = yield* SelectiveUndo.SelectiveUndo;
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
@@ -5586,6 +5588,8 @@ const layerWsRpc = (
               .pipe(Effect.andThen(review.getBranchCommits(input))),
           [WS_METHODS.messageBookmarks]: (input) =>
             messageBookmarks.execute(currentSessionId, input),
+          [WS_METHODS.runtimeDebugGet]: ({ threadId }) => runtimeDebug.subscribe(threadId),
+          [WS_METHODS.runtimeDebugAct]: (input) => runtimeDebug.act(currentSessionId, input),
           [WS_METHODS.reviewSelectiveUndo]: (input) =>
             selectiveUndo.execute(currentSessionId, input),
           [WS_METHODS.reviewCodeProvenanceSummary]: (input) =>

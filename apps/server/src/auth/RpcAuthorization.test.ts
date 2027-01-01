@@ -3,6 +3,7 @@ import {
   AuthEnvironmentMaintainScope,
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
+  AuthFilesystemWriteScope,
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
@@ -21,6 +22,7 @@ import {
   AuthOrchestrationReadScope,
   AuthSourceControlWriteScope,
   AuthTerminalReadScope,
+  AuthPreviewOperateScope,
   AuthTerminalOperateScope,
   mcpClientScopes,
   MessageId,
@@ -69,6 +71,29 @@ describe("RPC authorization scopes", () => {
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
+  });
+  it("limits debug evidence, file approval and command execution independently", () => {
+    const read = [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthTerminalReadScope];
+    expect(clientRpcRequiredScopes(WS_METHODS.runtimeDebugGet, {})).toEqual(read);
+    const scopes = (type: string) =>
+      clientRpcRequiredScopes(WS_METHODS.runtimeDebugAct, { request: { type } });
+    expect(scopes("report")).toEqual([...read, AuthOrchestrationOperateScope]);
+    for (const action of ["confirm", "write", "cleanup"])
+      expect(scopes(action)).toEqual([
+        ...read,
+        AuthOrchestrationOperateScope,
+        AuthFilesystemWriteScope,
+      ]);
+    expect(scopes("preview")).toEqual([
+      ...read,
+      AuthOrchestrationOperateScope,
+      AuthPreviewOperateScope,
+    ]);
+    expect(scopes("run")).toEqual([
+      ...read,
+      AuthOrchestrationOperateScope,
+      AuthTerminalOperateScope,
+    ]);
   });
   it("protects comparison evidence, independent reviews and shell verification separately", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.modelComparisonGet)).toBe(

@@ -81,6 +81,7 @@ export * from "./filesystem.ts";
 export * from "./agentSessions.ts";
 export * from "./assets.ts";
 export * from "./messageBookmarks.ts";
+export * from "./runtimeDebug.ts";
 export * from "./selectiveUndo.ts";
 export * from "./review.ts";
 export * from "./mcpApps.ts";

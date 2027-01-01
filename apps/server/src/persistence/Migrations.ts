@@ -254,6 +254,7 @@ import Migration0235 from "./Migrations/235_MessageBookmarks.ts";
 import Migration0237 from "./Migrations/237_BrowserTests.ts";
 import Migration0239 from "./Migrations/239_DeveloperIncidents.ts";
 import Migration0234 from "./Migrations/234_PullRequestReviewProgress.ts";
+import Migration0238 from "./Migrations/238_RuntimeDebug.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -495,6 +496,7 @@ const migrationEntries = [
   [234, "PullRequestReviewProgress", Migration0234],
   [235, "MessageBookmarks", Migration0235],
   [237, "BrowserTests", Migration0237],
+  [238, "RuntimeDebug", Migration0238],
   [239, "DeveloperIncidents", Migration0239],
 ] as const;
 

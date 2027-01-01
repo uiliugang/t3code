@@ -5,6 +5,12 @@ import {
 } from "./messageBookmarks.ts";
 import { BrowserTestCommand, BrowserTestError, BrowserTestResult } from "./browserTest.ts";
 import { IncidentQuery, IncidentAction, IncidentSnapshot, IncidentError } from "./incidents.ts";
+import {
+  RuntimeDebugAction,
+  RuntimeDebugError,
+  RuntimeDebugQuery,
+  RuntimeDebugSession,
+} from "./runtimeDebug.ts";
 import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
 import * as Verification from "./verification.ts";
 import {
@@ -906,6 +912,8 @@ export const WS_METHODS = {
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
   messageBookmarks: "messageBookmarks.execute",
+  runtimeDebugGet: "runtimeDebug.get",
+  runtimeDebugAct: "runtimeDebug.act",
   reviewSelectiveUndo: "review.selectiveUndo",
   reviewCodeProvenanceSummary: "review.codeProvenanceSummary",
   reviewCodeProvenance: "review.codeProvenance",
@@ -3345,6 +3353,18 @@ const WsMessageBookmarksRpc = Rpc.make(WS_METHODS.messageBookmarks, {
   error: Schema.Union([MessageBookmarkError, EnvironmentAuthorizationError]),
 });
 
+const WsRuntimeDebugGet = Rpc.make(WS_METHODS.runtimeDebugGet, {
+  payload: RuntimeDebugQuery,
+  stream: true,
+  success: Schema.NullOr(RuntimeDebugSession),
+  error: Schema.Union([RuntimeDebugError, EnvironmentAuthorizationError]),
+});
+const WsRuntimeDebugAct = Rpc.make(WS_METHODS.runtimeDebugAct, {
+  payload: RuntimeDebugAction,
+  success: Schema.Void,
+  error: Schema.Union([RuntimeDebugError, EnvironmentAuthorizationError]),
+});
+
 const WsReviewSelectiveUndoRpc = Rpc.make(WS_METHODS.reviewSelectiveUndo, {
   payload: SelectiveUndoInput,
   success: SelectiveUndoResult,
@@ -4448,6 +4468,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsReviewGetBranchCommitsRpc,
   WsReviewGetDiffPreviewRpc,
   WsMessageBookmarksRpc,
+  WsRuntimeDebugGet,
+  WsRuntimeDebugAct,
   WsReviewSelectiveUndoRpc,
   WsReviewCodeProvenanceSummaryRpc,
   WsReviewCodeProvenanceRpc,

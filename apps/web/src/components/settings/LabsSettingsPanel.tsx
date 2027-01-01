@@ -90,6 +90,7 @@ export function LabsSettingsPanel() {
         />
         <IncrementalPrReviewRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
+        <RuntimeDebugRow />
         <TaskBudgetRow />
         <TerminalCommandSettings />
         <SettingsRow
@@ -133,6 +134,36 @@ function ModelComparisonRow() {
           checked={settings.modelComparisonEnabled}
           onCheckedChange={(checked) => updateSettings({ modelComparisonEnabled: checked })}
           aria-label={setting.title}
+        />
+      }
+    />
+  );
+}
+
+function RuntimeDebugRow() {
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const update = useUpdateScopedSettings();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    !connectedEnvironments.length ||
+    connectedEnvironments.some((e) => !e.serverConfig?.environment.capabilities.runtimeDebug)
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      title={gt`Runtime debugging`}
+      settingKeys={["runtimeDebugEnabled"]}
+      description={gt`Investigate a running project. Turning this off stops debugging and removes verified temporary logs.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["runtimeDebugEnabled"]}
+          checked={settings.runtimeDebugEnabled}
+          aria-label={gt`Runtime debugging`}
+          onCheckedChange={(enabled) => update({ runtimeDebugEnabled: enabled })}
         />
       }
     />
