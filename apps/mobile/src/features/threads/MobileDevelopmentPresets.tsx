@@ -58,8 +58,8 @@ function Choice(props: {
       onPress={props.onPress}
       className={
         props.active
-          ? "min-h-11 justify-center rounded-xl bg-accent px-3"
-          : "min-h-11 justify-center rounded-xl bg-foreground/5 px-3 disabled:opacity-40"
+          ? "min-h-[48px] justify-center rounded-xl bg-accent px-3"
+          : "min-h-[48px] justify-center rounded-xl bg-foreground/5 px-3 disabled:opacity-40"
       }
     >
       <Text className={props.active ? "text-sm text-accent-foreground" : "text-sm text-foreground"}>
@@ -87,7 +87,7 @@ function PresetButton({ disabled }: { disabled: boolean }) {
         accessibilityLabel={gt`Choose preset`}
         disabled={disabled}
         onPress={() => setOpen(true)}
-        className="min-h-10 max-w-24 justify-center px-2"
+        className="min-h-[48px] min-w-[48px] max-w-24 items-center justify-center px-2"
       >
         <Text numberOfLines={1} className="text-sm text-foreground">
           {draft.preset?.targetSession === sessionId
@@ -421,7 +421,8 @@ function Picker({
       ) : (
         <>
           <TextInput
-            className="rounded-lg bg-foreground/5 p-3"
+            className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+            accessibilityLabel={gt`Name`}
             placeholder={gt`Name`}
             value={preset.name}
             onChangeText={(name) => update({ name })}
@@ -456,7 +457,8 @@ function Picker({
       ))}
       {preset.workspace === "worktree" ? (
         <TextInput
-          className="rounded-lg bg-foreground/5 p-3"
+          className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+          accessibilityLabel={gt`Base branch`}
           placeholder={gt`Base branch`}
           value={preset.branch}
           autoCapitalize="none"
@@ -476,8 +478,9 @@ function Picker({
         ))}
       </View>
       <TextInput
-        className="rounded-lg bg-foreground/5 p-3"
+        className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
         value={search}
+        accessibilityLabel={gt`Find skills`}
         placeholder={gt`Find skills`}
         onChangeText={setSearch}
       />
@@ -492,6 +495,7 @@ function Picker({
       </View>
       <TextInput
         className="min-h-24 rounded-lg bg-foreground/5 p-3"
+        accessibilityLabel={gt`Prefill prompt`}
         placeholder={gt`Prefill prompt`}
         multiline
         value={preset.prompt}

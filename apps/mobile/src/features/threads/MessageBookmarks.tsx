@@ -53,14 +53,17 @@ export function BookmarkHostView(props: HostProps) {
   if (!enabled) return props.children;
   return <Connected {...props} />;
 }
-function Connected(props: HostProps) {
-  const { environmentId } = props;
-  const sessionId = useEnvironmentSessionId(environmentId);
+function useCanOpenBookmarks(environmentId: EnvironmentId) {
   const allowed = useAtomValue(projectEnvironment.messageBookmarks.permissionAtom(environmentId));
   const live = useAtomValue(environmentSession.transportSessionAtom(environmentId), (r) =>
     Option.isSome(AsyncResult.getOrElse(r, () => Option.none())),
   );
-  if (!allowed || !live) return props.children;
+  return allowed && live;
+}
+function Connected(props: HostProps) {
+  const { environmentId } = props;
+  const sessionId = useEnvironmentSessionId(environmentId);
+  if (!useCanOpenBookmarks(environmentId)) return props.children;
   return <Active key={[environmentId, sessionId, props.threadId].join("/")} {...props} />;
 }
 function Active(props: HostProps) {
@@ -170,8 +173,8 @@ function Active(props: HostProps) {
                     accessibilityRole="button"
                     className={
                       row.primary
-                        ? "min-h-11 justify-center rounded-xl bg-accent px-3"
-                        : "min-h-11 justify-center rounded-xl bg-fill px-3"
+                        ? "min-h-[48px] justify-center rounded-xl bg-accent px-3"
+                        : "min-h-[48px] justify-center rounded-xl bg-fill px-3"
                     }
                     disabled={row.disabled}
                     onPress={() => void row.run()}
@@ -197,7 +200,8 @@ function Active(props: HostProps) {
                 <View key={id}>
                   <Text className="text-sm text-foreground-muted">{row.label}</Text>
                   <TextInput
-                    className="min-h-11 rounded-xl bg-fill p-3 text-foreground"
+                    className="min-h-[48px] rounded-xl bg-fill p-3 text-foreground"
+                    accessibilityLabel={row.label}
                     autoCapitalize="none"
                     autoCorrect={false}
                     multiline={row.multiline === true}
@@ -233,6 +237,26 @@ function Entry({
   environmentId: EnvironmentId;
   threadId?: ThreadId | undefined;
 }) {
+  if (!useCanOpenBookmarks(environmentId)) return <OfflineEntry />;
+  return <AvailableEntry environmentId={environmentId} threadId={threadId} />;
+}
+function OfflineEntry() {
+  const gt = useGT();
+  return (
+    <View className="min-h-[48px] justify-center px-5 py-1">
+      <Text className="text-sm text-foreground-muted">
+        {gt`My bookmarks`} · {gt`Cannot verify access. Try again when connected.`}
+      </Text>
+    </View>
+  );
+}
+function AvailableEntry({
+  environmentId,
+  threadId,
+}: {
+  environmentId: EnvironmentId;
+  threadId?: ThreadId | undefined;
+}) {
   const [fallback, setFallback] = useState(false);
   const dismiss = useStableCallback(() => setFallback(false));
   const gt = useGT();
@@ -242,7 +266,11 @@ function Entry({
   };
   return (
     <>
-      <Pressable accessibilityRole="button" className="min-h-11 justify-center px-5" onPress={open}>
+      <Pressable
+        accessibilityRole="button"
+        className="min-h-[48px] justify-center px-5"
+        onPress={open}
+      >
         <Text className="text-sm text-foreground">{gt`My bookmarks`}</Text>
       </Pressable>
       {fallback ? <BookmarkHostView environmentId={environmentId} standalone={dismiss} /> : null}
