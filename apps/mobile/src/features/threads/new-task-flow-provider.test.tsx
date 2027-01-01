@@ -21,9 +21,12 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
+import {
+  pastedSecretReference,
+  pastedSecretReferenceFiles,
+} from "@t3tools/client-runtime/secret-request";
 import { startComposerDraftOperation } from "../../state/composerDraftOperations";
-import type { ComposerDraft } from "../../state/use-composer-drafts";
+import { composerContextImportsAtom, type ComposerDraft } from "../../state/use-composer-drafts";
 
 const mocks = vi.hoisted(() => ({
   restoreModelOptions: vi.fn((value: unknown) => value),
@@ -38,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   registry: vi.fn(),
   drafts: vi.fn(),
   snapshot: vi.fn(),
+  lock: vi.fn(),
   createDraft: vi.fn(),
   retargetDraft: vi.fn(),
   writeSettings: vi.fn(),
@@ -115,8 +119,15 @@ vi.mock("../../state/use-model-option-memory", () => ({
   withRememberedModelOptions: mocks.restoreModelOptions,
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
+  composerContextImportsAtom: Atom.make<Record<string, boolean>>({}).pipe(Atom.keepAlive),
   composerDraftsLoadedAtom: Atom.make(true),
   useComposerDraft: mocks.drafts,
+  useDraftEnvironmentLock: (key: string | null) => {
+    mocks.drafts(key);
+    useAtomValue(composerContextImportsAtom);
+    return mocks.lock(key);
+  },
+  getLockedDraftEnvironmentId: (key: string) => mocks.lock(key).lockedEnvironmentId,
   getComposerDraftSnapshot: mocks.snapshot,
   createNewTaskDraft: mocks.createDraft,
   retargetNewTaskDraft: mocks.retargetDraft,
@@ -266,14 +277,31 @@ function setup() {
     return (key === null ? undefined : all[key]) ?? empty;
   });
   mocks.snapshot.mockImplementation(snapshot);
+  const lock = (key: string | null) => {
+    const draft = snapshot(key);
+    const isImportingContext =
+      key !== null && registry.get(composerContextImportsAtom)[key] === true;
+    const hasSecuredKeys = pastedSecretReferenceFiles(draft.text).length > 0;
+    return {
+      draftStamp: draft.project,
+      hasSecuredKeys,
+      isImportingContext,
+      lockedEnvironmentId:
+        hasSecuredKeys || isImportingContext ? (draft.project?.environmentId ?? null) : null,
+    };
+  };
+  mocks.lock.mockImplementation(lock);
   mocks.createDraft.mockImplementation((target) => {
     const key = `new-task:${Object.keys(registry.get(drafts)).length}`;
     write(key, { project: target });
     return key;
   });
-  mocks.retargetDraft.mockImplementation((key, target) =>
-    write(key, { project: target, workspaceSelection: undefined }),
-  );
+  mocks.retargetDraft.mockImplementation((key, target) => {
+    const { lockedEnvironmentId } = lock(key);
+    if (lockedEnvironmentId && target.environmentId !== lockedEnvironmentId) return false;
+    write(key, { project: target, workspaceSelection: undefined });
+    return true;
+  });
   mocks.writeSettings.mockImplementation(write);
   mocks.writeText.mockImplementation((key, text) => write(key, { text }));
   let current: ReturnType<typeof useNewTaskFlow>;
@@ -307,6 +335,9 @@ function setup() {
       holdStatus = true;
     },
     snapshot,
+    setImporting(key: string, importing: boolean) {
+      act(() => registry.set(composerContextImportsAtom, importing ? { [key]: true } : {}));
+    },
     clearWorkspace(key: string) {
       act(() => write(key, { workspaceSelection: undefined }));
     },
@@ -597,8 +628,28 @@ it("saves the effort chosen in the picker over the previously remembered effort"
   });
 });
 
-it("blocks cross-environment moves when the draft has saved secret references", async () => {
+it("keeps a secret draft's selection and send target on the machine that saved it", async () => {
   using screen = setup();
+  mocks.serverConfig.mockReturnValue({
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+      },
+    ],
+  });
+  const metadata = {
+    commandId: "command-1",
+    messageId: "message-1",
+    threadId: "thread-1",
+    createdAt: "2026-10-26T00:00:00Z",
+  };
   const sameEnvA = screen.projects[0]!;
   const sameEnvB = screen.projects[1]!;
   const otherEnvB = screen.projects[2]!;
@@ -607,9 +658,23 @@ it("blocks cross-environment moves when the draft has saved secret references", 
     environmentId: sameEnvA.environmentId,
     projectId: sameEnvA.id,
   });
-  mocks.writeText(draftId, secretPrompt);
+  mocks.writeSettings(draftId, {
+    text: "Use this key",
+    modelSelection: { instanceId: "codex", model: "test-model" },
+  });
 
   await screen.render(true, undefined, draftId);
+  screen.setImporting(draftId, true);
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(otherEnvB.environmentId)).toBe(false);
+    expect(screen.current.setProject(otherEnvB)).toBe(false);
+  });
+  expect(screen.current.selectedEnvironmentId).toBe(sameEnvA.environmentId);
+  expect(screen.current.selectedProject).toEqual(sameEnvA);
+  expect(screen.current.prompt).toBe("Use this key");
+  expect(screen.current.buildPendingTaskMessage(metadata)).toBeNull();
+  act(() => mocks.writeText(draftId, secretPrompt));
+  screen.setImporting(draftId, false);
   expect(screen.current.hasSecuredKeys).toBe(true);
 
   act(() => screen.current.setProject(otherEnvB));
@@ -628,6 +693,11 @@ it("blocks cross-environment moves when the draft has saved secret references", 
   });
   expect(switched).toBe(false);
   expect(screen.current.selectedProject).toEqual(sameEnvA);
+  expect(screen.current.buildPendingTaskMessage(metadata)).toMatchObject({
+    environmentId: sameEnvA.environmentId,
+    creation: { projectId: sameEnvA.id },
+    text: secretPrompt,
+  });
 
   act(() => screen.current.setProject(sameEnvB));
   expect(screen.current.selectedProject).toEqual(sameEnvB);
@@ -635,6 +705,42 @@ it("blocks cross-environment moves when the draft has saved secret references", 
     environmentId: sameEnvB.environmentId,
     projectId: sameEnvB.id,
   });
+  act(() => mocks.writeText(draftId, "Use this key"));
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(otherEnvB.environmentId)).toBe(true);
+  });
+  expect(screen.current.selectedProject).toEqual(otherEnvB);
+});
+
+it("keeps a scratch draft when a secret import starts before the switch returns", async () => {
+  using screen = setup();
+  const source = { ...project("one", "scratch-a"), isScratch: true } satisfies EnvironmentProject;
+  const target = { ...project("two", "scratch-b"), isScratch: true } satisfies EnvironmentProject;
+  mocks.projects.mockReturnValue([source, target]);
+  const opening = Promise.withResolvers<{ _tag: "Success"; value: EnvironmentProject }>();
+  mocks.openScratch.mockReturnValue(opening.promise);
+  await screen.render(true, source);
+  const draftKey = screen.current.draftKey!;
+  let pending!: Promise<boolean>;
+  await act(async () => {
+    pending = screen.current.switchEnvironment(target.environmentId);
+  });
+  const operation = startComposerDraftOperation(draftKey);
+  try {
+    screen.setImporting(draftKey, true);
+    await act(async () => {
+      opening.resolve({ _tag: "Success", value: target });
+      expect(await pending).toBe(false);
+      expect(await screen.current.switchEnvironment(target.environmentId)).toBe(false);
+    });
+    expect(mocks.openScratch).toHaveBeenCalledTimes(1);
+    expect(operation.signal.aborted).toBe(false);
+    expect(screen.current.selectedProject).toEqual(source);
+    expect(screen.current.switchingToEnvironmentId).toBeNull();
+  } finally {
+    screen.setImporting(draftKey, false);
+    operation.finish();
+  }
 });
 
 it("lets a newer switchEnvironment target supersede an in-flight switch on another machine", async () => {

@@ -3,7 +3,10 @@ import { act } from "react";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
+import {
+  pastedSecretReference,
+  pastedSecretReferenceFiles,
+} from "@t3tools/client-runtime/secret-request";
 import { EnvironmentId, IsoDateTime, ProjectId, TagId, WorkspaceRootId } from "@t3tools/contracts";
 import { EMPTY_REPOSITORY_USAGE } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
@@ -51,6 +54,7 @@ const harness = vi.hoisted(() => ({
   draftKey: "new-task:live" as string | null,
   isScratchDraft: false,
   hasSecuredKeys: false,
+  isImportingContext: false,
   routeDraft: {
     text: "",
     attachments: [] as const,
@@ -64,7 +68,7 @@ const harness = vi.hoisted(() => ({
   serverConfigs: undefined as Map<EnvironmentId, Record<string, unknown>> | undefined,
   tagRegistry: undefined as MergedTagRegistry | undefined,
   readNewThreadProject: vi.fn((project: EnvironmentProject) => project),
-  setProject: vi.fn(),
+  setProject: vi.fn().mockReturnValue(true),
   prepareTriageMove: vi.fn(),
   setComposerDraftInitialScratchTagIds: vi.fn(),
   openScratch: vi.fn(),
@@ -229,9 +233,24 @@ vi.mock("../../state/use-composer-drafts", () => ({
   getComposerDraftSnapshot: () => harness.routeDraft,
   setComposerDraftInitialScratchTagIds: (...args: unknown[]) =>
     harness.setComposerDraftInitialScratchTagIds(...args),
-  useComposerDraft: (key: string | null) =>
-    key === null ? { text: "", attachments: [], project: undefined } : harness.routeDraft,
+  useDraftEnvironmentLock: (key: string | null) => pickerDraftLock(key),
+  getLockedDraftEnvironmentId: (key: string) => pickerDraftLock(key).lockedEnvironmentId,
 }));
+
+function pickerDraftLock(key: string | null) {
+  const hasSecuredKeys =
+    key !== null && pastedSecretReferenceFiles(harness.routeDraft.text).length > 0;
+  const isImportingContext = key !== null && harness.isImportingContext;
+  return {
+    hasSecuredKeys,
+    isImportingContext,
+    lockedEnvironmentId:
+      hasSecuredKeys || isImportingContext
+        ? (harness.routeDraft.project?.environmentId ?? null)
+        : null,
+  };
+}
+
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({
     connectedEnvironments: [
@@ -318,6 +337,10 @@ it("keeps the project picked while No project was still opening", async () => {
 
   expect(harness.setProject.mock.calls).toEqual([[regular]]);
   expect(harness.navigation.goBack).toHaveBeenCalledTimes(1);
+
+  harness.setProject.mockReturnValueOnce(false);
+  await act(async () => row("app").click());
+  expect(harness.navigation.goBack).toHaveBeenCalledTimes(1);
 });
 
 function renderWithSavedDraft() {
@@ -395,6 +418,7 @@ it("waits for the chosen machine's triage session before moving live or recovere
   };
   using _cleanup = {
     [Symbol.dispose]() {
+      harness.isImportingContext = false;
       harness.routeDraft = { text: "", attachments: [], project: undefined };
     },
   };
@@ -430,6 +454,17 @@ it("waits for the chosen machine's triage session before moving live or recovere
   await act(async () => screen.row("app").click());
   expect(harness.setProject).not.toHaveBeenCalled();
   expect(harness.navigation.goBack).not.toHaveBeenCalled();
+
+  const preparing = Promise.withResolvers<() => void>();
+  harness.prepareTriageMove.mockReturnValueOnce(preparing.promise);
+  act(() => screen.row("app").click());
+  harness.isImportingContext = true;
+  await act(async () => preparing.resolve(apply));
+  expect(harness.setProject).not.toHaveBeenCalled();
+  expect(harness.navigation.goBack).not.toHaveBeenCalled();
+  expect(apply).toHaveBeenCalledOnce();
+  harness.isImportingContext = false;
+
   const previous = Promise.withResolvers<() => void>();
   harness.prepareTriageMove.mockReturnValueOnce(previous.promise);
   act(() => screen.row("app").click());
