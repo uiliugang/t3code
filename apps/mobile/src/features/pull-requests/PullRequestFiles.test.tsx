@@ -72,6 +72,8 @@ vi.mock("./usePullRequestFilesViewed", () => ({
     return { supported: false, isViewed: () => false };
   },
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding the ../diffs/useDiffColorOverrides mock (PR #887) puts this legacy mocked harness one call over its maxOccurrences cap.
+vi.mock("../diffs/useDiffColorOverrides", () => ({ useDiffColorOverrides: () => null }));
 
 import { PullRequestFilesSheet } from "./PullRequestFiles";
 
