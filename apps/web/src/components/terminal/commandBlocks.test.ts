@@ -56,6 +56,9 @@ describe("terminal command blocks", () => {
     expect(commandExcerpt(line)).not.toContain("aaaa");
     expect(commandExcerpt(line, 1, 1, 200)).toContain("characters 1–200 of 9000");
     expect(commandExcerpt(commandExcerptSource({ ...block, output: "" }))).toContain("No output");
+    expect(
+      commandExcerpt(commandExcerptSource({ ...block, command: "false", exitCode: 1, output: "" })),
+    ).toBe("Command: false\nDirectory: /tmp/a\nExit code: 1\nNo output");
     const partial = commandExcerpt(
       commandExcerptSource({
         ...block,
@@ -148,5 +151,65 @@ describe("terminal command blocks", () => {
     expect(
       blocks(applyTerminalAttachStreamEvent(finished, { ...target, type: "cleared" })),
     ).toEqual([]);
+  });
+
+  it("keeps completed and unknown blocks when a stale incremental snapshot replays", () => {
+    const target = { threadId: "t1", terminalId: "term-1" };
+    const snapshot = {
+      ...target,
+      pid: 12,
+      status: "running" as const,
+      worktreePath: null,
+      cwd: "/a",
+      label: "T1",
+      updatedAt: "",
+      exitCode: null,
+      exitSignal: null,
+      history: "",
+      sessionGeneration: "gen",
+      sequence: 1,
+    };
+    let buffer = applyTerminalAttachStreamEvent(EMPTY_TERMINAL_BUFFER_STATE, {
+      type: "snapshot",
+      snapshot,
+    });
+    const start = { id: 1, offset: 0, at: 100, command: "sh check.sh", cwd: "/a", exitCode: null };
+    const prompt = { ...start, command: null, id: 2, at: 120, exitCode: 0 };
+    buffer = applyTerminalAttachStreamEvent(buffer, {
+      ...target,
+      type: "output",
+      sequence: 2,
+      data: "",
+      commandMark: start,
+    });
+    buffer = applyTerminalAttachStreamEvent(buffer, {
+      ...target,
+      type: "output",
+      sequence: 3,
+      data: "DONE\r\n",
+    });
+    buffer = applyTerminalAttachStreamEvent(buffer, {
+      ...target,
+      type: "output",
+      sequence: 4,
+      data: "",
+      commandMark: prompt,
+    });
+    const finished = terminalBlocks(combineTerminalSessionState(null, buffer), 1);
+    expect(finished).toMatchObject([
+      { command: "sh check.sh", exitCode: 0, running: false, duration: 20, output: "DONE\n" },
+    ]);
+    const stale = applyTerminalAttachStreamEvent(buffer, {
+      type: "snapshot",
+      snapshot: {
+        ...snapshot,
+        incremental: true,
+        sequence: 3,
+        status: "running",
+        commandMarks: [start],
+      },
+    });
+    expect(stale.lastSequence).toBe(4);
+    expect(terminalBlocks(combineTerminalSessionState(null, stale), 1)).toEqual(finished);
   });
 });

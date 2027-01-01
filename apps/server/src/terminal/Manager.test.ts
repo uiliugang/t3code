@@ -2398,6 +2398,38 @@ it.layer(
     }),
   );
 
+  it("anchors snapshot command marks to history that ends with an unfinished control sequence", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(10, {
+        env: { SHELL: "/bin/zsh" },
+        providerShellPaths: { source: "/env.sh", zshDirectory: "/zsh", bashRc: "/bashrc" },
+      }).pipe(Effect.provide(layerWithHostPlatform("darwin")));
+      const input = openInput({ commandBlocks: true });
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const prefix = "\x1b]777;T3;" + ptyAdapter.spawnInputs[0]!.env.T3_COMMAND_TOKEN + ";";
+      const ready = yield* Deferred.make<void>();
+      const stop = yield* manager.subscribe((event) =>
+        event.type === "output" && event.data.includes("E12")
+          ? Deferred.succeed(ready, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(stop));
+      const replay = "\x1b]0;unfinished";
+      process.emitData("$ " + prefix + "C;" + input.cwd + "\x1fsh check.sh\x07E12\r\n" + replay);
+      yield* Deferred.await(ready);
+      const snapshot = yield* manager.open(input);
+      expect(snapshot.history).toBe("$ E12\r\n" + replay);
+      expect(snapshot.commandMarks).toMatchObject([
+        {
+          command: "sh check.sh",
+          cwd: input.cwd,
+          exitCode: null,
+          offset: -snapshot.history.length + 2,
+        },
+      ]);
+    }));
+
   it("only exposes final long results, never a command or log, and disarms rerun on input", () => {
     let now = 0;
     const tracker = new CommandBlocks("session", () => now);

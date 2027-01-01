@@ -156,8 +156,11 @@ export class CommandBlocks {
     this.replay = replay;
   }
 
-  snapshot(length: number) {
-    const marks = this.marks.map((mark) => ({ ...mark, offset: mark.offset - this.position }));
+  snapshot(length: number, trailingLength = 0) {
+    const marks = this.marks.map((mark) => ({
+      ...mark,
+      offset: mark.offset - this.position - trailingLength,
+    }));
     const first = marks.findIndex((mark) => mark.offset >= -length);
     return {
       commandClock: this.now(),

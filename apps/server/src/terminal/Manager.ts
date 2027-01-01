@@ -488,8 +488,9 @@ function snapshot(
   maxHistoryBytes?: number,
 ): TerminalSessionSnapshot {
   const retained = snapshotHistory(session, supportsSnapshotSequenceState, maxHistoryBytes);
+  const { trailingLength, ...retainedSnapshot } = retained;
   return {
-    ...session.commands?.snapshot(retained.history.length),
+    ...session.commands?.snapshot(retained.history.length, trailingLength),
     threadId: session.threadId,
     terminalId: session.terminalId,
     cwd: session.cwd,
@@ -497,7 +498,7 @@ function snapshot(
     status: session.status,
     pid: session.pid,
     supportsConditionalWrites: true,
-    ...retained,
+    ...retainedSnapshot,
     exitCode: session.exitCode,
     exitSignal: session.exitSignal,
     label: terminalWireLabel(session),
@@ -1666,7 +1667,10 @@ function snapshotHistory(
   const base =
     !supportsSnapshotSequenceState ||
     (!oversized && (held.length <= MAX_SNAPSHOT_SEQUENCE_LENGTH || held.startsWith("\u001b[")))
-      ? { history: history + unfinishedSequenceReplay(held) }
+      ? (() => {
+          const replay = unfinishedSequenceReplay(held);
+          return { history: history + replay, trailingLength: replay.length };
+        })()
       : (() => {
           const state = terminalSequenceStateAfter(
             TERMINAL_SEQUENCE_GROUND,
@@ -1678,9 +1682,11 @@ function snapshotHistory(
             terminalSequenceStateAfter(prefixState, history) === TERMINAL_SEQUENCE_GROUND
               ? history
               : history + STRING_TERMINATOR;
-          return state === TERMINAL_SEQUENCE_GROUND
-            ? { history: closedHistory }
-            : { history: closedHistory, historySequenceState: state };
+          return {
+            history: closedHistory,
+            trailingLength: closedHistory.length - history.length,
+            ...(state === TERMINAL_SEQUENCE_GROUND ? {} : { historySequenceState: state }),
+          };
         })();
   if (maxHistoryBytes === undefined) {
     return base;

@@ -16,6 +16,7 @@ import { environmentSession, sessionHasScope } from "~/state/session";
 import { terminalEnvironment } from "~/state/terminal";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "~/terminalUiStateStore";
 import { isThreadPopoutFocused, revealThreadPopout } from "~/threadPopoutStore";
+import { CommandNotificationLedger } from "./commandNotificationLedger";
 
 function enabled() {
   const settings = getClientSettings();
@@ -85,18 +86,22 @@ export function commandNotifications(
   active: () => Partial<ScopedThreadRef>,
 ) {
   const stops = new Map<EnvironmentId, () => void>();
+  const ledger = new CommandNotificationLedger();
   const watch = (environmentId: EnvironmentId) => {
     const session = environmentSession.sessionStateAtom(environmentId);
     const allowed = () =>
       enabled() && sessionHasScope(registry.get(session), AuthTerminalReadScope);
     let stop: (() => void) | undefined;
+    let epoch = 0;
     const sync = () => {
       if (!allowed()) {
+        epoch += 1;
         stop?.();
         stop = undefined;
         return;
       }
       if (stop) return;
+      const watchEpoch = ++epoch;
       const feed = terminalEnvironment.metadata({ environmentId, input: null });
       let previous: Map<string, string | undefined> | undefined;
       const update = () => {
@@ -113,13 +118,23 @@ export function commandNotifications(
           if (result.startedAt < since) continue;
           const ref = { environmentId, threadId: ThreadId.make(terminal.threadId) };
           if (foreground(ref, terminalId, active())) continue;
+          const dedupKey = JSON.stringify([
+            environmentId,
+            terminal.threadId,
+            terminalId,
+            since,
+            result.id,
+          ]);
+          if (ledger.has(dedupKey)) continue;
           void getMessages()
             .then((m) => {
               if (
                 !stop ||
+                watchEpoch !== epoch ||
                 !allowed() ||
                 since !== getClientSettings().terminalCommandBlocksSince ||
-                foreground(ref, terminalId, active())
+                foreground(ref, terminalId, active()) ||
+                !ledger.claim(dedupKey)
               )
                 return;
               const number = terminalNumber(terminalId);
@@ -130,7 +145,8 @@ export function commandNotifications(
               });
               notification.onclick = () => {
                 notification.close();
-                if (stop && allowed() && previous?.has(key)) reveal(router, ref, terminalId);
+                if (stop && watchEpoch === epoch && allowed() && previous?.get(key) === result.id)
+                  reveal(router, ref, terminalId);
               };
             })
             .catch(() => undefined);

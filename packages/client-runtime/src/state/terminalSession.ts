@@ -241,6 +241,13 @@ export function applyTerminalAttachStreamEvent(
         event.snapshot.sessionGeneration !== undefined &&
         current.sessionGeneration === event.snapshot.sessionGeneration
       ) {
+        if (
+          event.snapshot.sequence !== undefined &&
+          current.lastSequence !== null &&
+          event.snapshot.sequence < current.lastSequence
+        ) {
+          return { ...current, attachGeneration: current.attachGeneration + 1 };
+        }
         const alreadyApplied =
           event.snapshot.sequence !== undefined &&
           current.lastSequence !== null &&

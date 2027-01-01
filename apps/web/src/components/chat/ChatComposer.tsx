@@ -5110,8 +5110,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           !canInsertComposerText
         )
           return false;
+        // A late attach must edit the destination thread's current draft, even before the
+        // editor ref catches up after a thread switch.
+        const prompt = readComposerDraftPrompt(composerDraftTarget);
+        if (prompt === null) return false;
+        if (promptRef.current !== prompt) promptRef.current = prompt;
         if (!previous) return insertComposerTextAtEndStable(text);
-        const prompt = promptRef.current;
         const start = prompt.indexOf(previous);
         if (start < 0 || prompt.lastIndexOf(previous) !== start) return false;
         return applyPromptReplacementStable(start, start + previous.length, text, {
