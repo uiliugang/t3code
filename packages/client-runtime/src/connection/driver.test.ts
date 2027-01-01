@@ -11,6 +11,7 @@ import * as Ref from "effect/Ref";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { probeRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
@@ -34,6 +35,7 @@ import {
   type ConnectionCredential,
   type ConnectionRoute,
 } from "./catalog.ts";
+import * as Connectivity from "./connectivity.ts";
 import * as ConnectionCredentialStore from "./credentialStore.ts";
 import * as ConnectionDriver from "./driver.ts";
 import {
@@ -46,6 +48,16 @@ import {
   type PreparedConnection,
 } from "./model.ts";
 import * as ConnectionResolver from "./resolver.ts";
+import * as ConnectionWakeups from "./wakeups.ts";
+
+const makeDriver = ConnectionDriver.make.pipe(
+  Effect.provide(
+    Layer.merge(
+      Connectivity.layer({ status: Effect.succeed("online" as const), changes: Stream.empty }),
+      ConnectionWakeups.layer({ changes: Stream.empty }),
+    ),
+  ),
+);
 
 const makeTestAuthorizationLayer = () => {
   const tokens = new Map<EnvironmentId, TokenStore.RemoteDpopAccessToken>();
@@ -177,7 +189,7 @@ describe("ConnectionDriver", () => {
       Effect.gen(function* () {
         const learned = learnedRoute("lan", "http://192.168.0.1:3773");
         let relayCalls = 0;
-        const driver = yield* ConnectionDriver.make.pipe(
+        const driver = yield* makeDriver.pipe(
           Effect.provide(
             Layer.mergeAll(
               Layer.mock(NoiseConnections)({
@@ -215,7 +227,7 @@ describe("ConnectionDriver", () => {
         const learned = learnedRoute("lan", "http://192.168.0.1:3773");
         const endpoints: Array<{ httpBaseUrl: string; wsBaseUrl: string } | undefined> = [];
         let prepareCalls = 0;
-        const driver = yield* ConnectionDriver.make.pipe(
+        const driver = yield* makeDriver.pipe(
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(NoiseConnections, {
@@ -262,7 +274,7 @@ describe("ConnectionDriver", () => {
       Effect.gen(function* () {
         const pinned = new Uint8Array(32).fill(5);
         const endpoints: Array<NoiseEndpointOverride | undefined> = [];
-        const driver = yield* ConnectionDriver.make.pipe(
+        const driver = yield* makeDriver.pipe(
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(NoiseConnections, {
@@ -305,7 +317,7 @@ describe("ConnectionDriver", () => {
         for (const probe of ["ready", "refused", "unprepared"] as const) {
           let prepareCalls = 0;
           let probeCalls = 0;
-          const driver = yield* ConnectionDriver.make.pipe(
+          const driver = yield* makeDriver.pipe(
             Effect.provide(
               Layer.mergeAll(
                 Layer.succeed(NoiseConnections, {
@@ -344,7 +356,7 @@ describe("ConnectionDriver", () => {
       Effect.gen(function* () {
         const learned = learnedRoute("lan", "http://192.168.0.1:3773");
         let prepareCalls = 0;
-        const driver = yield* ConnectionDriver.make.pipe(
+        const driver = yield* makeDriver.pipe(
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(NoiseConnections, {
@@ -384,7 +396,7 @@ describe("ConnectionDriver", () => {
             ),
           ),
         );
-        const driver = yield* ConnectionDriver.make.pipe(
+        const driver = yield* makeDriver.pipe(
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(NoiseConnections, {
@@ -431,7 +443,7 @@ describe("ConnectionDriver", () => {
             approvalMethod: "host-cli",
             hop: "server",
           });
-          const driver = yield* ConnectionDriver.make.pipe(
+          const driver = yield* makeDriver.pipe(
             Effect.provide(
               Layer.mergeAll(
                 Layer.mock(NoiseConnections)({
@@ -479,7 +491,7 @@ describe("ConnectionDriver", () => {
           detail: "Noise required",
         });
         let prepareCalls = 0;
-        const driver = yield* ConnectionDriver.make.pipe(
+        const driver = yield* makeDriver.pipe(
           Effect.provide(
             Layer.mergeAll(
               Layer.mock(NoiseConnections)({
@@ -532,7 +544,7 @@ describe("ConnectionDriver", () => {
           () => Effect.fail(error),
           () => Effect.succeed(new Uint8Array(32)),
         ]) {
-          const driver = yield* ConnectionDriver.make.pipe(
+          const driver = yield* makeDriver.pipe(
             Effect.provide(
               Layer.mergeAll(
                 Layer.succeed(NoiseConnections, { readPin, open: () => Effect.fail(error) }),
@@ -556,7 +568,7 @@ describe("ConnectionDriver", () => {
   it.effect("reports preparing before each route it prepares", () =>
     Effect.gen(function* () {
       const stages = yield* Ref.make<ReadonlyArray<string>>([]);
-      const driver = yield* ConnectionDriver.make.pipe(
+      const driver = yield* makeDriver.pipe(
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(ConnectionResolver.ConnectionResolver)({

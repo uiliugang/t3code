@@ -7,6 +7,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { AtomRegistry } from "effect/reactivity";
 import { afterEach, vi } from "vite-plus/test";
@@ -15,6 +16,7 @@ import * as ManagedRelay from "./managedRelay.ts";
 import {
   createManagedRelaySession,
   deregisterManagedRelayEnvironment,
+  managedRelayCredentialWakeups,
   ManagedRelaySessionError,
   managedRelaySessionAtom,
   setManagedRelaySession,
@@ -211,6 +213,12 @@ describe("createManagedRelayQueryManager", () => {
 
   it.effect("updates the token provider without replacing a same-account session", () =>
     Effect.gen(function* () {
+      const wakeups: string[] = [];
+      yield* managedRelayCredentialWakeups(registry).pipe(
+        Stream.runForEach((reason) => Effect.sync(() => wakeups.push(reason))),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("1 millis");
       const firstRead = vi.fn(() => Promise.resolve<string | null>(null));
       setManagedRelaySession(registry, {
         accountId: "account-1",
@@ -230,6 +238,13 @@ describe("createManagedRelayQueryManager", () => {
       expect(yield* firstSession!.readClerkToken()).toBe("refreshed-token");
       expect(firstRead).toHaveBeenCalledTimes(1);
       expect(secondRead).toHaveBeenCalledTimes(1);
+      yield* TestClock.adjust("1 millis");
+      expect(wakeups).toEqual(["credentials-loaded"]);
+
+      setManagedRelaySession(registry, { accountId: "account-2", readClerkToken: secondRead });
+      setManagedRelaySession(registry, null);
+      yield* TestClock.adjust("1 millis");
+      expect(wakeups).toEqual(["credentials-loaded", "credentials-changed", "credentials-changed"]);
     }),
   );
 

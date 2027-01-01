@@ -1,7 +1,8 @@
+import { hasRelayRoute } from "@t3tools/client-runtime/connection";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import * as SplashScreen from "expo-splash-screen";
-import { Dimensions, Platform } from "react-native";
+import { AppState, Dimensions, Platform } from "react-native";
 
 import { environmentCatalog } from "./connection/catalog";
 import { prewarmDpopProofKeyPair } from "./features/cloud/dpop";
@@ -13,6 +14,7 @@ import { appAtomRegistry } from "./state/atom-registry";
 import { mobilePreferencesAtom } from "./state/preferences";
 import { shellCachesReadAtom } from "./state/shell";
 import { tagCachesReadAtom } from "./state/tags";
+import { setThreadListBackgrounded } from "./state/thread-list-updates";
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
@@ -77,7 +79,18 @@ function startRememberedThreadPreopen(): () => void {
   return stop;
 }
 
+// Android suspends JS timers in the background. Flush any group while timers still run.
+function watchThreadListBackground(): () => void {
+  if (Platform.OS !== "android") return () => {};
+  const onChange = (state: string | null | undefined) =>
+    setThreadListBackgrounded(state === "background");
+  onChange(AppState.currentState);
+  const subscription = AppState.addEventListener("change", onChange);
+  return () => subscription.remove();
+}
+
 const startupDisposers = [
+  watchThreadListBackground(),
   // Mounts the connection catalog and fans out to each enabled environment's cached tags,
   // cached shell, and opening-session sync before App's UI module graph evaluates.
   appAtomRegistry.mount(tagCachesReadAtom),
@@ -132,8 +145,16 @@ export function waitForEarlyStartup(): Promise<void> {
       unsubCatalog = null;
       let hasEnabled = false;
       for (const entry of catalog.entries.values()) {
-        if (entry.enabled) {
-          hasEnabled = true;
+        if (!entry.enabled) continue;
+        hasEnabled = true;
+        if (hasRelayRoute(entry)) {
+          // The catalog's runtime has finished reading the personal relay selection. Start the
+          // same account and draft restore as the provider before the UI graph occupies JS.
+          const { cloudClerk } =
+            require("./features/cloud/clerkInstance") as typeof import("./features/cloud/clerkInstance");
+          const { startMobileAccountOnce } =
+            require("./features/cloud/cloudAccountService") as typeof import("./features/cloud/cloudAccountService");
+          startMobileAccountOnce(cloudClerk);
           break;
         }
       }
