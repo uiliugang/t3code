@@ -1,3 +1,4 @@
+import { UndoChange } from "./SelectiveUndo";
 import type {
   AnnotationSide,
   CodeViewDiffItem,
@@ -38,6 +39,7 @@ interface DiffCommentAnnotationEntry {
 interface DiffCommentAnnotationGroup {
   entries: DiffCommentAnnotationEntry[];
   imagePath?: string;
+  undo?: { path: string; ranges: Array<{ start: number; count: number }> };
 }
 
 type DiffCommentLineAnnotation = DiffLineAnnotation<DiffCommentAnnotationGroup>;
@@ -90,6 +92,7 @@ function appendAnnotationEntry(
 }
 
 interface AnnotatableCodeViewProps {
+  undoHunks?: boolean;
   environmentId?: EnvironmentId | undefined;
   projectId?: ProjectId | null | undefined;
   codeViewKey: string;
@@ -117,11 +120,25 @@ interface AnnotatableCodeViewProps {
   renderImagePreview?: (path: string) => ReactNode;
 }
 
+function hunkChanges(hunk: FileDiffMetadata["hunks"][number]) {
+  let start = hunk.additionStart - (hunk.additionCount ? 1 : 0);
+  const ranges = [];
+  for (const segment of hunk.hunkContent) {
+    if (segment.type === "context") start += segment.lines;
+    else {
+      ranges.push({ start, count: segment.additions });
+      start += segment.additions;
+    }
+  }
+  return ranges;
+}
+
 interface DiffSelectionContext {
   item: CodeViewItem<DiffCommentAnnotationGroup>;
 }
 
 export function AnnotatableCodeView({
+  undoHunks,
   environmentId,
   projectId,
   codeViewKey,
@@ -240,7 +257,19 @@ export function AnnotatableCodeView({
           });
         }, []);
       const imagePath = imagePreviewPath?.(fileDiff) ?? null;
-      const annotations = [
+      const annotations: DiffCommentLineAnnotation[] = [
+        ...(undoHunks
+          ? fileDiff.hunks.map((hunk): DiffCommentLineAnnotation => ({
+              side: hunk.additionCount ? "additions" : "deletions",
+              lineNumber: hunk.additionCount
+                ? hunk.additionStart + hunk.additionCount - 1
+                : hunk.deletionStart + hunk.deletionCount - 1,
+              metadata: {
+                entries: [],
+                undo: { path: filePath, ranges: hunkChanges(hunk) },
+              },
+            }))
+          : []),
         ...persisted,
         ...(draftEntry && draft?.fileKey === fileKey ? [draftEntry] : []),
         ...(imagePath === null
@@ -254,7 +283,7 @@ export function AnnotatableCodeView({
         annotations,
         collapsed,
         version: fnv1a32(
-          `${fileVersion}:${collapsed ? "1" : "0"}:${imagePath ?? ""}:${annotations
+          `${fileVersion}:${undoHunks ? "undo" : ""}:${collapsed ? "1" : "0"}:${imagePath ?? ""}:${annotations
             .flatMap((annotation) =>
               annotation.metadata.entries.map(
                 (entry) => `${entry.id}:${entry.rangeLabel}:${entry.text}`,
@@ -338,6 +367,14 @@ export function AnnotatableCodeView({
         item.type === "diff" ? renderHeaderFilenameSuffix(item.fileDiff) : null
       }
       renderAnnotation={(...[annotation]) => {
+        if (annotation.metadata.undo) {
+          const { path, ranges } = annotation.metadata.undo;
+          return (
+            <div className="flex justify-end border-b px-2 py-1">
+              <UndoChange path={path} hunk={ranges} />
+            </div>
+          );
+        }
         if (annotation.metadata.imagePath !== undefined) {
           return renderImagePreview?.(annotation.metadata.imagePath) ?? null;
         }

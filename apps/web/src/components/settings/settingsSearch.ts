@@ -795,6 +795,13 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("remote browsing phone approval preview tunnel intranet")],
   },
   {
+    id: "selective-undo",
+    title: msg("Undo turn changes by file or hunk"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("diff restore unstaged changes"), "撤销 文件 代码块 差异 恢复"],
+  },
+  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
@@ -2468,6 +2475,7 @@ const SETTINGS_SUBSECTIONS = {
       "terminal-command-blocks",
       "terminal-command-notifications",
       "remote-browsing",
+      "selective-undo",
       "meituan-integration-beta",
     ],
   },
