@@ -254,6 +254,7 @@ function dropTarget(entry: LedgerEntry, column: LedgerColumn, p: Props): LedgerC
   if (entry.kind === "issue")
     return column === "pending" && mayStart(p, entry.issue) ? "delivery" : null;
   if (entry.kind === "delivery") {
+    if (workItemBlockedByVerification(entry.delivery.item)) return null;
     if (column === "pending") return p.canCreate ? "delivery" : null;
     return p.canCreate && entry.delivery.item.canDeferDelivery ? "pending" : "closed";
   }
@@ -621,7 +622,10 @@ function DeliveryRow({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const m = useMessages();
   const { item, track } = delivery;
+  const blockedByVerification = workItemBlockedByVerification(item);
+  const vBadge = item.verification ? verificationBadge(item.verification) : null;
   const summary = item.deliverySummary;
   const issue = item.issue;
   if (!summary || !issue) return null;
@@ -633,7 +637,10 @@ function DeliveryRow({
       summary.progress === "awaiting_release" ||
       summary.progress === "partially_released");
   const manage =
-    p.meituanEnabled && item.status !== "done" && canManageMeituanRelease(track, summary);
+    p.meituanEnabled &&
+    !blockedByVerification &&
+    item.status !== "done" &&
+    canManageMeituanRelease(track, summary);
   const active = summary.activeMcmThreadId !== undefined;
   const skip = manage && p.canSkipRelease && p.canRefreshDelivery;
   const busy = p.busyId !== null;
@@ -657,7 +664,7 @@ function DeliveryRow({
           onClick={() => p.onSkipRelease(delivery)}
         >{gt`Skip release & finish`}</MenuItem>
       ) : null}
-      {!pending && p.canCreate && item.canDeferDelivery ? (
+      {!pending && p.canCreate && item.canDeferDelivery && !blockedByVerification ? (
         <MenuItem disabled={busy} onClick={() => p.onMove(item, "todo")}>
           <Undo2Icon />
           {gt`Move back to pending`}
@@ -692,6 +699,11 @@ function DeliveryRow({
           {p.board ? null : source}
           <ProjectName name={project} />
           {!p.board && !pending ? stage : null}
+          {vBadge ? (
+            <Badge variant={vBadge.variant} size="sm">
+              {m(vBadge.label)}
+            </Badge>
+          ) : null}
           {summary.error ? (
             <span className="text-xs text-destructive-foreground">{gt`Needs refresh`}</span>
           ) : null}
@@ -740,7 +752,7 @@ function DeliveryRow({
               <Button
                 size="xs"
                 variant="ghost"
-                disabled={busy}
+                disabled={busy || blockedByVerification}
                 onClick={() => p.onMove(item, "in_progress")}
               >
                 {gt`Start delivery`}

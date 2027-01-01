@@ -46,6 +46,7 @@ import * as WorkItems from "./WorkItemService.ts";
 import * as Mcm from "./McmReleaseService.ts";
 import * as PlusRelease from "./PlusReleaseService.ts";
 import * as DeliveryCommitVerification from "./DeliveryCommitVerificationService.ts";
+import { verificationBlocksCompletion } from "./decide.ts";
 import {
   decideDelivery,
   isReleaseSkipped,
@@ -1241,6 +1242,7 @@ export const layer = Layer.effect(
         const current = yield* items.get(item.id);
         if (
           current.version !== item.version ||
+          verificationBlocksCompletion(current) ||
           current.delivery?.scope.confirmedRevision !== scope.revision
         )
           return { kind: "skipped" } as const;

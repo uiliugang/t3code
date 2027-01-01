@@ -42,49 +42,40 @@ export function VerifiedRuns({
   if (!supportsVerifiedRuns(config?.environment?.capabilities)) return null;
   const review = verificationReview(item);
   const evidence = item.submission?.verificationEvidence;
+  if (!item.verification && !evidence && !review.canStart) return null;
   return (
     <section className="space-y-3 border-t border-border/60 pt-3 text-xs">
       <h3 className="text-sm font-medium">{gt`Verified Runs`}</h3>
-      {item.delivery ? (
-        <p className="text-muted-foreground">{gt`Verified Runs are available only for local tasks without external delivery.`}</p>
-      ) : (
-        <>
-          {item.verification ? (
-            <RunDetails
-              key={item.verification.runId}
-              environmentId={environmentId}
-              summary={item.verification}
-              parent={review.reverifyParent}
-            />
-          ) : null}
-          {evidence ? (
-            <div className="space-y-1 rounded-md bg-muted/50 p-3 break-all">
-              <p className="font-medium">
-                {gt`Host verification`} · {new Date(evidence.verifiedAt).toLocaleString()}
-              </p>
-              <p data-privacy="title">
-                {gt`Specification`} <code>{evidence.specHash.slice(0, 12)}</code> · {gt`Candidate`}{" "}
-                <code>{evidence.manifest.candidateBundleSha.slice(0, 12)}</code>
-              </p>
-              {evidence.manifest.repoSnapshots.map((repo) => (
-                <p data-privacy="title" key={repo.repoKey}>
-                  <strong>{repo.repoKey}</strong> · {gt`Baseline`}{" "}
-                  <code>{repo.baselineTreeSha.slice(0, 8)}</code> → {gt`Candidate`}{" "}
-                  <code>{repo.candidateTreeSha.slice(0, 8)}</code>
-                  <code className="block text-muted-foreground">{repo.checkpointRef}</code>
-                </p>
-              ))}
-            </div>
-          ) : null}
-          {review.canStart ? (
-            <ConfigureVerification
-              key={item.specRevision}
-              environmentId={environmentId}
-              item={item}
-            />
-          ) : null}
-        </>
-      )}
+      {item.verification ? (
+        <RunDetails
+          key={item.verification.runId}
+          environmentId={environmentId}
+          summary={item.verification}
+          parent={review.reverifyParent}
+        />
+      ) : null}
+      {evidence ? (
+        <div className="space-y-1 rounded-md bg-muted/50 p-3 break-all">
+          <p className="font-medium">
+            {gt`Host verification`} · {new Date(evidence.verifiedAt).toLocaleString()}
+          </p>
+          <p data-privacy="title">
+            {gt`Specification`} <code>{evidence.specHash.slice(0, 12)}</code> · {gt`Candidate`}{" "}
+            <code>{evidence.manifest.candidateBundleSha.slice(0, 12)}</code>
+          </p>
+          {evidence.manifest.repoSnapshots.map((repo) => (
+            <p data-privacy="title" key={repo.repoKey}>
+              <strong>{repo.repoKey}</strong> · {gt`Baseline`}{" "}
+              <code>{repo.baselineTreeSha.slice(0, 8)}</code> → {gt`Candidate`}{" "}
+              <code>{repo.candidateTreeSha.slice(0, 8)}</code>
+              <code className="block text-muted-foreground">{repo.checkpointRef}</code>
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {review.canStart ? (
+        <ConfigureVerification key={item.specRevision} environmentId={environmentId} item={item} />
+      ) : null}
     </section>
   );
 }

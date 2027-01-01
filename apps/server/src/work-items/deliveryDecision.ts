@@ -6,6 +6,7 @@ import type {
   WorkItem,
   WorkItemDelivery,
 } from "@t3tools/contracts";
+import { verificationBlocksCompletion } from "./decide.ts";
 
 export function isReleaseSkipped(
   delivery: Pick<WorkItemDelivery, "scope" | "releaseSkippedRevision">,
@@ -91,10 +92,10 @@ export function isDeliveryCompleteAndSynced(delivery: WorkItemDelivery): boolean
 }
 
 export function resolveDeliveryWorkItemStatus(
-  item: Pick<WorkItem, "status" | "archived" | "acceptedAt">,
+  item: Pick<WorkItem, "status" | "archived" | "acceptedAt" | "submission" | "verification">,
   delivery: WorkItemDelivery,
 ): WorkItem["status"] {
-  if (item.archived) return item.status;
+  if (item.archived || verificationBlocksCompletion(item)) return item.status;
   const { decision, synced, completeAndSynced } = deliveryCompletion(delivery);
   if (completeAndSynced) return "done";
   if (

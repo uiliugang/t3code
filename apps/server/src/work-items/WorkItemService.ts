@@ -1437,10 +1437,10 @@ const make = Effect.gen(function* () {
       return yield* verificationStore.createRun(input);
     if (item.projectId !== input.projectId || item.specRevision !== input.specRevision)
       return yield* verificationConflict();
-    if (item.archived || item.status === "done" || item.delivery !== undefined)
+    if (item.archived || item.status === "done")
       return yield* new WorkItemError({
         code: "invalid_state",
-        message: "Verification requires an open task without an external delivery.",
+        message: "Verification requires an open task.",
       });
     if (
       item.executions.some(executionIsActive) ||
@@ -1515,7 +1515,6 @@ const make = Effect.gen(function* () {
       ["passed", "failed", "cancelled"].includes(run.status) ||
       item.archived ||
       item.status === "done" ||
-      item.delivery ||
       (run.mode === "verify_only" &&
         item.submission?.verificationEvidence?.runId !== run.parentRunId)
     )
@@ -2187,7 +2186,7 @@ const make = Effect.gen(function* () {
       .withPermits(1)(
         sql.withTransaction(
           Effect.gen(function* () {
-            const current = yield* readItem(id);
+            const current = yield* get(id);
             if (
               current.version !== expectedVersion ||
               current.delivery?.scope.revision !== delivery.scope.revision

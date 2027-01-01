@@ -21,6 +21,7 @@ import {
 import {
   supportsVerifiedRuns,
   verificationReview,
+  workItemBlockedByVerification,
   buildWorkItemContinuePrompt,
   selectWorkItemResultIds,
   workItemExecutionIsActive,
@@ -385,6 +386,8 @@ export function TaskDetail(props: {
   const gt = useGT();
   const config = useEnvironmentServerConfig(environmentId);
   const review = verificationReview(item);
+  const canAssign =
+    !item.archived && item.status !== "done" && !workItemBlockedByVerification(item);
   const active = item.executions.some(workItemExecutionIsActive);
   const openThread = (threadId: ThreadId, messageId?: string) => {
     if (messageId)
@@ -503,7 +506,7 @@ export function TaskDetail(props: {
           />
         ) : null}
       </Section>
-      {supportsVerifiedRuns(config?.environment.capabilities) && !item.delivery ? (
+      {supportsVerifiedRuns(config?.environment.capabilities) ? (
         <Section title={gt`Verified Runs`}>
           {item.verification ? (
             <VerifiedRun
@@ -522,13 +525,7 @@ export function TaskDetail(props: {
           <Button
             label={t("Add agents")}
             icon="plus"
-            disabled={
-              props.disabled ||
-              item.archived ||
-              review.active ||
-              item.status === "done" ||
-              (item.status === "in_review" && !!item.submission?.verificationEvidence)
-            }
+            disabled={props.disabled || !canAssign}
             onPress={() => setAssigning(!assigning)}
           />
           {active ? (
@@ -540,7 +537,7 @@ export function TaskDetail(props: {
             />
           ) : null}
         </View>
-        {assigning && !review.active ? (
+        {assigning && canAssign ? (
           <AgentAssignment
             environmentId={environmentId}
             item={item}
@@ -587,11 +584,7 @@ export function TaskDetail(props: {
               {!workItemExecutionIsActive(execution) && !item.archived && item.status !== "done" ? (
                 <Button
                   label={t("Retry agent")}
-                  disabled={
-                    props.disabled ||
-                    review.active ||
-                    (item.status === "in_review" && !!item.submission?.verificationEvidence)
-                  }
+                  disabled={props.disabled || !canAssign}
                   onPress={() =>
                     void props.run({
                       type: "start",

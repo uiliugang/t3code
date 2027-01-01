@@ -19,6 +19,7 @@ import {
   formatStalePlanLabel,
   parseMcmPlanIdInput,
   pullRequestLabel,
+  workItemBlockedByVerification,
   workItemExecutionIsActive,
 } from "@t3tools/client-runtime/work-item";
 import { useState } from "react";
@@ -121,6 +122,8 @@ export function RequirementDeliveryPanel({
       workItemExecutionIsActive(execution),
   );
   const activeMcmThreadId = activeMcmExecution?.threadId ?? summary?.activeMcmThreadId;
+  const releaseActionDisabled =
+    busyAction !== null || !enabled || workItemBlockedByVerification(item);
   const canManageRelease =
     enabled &&
     !item.archived &&
@@ -144,7 +147,7 @@ export function RequirementDeliveryPanel({
     setBusyAction(null);
   };
   const handleCreateMcm = async () => {
-    if (!canCreateMcm || busyAction !== null || !enabled) return;
+    if (!canCreateMcm || releaseActionDisabled) return;
     setBusyAction("create_mcm");
     const result = await createMcmPlan({ environmentId, input: { id: item.id } });
     setBusyAction(null);
@@ -156,7 +159,7 @@ export function RequirementDeliveryPanel({
     }
   };
   const handleSkipRelease = async () => {
-    if (!canSkipRelease || !canRefresh || busyAction !== null || !enabled) return;
+    if (!canSkipRelease || !canRefresh || releaseActionDisabled) return;
     setBusyAction("skip_release");
     const result = await mutate({
       environmentId,
@@ -544,7 +547,7 @@ export function RequirementDeliveryPanel({
                   <Button
                     size="sm"
                     variant="default"
-                    disabled={!canCreateMcm || busyAction !== null || !enabled}
+                    disabled={!canCreateMcm || releaseActionDisabled}
                     onClick={() => void handleCreateMcm()}
                   >
                     {busyAction === "create_mcm" ? <Spinner size="xs" /> : null}
@@ -554,7 +557,7 @@ export function RequirementDeliveryPanel({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!canSkipRelease || !canRefresh || busyAction !== null || !enabled}
+                  disabled={!canSkipRelease || !canRefresh || releaseActionDisabled}
                   onClick={() => void handleSkipRelease()}
                 >
                   {busyAction === "skip_release" ? <Spinner size="xs" /> : null}

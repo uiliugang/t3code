@@ -328,6 +328,21 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
   const item = task({
     status: "in_review",
     verification,
+    delivery: {
+      issue: {
+        provider: "github",
+        repository: "acme/app",
+        id: "1",
+        url: "https://github.com/acme/app/issues/1",
+      },
+      scope: {
+        revision: 1,
+        confirmedRevision: null,
+        requiredPullRequests: [],
+        changedServices: [],
+      },
+      evidence: { pullRequests: [], releases: [], planIds: [], anomaly: null },
+    },
     submission: {
       summary: "review",
       executionIds: [],
@@ -349,6 +364,10 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
     },
   });
   expect(verificationReview(item).canAccept).toBe(true);
+  expect(verificationReview(item).canStart).toBe(false);
+  expect(verificationReview({ ...item, submission: null, status: "in_progress" }).canStart).toBe(
+    true,
+  );
   const retry = {
     ...verification,
     status: "failed",
@@ -675,6 +694,22 @@ it("merges issue sources and local tasks without duplicating tracked issues", ()
     },
   };
   expect(requirementGroup(awaitingRelease.status, awaitingRelease.deliverySummary)).toBe("release");
+  const pendingReview = {
+    ...tracked,
+    status: "in_review" as const,
+    hasVerificationEvidence: true,
+    deliverySummary: {
+      ...awaitingRelease.deliverySummary,
+      progress: "delivery_complete" as const,
+      synced: true,
+    },
+  };
+  const byIssue = new Map([[issue.url, pendingReview]]);
+  expect(mergeRequirementEntries([result], [pendingReview], byIssue)[0]?.group).toBe("active");
+  expect(mergeRequirementEntries([], [pendingReview], byIssue)[0]?.group).toBe("active");
+  expect(
+    mergeRequirementEntries([], [{ ...pendingReview, status: "done" }], byIssue)[0]?.group,
+  ).toBe("done");
   expect(
     mergeRequirementEntries([], [awaitingRelease], new Map(), { issueState: "closed" }).map(
       (entry) => entry.key,

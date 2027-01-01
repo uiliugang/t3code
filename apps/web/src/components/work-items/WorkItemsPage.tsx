@@ -24,6 +24,7 @@ import {
 import { scopeThreadRef, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   verificationReview,
+  workItemBlockedByVerification,
   buildWorkItemContinuePrompt,
   selectWorkItemResultIds,
   prepareWorkItemCommandRetry,
@@ -428,6 +429,8 @@ function WorkItemDetails({
   const [artifacts, setArtifacts] = useState("");
   const [reviewNote, setReviewNote] = useState("");
   const review = verificationReview(item);
+  const canAssign =
+    !item.archived && item.status !== "done" && !workItemBlockedByVerification(item);
   const active = item.executions.some(workItemExecutionIsActive);
   const project = useProjects().find(
     (entry) => entry.environmentId === environmentId && entry.id === item.projectId,
@@ -467,14 +470,7 @@ function WorkItemDetails({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"
-          disabled={
-            !canOperate ||
-            busy ||
-            review.active ||
-            item.archived ||
-            item.status === "done" ||
-            (item.status === "in_review" && !!item.submission?.verificationEvidence)
-          }
+          disabled={!canOperate || busy || !canAssign}
           onClick={() => setAssigning(true)}
         >
           <PlusIcon />
@@ -706,14 +702,7 @@ function WorkItemDetails({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={
-                      !canOperate ||
-                      busy ||
-                      review.active ||
-                      item.archived ||
-                      item.status === "done" ||
-                      (item.status === "in_review" && !!item.submission?.verificationEvidence)
-                    }
+                    disabled={!canOperate || busy || !canAssign}
                     onClick={() =>
                       void run({
                         type: "start",
@@ -760,11 +749,7 @@ function WorkItemDetails({
         ))}
       </section>
       <VerifiedRuns environmentId={environmentId} item={item} />
-      {!review.active &&
-      !(item.status === "in_review" && item.submission?.verificationEvidence) &&
-      item.status !== "done" &&
-      !item.archived &&
-      !item.delivery ? (
+      {canAssign && !item.delivery ? (
         <section className="space-y-3 rounded-lg border border-border p-3">
           <h3 className="text-sm font-medium">{t("Submit for acceptance")}</h3>
           <p className="text-xs text-muted-foreground">
@@ -910,7 +895,7 @@ function WorkItemDetails({
           ) : null}
         </section>
       ) : null}
-      {assigning ? (
+      {assigning && canAssign ? (
         <AssignAgentsDialog
           environmentId={environmentId}
           item={item}
