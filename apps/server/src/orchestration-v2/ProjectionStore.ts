@@ -72,7 +72,6 @@ import type {
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
-  ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
 } from "@t3tools/contracts";
@@ -111,6 +110,7 @@ import {
   NodeId,
   ProjectId,
   ProviderInstanceId,
+  ProviderThreadId,
   ThreadWorkspaceRevision,
   ThreadPullRequestLink,
   ThreadPullRequestSnapshot,
@@ -943,6 +943,36 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+export interface RunCheckoutRun {
+  readonly id: RunId;
+  readonly rootNodeId: NodeId | null;
+  readonly providerThreadId: ProviderThreadId | null;
+}
+
+export interface RunCheckoutCommand {
+  readonly id: TurnItemId;
+  readonly ordinal: number;
+  readonly nodeId: NodeId | null;
+  readonly parentItemId: TurnItemId | null;
+  readonly providerThreadId: ProviderThreadId | null;
+  readonly input: string;
+  readonly cwd: string | null;
+  readonly exitCode: number | null;
+  readonly outputIndicatesFailure: boolean;
+}
+
+export interface RunCheckoutCommands {
+  readonly run: RunCheckoutRun | null;
+  readonly commands: ReadonlyArray<RunCheckoutCommand>;
+}
+
+export interface RunCheckoutNodeLineage {
+  readonly id: NodeId;
+  readonly parentNodeId: NodeId | null;
+  readonly kind: OrchestrationV2ExecutionNode["kind"];
+  readonly runId: RunId | null;
+}
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -1015,6 +1045,16 @@ export interface ProjectionStoreV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, ProjectionStoreV2Error>;
+  /** Run and completed command fields for checkout reconciliation, without full turn-item payloads. */
+  readonly getRunCheckoutCommands: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<RunCheckoutCommands, ProjectionStoreV2Error>;
+  /** Native node ancestry columns for one run, without decoding node payloads. */
+  readonly getRunNodeLineage: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<ReadonlyArray<RunCheckoutNodeLineage>, ProjectionStoreV2Error>;
 
   readonly getForkSourceRunIds: (
     threadId: ThreadId,
@@ -8965,6 +9005,132 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
     );
 
+    const getRunCheckoutCommands: ProjectionStoreV2Shape["getRunCheckoutCommands"] = Effect.fn(
+      "ProjectionStore.getRunCheckoutCommands",
+    )(
+      function* (threadId, runId) {
+        const runRows = yield* sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_runs
+          WHERE run_id = ${runId} AND +thread_id = ${threadId} LIMIT 1
+        `;
+        const runRow = runRows[0];
+        if (runRow === undefined) return { run: null, commands: [] };
+        const run = yield* decodeRunPayload(runRow.payload_json);
+        const rows = yield* sql<{
+          readonly turn_item_id: string;
+          readonly ordinal: number;
+          readonly node_id: string | null;
+          readonly parent_item_id: string | null;
+          readonly provider_thread_id: string | null;
+          readonly payload_valid: number;
+          readonly input_type: string | null;
+          readonly input: unknown;
+          readonly cwd: unknown;
+          readonly exit_code: unknown;
+          readonly output_indicates_failure: unknown;
+        }>`
+          SELECT
+            turn_item_id,
+            ordinal,
+            node_id,
+            parent_item_id,
+            provider_thread_id,
+            json_valid(payload_json) AS payload_valid,
+            CASE WHEN json_valid(payload_json) = 1 THEN json_type(payload_json, '$.input') END AS input_type,
+            CASE WHEN json_valid(payload_json) = 1 THEN json_extract(payload_json, '$.input') END AS input,
+            CASE WHEN json_valid(payload_json) = 1 THEN json_extract(payload_json, '$.cwd') END AS cwd,
+            CASE WHEN json_valid(payload_json) = 1 THEN json_extract(payload_json, '$.exitCode') END AS exit_code,
+            CASE WHEN json_valid(payload_json) = 1 THEN json_extract(payload_json, '$.outputIndicatesFailure') END AS output_indicates_failure
+          FROM orchestration_v2_projection_turn_items
+            INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+          WHERE thread_id = ${threadId} AND run_id = ${runId}
+            AND type = 'command_execution' AND status = 'completed'
+          ORDER BY ordinal ASC, turn_item_id ASC
+        `;
+        const command = (
+          item: Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>,
+        ): RunCheckoutCommand => ({
+          id: item.id,
+          ordinal: item.ordinal,
+          nodeId: item.nodeId,
+          parentItemId: item.parentItemId,
+          providerThreadId: item.providerThreadId,
+          input: item.input,
+          cwd: item.cwd ?? null,
+          exitCode: item.exitCode ?? null,
+          outputIndicatesFailure: item.outputIndicatesFailure === true,
+        });
+        const commands: RunCheckoutCommand[] = [];
+        for (const row of rows) {
+          if (
+            row.payload_valid !== 1 ||
+            row.input_type !== "text" ||
+            typeof row.input !== "string"
+          ) {
+            // Damaged payloads keep the full decode's error instead of being skipped silently.
+            const payloadRows = yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_turn_items
+              WHERE turn_item_id = ${row.turn_item_id} AND +thread_id = ${threadId} LIMIT 1
+            `;
+            const payloadRow = payloadRows[0];
+            if (payloadRow === undefined) continue;
+            const item = yield* decodeTurnItemPayload(payloadRow.payload_json);
+            if (item.type === "command_execution") commands.push(command(item));
+            continue;
+          }
+          commands.push({
+            id: TurnItemId.make(row.turn_item_id),
+            ordinal: row.ordinal,
+            nodeId: row.node_id === null ? null : NodeId.make(row.node_id),
+            parentItemId: row.parent_item_id === null ? null : TurnItemId.make(row.parent_item_id),
+            providerThreadId:
+              row.provider_thread_id === null
+                ? null
+                : ProviderThreadId.make(row.provider_thread_id),
+            input: row.input,
+            cwd: typeof row.cwd === "string" && row.cwd.length > 0 ? row.cwd : null,
+            exitCode: typeof row.exit_code === "number" ? row.exit_code : null,
+            outputIndicatesFailure:
+              row.output_indicates_failure === 1 || row.output_indicates_failure === true,
+          });
+        }
+        return {
+          run: {
+            id: run.id,
+            rootNodeId: run.rootNodeId,
+            providerThreadId: run.providerThreadId,
+          },
+          commands,
+        };
+      },
+      (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
+
+    const getRunNodeLineage: ProjectionStoreV2Shape["getRunNodeLineage"] = Effect.fn(
+      "ProjectionStore.getRunNodeLineage",
+    )(
+      function* (threadId, runId) {
+        const rows = yield* sql<{
+          readonly node_id: NodeId;
+          readonly parent_node_id: NodeId | null;
+          readonly kind: OrchestrationV2ExecutionNode["kind"];
+          readonly run_id: RunId | null;
+        }>`
+          SELECT node_id, parent_node_id, kind, run_id
+          FROM orchestration_v2_projection_nodes
+            INDEXED BY orchestration_v2_projection_nodes_thread_run_idx
+          WHERE thread_id = ${threadId} AND run_id = ${runId}
+        `;
+        return rows.map((row) => ({
+          id: row.node_id,
+          parentNodeId: row.parent_node_id,
+          kind: row.kind,
+          runId: row.run_id,
+        }));
+      },
+      (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
+
     const getProviderSwitchHistory: ProjectionStoreV2Shape["getProviderSwitchHistory"] = Effect.fn(
       "ProjectionStore.getProviderSwitchHistory",
     )(function* (threadId, runIds) {
@@ -16828,6 +16994,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getForkSourceRunIds: readOnReader(getForkSourceRunIds),
       getThreadRecords: (threadId, fields, filter) =>
         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),
+      getRunCheckoutCommands: readOnReader(getRunCheckoutCommands),
+      getRunNodeLineage: readOnReader(getRunNodeLineage),
       getRuntimeRequest: readOnReader(getRuntimeRequest),
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),

@@ -1,4 +1,4 @@
-import type { OrchestrationV2CheckpointScope, RunId, ThreadId } from "@t3tools/contracts";
+import type { NodeId, OrchestrationV2CheckpointScope, RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -84,49 +84,49 @@ const make = Effect.gen(function* () {
             return [];
           targets[0]!.checkoutPath = bound.checkoutRoot;
         }
-        const records = yield* projections.getThreadRecords(
-          threadId,
-          ["runs", "nodes", "turnItems"],
-          {
-            runIds: [runId],
-            nodeRunIds: [runId],
-            turnItemRunIds: [runId],
-            turnItemTypes: ["command_execution"],
-            turnItemStatuses: ["completed"],
-          },
-        );
-        const run = records.runs.find((item) => item.id === runId);
+        const { run, commands } = yield* projections.getRunCheckoutCommands(threadId, runId);
         if (!run) return [];
-        const nodes = new Map(records.nodes.map((node) => [node.id, node]));
-        for (const item of records.turnItems.toSorted(
-          (left, right) => left.ordinal - right.ordinal,
-        )) {
+        let nodes: Map<NodeId, ProjectionStore.RunCheckoutNodeLineage> | undefined;
+        const readNodes = Effect.fnUntraced(function* () {
+          if (nodes === undefined) {
+            nodes = new Map(
+              (yield* projections.getRunNodeLineage(threadId, runId)).map((node) => [
+                node.id,
+                node,
+              ]),
+            );
+          }
+          return nodes;
+        });
+        for (const item of commands) {
           if (
-            item.type !== "command_execution" ||
-            item.runId !== runId ||
-            item.status !== "completed" ||
-            (item.exitCode !== undefined && item.exitCode !== 0) ||
+            (item.exitCode !== null && item.exitCode !== 0) ||
             item.outputIndicatesFailure ||
             (item.providerThreadId !== null &&
               run.providerThreadId !== null &&
               item.providerThreadId !== run.providerThreadId)
           )
             continue;
+          const changes = gitCheckoutChanges(item.input, item.cwd ?? scope.cwd, path);
+          if (changes.length === 0) continue;
           let rootCommand = item.nodeId === null && item.parentItemId === null;
-          let nodeId = item.nodeId;
-          const visited = new Set<typeof nodeId>();
-          while (nodeId !== null && !visited.has(nodeId)) {
-            visited.add(nodeId);
-            const node = nodes.get(nodeId);
-            if (!node || node.kind === "subagent" || node.runId !== runId) break;
-            if (node.id === run.rootNodeId) {
-              rootCommand = true;
-              break;
+          if (item.nodeId !== null) {
+            const nodeById = yield* readNodes();
+            let nodeId: NodeId | null = item.nodeId;
+            const visited = new Set<NodeId>();
+            while (nodeId !== null && !visited.has(nodeId)) {
+              visited.add(nodeId);
+              const node = nodeById.get(nodeId);
+              if (!node || node.kind === "subagent" || node.runId !== runId) break;
+              if (node.id === run.rootNodeId) {
+                rootCommand = true;
+                break;
+              }
+              nodeId = node.parentNodeId;
             }
-            nodeId = node.parentNodeId;
           }
           if (!rootCommand) continue;
-          for (const change of gitCheckoutChanges(item.input, item.cwd ?? scope.cwd, path)) {
+          for (const change of changes) {
             const from = yield* resolver
               .inspectIfRepository(change.cwd)
               .pipe(Effect.orElseSucceed(() => null));

@@ -13,7 +13,10 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ExecutionNode,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
@@ -493,5 +496,237 @@ it.effect("controls and replies read only their exact durable targets", () =>
         ),
       ),
     );
+  }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
+);
+
+it.effect("reads checkout commands and node lineage without decoding full payloads", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    yield* eventSink.write({ events: fixtureEvents(now) });
+    const rootNodeId = nodeId;
+    const toolNodeId = NodeId.make("node:control-reads:tool");
+    const subagentNodeId = NodeId.make("node:control-reads:subagent");
+    const nodePayload = (
+      id: NodeId,
+      parentNodeId: NodeId | null,
+      kind: OrchestrationV2ExecutionNode["kind"],
+    ): OrchestrationV2ExecutionNode => ({
+      id,
+      threadId,
+      runId,
+      parentNodeId,
+      rootNodeId,
+      kind,
+      status: "completed",
+      countsForRun: false,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: now,
+      completedAt: now,
+    });
+    for (const [index, payload] of [
+      nodePayload(rootNodeId, null, "root_turn"),
+      nodePayload(toolNodeId, rootNodeId, "tool_call"),
+      nodePayload(subagentNodeId, rootNodeId, "subagent"),
+    ].entries()) {
+      yield* store.apply({
+        id: EventId.make(`control:node:${index}`),
+        type: "node.updated",
+        threadId,
+        runId,
+        nodeId: payload.id,
+        driver,
+        occurredAt: now,
+        payload,
+      });
+    }
+    const largeOutput = "x".repeat(1024 * 1024);
+    const commandItem = (
+      ordinal: number,
+      overrides: Partial<
+        Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>
+      > = {},
+    ): Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }> => ({
+      id: TurnItemId.make(`command:${ordinal}`),
+      threadId,
+      runId,
+      nodeId: toolNodeId,
+      providerThreadId,
+      providerTurnId,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed",
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "command_execution",
+      input: `git checkout -b branch-${ordinal}`,
+      cwd: "/workspace",
+      exitCode: 0,
+      ...overrides,
+    });
+    for (const payload of [
+      commandItem(1, {
+        input: "git worktree add /tmp/large",
+        parentItemId: TurnItemId.make("item:parent"),
+        output: largeOutput,
+      }),
+      commandItem(2, {
+        input: "git worktree add /failed",
+        cwd: "/workspace/branch",
+        exitCode: 1,
+        nodeId: null,
+      }),
+      commandItem(3, {
+        input: "git checkout --detach",
+        cwd: "/workspace/detached",
+        outputIndicatesFailure: true,
+        providerThreadId: null,
+      }),
+      commandItem(4, {
+        input: "git worktree add /ignored",
+        status: "failed",
+      }),
+    ]) {
+      yield* store.apply({
+        id: EventId.make(`control:item:${payload.id}`),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        nodeId: payload.nodeId ?? undefined,
+        driver,
+        occurredAt: now,
+        payload,
+      });
+    }
+    const traceSql = () => {
+      const statements: Array<string> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            const query = span.attributes.get("db.query.text");
+            if (typeof query === "string") statements.push(query);
+          };
+          return span;
+        },
+      });
+      return { statements, tracer };
+    };
+    const commandTrace = traceSql();
+    const result = yield* store
+      .getRunCheckoutCommands(threadId, runId)
+      .pipe(Effect.withTracer(commandTrace.tracer));
+    assert.deepEqual(result.run, { id: runId, rootNodeId, providerThreadId });
+    assert.deepEqual(result.commands, [
+      {
+        id: TurnItemId.make("command:1"),
+        ordinal: 1,
+        nodeId: toolNodeId,
+        parentItemId: TurnItemId.make("item:parent"),
+        providerThreadId,
+        input: "git worktree add /tmp/large",
+        cwd: "/workspace",
+        exitCode: 0,
+        outputIndicatesFailure: false,
+      },
+      {
+        id: TurnItemId.make("command:2"),
+        ordinal: 2,
+        nodeId: null,
+        parentItemId: null,
+        providerThreadId,
+        input: "git worktree add /failed",
+        cwd: "/workspace/branch",
+        exitCode: 1,
+        outputIndicatesFailure: false,
+      },
+      {
+        id: TurnItemId.make("command:3"),
+        ordinal: 3,
+        nodeId: toolNodeId,
+        parentItemId: null,
+        providerThreadId: null,
+        input: "git checkout --detach",
+        cwd: "/workspace/detached",
+        exitCode: 0,
+        outputIndicatesFailure: true,
+      },
+    ]);
+    assert.isBelow(JSON.stringify(result).length, 4096);
+    const commandQuery = commandTrace.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_turn_items"),
+    );
+    assert.isDefined(commandQuery);
+    assert.notInclude(commandQuery, "SELECT payload_json");
+    assert.include(commandQuery, "orchestration_v2_projection_turn_items_thread_run_idx");
+    const commandPlan = yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${commandQuery}`,
+    );
+    assert.isTrue(
+      commandPlan.some((row) =>
+        row.detail.includes("orchestration_v2_projection_turn_items_thread_run_idx"),
+      ),
+    );
+    assert.deepEqual(yield* store.getRunCheckoutCommands(threadId, RunId.make("run:missing")), {
+      run: null,
+      commands: [],
+    });
+
+    const lineageTrace = traceSql();
+    const lineage = yield* store
+      .getRunNodeLineage(threadId, runId)
+      .pipe(Effect.withTracer(lineageTrace.tracer));
+    const byId = <T extends { readonly id: string }>(rows: ReadonlyArray<T>) =>
+      rows.toSorted((left, right) => left.id.localeCompare(right.id));
+    const expectedLineage: ReadonlyArray<ProjectionStore.RunCheckoutNodeLineage> = [
+      { id: rootNodeId, parentNodeId: null, kind: "root_turn", runId },
+      { id: toolNodeId, parentNodeId: rootNodeId, kind: "tool_call", runId },
+      { id: subagentNodeId, parentNodeId: rootNodeId, kind: "subagent", runId },
+    ];
+    assert.deepEqual(byId(lineage), byId(expectedLineage));
+    const lineageQuery = lineageTrace.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_nodes"),
+    );
+    assert.isDefined(lineageQuery);
+    assert.notInclude(lineageQuery, "payload_json");
+    const lineagePlan = yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${lineageQuery}`,
+    );
+    assert.isTrue(
+      lineagePlan.some((row) =>
+        row.detail.includes("orchestration_v2_projection_nodes_thread_run_idx"),
+      ),
+    );
+
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, node_id, provider_turn_id, parent_item_id,
+          ordinal, type, status, updated_at, payload_json)
+        VALUES ('command:malformed', ${threadId}, ${runId}, ${toolNodeId}, NULL, NULL,
+          9, 'command_execution', 'completed', ${DateTime.formatIso(now)}, '{')`;
+    const malformedTrace = traceSql();
+    const malformed = yield* store
+      .getRunCheckoutCommands(threadId, runId)
+      .pipe(Effect.withTracer(malformedTrace.tracer), Effect.flip);
+    assert.instanceOf(malformed, ProjectionStore.ProjectionStoreReadError);
+    assert.isTrue(
+      malformedTrace.statements.some((statement) =>
+        statement.includes("SELECT payload_json FROM orchestration_v2_projection_turn_items"),
+      ),
+    );
+    yield* sql`UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = '{"input":1}' WHERE turn_item_id = 'command:malformed'`;
+    const nonTextInput = yield* store.getRunCheckoutCommands(threadId, runId).pipe(Effect.flip);
+    assert.instanceOf(nonTextInput, ProjectionStore.ProjectionStoreReadError);
   }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
 );
