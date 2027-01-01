@@ -53,21 +53,30 @@ export function BookmarkHostView(props: HostProps) {
   if (!enabled) return props.children;
   return <Connected {...props} />;
 }
-function useCanOpenBookmarks(environmentId: EnvironmentId) {
+function useBookmarkAccess(environmentId: EnvironmentId) {
   const allowed = useAtomValue(projectEnvironment.messageBookmarks.permissionAtom(environmentId));
   const live = useAtomValue(environmentSession.transportSessionAtom(environmentId), (r) =>
     Option.isSome(AsyncResult.getOrElse(r, () => Option.none())),
   );
-  return allowed && live;
+  return { allowed, live };
 }
+type ActiveProps = HostProps & { sessionId: string | null; live: boolean };
 function Connected(props: HostProps) {
   const { environmentId } = props;
   const sessionId = useEnvironmentSessionId(environmentId);
-  if (!useCanOpenBookmarks(environmentId)) return props.children;
-  return <Active key={[environmentId, sessionId, props.threadId].join("/")} {...props} />;
+  const { allowed, live } = useBookmarkAccess(environmentId);
+  if (!allowed) return props.children;
+  return (
+    <Active
+      key={[environmentId, sessionId, props.threadId].join("/")}
+      {...props}
+      sessionId={sessionId}
+      live={live}
+    />
+  );
 }
-function Active(props: HostProps) {
-  const { environmentId, standalone } = props;
+function Active(props: ActiveProps) {
+  const { environmentId, sessionId, standalone } = props;
   const run = useAtomCommand(projectEnvironment.messageBookmarks, { reportFailure: false });
   const quote = useStableCallback(
     (citation: Parameters<BookmarkHost["quote"]>[0], signal: AbortSignal) =>
@@ -79,6 +88,7 @@ function Active(props: HostProps) {
     return new BookmarkShelf({
       threadId: props.threadId,
       environmentId,
+      sessionId,
       async request(input, signal) {
         const result = await run({ environmentId, input }, { signal });
         return result._tag === "Success" ? result.value : null;
@@ -96,6 +106,7 @@ function Active(props: HostProps) {
           environmentId,
           item,
           requestThreadMessageJump(scopedThreadKey(environmentId, threadId), messageId),
+          sessionId,
         );
         select({ name: "Thread", params: { environmentId, threadId } });
       },
@@ -108,6 +119,10 @@ function Active(props: HostProps) {
     if (standalone) shelf.open();
     return stop;
   }, [shelf, standalone]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs an external bookmark store with connection liveness.
+  useLayoutEffect(() => {
+    shelf.setConnected(props.live);
+  }, [shelf, props.live]);
   const gt = useGT();
   const labels: BookmarkLabels = {
     failed: gt`Could not save your changes.`,
@@ -237,7 +252,9 @@ function Entry({
   environmentId: EnvironmentId;
   threadId?: ThreadId | undefined;
 }) {
-  if (!useCanOpenBookmarks(environmentId)) return <OfflineEntry />;
+  const { allowed, live } = useBookmarkAccess(environmentId);
+  if (!live) return <OfflineEntry />;
+  if (!allowed) return null;
   return <AvailableEntry environmentId={environmentId} threadId={threadId} />;
 }
 function OfflineEntry() {
@@ -328,6 +345,7 @@ function Actions({
     </>
   );
 }
+const noopSubscribe = () => () => {};
 export function MobileBookmarkSource({
   messageId,
   threadId,
@@ -340,10 +358,15 @@ export function MobileBookmarkSource({
   text: string;
 }) {
   const shelf = use(ShelfContext);
+  const status = useSyncExternalStore(shelf ? shelf.subscribe : noopSubscribe, () =>
+    shelf ? shelf.snapshot().status : "locked",
+  );
   const target = useSyncExternalStore(subscribeBookmarkJump, getBookmarkJump);
   const position =
     shelf &&
     target &&
+    status === "ready" &&
+    target.sessionId === shelf.host.sessionId &&
     target.environmentId === shelf.host.environmentId &&
     target.threadId === threadId &&
     target.messageId === messageId

@@ -14,11 +14,13 @@ import {
 } from "./threadMessageJump.ts";
 import {
   BookmarkShelf,
+  bookmarkControls,
   bookmarkMatches,
   clearBookmarkJump,
   getBookmarkJump,
   requestBookmarkJump,
   type BookmarkHost,
+  type BookmarkLabels,
 } from "./messageBookmarks.ts";
 
 const item: MessageBookmark = {
@@ -198,5 +200,199 @@ it("clears the bookmark jump without cancelling a later navigation to the very s
   } finally {
     finishThreadMessageJump(key);
     vi.useRealTimers();
+  }
+});
+
+const labels = new Proxy({} as BookmarkLabels, {
+  get: (_target, key) => String(key),
+});
+const actionTexts = (shelf: BookmarkShelf) =>
+  bookmarkControls(shelf, shelf.snapshot(), labels).flatMap((row) =>
+    row.type === "action" ? [row.text] : [],
+  );
+
+it("keeps the owner's fields while hiding source and original actions during a disconnect", async () => {
+  let failure = false;
+  let readGate: PromiseWithResolvers<MessageBookmarkResult> | null = null;
+  const request = vi.fn<BookmarkHost["request"]>(async (input) => {
+    if (input.type === "read") return readGate ? readGate.promise : content;
+    if (failure) return null;
+    return input.type === "list" && input.cursor === list.cursor ? { type: "unchanged" } : list;
+  });
+  const { shelf, copy, quote, stop } = await setup(request);
+  try {
+    await shelf.use(item, "preview");
+    expect(shelf.snapshot().preview).toBe(content.text);
+    failure = true;
+    readGate = Promise.withResolvers<MessageBookmarkResult>();
+    const pending = shelf.use(item, "copy");
+    shelf.setConnected(false);
+    expect(shelf.snapshot()).toMatchObject({ status: "offline", preview: "", error: "offline" });
+    expect(shelf.snapshot().items[0]).toMatchObject({
+      title: "Review",
+      note: "first",
+      tags: "ops",
+      source: null,
+    });
+    const rows = bookmarkControls(shelf, shelf.snapshot(), labels);
+    expect(rows).toContainEqual(expect.objectContaining({ type: "text", text: "Review" }));
+    expect(rows).toContainEqual(expect.objectContaining({ type: "text", text: "first" }));
+    expect(rows).toContainEqual(expect.objectContaining({ type: "text", text: "ops" }));
+    expect(actionTexts(shelf)).toContain("retry");
+    for (const forbidden of ["preview", "jump", "copyText", "quote"])
+      expect(actionTexts(shelf)).not.toContain(forbidden);
+    expect(JSON.stringify(rows)).not.toContain("Private");
+    expect(JSON.stringify(rows)).not.toContain("Restricted");
+    readGate.resolve(content);
+    await pending;
+    expect(shelf.snapshot().preview).toBe("");
+    expect(shelf.snapshot().items[0]?.source).toBeNull();
+    expect(copy).not.toHaveBeenCalled();
+    expect(quote).not.toHaveBeenCalled();
+    const count = request.mock.calls.length;
+    await shelf.refresh();
+    expect(request).toHaveBeenCalledTimes(count);
+    shelf.change({ search: "first" });
+    expect(bookmarkMatches(shelf.snapshot())).toHaveLength(1);
+    shelf.change({ search: "Private" });
+    expect(bookmarkMatches(shelf.snapshot())).toHaveLength(0);
+    shelf.change({ search: "" });
+    failure = false;
+    readGate = null;
+    shelf.setConnected(true);
+    await shelf.refresh();
+    expect(shelf.snapshot()).toMatchObject({ status: "ready", preview: "" });
+    expect(shelf.snapshot().items[0]?.source?.project).toBe("Private");
+    expect(actionTexts(shelf)).toContain("preview");
+    expect(JSON.stringify(bookmarkControls(shelf, shelf.snapshot(), labels))).not.toContain(
+      "private source",
+    );
+    failure = true;
+    shelf.open();
+    await shelf.refresh();
+    expect(shelf.snapshot()).toMatchObject({ status: "offline", focus: "", error: "offline" });
+    expect(shelf.snapshot().items[0]).toMatchObject({ title: "Review", source: null });
+    const offlineRows = bookmarkControls(shelf, shelf.snapshot(), labels);
+    expect(offlineRows).toContainEqual(expect.objectContaining({ type: "input", label: "search" }));
+    expect(offlineRows).toContainEqual(
+      expect.objectContaining({
+        type: "action",
+        text: expect.stringMatching(/^Review · unavailable · /u),
+      }),
+    );
+    expect(JSON.stringify(offlineRows)).not.toContain("Private");
+    expect(JSON.stringify(offlineRows)).not.toContain("Restricted");
+    expect(offlineRows).not.toContainEqual(
+      expect.objectContaining({ type: "text", text: "empty" }),
+    );
+  } finally {
+    stop();
+  }
+});
+
+it("drops a delayed preview after access is revoked and keeps personal fields editable", async () => {
+  const gate = Promise.withResolvers<MessageBookmarkResult>();
+  let revoked = false;
+  let note = "first";
+  const edits: Array<Extract<Parameters<BookmarkHost["request"]>[0], { type: "edit" }>> = [];
+  const request = vi.fn<BookmarkHost["request"]>(async (input) => {
+    if (input.type === "read") return gate.promise;
+    if (input.type === "edit") {
+      edits.push(input);
+      note = input.note;
+      return { type: "ok" };
+    }
+    return {
+      ...list,
+      cursor: revoked ? "v2" : "v3",
+      items: [{ ...item, note, ...(revoked ? { source: null } : {}) }],
+    };
+  });
+  const { shelf, copy, quote, stop } = await setup(request);
+  try {
+    const preview = shelf.use(item, "preview");
+    revoked = true;
+    gate.resolve(content);
+    await preview;
+    expect(shelf.snapshot()).toMatchObject({ preview: "", error: "unavailable" });
+    expect(shelf.snapshot().items[0]).toMatchObject({
+      title: "Review",
+      note: "first",
+      tags: "ops",
+      source: null,
+    });
+    for (const forbidden of ["preview", "jump", "copyText", "quote"])
+      expect(actionTexts(shelf)).not.toContain(forbidden);
+    expect(JSON.stringify(bookmarkControls(shelf, shelf.snapshot(), labels))).not.toContain(
+      "Private",
+    );
+    expect(JSON.stringify(bookmarkControls(shelf, shelf.snapshot(), labels))).not.toContain(
+      "Restricted",
+    );
+    shelf.change({ search: "first" });
+    expect(bookmarkMatches(shelf.snapshot())).toHaveLength(1);
+    shelf.change({ search: "" });
+    const current = shelf.snapshot().items[0]!;
+    shelf.edit(current);
+    shelf.field("note", "changed");
+    await shelf.save();
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({ type: "edit", id: "bookmark", note: "changed" });
+    expect(copy).not.toHaveBeenCalled();
+    expect(quote).not.toHaveBeenCalled();
+    revoked = false;
+    await shelf.refresh();
+    expect(shelf.snapshot().status).toBe("ready");
+    expect(shelf.snapshot().items[0]?.source?.project).toBe("Private");
+    expect(shelf.snapshot().items[0]?.note).toBe("changed");
+    expect(shelf.snapshot().preview).toBe("");
+  } finally {
+    stop();
+  }
+});
+
+it("clears retained personal data and previews when the session is locked", async () => {
+  let locked = false;
+  const writes: Array<string | null> = [];
+  const request = vi.fn<BookmarkHost["request"]>(async (input) => {
+    if (locked) return { type: "locked" };
+    return input.type === "read" ? content : list;
+  });
+  const shelf = new BookmarkShelf({
+    environmentId: EnvironmentId.make("e"),
+    request,
+    copy: vi.fn(async () => true),
+    quote: vi.fn(async () => true),
+    jump: vi.fn(),
+    readProof: async () => "proof",
+    writeProof: async (value) => {
+      writes.push(value);
+    },
+  });
+  const ready = Promise.withResolvers<void>();
+  const unsubscribe = shelf.subscribe(() => {
+    if (shelf.snapshot().status === "ready") ready.resolve();
+  });
+  const stop = shelf.start();
+  await ready.promise;
+  unsubscribe();
+  shelf.open(item.id);
+  await shelf.refresh();
+  try {
+    await shelf.use(item, "preview");
+    expect(shelf.snapshot().preview).toBe(content.text);
+    locked = true;
+    await shelf.refresh();
+    expect(shelf.snapshot()).toMatchObject({ status: "locked", items: [], preview: "" });
+    expect(writes).toContain(null);
+    const rows = bookmarkControls(shelf, shelf.snapshot(), labels);
+    expect(actionTexts(shelf)).toContain("unlock");
+    expect(JSON.stringify(rows)).not.toContain("Review");
+    expect(JSON.stringify(rows)).not.toContain("first");
+    await shelf.refresh();
+    expect(shelf.snapshot().items).toEqual([]);
+    expect(shelf.snapshot().preview).toBe("");
+  } finally {
+    stop();
   }
 });

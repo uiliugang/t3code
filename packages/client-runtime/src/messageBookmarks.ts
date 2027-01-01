@@ -74,6 +74,7 @@ function bookmarkProjects(items: readonly MessageBookmark[]) {
 export type BookmarkHost = {
   threadId?: ThreadId | undefined;
   environmentId: EnvironmentId;
+  sessionId?: string | null | undefined;
   request: (
     input: MessageBookmarkInput,
     signal: AbortSignal,
@@ -85,6 +86,11 @@ export type BookmarkHost = {
   writeProof: (value: string | null) => Promise<void>;
 };
 
+const withoutSource = (item: MessageBookmark): MessageBookmark =>
+  item.source === null ? item : { ...item, source: null };
+const retainedProject = (items: readonly MessageBookmark[], project: string) =>
+  project && items.some((item) => (item.source?.projectId ?? "-") === project) ? project : "";
+
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 const simplify = (value: string) => value.replace(/\s+/gu, " ").trim();
 export class BookmarkShelf {
@@ -93,6 +99,7 @@ export class BookmarkShelf {
   private scope = new AbortController();
   private operation = new AbortController();
   private proof: Redacted.Redacted<string> | null = null;
+  private connected = true;
   private cursor = "";
   private target: (Target & { version: string }) | null = null;
   private pendingChoice: Pick<Choice, "kind" | "index"> | null = null;
@@ -119,6 +126,8 @@ export class BookmarkShelf {
     this.scope = new AbortController();
     this.operation = new AbortController();
     const scope = this.scope;
+    if (jump?.environmentId === this.host.environmentId && jump.sessionId !== this.host.sessionId)
+      clearBookmarkJump();
     this.set(initial);
     void this.host
       .readProof()
@@ -126,7 +135,8 @@ export class BookmarkShelf {
         if (scope.signal.aborted) return;
         if (!value) return this.set({ status: "locked" });
         this.proof = Redacted.make(value);
-        void this.refresh();
+        if (this.connected) void this.refresh();
+        else this.hideOffline();
       })
       .catch(() => {
         if (!scope.signal.aborted) this.set({ status: "locked", error: "offline" });
@@ -176,7 +186,7 @@ export class BookmarkShelf {
     this.set({ editing: true, fields: { title, note, tags }, error: null });
   };
   private async send(input: MessageBookmarkInput, signal: AbortSignal) {
-    if (signal.aborted || this.scope.signal.aborted) return null;
+    if (!this.connected || signal.aborted || this.scope.signal.aborted) return null;
     const gen = this.generation;
     const reply = await this.host.request(input, signal).catch(() => null);
     if (gen !== this.generation) return null;
@@ -184,24 +194,7 @@ export class BookmarkShelf {
     if (input.type === "list" && input.cursor !== this.cursor && reply?.type !== "locked")
       return null;
     if (reply === null) {
-      if (!this.proof) {
-        this.set({ status: "locked", error: "offline", busy: false });
-        return null;
-      }
-      this.cursor = "";
-      if (this.state.choice) {
-        const { kind, index } = this.state.choice;
-        this.pendingChoice = { kind, index };
-      }
-      this.set({
-        status: "offline",
-        items: [],
-        preview: "",
-        choices: [],
-        choice: null,
-        busy: false,
-        error: input.type === "edit" || input.type === "create" ? "failed" : "offline",
-      });
+      this.hideOffline(input.type === "create" || input.type === "edit" ? "failed" : "offline");
     } else if (reply.type === "locked") {
       this.generation++;
       this.refreshing = null;
@@ -209,6 +202,7 @@ export class BookmarkShelf {
       this.cursor = "";
       this.reset(this.state.open);
       this.set({ status: "locked", items: [], error: input.type === "unlock" ? "invalid" : null });
+      clearBookmarkJumpFor(this.host.environmentId);
       await this.host.writeProof(null).catch(() => undefined);
     }
     return reply;
@@ -243,13 +237,21 @@ export class BookmarkShelf {
       if (!reply || signal.aborted || reply.type === "ok") return;
     }
     this.target = null;
-    this.set({ error: "unavailable", choice: null, choices: [] });
+    this.cursor = "";
+    this.set({
+      project: "",
+      error: "unavailable",
+      preview: "",
+      choice: null,
+      choices: [],
+      items: this.state.items.map(withoutSource),
+    });
   }
   refresh = async () => {
     const signal = this.operation.signal;
     // A read or mutation needs a list started after it, even when a poll is in flight.
     while (this.refreshing && !signal.aborted) await this.refreshing;
-    if (signal.aborted || !this.proof || this.scope.signal.aborted) return;
+    if (!this.connected || signal.aborted || !this.proof || this.scope.signal.aborted) return;
     const pending = this.refreshOnce();
     this.refreshing = pending;
     try {
@@ -270,8 +272,14 @@ export class BookmarkShelf {
     const focused = reply.items.find((item) => item.id === this.state.focus);
     const previous = this.state.items.find((item) => item.id === this.state.focus);
     this.cursor = reply.cursor;
+    const restored = Boolean(focused?.source) && !previous?.source;
+    const error =
+      this.state.error === "offline" || (this.state.error === "unavailable" && restored)
+        ? null
+        : this.state.error;
     this.set({
       items: reply.items,
+      project: retainedProject(reply.items, this.state.project),
       status: "ready",
       ...(this.state.focus && !focused
         ? { error: "removed", editing: false, preview: "" }
@@ -280,19 +288,71 @@ export class BookmarkShelf {
               focused?.source && focused.source.version === previous?.source?.version
                 ? this.state.preview
                 : "",
-            error: this.state.error === "offline" ? null : this.state.error,
+            error,
           }),
     });
   }
+  setConnected(connected: boolean) {
+    if (this.scope.signal.aborted || this.connected === connected) return;
+    this.connected = connected;
+    if (connected) {
+      void this.refresh();
+      return;
+    }
+    this.hideOffline();
+  }
+  private hideOffline(error: Failure = "offline") {
+    this.operation.abort();
+    this.operation = new AbortController();
+    this.generation++;
+    this.refreshing = null;
+    clearBookmarkJumpFor(this.host.environmentId);
+    if (!this.proof) {
+      this.set({ status: "locked", error: "offline", busy: false });
+      return;
+    }
+    if (this.state.choice) {
+      const { kind, index } = this.state.choice;
+      this.pendingChoice = { kind, index };
+    } else if (!this.pendingChoice) {
+      this.target = null;
+    }
+    this.cursor = "";
+    const items = this.state.items.map(withoutSource);
+    this.set({
+      status: "offline",
+      items,
+      preview: "",
+      choices: [],
+      choice: null,
+      busy: false,
+      project: retainedProject(items, this.state.project),
+      error,
+    });
+  }
   private async act(input: MessageBookmarkInput) {
-    if (this.state.busy || !this.state.open || this.scope.signal.aborted) return null;
+    if (!this.connected || this.state.busy || !this.state.open || this.scope.signal.aborted)
+      return null;
     this.set({ busy: true, error: null });
     const signal = this.operation.signal;
     const reply = await this.send(input, signal);
     if (signal.aborted || !reply) return null;
     this.set({ busy: false });
     if (reply.type === "removed" || reply.type === "conflict" || reply.type === "unavailable") {
-      this.set({ error: reply.type, preview: "" });
+      if (reply.type !== "conflict") this.cursor = "";
+      const hideSource =
+        reply.type === "unavailable"
+          ? this.state.items.map(withoutSource)
+          : reply.type === "removed" && "id" in input
+            ? this.state.items.map((item) => (item.id === input.id ? withoutSource(item) : item))
+            : this.state.items;
+      this.set({
+        error: reply.type,
+        preview: "",
+        ...(reply.type === "unavailable" ? { choices: [], choice: null } : {}),
+        items: hideSource,
+        project: retainedProject(hideSource, this.state.project),
+      });
       await this.refresh();
       return null;
     }
@@ -379,6 +439,7 @@ export class BookmarkShelf {
   };
   use = async (item: MessageBookmark, action: "preview" | "copy" | "quote" | "jump") => {
     if (!this.proof || !item.source || this.state.busy || this.state.focus !== item.id) return;
+    if (this.state.status !== "ready") return;
     const signal = this.operation.signal;
     const reply = await this.act({ type: "read", proof: this.proof, id: item.id });
     if (signal.aborted || reply?.type !== "content") return;
@@ -386,6 +447,7 @@ export class BookmarkShelf {
     await this.refresh();
     if (signal.aborted) return;
     this.set({ busy: false });
+    if (this.state.status !== "ready") return;
     const latest = this.state.items.find((entry) => entry.id === item.id);
     if (
       !latest?.source ||
@@ -456,6 +518,7 @@ type Jump = Target &
   Pick<MessageBookmark, "kind" | "index"> & {
     environmentId: EnvironmentId;
     key: string;
+    sessionId?: string | null;
     cancelJump: (() => void) | undefined;
   };
 let jump: Jump | null = null;
@@ -476,20 +539,25 @@ export function clearBookmarkJump() {
   previous?.cancelJump?.();
   for (const listener of subscribers) listener();
 }
+function clearBookmarkJumpFor(environmentId: EnvironmentId) {
+  if (jump?.environmentId === environmentId) clearBookmarkJump();
+}
 export function requestBookmarkJump(
   environmentId: EnvironmentId,
   item: MessageBookmark,
   cancelJump?: () => void,
+  sessionId?: string | null,
 ) {
   if (!item.source) return;
   const { threadId, messageId } = item.source;
-  const next = {
+  const next: Jump = {
     environmentId,
     threadId,
     messageId,
     kind: item.kind,
     index: item.index,
     key: "bookmark-" + ++sequence,
+    ...(sessionId === undefined ? {} : { sessionId }),
     cancelJump,
   };
   jump = next;
@@ -569,13 +637,11 @@ export function bookmarkControls(
         update: (value) => shelf.field(field, value),
       });
     }
-    action(labels.save, shelf.save, true);
+    if (state.status === "ready") action(labels.save, shelf.save, true);
   };
   if (state.error) text(labels[state.error], true);
-  if (state.status === "loading") text(labels.loading);
-  else if (state.status === "offline") {
-    action(labels.retry, shelf.refresh);
-  } else if (state.status === "locked") {
+  else if (state.status === "offline") text(labels.offline, true);
+  if (state.status === "locked") {
     text(labels.welcome);
     rows.push({
       type: "input",
@@ -586,87 +652,96 @@ export function bookmarkControls(
     });
     action(labels.unlock, shelf.unlock, true);
     action(labels.newKey, shelf.register);
-  } else if (state.choices.length) {
-    if (state.choices.length > 1) {
-      text(labels.choose);
-      for (const choice of state.choices)
-        action(label(choice), () => shelf.change({ choice }), state.choice === choice);
-    }
-    if (state.choice) {
-      text(label(state.choice), true);
-      text(state.choice.text);
-      fields();
-    }
-    cancel();
-  } else if (state.focus) {
-    const item = state.items.find((value) => value.id === state.focus);
-    if (item) {
-      text([label(item), dateFormat.format(item.createdAt)].join(" · "), true);
-      text(
-        item.source
-          ? [item.source.project, item.source.thread, item.source.messageId].join(" / ")
-          : item.lost
-            ? labels.lost
-            : labels.unavailable,
-      );
-      text(item.title, true);
-      text(item.note);
-      text(item.tags);
-      if (state.removing) {
-        text(labels.confirm);
-        action(labels.remove, () => shelf.remove(item), true);
-        action(labels.cancel, () => shelf.change({ removing: false }));
-      } else if (state.editing) {
-        fields();
-        action(labels.cancel, () => shelf.change({ editing: false }));
-      } else {
-        if (item.source) {
-          text(state.preview);
-          action(labels.preview, () => shelf.use(item, "preview"));
-          action(labels.jump, () => shelf.use(item, "jump"));
-          action(labels.copyText, () => shelf.use(item, "copy"));
-          action(labels.quote, () => shelf.use(item, "quote"));
-        }
-        action(labels.edit, () => shelf.edit(item));
-        action(labels.remove, () => shelf.change({ removing: true }));
-      }
-    }
-    action(labels.back, () => shelf.open());
+  } else if (state.status === "loading" && !state.items.length) {
+    text(labels.loading);
   } else {
-    rows.push({
-      type: "input",
-      label: labels.search,
-      value: state.search,
-      update: (search) => shelf.change({ search }),
-      limit: 1024,
-    });
-    action(labels.all, () => shelf.change({ project: "" }), !state.project);
-    const projects = bookmarkProjects(state.items);
-    const names = Array.from(projects.values());
-    for (const [id, title] of projects) {
-      action(
-        title
-          ? names.indexOf(title) === names.lastIndexOf(title)
-            ? title
-            : [title, id].join(" · ")
-          : labels.unavailable,
-        () => shelf.change({ project: id }),
-        id === state.project,
-      );
+    if (state.status === "offline") action(labels.retry, shelf.refresh);
+    if (state.choices.length) {
+      if (state.choices.length > 1) {
+        text(labels.choose);
+        for (const choice of state.choices)
+          action(label(choice), () => shelf.change({ choice }), state.choice === choice);
+      }
+      if (state.choice) {
+        text(label(state.choice), true);
+        text(state.choice.text);
+        fields();
+      }
+      cancel();
+    } else if (state.focus) {
+      const item = state.items.find((value) => value.id === state.focus);
+      if (item) {
+        text([label(item), dateFormat.format(item.createdAt)].join(" · "), true);
+        text(
+          item.source
+            ? [item.source.project, item.source.thread, item.source.messageId].join(" / ")
+            : item.lost
+              ? labels.lost
+              : labels.unavailable,
+        );
+        text(item.title, true);
+        text(item.note);
+        text(item.tags);
+        if (state.removing) {
+          text(labels.confirm);
+          if (state.status === "ready") action(labels.remove, () => shelf.remove(item), true);
+          action(labels.cancel, () => shelf.change({ removing: false }));
+        } else if (state.editing) {
+          fields();
+          action(labels.cancel, () => shelf.change({ editing: false }));
+        } else {
+          if (item.source && state.status === "ready") {
+            text(state.preview);
+            action(labels.preview, () => shelf.use(item, "preview"));
+            action(labels.jump, () => shelf.use(item, "jump"));
+            action(labels.copyText, () => shelf.use(item, "copy"));
+            action(labels.quote, () => shelf.use(item, "quote"));
+          }
+          action(labels.edit, () => shelf.edit(item));
+          if (state.status === "ready")
+            action(labels.remove, () => shelf.change({ removing: true }));
+        }
+      }
+      action(labels.back, () => shelf.open());
+    } else if (state.status !== "offline" || state.items.length) {
+      rows.push({
+        type: "input",
+        label: labels.search,
+        value: state.search,
+        update: (search) => shelf.change({ search }),
+        limit: 1024,
+      });
+      action(labels.all, () => shelf.change({ project: "" }), !state.project);
+      const projects = bookmarkProjects(state.items);
+      const names = Array.from(projects.values());
+      for (const [id, title] of projects) {
+        action(
+          title
+            ? names.indexOf(title) === names.lastIndexOf(title)
+              ? title
+              : [title, id].join(" · ")
+            : labels.unavailable,
+          () => shelf.change({ project: id }),
+          id === state.project,
+        );
+      }
+      const items = bookmarkMatches(state);
+      if (!items.length) {
+        if (state.items.length) text(labels.noResults);
+        else if (state.status !== "offline") text(labels.empty);
+      }
+      for (const item of items) {
+        action(
+          [
+            item.title || label(item),
+            ...(item.source ? [item.source.project, item.source.thread] : [labels.unavailable]),
+            dateFormat.format(item.createdAt),
+          ].join(" · "),
+          () => shelf.open(item.id),
+        );
+      }
+      if (state.status === "ready") action(labels.lock, shelf.lock);
     }
-    const items = bookmarkMatches(state);
-    if (!items.length) text(state.items.length ? labels.noResults : labels.empty);
-    for (const item of items) {
-      action(
-        [
-          item.title || label(item),
-          ...(item.source ? [item.source.project, item.source.thread] : [labels.unavailable]),
-          dateFormat.format(item.createdAt),
-        ].join(" · "),
-        () => shelf.open(item.id),
-      );
-    }
-    action(labels.lock, shelf.lock);
   }
   return rows;
 }
