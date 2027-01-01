@@ -20,6 +20,8 @@ import {
   type VerificationReverifyInput,
   type VerificationRunActionInput,
   VerificationStartInput,
+  type VerificationSuggestSpecInput,
+  type VerificationSuggestSpecResult,
   type WorkItemError,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -29,6 +31,7 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -41,6 +44,7 @@ import {
   VerificationCommandApprovals,
   isVerificationError,
 } from "./VerificationCommandApprovals.ts";
+import * as Drafts from "./VerificationDrafts.ts";
 import * as Store from "./VerificationStore.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 import { decideVerificationAttempt } from "./decide.ts";
@@ -62,6 +66,9 @@ export class VerificationService extends Context.Service<
     readonly inspectProject: (
       input: VerificationInspectProjectInput,
     ) => Query<VerificationInspectProjectResult>;
+    readonly suggestSpec: (
+      input: VerificationSuggestSpecInput,
+    ) => Query<VerificationSuggestSpecResult>;
     readonly getRun: (input: VerificationGetRunInput) => Query;
     readonly listAttempts: (
       input: VerificationGetRunInput,
@@ -98,6 +105,7 @@ const make = Effect.gen(function* () {
   const tracks = yield* RepoTracks.make;
   const { checks, executor } = tracks;
   const reviewer = yield* Review.make;
+  const drafts = yield* Drafts.make;
   const fibers = yield* FiberMap.make<VerificationRunId, void, never>();
   const runLocks = yield* KeyedLock.make<VerificationRunId>();
   const updates = yield* PubSub.unbounded<VerificationRunId>();
@@ -1356,34 +1364,35 @@ const make = Effect.gen(function* () {
         ),
       );
     }),
+    suggestSpec: drafts.suggestSpec,
     inspectProject: Effect.fn("VerificationService.inspectProject")(function* ({ projectId }) {
       const approvedSpecs = yield* approvals
         .listApprovedForProject(projectId)
         .pipe(Effect.orElseSucceed(() => []));
-      return yield* executor.inspectProject(projectId).pipe(
-        Effect.match({
-          onSuccess: ({ repositories, ineligibleRepositories }) => ({
-            supportsBlindReview: true,
-            eligible: repositories.length > 0,
-            supportsRepoParticipants: true,
-            reason: repositories.length > 0 ? null : (ineligibleRepositories[0]?.reason ?? null),
-            repository:
-              repositories.length === 1
-                ? { repoKey: repositories[0]!.repoKey, repoIdentity: repositories[0]!.repoIdentity }
-                : null,
-            repositories,
-            supportsOptimization: true,
-            ...(ineligibleRepositories.length ? { ineligibleRepositories } : {}),
-            ...(approvedSpecs.length > 0 ? { approvedSpecs } : {}),
-          }),
-          onFailure: ({ message }) => ({
-            eligible: false,
-            reason: message,
-            repository: null,
-            ...(approvedSpecs.length > 0 ? { approvedSpecs } : {}),
-          }),
-        }),
-      );
+      const saved = approvedSpecs.length > 0 ? { approvedSpecs } : {};
+      const inspected = yield* executor.inspectProject(projectId).pipe(Effect.result);
+      if (Result.isFailure(inspected))
+        return { eligible: false, reason: inspected.failure.message, repository: null, ...saved };
+      const { repositories, ineligibleRepositories, sources } = inspected.success;
+      const single = repositories.length === 1 ? repositories[0] : undefined;
+      const templates = single
+        ? yield* drafts.inspectPresets(
+            sources.get(single.repoKey)!.identity.checkoutRoot,
+            single.repoKey,
+          )
+        : {};
+      return {
+        supportsBlindReview: true,
+        eligible: repositories.length > 0,
+        supportsRepoParticipants: true,
+        reason: repositories.length > 0 ? null : (ineligibleRepositories[0]?.reason ?? null),
+        repository: single ? { repoKey: single.repoKey, repoIdentity: single.repoIdentity } : null,
+        repositories,
+        supportsOptimization: true,
+        ...(ineligibleRepositories.length ? { ineligibleRepositories } : {}),
+        ...saved,
+        ...templates,
+      };
     }),
     getRun,
     listAttempts: Effect.fn("VerificationService.listAttempts")(function* (input) {

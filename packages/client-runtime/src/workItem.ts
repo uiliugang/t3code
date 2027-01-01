@@ -13,6 +13,7 @@ import {
   type VerificationAttempt,
   type VerificationCheckResult,
   type VerificationBudget,
+  type VerificationSuggestedDraft,
   type WorkItemVerificationSummary,
   type VerificationRunActionInput,
 } from "@t3tools/contracts";
@@ -887,9 +888,13 @@ export function verificationDefaults(name: string) {
   };
 }
 
-export function verificationDraftFromSpec(spec: VerificationSpec): VerificationDraft {
+export function verificationDraftFromSpec(
+  spec: VerificationSpec | VerificationSuggestedDraft,
+): VerificationDraft {
+  const approved = "repositories" in spec ? spec : undefined;
+  const multiRepo = approved && approved.repositories.length > 1 ? approved : undefined;
   return {
-    optimization: spec.optimization,
+    optimization: approved?.optimization,
     checks: spec.checks.map((check) => ({
       id: check.id,
       name: check.name,
@@ -900,21 +905,20 @@ export function verificationDraftFromSpec(spec: VerificationSpec): VerificationD
       mustContain: (check.outputGuards?.mustContain ?? []).join("\n"),
       mustNotContain: (check.outputGuards?.mustNotContain ?? []).join("\n"),
     })),
-    services: (spec.services ?? []).map((service) => ({ ...service, rowKey: service.id })),
-    protectedPaths:
-      spec.repositories.length === 1
-        ? spec.protectedPaths.map((entry) => entry.pattern).join("\n")
-        : "",
+    services: (approved?.services ?? []).map((service) => ({ ...service, rowKey: service.id })),
+    protectedPaths: multiRepo
+      ? ""
+      : spec.protectedPaths
+          .map((entry) => (typeof entry === "string" ? entry : entry.pattern))
+          .join("\n"),
     repositoryPatterns: new Map(
-      spec.repositories.length === 1
-        ? []
-        : spec.repositories.map(({ repoKey }) => [
-            repoKey,
-            spec.protectedPaths
-              .filter((rule) => rule.repoKey === repoKey)
-              .map((rule) => rule.pattern)
-              .join("\n"),
-          ]),
+      multiRepo?.repositories.map(({ repoKey }) => [
+        repoKey,
+        multiRepo.protectedPaths
+          .filter((rule) => rule.repoKey === repoKey)
+          .map((rule) => rule.pattern)
+          .join("\n"),
+      ]),
     ),
     protectBaselineTests: spec.protectBaselineTests,
     requireChanges: spec.requireChanges,

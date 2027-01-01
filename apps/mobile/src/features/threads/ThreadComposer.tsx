@@ -1174,6 +1174,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               {activeAddingSecret ? (
                 <ComposerAddSecretSheet
                   key={`${activeAddingSecret.environmentId}:${activeAddingSecret.draftKey}`}
+                  draftKey={activeAddingSecret.draftKey}
                   environmentId={activeAddingSecret.environmentId}
                   threadId={props.selectedThread.id}
                   takenNames={activeAddingSecret.takenNames}

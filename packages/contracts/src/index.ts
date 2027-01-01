@@ -75,6 +75,7 @@ export * from "./editor.ts";
 export * from "./project.ts";
 export * from "./projectFolders.ts";
 export * from "./workspace.ts";
+export * from "./parallelEdits.ts";
 export * from "./managedWorktrees.ts";
 export * from "./workspaceFolders.ts";
 export * from "./filesystem.ts";

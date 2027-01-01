@@ -1,6 +1,20 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
-import { ThreadId, type BotIconId } from "@t3tools/contracts";
-import { resolveThreadHeaderBotMenuAction } from "./ThreadHeader.logic";
+import { ExecutionEnvironmentCapabilities, ThreadId, type BotIconId } from "@t3tools/contracts";
+import { resolveThreadHeaderBotMenuAction, supportsThreadServerStop } from "./ThreadHeader.logic";
+
+it("requires a host that checks thread ownership before stopping a local server", () => {
+  const decode = Schema.decodeUnknownSync(ExecutionEnvironmentCapabilities);
+  const legacy = { repositoryIdentity: true, localServerStop: true };
+  expect(supportsThreadServerStop(decode(legacy))).toBe(false);
+  expect(supportsThreadServerStop(decode({ ...legacy, threadScopedLocalServerStop: false }))).toBe(
+    false,
+  );
+  expect(supportsThreadServerStop(decode({ threadScopedLocalServerStop: true }))).toBe(false);
+  expect(supportsThreadServerStop(decode({ ...legacy, threadScopedLocalServerStop: true }))).toBe(
+    true,
+  );
+});
 
 const THREAD_ID = ThreadId.make("thread-1");
 const BASE_LINEAGE = {

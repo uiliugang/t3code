@@ -1,6 +1,7 @@
 import {
   ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
   PROVIDER_DISPLAY_NAMES,
+  SKILL_REQUIRES_NEW_TURN_CODE,
   type ProviderDriverKind,
 } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
@@ -11,6 +12,9 @@ const GENERIC_ERROR_PREFIXES = [
   "Failed to dispatch orchestration command ",
   "Provider adapter failed while dispatching orchestration command ",
 ];
+
+export const SKILL_REQUIRES_NEW_TURN =
+  "Skills can't join a running turn; this message will run when the turn ends.";
 
 export const BACKGROUND_WORK_REFUSALS = {
   sessionChange:
@@ -27,6 +31,7 @@ const backgroundWorkRefusals: ReadonlySet<string> = new Set(
 
 /** Read from the text because command receipts replay a rejection as text alone. */
 export function dispatchErrorCode(detail: string | undefined): string | undefined {
+  if (detail === SKILL_REQUIRES_NEW_TURN) return SKILL_REQUIRES_NEW_TURN_CODE;
   return detail !== undefined && backgroundWorkRefusals.has(detail)
     ? ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE
     : undefined;

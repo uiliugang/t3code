@@ -70,6 +70,7 @@ import {
   threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useSendQueuedRun } from "./useSendQueuedRun";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatComposerHandle } from "./ChatComposer";
 import {
@@ -295,7 +296,7 @@ export function useQueuedRunEdit(input: {
     composerRef,
   } = input;
   const editQueuedRunCommand = useEditQueuedRunCommand();
-  const promoteQueuedRun = useAtomCommand(threadEnvironment.promoteQueuedRun);
+  const sendQueuedRun = useSendQueuedRun();
   const cancelQueuedRun = useAtomCommand(threadEnvironment.cancelQueuedRun);
   const editKey = scopedThreadKey(routeThreadRef);
   const storedEdit = useAtomValue(queuedRunEdits.atom)[editKey] ?? null;
@@ -595,14 +596,7 @@ export function useQueuedRunEdit(input: {
     ) {
       return;
     }
-    await promoteQueuedRun({
-      environmentId,
-      input: {
-        threadId: edited.threadId,
-        queuedRunId: edited.runId,
-        targetRunId: workflow.activeRun.id,
-      },
-    });
+    await sendQueuedRun(environmentId, edited.threadId, queued, workflow.activeRun);
   };
 
   const saveEdit = async (

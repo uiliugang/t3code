@@ -269,6 +269,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           clearedDraftSnapshot &&
         appAtomRegistry.get(fanoutSelectionsAtom) === submittedSelections;
       setThreadError(threadId, null);
+      const fanoutBatchId = randomUUID();
       const starts = Promise.all(
         targets.map(async (target) => {
           const retryKey = retryKeyFor(target);
@@ -353,6 +354,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   interactionMode: DEFAULT_INTERACTION_MODE,
                   bootstrap: {
                     createThread: {
+                      fanoutBatchId,
                       projectId: project.id,
                       title,
                       modelSelection: target.selection,

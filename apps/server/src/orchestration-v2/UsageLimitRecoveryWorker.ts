@@ -44,6 +44,8 @@ const makeSweep = Effect.gen(function* () {
       now,
       autoResume: preferences.autoResumeLimitedThreads,
       snooze: preferences.snoozeLimitedThreads,
+      includePendingResumes: !preferences.autoResumeLimitedThreads,
+      reconcileArmed: true,
     });
     let acted = false;
     for (const thread of candidates) {

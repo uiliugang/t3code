@@ -21,7 +21,9 @@ import {
   buildPrContentPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
+  buildVerificationDraftPrompt,
   buildWorkItemDraftPrompt,
+  VerificationDraftOutput,
 } from "./textGenerationPrompts.ts";
 import {
   sanitizeCommitSubject,
@@ -39,6 +41,9 @@ const TRANSCRIPTION_JSON_REPLY_INSTRUCTION =
 export type Operation =
   | Exclude<keyof ProviderTextGeneration, "runStructured">
   | "generateCodeProvenanceSummary";
+
+export const verificationDraftNeedsTextApi =
+  "Verification drafts require a text-only model API without tools or file access. Select a text generator in Settings → Providers.";
 
 export interface Request<S extends Schema.Top> {
   readonly operation: Operation;
@@ -107,8 +112,13 @@ export const decodeJsonReply = <S extends Schema.Top>(
   provider: string,
   text: string,
 ) => {
-  const decodeOutput = Schema.decodeEffect(fromLenientJson(request.outputSchema));
-  return decodeOutput(extractJsonObject(text)).pipe(
+  const strict = request.operation === "generateVerificationDraft";
+  const decodeOutput = strict
+    ? Schema.decodeEffect(Schema.fromJsonString(request.outputSchema), {
+        onExcessProperty: "error",
+      })
+    : Schema.decodeEffect(fromLenientJson(request.outputSchema));
+  return decodeOutput(strict ? text : extractJsonObject(text)).pipe(
     Effect.mapError(
       (cause) =>
         new TextGenerationError({
@@ -138,6 +148,8 @@ export function fromRunner(
   runner: Runner,
   options?: {
     readonly timesResponse?: boolean;
+    /** Only direct model API runners with no agent, tools, or filesystem access. */
+    readonly promptOnly?: boolean;
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
   },
@@ -298,6 +310,23 @@ export function fromRunner(
 
   return {
     runStructured: run,
+    generateVerificationDraft: Effect.fn(`${name}.generateVerificationDraft`)(function (input) {
+      if (!options?.promptOnly) {
+        return Effect.fail(
+          new TextGenerationError({
+            operation: "generateVerificationDraft",
+            detail: verificationDraftNeedsTextApi,
+          }),
+        );
+      }
+      return run({
+        operation: "generateVerificationDraft",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        prompt: buildVerificationDraftPrompt(input.context),
+        outputSchema: VerificationDraftOutput,
+      });
+    }),
     generateWorkItemDraft: Effect.fn(`${name}.generateWorkItemDraft`)(function (input) {
       return run({
         operation: "generateWorkItemDraft",

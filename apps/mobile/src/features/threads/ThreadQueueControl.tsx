@@ -12,6 +12,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { queuedSkillRestart } from "@t3tools/client-runtime/state/thread-execution";
 import { queuedRunMoves } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { findUserInvocableProviderSkill } from "@t3tools/client-runtime/providerSkills";
@@ -180,7 +181,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     },
     m,
   );
-  const promote = useAtomCommand(threadEnvironment.promoteQueuedRun, "promote queued message");
+  const promote = useAtomCommand(threadEnvironment.promoteQueuedRun, {
+    label: "promote queued message",
+    reportFailure: false,
+  });
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, "remove queued message");
   const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun, "reorder queued message");
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue, "resume queue");
@@ -266,11 +270,11 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     }
     const beforeRunId = movesFor(index).find(({ id }) => id === action)?.beforeRunId;
     if (action !== "steer" && action !== "remove" && beforeRunId === undefined) return;
-    if (action === "steer" && workspaceMissing) return;
+    if (action === "steer" && (!canOperate || workspaceMissing || editing?.runId === runId)) return;
     busyRef.current = true;
     setBusyAction({ runId, kind: action });
     void Haptics.selectionAsync();
-    const result =
+    let result =
       beforeRunId !== undefined
         ? await reorder({
             ...target,
@@ -290,6 +294,33 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                   },
                 })
               : null;
+    if (action === "steer" && result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const restart = queuedSkillRestart(
+        squashAtomCommandFailure(result),
+        workflow?.activeRun,
+        queuedRuns[index]?.message,
+        m,
+      );
+      if (restart && navigation.isFocused()) {
+        const confirmed = await new Promise<boolean>((resolve) => {
+          Dialog.confirm({
+            title: restart.title,
+            message: restart.message,
+            confirmText: gt`Stop and run skill`,
+            destructive: true,
+            onConfirm: () => resolve(true),
+            onCancel: () => resolve(false),
+          });
+        });
+        result =
+          confirmed && navigation.isFocused()
+            ? await promote({
+                ...target,
+                input: { threadId: target.threadId, queuedRunId: runId, ...restart.input },
+              })
+            : null;
+      }
+    }
     busyRef.current = false;
     setBusyAction(null);
     if (action !== "remove" && result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -374,7 +405,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         });
         const title =
           controls.displayText || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
-        const showSendNow = workflow?.canPromoteToSteer === true || workflow?.canSendNow === true;
+        const showSendNow =
+          canOperate && (workflow?.canPromoteToSteer === true || workflow?.canSendNow === true);
         const isSteeringRun = busyAction?.runId === run.id && busyAction.kind === "steer";
         const showActionRow = showSendNow;
         return (

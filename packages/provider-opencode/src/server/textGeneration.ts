@@ -21,6 +21,7 @@ import { httpFailureDetail, isServerFault } from "./requestFailure.ts";
 const GENERATION_TIMEOUT = "3 minutes";
 
 const OpenCodeTextGenerationOperation = Schema.Literals([
+  "generateVerificationDraft",
   "generateWorkItemDraft",
   "generateCommitMessage",
   "generatePrContent",

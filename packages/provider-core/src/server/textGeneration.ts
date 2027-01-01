@@ -13,7 +13,11 @@ import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
-import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
+import type {
+  ChangeProducer,
+  ThreadTitleForkSource,
+  VerificationDraftOutput,
+} from "./textGenerationPrompts.ts";
 
 export interface CommitMessageGenerationInput {
   cwd: string;
@@ -148,6 +152,12 @@ export interface TranscriptionPostProcessingResult {
 
 export interface ProviderTextGeneration {
   readonly runStructured?: import("./textGenerationOperations.ts").Runner;
+  readonly generateVerificationDraft: (input: {
+    cwd: string;
+    context: string;
+    projectId: ProjectId;
+    modelSelection: ModelSelection;
+  }) => Effect.Effect<typeof VerificationDraftOutput.Type, TextGenerationError>;
   readonly generateWorkItemDraft: (input: {
     cwd: string;
     context: string;

@@ -427,8 +427,18 @@ export function NewTaskDraftScreen(props: {
     props.draftId !== undefined && flow.unopenableRouteDraft?.draftId === props.draftId
       ? flow.unopenableRouteDraft.kind
       : null;
-  const pickerDraftId = unopenableRouteDraftKind === "pickProject" ? props.draftId : undefined;
+  const lockedProjectMissing =
+    !props.draftId &&
+    !selectedProject &&
+    flow.draftKey !== null &&
+    (flow.hasSecuredKeys || flow.isImportingContext);
+  const pickerDraftId = lockedProjectMissing
+    ? flow.draftKey
+    : unopenableRouteDraftKind === "pickProject"
+      ? props.draftId
+      : undefined;
   const isProjectPickerReturnActive =
+    lockedProjectMissing ||
     (isReturningToProjectPicker && !requestedInitialProjectAvailable) ||
     unopenableRouteDraftKind !== null;
   const isIncomingShareAwaitingServerConfig = Boolean(
@@ -527,10 +537,8 @@ export function NewTaskDraftScreen(props: {
     isIncomingShareTransferPending &&
     shareImportPhase !== "failed" &&
     shareImportPhase !== "cancelling";
-  const contextImports = useAtomValue(composerContextImportsAtom);
-  const isImportingContext = flow.draftKey ? contextImports[flow.draftKey] === true : false;
   const isComposerInteractionLocked =
-    isIncomingShareTransferPending || flow.submitting || isImportingContext;
+    isIncomingShareTransferPending || flow.submitting || flow.isImportingContext;
   const { environments, selectedEnvironmentId, switchEnvironment, switchingToEnvironmentId } = flow;
   const isEnvironmentLocked = isComposerInteractionLocked || flow.hasSecuredKeys;
   const cycleEnvironment = () => {
@@ -540,7 +548,7 @@ export function NewTaskDraftScreen(props: {
     return true;
   };
   const cycleEnvironmentCommands =
-    isFocused && environments.length > 1 && !flow.hasSecuredKeys ? (["cycleHost"] as const) : [];
+    isFocused && environments.length > 1 && !isEnvironmentLocked ? (["cycleHost"] as const) : [];
   useHardwareKeyboardCommand(cycleEnvironmentCommands, cycleEnvironment);
   const preventRemove =
     (isIncomingShareHoldingRoute && !isProjectPickerReturnActive) || flow.submitting;
@@ -583,7 +591,7 @@ export function NewTaskDraftScreen(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the route or catalog project to the draft once projects load, or opens the picker in the navigator
   useEffect(() => {
-    if (props.draftId) {
+    if (props.draftId || lockedProjectMissing) {
       return;
     }
     if (lastInitialProjectRefRef.current !== props.initialProjectRef) {
@@ -715,6 +723,7 @@ export function NewTaskDraftScreen(props: {
     routeDraftProjects,
     flow.draftKey,
     flow.hasSecuredKeys,
+    lockedProjectMissing,
     props.initialProjectRef,
     props.incomingShareId,
     props.draftId,
@@ -821,6 +830,7 @@ export function NewTaskDraftScreen(props: {
     if (
       !selectedProject ||
       !draftKey ||
+      flow.defaultModelUnavailable ||
       cloneBlocksStart ||
       !isIncomingShareReady ||
       isImportingShare ||
@@ -1366,8 +1376,16 @@ export function NewTaskDraftScreen(props: {
     </View>
   );
 
+  const modelProblem = flow.defaultModelUnavailable
+    ? gt`The default model is unavailable. Choose another model or change the thread defaults.`
+    : null;
   const draftControls = (viewportHeight: number) => (
     <View className="pb-1">
+      {modelProblem ? (
+        <Text accessibilityRole="alert" className="px-3 pb-2 text-sm text-danger-foreground">
+          {modelProblem}
+        </Text>
+      ) : null}
       {projectClone && projectClone.phase !== "done" && selectedProject ? (
         <View className="px-1 pb-2">
           <ProjectCloneBanner
@@ -1477,7 +1495,7 @@ export function NewTaskDraftScreen(props: {
           content: heroViewport,
           controls: draftControls,
           editorRef: promptInputRef,
-          sendBlockedReason: setupBlockReason,
+          sendBlockedReason: modelProblem ?? setupBlockReason,
           interactionLocked: isComposerInteractionLocked,
         }}
         canOperateThread={canOperate}

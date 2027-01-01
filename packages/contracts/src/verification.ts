@@ -241,6 +241,50 @@ export const VerificationSpec = Schema.Struct({
 });
 export type VerificationSpec = typeof VerificationSpec.Type;
 
+const presetIdentity = {
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64), Schema.isPattern(/^[-\w.]+$/)),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  description: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
+};
+const protectedPatterns = Schema.Array(VerificationRepoPathRule.fields.pattern).check(
+  Schema.isMaxLength(64),
+);
+const presetCheck = Schema.Struct({
+  ...VerificationCheckSpec.fields,
+  id: Schema.optionalKey(CheckId.check(Schema.isPattern(/^[-\w.]+$/))),
+  repoKey: Schema.optionalKey(VerificationCheckSpec.fields.repoKey),
+  timeoutSeconds: Schema.optionalKey(VerificationCheckSpec.fields.timeoutSeconds),
+});
+export const T3VerificationPreset = Schema.Struct({
+  ...presetIdentity,
+  checks: Schema.Array(presetCheck).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+  protectedPaths: Schema.optionalKey(protectedPatterns),
+  protectBaselineTests: Schema.optionalKey(Schema.Boolean),
+  requireChanges: Schema.optionalKey(Schema.Boolean),
+  budget: Schema.optionalKey(
+    Schema.Struct({
+      maxAttempts: Schema.optionalKey(VerificationBudget.fields.maxAttempts),
+      attemptTimeoutMinutes: Schema.optionalKey(VerificationBudget.fields.attemptTimeoutMinutes),
+      maxWallMinutes: Schema.optionalKey(VerificationBudget.fields.maxWallMinutes),
+      maxConsecutiveFailures: Schema.optionalKey(VerificationBudget.fields.maxConsecutiveFailures),
+    }),
+  ),
+});
+export type T3VerificationPreset = typeof T3VerificationPreset.Type;
+export const VerificationSuggestedDraft = Schema.Struct({
+  checks: VerificationSpec.fields.checks,
+  protectedPaths: protectedPatterns,
+  protectBaselineTests: Schema.Boolean,
+  requireChanges: Schema.Boolean,
+  budget: VerificationBudget,
+});
+export type VerificationSuggestedDraft = typeof VerificationSuggestedDraft.Type;
+export const VerificationProjectPreset = Schema.Struct({
+  ...presetIdentity,
+  ...VerificationSuggestedDraft.fields,
+});
+export type VerificationProjectPreset = typeof VerificationProjectPreset.Type;
+
 export const VerificationCheckResult = Schema.Struct({
   checkId: CheckId,
   repoKey: Schema.optionalKey(Schema.NullOr(VerificationRepoKey)),
@@ -475,8 +519,23 @@ export const VerificationInspectProjectResult = Schema.Struct({
   ineligibleRepositories: Schema.optionalKey(Schema.Array(VerificationInspectedRepository)),
   supportsOptimization: Schema.optionalKey(Schema.Boolean),
   approvedSpecs: Schema.optionalKey(Schema.Array(VerificationApprovedSpec)),
+  presets: Schema.optionalKey(
+    Schema.Array(VerificationProjectPreset).check(Schema.isMaxLength(16)),
+  ),
+  presetError: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(500)))),
 });
 export type VerificationInspectProjectResult = typeof VerificationInspectProjectResult.Type;
+export const VerificationSuggestSpecInput = Schema.Struct({
+  workItemId: WorkItemId,
+  projectId: ProjectId,
+});
+export type VerificationSuggestSpecInput = typeof VerificationSuggestSpecInput.Type;
+export const VerificationSuggestSpecResult = Schema.Struct({
+  draft: VerificationSuggestedDraft,
+  rationale: Schema.String,
+  detectedSources: Schema.Array(Schema.String),
+});
+export type VerificationSuggestSpecResult = typeof VerificationSuggestSpecResult.Type;
 export const VerificationGetRunInput = Schema.Struct({
   runId: VerificationRunId,
   checkAcceptedTrees: Schema.optionalKey(Schema.Boolean),

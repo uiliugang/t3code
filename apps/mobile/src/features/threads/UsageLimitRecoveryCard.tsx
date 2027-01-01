@@ -3,6 +3,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { AsyncResult } from "effect/reactivity";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
+import { usageLimitResumeStopped } from "@t3tools/shared/orchestrationV2ThreadError";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
@@ -19,6 +20,7 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useDeadlinePassed } from "../../lib/clock";
+import { useUiTranslation } from "../../lib/useUiTranslation";
 import { notifyClipboardWriteStart } from "../../lib/clipboardWriteObserver";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -32,6 +34,7 @@ export function UsageLimitRecoveryCard({
 }) {
   const m = useMessages();
   const gt = useGT();
+  const t = useUiTranslation();
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -184,6 +187,11 @@ export function UsageLimitRecoveryCard({
                     : gt`Usage limit reached. Resets ${{ date: resetDate }}.`
                 : gt`Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.`}
         </Text>
+        {usageLimitResumeStopped(recovery, runId) ? (
+          <Text className="text-sm text-warning-foreground">
+            {t("Auto-resume stopped after three server crashes. Resume manually.")}
+          </Text>
+        ) : null}
         {chatGptLimit || canSchedule ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">

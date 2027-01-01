@@ -839,6 +839,13 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("diff restore unstaged changes"), "撤销 文件 代码块 差异 恢复"],
   },
   {
+    id: "parallel-edit-warnings",
+    title: msg("Parallel edit warnings"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: ["worktree diff overlap conflict 并行修改 冲突 差异 重叠"],
+  },
+  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
@@ -2511,6 +2518,7 @@ const SETTINGS_SUBSECTIONS = {
       "remote-browsing",
       "selective-undo",
       "browser-tests",
+      "parallel-edit-warnings",
       "meituan-integration-beta",
     ],
   },

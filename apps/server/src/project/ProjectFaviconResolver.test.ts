@@ -429,6 +429,7 @@ it.effect("returns null when favicon resolution times out", () =>
           }),
           Layer.succeed(T3ProjectFileLoader.T3ProjectFileLoader, {
             load: () => Effect.succeedNone,
+            loadVerificationPresets: () => Effect.succeed({}),
           }),
         ),
       ),

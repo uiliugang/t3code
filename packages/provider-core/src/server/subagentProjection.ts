@@ -15,6 +15,7 @@ import type {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -470,6 +471,21 @@ export function subagentHoldsCompletion(
   );
 }
 
+type DelegatedInput = Pick<
+  OrchestrationV2ConversationMessage,
+  "runId" | "notification" | "createdBy" | "scheduledTaskId" | "delegatedCompletion"
+> & { readonly id?: MessageId };
+
+export function isDelegatedUserInput(message: DelegatedInput) {
+  return (
+    message.id?.startsWith("async-answer:") ||
+    (message.createdBy === "user" &&
+      message.notification === undefined &&
+      message.delegatedCompletion === undefined &&
+      message.scheduledTaskId === undefined)
+  );
+}
+
 /**
  * `unsettled`: the task has no result and no cancel, so a Monitor-woken run that completed
  * continued its wait and is its work, not an acknowledgement after its report. A cancel keeps
@@ -478,9 +494,7 @@ export function subagentHoldsCompletion(
 export function delegatedTaskProgress(
   projection: {
     readonly runs: OrchestrationV2ThreadProjection["runs"];
-    readonly messages: ReadonlyArray<
-      Pick<OrchestrationV2ConversationMessage, "runId" | "notification" | "createdBy">
-    >;
+    readonly messages: ReadonlyArray<DelegatedInput>;
     readonly subagents: ReadonlyArray<
       Pick<OrchestrationV2ThreadProjection["subagents"][number], "status" | "completionDelivery">
     >;
@@ -488,7 +502,7 @@ export function delegatedTaskProgress(
       Pick<OrchestrationV2ThreadProjection["providerThreads"][number], "pendingBackgroundTasks">
     >;
   },
-  options?: { readonly unsettled?: boolean },
+  options?: { readonly unsettled?: boolean; readonly limitedRunIds?: ReadonlySet<RunId> },
 ) {
   const terminal = (status: string) =>
     ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(status);
@@ -502,13 +516,13 @@ export function delegatedTaskProgress(
     (run) => !monitorRuns.has(run.id) && run.status !== "rolled_back",
   );
   const held = (run: OrchestrationV2Run) => run.status === "queued" && run.queueHeld === true;
-  const active = workRuns.some((run) => !terminal(run.status) && !held(run));
+  const active = workRuns.some(
+    (run) => !terminal(run.status) && !held(run) && !options?.limitedRunIds?.has(run.id),
+  );
   // Held wakes wait on nobody, but a held message the user wrote is the child's next work.
   const userRunIds = new Set(
     projection.messages.flatMap((message) =>
-      message.createdBy === "user" && message.notification === undefined && message.runId !== null
-        ? [message.runId]
-        : [],
+      isDelegatedUserInput(message) && message.runId !== null ? [message.runId] : [],
     ),
   );
   const awaitsUserRun = workRuns.some((run) => held(run) && userRunIds.has(run.id));

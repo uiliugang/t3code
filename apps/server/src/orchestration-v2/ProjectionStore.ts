@@ -35,6 +35,7 @@ import {
   runRanAfter,
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
+  USAGE_LIMIT_RESUME_CRASH_LIMIT,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -277,7 +278,8 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "limitRecovery"
   | "verificationRun"
   | "snoozedUntil"
->;
+> &
+  Partial<Pick<OrchestrationV2ThreadShell, "lineage">>;
 
 type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunModel: string };
 
@@ -1145,6 +1147,7 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryCandidates: (options: {
     readonly threadId?: ThreadId;
     readonly includePendingResumes?: boolean;
+    readonly reconcileArmed?: boolean;
     readonly activeLimitsOnly?: boolean;
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
@@ -1836,23 +1839,17 @@ export function applyToProjection(
       };
     case "provider-thread.updated": {
       const previous = projection.providerThreads.find((thread) => thread.id === event.payload.id);
-      const nextBase =
+      const activatesThread =
         event.cleanup !== true &&
         event.payload.appThreadId === projection.thread.id &&
-        !isQueuedProviderThreadPlaceholder(event.payload) &&
-        releasesHeldBackgroundWork(previous, event.payload)
-          ? base
-          : projection;
+        !isQueuedProviderThreadPlaceholder(event.payload);
+      const nextBase =
+        activatesThread && releasesHeldBackgroundWork(previous, event.payload) ? base : projection;
       return {
         ...nextBase,
-        thread:
-          event.payload.appThreadId === nextBase.thread.id &&
-          !isQueuedProviderThreadPlaceholder(event.payload)
-            ? {
-                ...nextBase.thread,
-                activeProviderThreadId: event.payload.id,
-              }
-            : nextBase.thread,
+        thread: activatesThread
+          ? { ...nextBase.thread, activeProviderThreadId: event.payload.id }
+          : nextBase.thread,
         providerThreads: upsertById(
           nextBase.providerThreads,
           attributePendingBackgroundTasks(event.payload, previous, event),
@@ -4266,6 +4263,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = excluded.payload_json
             `);
               if (
+                event.cleanup !== true &&
                 event.payload.appThreadId !== null &&
                 !isQueuedProviderThreadPlaceholder(event.payload)
               ) {
@@ -7938,6 +7936,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND (
                   ${booleanInt(options.includePendingResumes === true)}
                   OR (
+                    json_extract(t.payload_json, '$.lineage.workflowStep') = 1
+                    AND json_extract(t.payload_json, '$.limitRecovery.explicitResume') IS NOT 1
+                  )
+                  OR (
                     julianday(json_extract(item.payload_json, '$.failure.resetAt')) <= julianday(${DateTime.formatIso(options.now)})
                     AND (
                       json_extract(t.payload_json, '$.snoozedUntil') IS NULL
@@ -7952,26 +7954,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   OR json_extract(t.payload_json, '$.limitRecovery.resetAt') IS NOT json_extract(item.payload_json, '$.failure.resetAt')
                 )
                 AND (
-                  ${booleanInt(options.autoResume)}
+                  (${booleanInt(options.autoResume)} AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1)
                   OR (${booleanInt(options.snooze)} AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
                 )
               )
             )
-            -- A subagent of a settled, archived or deleted parent is abandoned work, even if armed earlier.
-            AND NOT EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_threads parent
-              WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
-                AND (
-                  json_extract(parent.payload_json, '$.settledOverride') = 'settled'
-                  OR (
-                    json_extract(parent.payload_json, '$.settledAt') IS NOT NULL
-                    AND json_extract(parent.payload_json, '$.settledOverride') IS NOT 'active'
-                  )
-                  OR parent.archived_at IS NOT NULL
-                  OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
-                  OR parent.deleted_at IS NOT NULL
-                )
+            AND (
+              -- Only the recovery worker needs abandoned arms, to retire them at dispatch.
+              (${booleanInt(options.reconcileArmed === true)}
+                AND json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id
+                AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1)
+              OR NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_threads parent
+                  WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                    AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+                    AND (
+                      json_extract(parent.payload_json, '$.settledOverride') = 'settled'
+                      OR (
+                        json_extract(parent.payload_json, '$.settledAt') IS NOT NULL
+                        AND json_extract(parent.payload_json, '$.settledOverride') IS NOT 'active'
+                      )
+                      OR parent.archived_at IS NOT NULL
+                      OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
+                      OR parent.deleted_at IS NOT NULL
+                    )
+              )
             )
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
@@ -8021,6 +8028,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               : { verificationRun: thread.verificationRun }),
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
+            ...(thread.lineage.workflowStep ? { lineage: thread.lineage } : {}),
           });
         }
         return candidates;
@@ -10295,6 +10303,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${floor === undefined ? sql`` : sql`AND (completed_at IS NULL OR completed_at >= ${floorCompletedAt})`}`
             ).pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
             const runs = new Map([...window, ...rest].map((run) => [run.id, run]));
+            if (floor !== undefined) {
+              const missing = new Set(
+                rest.flatMap((run) =>
+                  run.status === "queued" && !run.queueHeld ? [run.providerInstanceId] : [],
+                ),
+              );
+              // A queued wake may follow the current selection instead of its original one.
+              if (missing.size > 0) missing.add(records.thread.modelSelection.instanceId);
+              for (const run of window) missing.delete(run.providerInstanceId);
+              if (missing.size > 0) {
+                const latest = yield* sql<PayloadRow>`
+                  SELECT run.payload_json FROM json_each(${encodeIdList([...missing])}) AS instance
+                  CROSS JOIN orchestration_v2_projection_runs AS run ON run.run_id = (
+                    SELECT run_id FROM orchestration_v2_projection_runs
+                    WHERE thread_id = ${threadId} AND provider_instance_id = instance.value
+                      AND status <> 'queued'
+                      AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+                    ORDER BY (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
+                    LIMIT 1
+                  )`;
+                for (const run of yield* decodeRows(decodeRunPayload, threadId)(latest)) {
+                  runs.set(run.id, run);
+                }
+              }
+            }
             const requested = new Set<RunId>();
             for (;;) {
               const wakeRunIds = [
@@ -14163,6 +14196,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : sql``
               }
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
+              -- A crash-loop stop needs the manual resume action to remain accessible.
+              AND CASE WHEN json_extract(t.payload_json, '$.limitRecovery.crashedResumes') >= ${USAGE_LIMIT_RESUME_CRASH_LIMIT}
+                THEN json_extract(t.payload_json, '$.limitRecovery.runId') IS NOT ${lastExecutedShellRunId}
+                ELSE 1 END
               AND (
                 ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
                 OR NOT EXISTS (
@@ -14732,11 +14769,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ordinal: 0,
                 status: latestRunStatus,
               };
+        const unfinishedTurnItems = pendingTurnItems.filter((item) => item.owedDelivery !== true);
+        const limitHoldsDeliveries =
+          row.active_run_id === null &&
+          latestRunStatus === "failed" &&
+          terminalFailureItem?.type === "error" &&
+          terminalFailureItem.failure.class === "usage_limit";
         const pendingBackgroundTasks = [
           ...derivePendingBackgroundWork({
             latestRun: latestRunForBackground,
             providerThreads,
-            turnItems: pendingTurnItems,
+            turnItems: limitHoldsDeliveries ? unfinishedTurnItems : pendingTurnItems,
             activeProviderThreadId: thread.activeProviderThreadId,
             hasActiveRun: row.active_run_id !== null,
             pullRequests: thread.pullRequests,
@@ -14746,7 +14789,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           deriveRunningSubagentCounts({
             latestRun: latestRunForBackground,
             providerThreads,
-            turnItems: pendingTurnItems.filter((item) => item.owedDelivery !== true),
+            turnItems: unfinishedTurnItems,
             activeProviderThreadId: thread.activeProviderThreadId,
           });
         return {

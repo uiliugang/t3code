@@ -80,6 +80,7 @@ const CODEX_THREAD_SOURCE = {
   generateTranscriptionPostProcessing: "transcription_post_processing",
   generatePredictedMessage: "predicted_message",
   generateWorkItemDraft: "work_item_draft",
+  generateVerificationDraft: "verification_draft",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (
@@ -461,7 +462,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         ),
       );
 
-      const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(outputSchemaJson));
+      const decodeOutput = Schema.decodeEffect(
+        Schema.fromJsonString(outputSchemaJson),
+        operation === "generateVerificationDraft" ? { onExcessProperty: "error" } : undefined,
+      );
 
       return yield* fileSystem.readFileString(outputPath).pipe(
         Effect.mapError(

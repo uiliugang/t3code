@@ -10,6 +10,7 @@ import {
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { deadlineStore } from "@t3tools/client-runtime/clock";
 import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
+import { usageLimitResumeStopped } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -102,6 +103,8 @@ function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBannerStack
     <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
   ) : null;
   const resumesUpcoming = resumes && !displayPassed;
+  const stopped = usageLimitResumeStopped(props.recovery, runId);
+  const stoppedReason = t("Auto-resume stopped after three server crashes. Resume manually.");
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const resetDescription = shownAt
     ? t(resumesUpcoming ? "Resumes {time}" : resetPassed ? "Reset {time}" : "Resets {time}", {
@@ -115,7 +118,7 @@ function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBannerStack
       group: "environment",
       icon: <GaugeIcon />,
       title: t("Usage limit reached"),
-      description: resetDescription,
+      description: stopped ? stoppedReason : resetDescription,
       actions: recoveryActions,
     };
   }
@@ -128,7 +131,10 @@ function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBannerStack
     title: t("ChatGPT usage limit reached"),
     description: workspaceLimit
       ? t("You've reached your workspace's limit for using your ChatGPT plan in other apps.")
-      : resetDescription,
+      : stopped
+        ? stoppedReason
+        : resetDescription,
+    ...(workspaceLimit && stopped ? { children: stoppedReason } : {}),
     actions: (
       <>
         {recoveryActions}

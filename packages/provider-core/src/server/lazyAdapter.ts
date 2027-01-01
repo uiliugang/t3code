@@ -235,6 +235,10 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
                 }),
               ),
         ),
+      generateVerificationDraft: (input) =>
+        Effect.flatMap(resolve("generateVerificationDraft"), (service) =>
+          service.generateVerificationDraft(input),
+        ),
       generateWorkItemDraft: (input) =>
         Effect.flatMap(resolve("generateWorkItemDraft"), (service) =>
           service.generateWorkItemDraft(input),

@@ -163,6 +163,8 @@ it.layer(
           worktreesDirectory: true,
           threadAutoSettlementScope: true,
           threadTerminalCleanup: true,
+          localServerStop: true,
+          threadScopedLocalServerStop: platform !== "win32",
           verifiedRuns: true,
           assetsBatchCreateUrls: true,
           issueProjectSourcesCas: true,

@@ -419,6 +419,7 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { ParallelEditBanner } from "./diffs/ParallelEdits";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
@@ -5345,6 +5346,16 @@ export default function ChatView(props: ChatViewProps) {
                                   <span className="text-muted-foreground">{t("Archived")}</span>
                                 </ReadOnlyComposerLead>
                               </ReadOnlyComposerBar>
+                            ) : null}
+                            {isServerThread &&
+                            activeThreadRef &&
+                            !backgroundThread &&
+                            !embedded &&
+                            serverConfig?.settings.parallelEditWarnings ? (
+                              <ParallelEditBanner
+                                thread={activeThreadRef}
+                                onOpen={onDiffPanelOpen}
+                              />
                             ) : null}
                             {composerMounted && unboundModelMessage ? (
                               <p role="alert" className="px-3 py-2 text-sm text-destructive">

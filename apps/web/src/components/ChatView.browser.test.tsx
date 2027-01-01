@@ -17,6 +17,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   botLaneThreadIdFor,
+  DEFAULT_VERIFICATION_BUDGET,
   EnvironmentId,
   ExecutionResourceId,
   IsoDateTime,
@@ -1677,8 +1678,32 @@ it("starts exactly the approved host target and commands in an isolated worktree
   };
   const approved: VerificationApproveSpecInput[] = [];
   const started: VerificationStartInput[] = [];
+  const preset = {
+    id: "quick",
+    name: "Quick checks",
+    checks: [
+      {
+        id: "check-1",
+        name: "Tests",
+        command: "vp test run src",
+        repoKey: ".",
+        timeoutSeconds: 180,
+      },
+    ],
+    protectedPaths: [],
+    protectBaselineTests: true,
+    requireChanges: true,
+    budget: DEFAULT_VERIFICATION_BUDGET,
+  };
   using _inspect = answerRpc(WS_METHODS.verificationInspectProject, () =>
-    Effect.succeed({ eligible: true, repository, reason: null }),
+    Effect.succeed({ eligible: true, repository, reason: null, presets: [preset] }),
+  );
+  using _suggest = answerRpc(WS_METHODS.verificationSuggestSpec, () =>
+    Effect.succeed({
+      draft: preset,
+      rationale: "Run the tests.",
+      detectedSources: ["package.json"],
+    }),
   );
   using _approve = answerRpc(
     WS_METHODS.verificationApproveSpec,
@@ -1689,6 +1714,7 @@ it("starts exactly the approved host target and commands in an isolated worktree
         specHash: "digest",
         repoIdentitiesHash: "repos",
         digestVersion: 1,
+        approvedAt: item.createdAt,
       });
     },
   );
@@ -1718,8 +1744,19 @@ it("starts exactly the approved host target and commands in an isolated worktree
   await expect.element(command).toBeDisabled();
   await screen.getByRole("button", { name: "Revoke approval" }).click();
   await expect.element(start).toBeDisabled();
-  await command.fill("vp test run src");
+  await screen.getByRole("combobox", { name: "Preset templates" }).click();
+  await page.getByRole("option", { name: "Quick checks" }).click();
+  await expect.element(command).toHaveValue("vp test run src");
+  await expect.element(start).toBeDisabled();
   await screen.getByRole("button", { name: "Approve specification" }).click();
+  await expect.element(start).toBeEnabled();
+  await screen.getByRole("button", { name: "Suggest checks with AI" }).click();
+  await expect.element(screen.getByText("Run the tests.")).toBeVisible();
+  await expect.element(command).toBeEnabled();
+  await expect.element(start).toBeDisabled();
+  expect(approved).toHaveLength(2);
+  expect(started).toHaveLength(0);
+  await screen.getByRole("button", { name: "Use", exact: true }).click();
   await start.click();
   await vi.waitFor(() => expect(started).toHaveLength(1));
   expect(started[0]?.spec).toEqual(approved[1]?.spec);

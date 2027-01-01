@@ -8,6 +8,8 @@ import {
   type WorkItemParticipant,
   type VerificationApprovedSpec,
   type VerificationManagedServiceSpec,
+  type VerificationProjectPreset,
+  type VerificationSuggestSpecResult,
   type VerificationRepoTarget,
   type VerificationRevokeSpecInput,
   type VerificationSpec,
@@ -30,6 +32,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { OptimizationEditor } from "./OptimizationEditor";
 import { AgentPermissions, WorkItemSelect, useWorkItemModels } from "./WorkItemAgent";
@@ -123,6 +126,8 @@ export function ConfigureVerification({ environmentId, item }: Target) {
           supportsRepoParticipants={inspection.supportsRepoParticipants === true}
           supportsOptimization={inspection.supportsOptimization === true}
           supportsBlindReview={inspection.supportsBlindReview === true}
+          presets={inspection.presets ?? []}
+          presetError={inspection.presetError ?? null}
           approvedSpecs={inspection.approvedSpecs ?? []}
           onApproved={upsertApproved}
           onRevoked={removeApproved}
@@ -493,6 +498,8 @@ function VerificationForm({
   supportsRepoParticipants,
   supportsOptimization,
   supportsBlindReview,
+  presets,
+  presetError,
   approvedSpecs,
   onApproved,
   onRevoked,
@@ -502,6 +509,8 @@ function VerificationForm({
   supportsRepoParticipants: boolean;
   supportsOptimization: boolean;
   supportsBlindReview: boolean;
+  presets: ReadonlyArray<VerificationProjectPreset>;
+  presetError: string | null;
   approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
   onApproved: (entry: VerificationApprovedSpec) => void;
   onRevoked: (specHash: string) => void;
@@ -517,7 +526,11 @@ function VerificationForm({
     readonly revoke: VerificationRevokeSpecInput;
     readonly spec: VerificationSpec;
   }>();
-  const [busy, setBusy] = useState(false);
+  const [pending, setBusy] = useState(false);
+  const [drafting, setDrafting] = useState(false);
+  const [draftError, setDraftError] = useState("");
+  const [source, setSource] = useState<VerificationProjectPreset | VerificationSuggestSpecResult>();
+  const busy = pending || drafting;
   const [error, setError] = useState("");
   const models = useWorkItemModels(environmentId);
   const parallel = useAtomValue(rpc.configValueAtom(environmentId))?.environment.capabilities
@@ -532,12 +545,15 @@ function VerificationForm({
   const approve = useAtomCommand(rpc.verificationApproveSpec);
   const revoke = useAtomCommand(rpc.verificationRevokeSpec);
   const start = useAtomCommand(rpc.verificationStart);
+  const suggest = useAtomCommand(rpc.verificationSuggestSpec);
+  const canSuggest = useAtomValue(rpc.verificationSuggestSpec.permissionAtom(environmentId));
   const canApprove = useAtomValue(rpc.verificationApproveSpec.permissionAtom(environmentId));
   const canRevoke = useAtomValue(rpc.verificationRevokeSpec.permissionAtom(environmentId));
   const canStart = useAtomValue(rpc.verificationStart.permissionAtom(environmentId));
   const { checks, budget, services } = draft;
-  const disabled = busy || !!approval || !canApprove;
+  const disabled = busy || !!approval;
   const multiple = repositories.length > 1;
+  const singleRoot = repositories.length === 1 && repositories[0]?.repoKey === ".";
   const [reviewModel, setReviewModel] = useState<ModelSelection>();
   const [reviewTimeout, setReviewTimeout] = useState(180);
   const settings = useAtomValue(rpc.settingsValueAtom(environmentId)) ?? DEFAULT_SERVER_SETTINGS;
@@ -604,6 +620,28 @@ function VerificationForm({
   });
   const missingModel = useTracks ? assignments.some((a) => !a.model) : !model;
   const change = (patch: Partial<VerificationDraft>) => setDraft({ ...draft, ...patch });
+  const fillDraft = (next: VerificationProjectPreset | VerificationSuggestSpecResult) => {
+    setApproval(undefined);
+    setDraft(verificationDraftFromSpec("draft" in next ? next.draft : next));
+    setReviewEnabled(false);
+    setReviewModel(undefined);
+    setReviewTimeout(180);
+    setScope("");
+    setSource(next);
+    setDraftError("");
+    setError("");
+  };
+  const requestSuggestion = async () => {
+    setDrafting(true);
+    setDraftError("");
+    const response = await suggest({
+      environmentId,
+      input: { projectId: item.projectId, workItemId: item.id },
+    });
+    setDrafting(false);
+    if (response._tag === "Success") fillDraft(response.value);
+    else setDraftError(String(squashAtomCommandFailure(response)));
+  };
   const revokeEntry = async (entry: VerificationRevokeSpecInput) => {
     setBusy(true);
     setError("");
@@ -692,6 +730,89 @@ function VerificationForm({
   };
   return (
     <div className="space-y-3 text-xs">
+      {!multiple && (singleRoot || presets.length > 0 || presetError) ? (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {presets.length > 0 ? (
+              <Select<string | null>
+                value={null}
+                disabled={busy}
+                onValueChange={(id) => {
+                  const preset = presets.find((entry) => entry.id === id);
+                  if (preset) fillDraft(preset);
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Preset templates`}>
+                  <SelectValue placeholder={gt`Preset templates`} />
+                </SelectTrigger>
+                <SelectPopup>
+                  {presets.map((preset) => (
+                    <SelectItem key={preset.id} value={preset.id}>
+                      <span
+                        data-privacy="message"
+                        className="grid max-w-64 gap-1 whitespace-normal break-words"
+                      >
+                        {preset.name}
+                        {preset.description ? (
+                          <span className="text-xs text-muted-foreground">
+                            {preset.description}
+                          </span>
+                        ) : null}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : null}
+            {singleRoot ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !canSuggest}
+                onClick={() => void requestSuggestion()}
+              >
+                {drafting ? gt`Drafting checks…` : gt`Suggest checks with AI`}
+              </Button>
+            ) : null}
+          </div>
+          {checks.some((check) => check.command.trim()) ? (
+            <p className="text-muted-foreground">{gt`Applying a template or AI suggestion replaces the current configuration.`}</p>
+          ) : null}
+          {presetError ? (
+            <p
+              role="alert"
+              data-privacy="message"
+              className="break-words rounded-md bg-warning/10 p-2 text-warning-foreground"
+            >
+              {presetError}
+            </p>
+          ) : null}
+          {source && !approval ? (
+            <div role="status" className="space-y-1 break-words">
+              {"draft" in source ? (
+                <>
+                  <p className="font-medium">{gt`AI suggestion. Review the commands before approving.`}</p>
+                  <p data-privacy="message">{source.rationale}</p>
+                  {source.detectedSources.length ? (
+                    <p data-privacy="message" className="text-muted-foreground">
+                      {gt`Sources: ${{ files: source.detectedSources.join(", ") }}`}
+                    </p>
+                  ) : null}
+                </>
+              ) : (
+                <p data-privacy="message" className="font-medium">
+                  {gt`From t3.json: ${{ name: source.name }}. Review the commands before approving.`}
+                </p>
+              )}
+            </div>
+          ) : null}
+          {draftError ? (
+            <p role="alert" data-privacy="message" className="break-words text-destructive">
+              {draftError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <ApprovedSpecsList
         approvedSpecs={approvedSpecs.filter(
           (entry) => entry.specHash !== approval?.revoke.specHash,
@@ -699,6 +820,9 @@ function VerificationForm({
         busy={busy}
         canRevoke={canRevoke}
         onSelect={(entry) => {
+          setSource(undefined);
+          setDraftError("");
+          setError("");
           setDraft(verificationDraftFromSpec(entry.spec));
           setReviewEnabled(entry.spec.blindReview?.enabled === true);
           if (entry.spec.blindReview?.enabled) setStrategy("single");
@@ -737,7 +861,7 @@ function VerificationForm({
           })
         }
       />
-      <fieldset disabled={busy || !!approval || !canApprove} className="min-w-0 space-y-3">
+      <fieldset disabled={disabled} className="min-w-0 space-y-3">
         {multiple ? (
           <div className="space-y-2">
             <p className="font-medium">{gt`Target repositories`}</p>
@@ -813,7 +937,7 @@ function VerificationForm({
         <Button
           size="sm"
           variant="outline"
-          disabled={checks.length >= 8 || busy || !!approval || !canApprove}
+          disabled={checks.length >= 8 || disabled}
           onClick={() =>
             change({
               checks: [...checks, newVerificationCheck(checks, defaultName)],
@@ -914,7 +1038,7 @@ function VerificationForm({
           </label>
           <label className="flex items-center gap-2">
             <Checkbox
-              disabled={busy || !!approval || !canApprove}
+              disabled={disabled}
               checked={draft.protectBaselineTests}
               onCheckedChange={(protectBaselineTests) => change({ protectBaselineTests })}
             />
@@ -922,7 +1046,7 @@ function VerificationForm({
           </label>
           <label className="flex items-center gap-2">
             <Checkbox
-              disabled={busy || !!approval || !canApprove}
+              disabled={disabled}
               checked={draft.requireChanges}
               onCheckedChange={(requireChanges) => change({ requireChanges })}
             />

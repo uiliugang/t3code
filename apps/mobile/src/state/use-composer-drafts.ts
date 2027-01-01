@@ -2504,6 +2504,30 @@ export function newWorktreeBase(selection: ComposerDraftWorkspaceSelection | und
     : null;
 }
 
+// The file is local to the machine. While saving, its reference isn't in the text yet.
+function draftEnvironmentLock(draft: ComposerDraft, isImportingContext: boolean) {
+  const hasSecuredKeys = pastedSecretReferenceFiles(draft.text).length > 0;
+  const lockedEnvironmentId =
+    hasSecuredKeys || isImportingContext ? (draft.project?.environmentId ?? null) : null;
+  return { draftStamp: draft.project, lockedEnvironmentId, hasSecuredKeys, isImportingContext };
+}
+
+export function getLockedDraftEnvironmentId(draftKey: string) {
+  return draftEnvironmentLock(
+    getComposerDraftSnapshot(draftKey),
+    appAtomRegistry.get(composerContextImportsAtom)[draftKey] === true,
+  ).lockedEnvironmentId;
+}
+
+export function useDraftEnvironmentLock(draftKey: string | null) {
+  const draft = useComposerDraft(draftKey);
+  const importing = useAtomValue(
+    composerContextImportsAtom,
+    (imports) => draftKey !== null && imports[draftKey] === true,
+  );
+  return draftEnvironmentLock(draft, importing);
+}
+
 export function retargetNewTaskDraft(
   draftKey: string,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
@@ -2512,7 +2536,9 @@ export function retargetNewTaskDraft(
     readonly keepWorktreeBase?: boolean;
     readonly keepScratchTags?: boolean;
   },
-): void {
+): boolean {
+  const lockedEnvironmentId = getLockedDraftEnvironmentId(draftKey);
+  if (lockedEnvironmentId !== null && lockedEnvironmentId !== project.environmentId) return false;
   updateComposerDrafts((current) => {
     const existing = current[draftKey];
     const stamp = existing?.project;
@@ -2520,14 +2546,6 @@ export function retargetNewTaskDraft(
       stamp !== undefined &&
       stamp.environmentId === project.environmentId &&
       stamp.projectId === project.projectId
-    ) {
-      return current;
-    }
-    if (
-      existing !== undefined &&
-      stamp !== undefined &&
-      stamp.environmentId !== project.environmentId &&
-      pastedSecretReferenceFiles(existing.text).length > 0
     ) {
       return current;
     }
@@ -2579,9 +2597,10 @@ export function retargetNewTaskDraft(
       },
     };
   });
+  return true;
 }
 
-/** Retargets a saved draft after loading. Returns false if absent or cancelled before the write. */
+/** Returns false if absent, cancelled, or tied to a different environment. */
 export async function retargetSavedNewTaskDraft(
   draftKey: string,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
@@ -2591,15 +2610,7 @@ export async function retargetSavedNewTaskDraft(
   await waitForComposerDraftsLoaded();
   const existing = appAtomRegistry.get(composerDraftsAtom)[draftKey];
   if (signal?.aborted || existing === undefined) return false;
-  if (
-    existing.project !== undefined &&
-    existing.project.environmentId !== project.environmentId &&
-    pastedSecretReferenceFiles(existing.text).length > 0
-  ) {
-    return false;
-  }
-  retargetNewTaskDraft(draftKey, project, options);
-  return true;
+  return retargetNewTaskDraft(draftKey, project, options);
 }
 
 export function findNewTaskDraftKeys(

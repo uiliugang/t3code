@@ -219,6 +219,11 @@ function selectOpenCodeRuntimeTextGeneration(
   v2: ProviderTextGeneration,
 ): ProviderTextGeneration {
   return {
+    generateVerificationDraft: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.generateVerificationDraft(input),
+        v2: v2.generateVerificationDraft(input),
+      }),
     generateWorkItemDraft: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.generateWorkItemDraft(input),

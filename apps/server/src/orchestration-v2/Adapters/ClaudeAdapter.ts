@@ -3890,8 +3890,11 @@ function makeProviderThread(input: {
 }
 
 const decodeClaudeTranscriptLine = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ type: Schema.String })),
+  Schema.fromJsonString(
+    Schema.Struct({ type: Schema.NonEmptyString, uuid: Schema.optional(Schema.String) }),
+  ),
 );
+const isClaudeTranscriptUuid = Schema.is(Schema.String.check(Schema.isUUID()));
 
 const decodeClaudeAbsorbedSteer = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -3936,6 +3939,8 @@ const claudeTurnCursor = (turn: OrchestrationV2ProviderTurn): string | null => {
 };
 
 const STOPPED_PROMPT_SEPARATOR = ":prompt:";
+// A running turn can be interrupted between attaching it and Claude saving the offered prompt.
+const SENT_PROMPT_SEPARATOR = ":sent:";
 
 // The prompt of a turn stopped before any reply. Claude reports a prompt as started before its
 // UserPromptSubmit hooks run and stores it only after them, so check the transcript before using it.
@@ -7840,6 +7845,46 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       }),
     );
 
+  const transcriptHasPrompt = Effect.fn("ClaudeAdapter.transcriptHasPrompt")(function* (
+    transcriptPath: string,
+    promptUuid: string,
+  ) {
+    const tail = yield* readTail(transcriptPath, CLAUDE_TRANSCRIPT_TAIL_BYTES);
+    let found = false;
+    let valid = true;
+    let hasRecords = false;
+    const inspect = (line: string) => {
+      if (found || line.trim() === "") return;
+      const record = decodeClaudeTranscriptLine(line);
+      if (
+        Option.isNone(record) ||
+        line.includes("\uFFFD") ||
+        (record.value.type === "user" && !isClaudeTranscriptUuid(record.value.uuid))
+      ) {
+        valid = false;
+        return;
+      }
+      hasRecords = true;
+      found = record.value.type === "user" && record.value.uuid === promptUuid;
+    };
+    for (const line of tail.lines) {
+      if (tail.wholeFile || line.includes(promptUuid)) inspect(line);
+    }
+    if (found) return true;
+    if (tail.isIncomplete) return undefined;
+    // A tail hit is enough, but only a complete, readable file can prove absence.
+    if (!tail.wholeFile) {
+      const decoder = new TextDecoder();
+      const lines = claudeTranscriptLines((bytes) => inspect(decoder.decode(bytes)));
+      yield* fileSystem
+        .stream(transcriptPath)
+        .pipe(Stream.runForEach((chunk) => Effect.sync(() => lines.push(chunk))));
+      if (found) return true;
+      if (lines.end().length > 0) return undefined;
+    }
+    return valid && hasRecords ? false : undefined;
+  });
+
   const recordedSteers = Effect.fnUntraced(
     function* (cwd: string | null, nativeThreadId: string) {
       const transcriptPath = yield* locateClaudeTranscriptFor(cwd, nativeThreadId);
@@ -9722,7 +9767,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.context.promptStarted &&
               input.context.steerUuids.size === 0
                 ? `${input.context.nativeTurnId}${STOPPED_PROMPT_SEPARATOR}${input.context.promptUuid}`
-                : input.context.nativeTurnId),
+                : input.status === "running" &&
+                    input.context.promptUuid !== null &&
+                    input.context.steerUuids.size === 0
+                  ? `${input.context.nativeTurnId}${SENT_PROMPT_SEPARATOR}${input.context.promptUuid}`
+                  : input.context.nativeTurnId),
             strength: "weak",
           },
           ordinal: input.context.providerTurnOrdinal,
@@ -18992,6 +19041,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // Register before offering: Claude can start the steer and end the turn before offer returns.
               const requeuedIfUnread = turnInput.requeuedIfUnread === true;
               currentTurn.steerUuids.add(steerUuid);
+              // Claude may store a joined prompt under the steer's UUID instead of the original.
+              if (currentTurn.steerUuids.size === 1 && currentTurn.nativeMessageCursor === null) {
+                yield* emitProviderEvent({
+                  type: "provider_turn.updated",
+                  driver: CLAUDE_PROVIDER,
+                  providerTurn: providerTurnPayload({
+                    context: currentTurn,
+                    status: "running",
+                    completedAt: null,
+                  }),
+                });
+              }
               currentTurn.pendingSteers.set(steerUuid, {
                 messageId,
                 text: turnInput.message.text,
@@ -19091,6 +19152,57 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           yield* Deferred.succeed(existing.closed, undefined);
         });
         yield* Effect.addFinalizer(() => closeSession());
+
+        const nativeTurnKept = Effect.fn("ClaudeAdapter.nativeTurnKept")(function* (kept: {
+          readonly providerThread: OrchestrationV2ProviderThread;
+          readonly nativeTurnId: string;
+        }) {
+          const { providerThread, nativeTurnId } = kept;
+          const marker = nativeTurnId.lastIndexOf(SENT_PROMPT_SEPARATOR);
+          if (marker < 0 || !isSyntheticClaudeTurnId(nativeTurnId)) return true;
+          const promptUuid = nativeTurnId.slice(marker + SENT_PROMPT_SEPARATOR.length);
+          const unknown = (reason: string) =>
+            Effect.logWarning("orchestration-v2.claude-prompt-recovery-unverified", {
+              providerThreadId: providerThread.id,
+              reason,
+            }).pipe(Effect.as("unknown" as const));
+          const native = providerThread.nativeThreadRef;
+          if (
+            providerThread.providerInstanceId !== adapterOptions.instanceId ||
+            native?.driver !== CLAUDE_PROVIDER ||
+            native.strength !== "strong" ||
+            !native.nativeId ||
+            path.basename(native.nativeId) !== native.nativeId ||
+            !isClaudeTranscriptUuid(promptUuid)
+          )
+            return yield* unknown("invalid-reference");
+
+          const nativeThreadId = native.nativeId;
+          return yield* Effect.gen(function* () {
+            const projectsDir = yield* claudeProjectsDir;
+            const projects = directoryCandidateNames(
+              yield* fileSystem.readDirectoryEntries(projectsDir),
+            );
+            // A moved checkout can leave several copies. A miss in the newest one proves nothing.
+            const copies = yield* Effect.filter(
+              projects.map((project) => path.join(projectsDir, project, `${nativeThreadId}.jsonl`)),
+              (candidate) => fileSystem.exists(candidate),
+              { concurrency: CLAUDE_PROJECT_SCAN_CONCURRENCY },
+            );
+            if (copies.length === 0) return yield* unknown("missing-transcript");
+            let uncertain = false;
+            for (const copy of copies) {
+              if ((yield* fileSystem.stat(copy)).type !== "File") {
+                uncertain = true;
+                continue;
+              }
+              const stored = yield* transcriptHasPrompt(copy, promptUuid);
+              if (stored) return true;
+              if (stored === undefined) uncertain = true;
+            }
+            return uncertain ? yield* unknown("incomplete-transcript") : false;
+          }).pipe(Effect.catch(() => unknown("unreadable-transcript")));
+        });
 
         // Metadata-only transcripts cannot be resumed or recreated; fail resumeThread to trigger a fresh session and handoff.
         const claudeTranscriptState = Effect.fn("ClaudeAdapter.claudeTranscriptState")(function* (
@@ -19746,6 +19858,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
+          nativeTurnKept,
           // Finished background work owes Claude a wake. From waking up to its first answer, only the
           // turn it asked for shows that Claude works.
           releaseOnNetworkChange: Effect.gen(function* () {

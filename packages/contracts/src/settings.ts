@@ -2064,6 +2064,7 @@ export const ServerSettings = Schema.Struct({
   deviceHosts: SshDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  parallelEditWarnings: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   apksimEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   apksimBinaryPath: TrimmedString.check(
     Schema.isMaxLength(4_096),
@@ -3061,6 +3062,7 @@ export const ServerSettingsPatch = Schema.Struct({
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
   taskBudgetsEnabled: Schema.optionalKey(Schema.Boolean),
+  parallelEditWarnings: Schema.optionalKey(Schema.Boolean),
   apksimEnabled: Schema.optionalKey(Schema.Boolean),
   apksimBinaryPath: Schema.optionalKey(
     TrimmedString.check(Schema.isMaxLength(4_096), Schema.isPattern(/^[^\0\r\n]*$/)),
