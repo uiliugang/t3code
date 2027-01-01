@@ -1,3 +1,4 @@
+import { useNowMinuteMs } from "../../lib/clock";
 import { useEnvironmentSymbol } from "../../state/environmentSymbol";
 import { formatOutputSpeedPair } from "@t3tools/shared/uiLocale";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -7,7 +8,12 @@ import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { Atom } from "effect/reactivity";
-import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  USAGE_CONTRACT_VERSION,
+  type UsageProviderKind,
+  type UsageSummaryInput,
+} from "@t3tools/contracts";
 import { type RouteProp, useIsFocused, useNavigation, useRoute } from "@react-navigation/native";
 import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import {
@@ -30,6 +36,7 @@ import {
   formatTokens,
   formatUsd,
   makeWindow,
+  usageDayChange,
 } from "@t3tools/shared/usageFormat";
 import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
 import { deriveUsageProviderOrder } from "@t3tools/shared/providerOrder";
@@ -52,6 +59,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { IconButton } from "../../components/ui/IconButton";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
@@ -72,6 +80,7 @@ import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
 import type { UsageAccessPrompt } from "@t3tools/client-runtime/state/usage-access";
 import { UsageAccessCard } from "./UsageAccessCard";
 import { UsageDailyChart } from "./UsageDailyChart";
+import { UsageDateRange } from "./UsageDateRange";
 import { useRefreshLimits } from "./UsageLimitsSection";
 import { UsageLimitsSection } from "./UsageLimitsPooled";
 import type { UsageChartMetric } from "./usageChartData";
@@ -110,7 +119,14 @@ const WINDOW_OPTIONS = [
     label: msg({ context: "short label for the past 90 days" })`90d`,
     accessibilityLabel: msg("Past 90 days"),
   },
+  {
+    value: "custom",
+    label: msg({ context: "date range" })`Custom`,
+    accessibilityLabel: msg("Custom date range"),
+  },
 ] as const;
+
+type WindowOption = (typeof WINDOW_OPTIONS)[number]["value"];
 
 const CHART_HEIGHT = 156;
 const WIDE_CHART_HEIGHT = 260;
@@ -190,12 +206,16 @@ function UsageScreen(props: {
   // A workspace pane knows its width in the render that resizes it; measuring lags a frame.
   const width = useWorkspaceSettledContentWidth() ?? measuredWidth;
   const wide = width >= WIDE_WIDTH;
-  const [windowSelection, setWindowSelection] = useState(() => ({
+  const [windowSelection, setWindowSelection] = useState<{
+    days: WindowOption;
+    window: UsageSummaryInput;
+    selectedDay?: string;
+  }>(() => ({
     days: 30,
     window: makeWindow(30),
   }));
   const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
+  const isPast24Hours = window.resolution === "hour";
   const { environments: workspaceEnvironments } = useWorkspaceState();
   const knownEnvironmentIds = useMemo(
     () => workspaceEnvironments.filter((env) => env.isEnabled).map((env) => env.environmentId),
@@ -243,6 +263,7 @@ function UsageScreen(props: {
     })),
   );
 
+  const today = makeWindow(1, new Date(useNowMinuteMs(isFocused))).untilDay;
   const days = enumerateDays(window.sinceDay, window.untilDay);
   const chartDays =
     isPast24Hours && window.sinceTime !== undefined && window.untilTime !== undefined
@@ -269,7 +290,11 @@ function UsageScreen(props: {
     },
     m,
   );
-  const selectWindow = (days: number) => {
+  const selectWindow = (days: WindowOption) => {
+    if (days === "custom") {
+      setWindowSelection({ days, window: isPast24Hours ? makeWindow(1) : window });
+      return;
+    }
     setWindowSelection({
       days,
       window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
@@ -277,7 +302,10 @@ function UsageScreen(props: {
   };
   const refreshWindow = () => {
     if (refreshingRef.current) return;
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow =
+      windowDays === "custom"
+        ? window
+        : makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
@@ -304,6 +332,19 @@ function UsageScreen(props: {
     untilDay: window.untilDay,
     isPast24Hours,
     timeZone: window.timeZone,
+    trend: isPast24Hours ? null : (
+      <UsageDailyTrend
+        days={days}
+        daily={merged.daily}
+        metric={metric}
+        today={today}
+        refreshing={selectedEnvironments.some((environment) =>
+          environment.summary?.sources.some((source) => source.refreshing),
+        )}
+        selectedDay={windowSelection.selectedDay ?? window.untilDay}
+        onSelect={(selectedDay) => setWindowSelection({ ...windowSelection, selectedDay })}
+      />
+    ),
   };
   const showEnvironmentFilter = environments.length > 0 || selectedEnvironmentIds !== null;
   const allEnvironmentsLabel = gt`All environments`;
@@ -435,7 +476,7 @@ function UsageScreen(props: {
                     options={windowOptions}
                     selected={windowDays}
                     onSelect={selectWindow}
-                    size="compact"
+                    size="touch"
                     className="flex-1"
                   />
                 )}
@@ -443,7 +484,7 @@ function UsageScreen(props: {
                   options={viewOptions}
                   selected={view}
                   onSelect={setView}
-                  size="compact"
+                  size="touch"
                   role="tab"
                   className="flex-1"
                 />
@@ -453,6 +494,7 @@ function UsageScreen(props: {
                 options={viewOptions}
                 selected={view}
                 onSelect={setView}
+                size="touch"
                 role="tab"
               />
             )}
@@ -477,9 +519,16 @@ function UsageScreen(props: {
                       options={windowOptions}
                       selected={windowDays}
                       onSelect={selectWindow}
-                      size="compact"
+                      size="touch"
                     />
                   )}
+                  {windowDays === "custom" ? (
+                    <UsageDateRange
+                      window={window}
+                      today={today}
+                      onApply={(range) => setWindowSelection({ days: "custom", window: range })}
+                    />
+                  ) : null}
                   {hiddenProviders.has("codex") ? null : (
                     <ChatGptUsageSummary selectedEnvironmentIds={selectedEnvironmentIds} />
                   )}
@@ -647,6 +696,7 @@ function ChartCard(props: {
   readonly untilDay: string;
   readonly isPast24Hours: boolean;
   readonly timeZone: string;
+  readonly trend: ReactNode;
   readonly height: number;
   /** Replaces the summary when it sits beside the chart. */
   readonly title?: string;
@@ -704,18 +754,21 @@ function ChartCard(props: {
         chart
       )}
 
-      <View className="flex-row items-center justify-between">
-        <Text className="text-xs text-foreground-tertiary">
-          {props.isPast24Hours
-            ? usageAxisHourLabel(props.days[0] ?? "", locale, props.timeZone)
-            : usageAxisDayLabel(props.sinceDay, locale)}
-        </Text>
-        <Text className="text-xs text-foreground-tertiary">
-          {props.isPast24Hours
-            ? usageAxisHourLabel(props.days[props.days.length - 1] ?? "", locale, props.timeZone)
-            : usageAxisDayLabel(props.untilDay, locale)}
-        </Text>
-      </View>
+      {props.days.length > 1 ? (
+        <View className="flex-row items-center justify-between">
+          <Text className="text-xs text-foreground-tertiary">
+            {props.isPast24Hours
+              ? usageAxisHourLabel(props.days[0] ?? "", locale, props.timeZone)
+              : usageAxisDayLabel(props.sinceDay, locale)}
+          </Text>
+          <Text className="text-xs text-foreground-tertiary">
+            {props.isPast24Hours
+              ? usageAxisHourLabel(props.days[props.days.length - 1] ?? "", locale, props.timeZone)
+              : usageAxisDayLabel(props.untilDay, locale)}
+          </Text>
+        </View>
+      ) : null}
+      {props.trend}
       {props.title ? null : (
         <ProviderUsageRows
           entries={merged.providers}
@@ -723,6 +776,81 @@ function ChartCard(props: {
           providerOrder={props.providerOrder}
         />
       )}
+    </View>
+  );
+}
+
+function UsageDailyTrend(props: {
+  readonly days: readonly string[];
+  readonly daily: readonly DailyTotals[];
+  readonly metric: UsageChartMetric;
+  readonly today: string;
+  readonly refreshing: boolean;
+  readonly selectedDay: string;
+  readonly onSelect: (day: string) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const { days, daily, metric, selectedDay, onSelect } = props;
+  const index = days.indexOf(selectedDay);
+  const previous = days[index - 1];
+  const next = days[index + 1];
+  const valueFor = (day: string) => {
+    const totals = daily.find((entry) => entry.day === day);
+    return (metric === "cost" ? totals?.costUsd : totals?.totalTokens) ?? 0;
+  };
+  const value = valueFor(selectedDay);
+  const change = props.refreshing
+    ? null
+    : usageDayChange(value, previous === undefined ? undefined : valueFor(previous));
+  const percent =
+    change === null
+      ? null
+      : new Intl.NumberFormat(locale, {
+          style: "percent",
+          signDisplay: "exceptZero",
+          maximumFractionDigits: 1,
+        }).format(change / 100);
+  return (
+    <View className="gap-1 border-t border-border-subtle pt-3">
+      <View className="flex-row flex-wrap items-center justify-between gap-x-2">
+        <Text className="text-sm font-t3-medium text-foreground">{gt`Daily trend`}</Text>
+        {selectedDay === props.today ? (
+          <Text className="text-xs text-foreground-muted">{gt`Today so far`}</Text>
+        ) : null}
+      </View>
+      <View className="flex-row items-center">
+        <IconButton
+          icon="chevron.left"
+          accessibilityLabel={gt`Previous day`}
+          disabled={previous === undefined}
+          onPress={() => previous !== undefined && onSelect(previous)}
+        />
+        <View
+          accessible
+          accessibilityLiveRegion="polite"
+          className="min-w-0 flex-1 items-center gap-0.5"
+        >
+          <Text className="text-center text-sm text-foreground-muted">
+            {usageAxisDayLabel(selectedDay, locale)}
+          </Text>
+          <Text className="text-center text-lg font-t3-semibold tabular-nums text-foreground">
+            {metric === "cost"
+              ? formatUsd(value, locale)
+              : tokenLabel(value, formatTokens(value, locale), m)}
+          </Text>
+        </View>
+        <IconButton
+          icon="chevron.right"
+          accessibilityLabel={gt`Next day`}
+          disabled={next === undefined}
+          onPress={() => next !== undefined && onSelect(next)}
+        />
+      </View>
+      <Text className="text-center text-xs tabular-nums text-foreground-muted">
+        {percent === null ? gt`No comparison available` : gt`${{ percent }} vs. previous day`}
+      </Text>
     </View>
   );
 }
