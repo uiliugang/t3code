@@ -3017,6 +3017,182 @@ describe("environment query lifecycle", () => {
         expect(executions).toBe(3);
       }),
   );
+
+  it.effect(
+    "defers refreshTrigger refetches while hidden and coalesces them into one refresh when visible",
+    () =>
+      Effect.gen(function* () {
+        let executions = 0;
+        const trigger = Atom.make(0).pipe(Atom.keepAlive);
+        const visibility = createTestVisibility();
+        const harness = yield* makeEnvironmentQueryHarness(
+          Effect.sync(() => (executions += 1)),
+          {
+            refreshTrigger: trigger,
+            wakeups: { changes: Stream.never, visibility: visibility.source },
+          },
+        );
+        const registry = yield* mountEnvironmentQuery(harness.atom);
+        const read = readEnvironmentQuery(registry, harness.atom);
+        expect(yield* read).toBe(1);
+
+        // Hiding and returning with no signal change does not refetch.
+        visibility.set(false);
+        yield* flushQueryUpdates;
+        visibility.set(true);
+        yield* flushQueryUpdates;
+        expect(executions).toBe(1);
+
+        // Multiple signal changes while hidden (even returning to the initial value) wait until visible.
+        visibility.set(false);
+        yield* flushQueryUpdates;
+        registry.set(trigger, 1);
+        registry.set(trigger, 2);
+        registry.set(trigger, 0);
+        yield* flushQueryUpdates;
+        expect(executions).toBe(1);
+
+        visibility.set(true);
+        yield* flushQueryUpdates;
+        expect(yield* read).toBe(2);
+        expect(executions).toBe(2);
+
+        // Subsequent signal changes while visible still refresh immediately.
+        registry.set(trigger, 3);
+        expect(yield* read).toBe(3);
+        expect(executions).toBe(3);
+      }),
+  );
+
+  it.effect(
+    "coalesces overdue interval and deferred trigger into one refresh when visible again",
+    () =>
+      Effect.gen(function* () {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        let now = 0;
+        using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+        let executions = 0;
+        const trigger = Atom.make(0).pipe(Atom.keepAlive);
+        const visibility = createTestVisibility();
+        const harness = yield* makeEnvironmentQueryHarness(
+          Effect.sync(() => (executions += 1)),
+          {
+            refreshTrigger: trigger,
+            refreshIntervalMs: 1_000,
+            wakeups: { changes: Stream.never, visibility: visibility.source },
+          },
+        );
+        const registry = AtomRegistry.make({
+          scheduleTask: (task) => {
+            let cancelled = false;
+            queueMicrotask(() => {
+              if (!cancelled) task();
+            });
+            return () => {
+              cancelled = true;
+            };
+          },
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+        const read = readEnvironmentQuery(registry, harness.atom);
+        const unmount = registry.mount(harness.atom);
+        expect(yield* read).toBe(1);
+        expect(visibility.listenerCount()).toBe(1);
+
+        visibility.set(false);
+        yield* flushQueryUpdates;
+        registry.set(trigger, 1);
+        now += 5_000;
+        vi.advanceTimersByTime(5_000);
+        expect(executions).toBe(1);
+
+        visibility.set(true);
+        yield* flushQueryUpdates;
+        vi.advanceTimersByTime(0);
+        expect(yield* read).toBe(2);
+        expect(executions).toBe(2);
+
+        // Next interval fires a full period later, not immediately.
+        now += 999;
+        vi.advanceTimersByTime(999);
+        expect(executions).toBe(2);
+        now += 1;
+        vi.advanceTimersByTime(1);
+        expect(yield* read).toBe(3);
+        expect(executions).toBe(3);
+
+        unmount();
+        yield* flushQueryUpdates;
+        expect(visibility.listenerCount()).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "clears deferred trigger state after cold cache eviction while hidden and skips final values",
+    () =>
+      Effect.gen(function* () {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        let executions = 0;
+        const trigger = Atom.make(0).pipe(Atom.keepAlive);
+        const visibility = createTestVisibility();
+        const harness = yield* makeEnvironmentQueryHarness(
+          Effect.sync(() => (executions += 1)),
+          {
+            refreshTrigger: trigger,
+            idleTtlMs: 1_000,
+            isFinal: (value) => value >= 2,
+            wakeups: { changes: Stream.never, visibility: visibility.source },
+          },
+        );
+        const registry = AtomRegistry.make({
+          scheduleTask: (task) => {
+            let cancelled = false;
+            queueMicrotask(() => {
+              if (!cancelled) task();
+            });
+            return () => {
+              cancelled = true;
+            };
+          },
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+        const read = readEnvironmentQuery(registry, harness.atom);
+
+        const unmount = registry.mount(harness.atom);
+        expect(yield* read).toBe(1);
+
+        visibility.set(false);
+        yield* flushQueryUpdates;
+        registry.set(trigger, 1);
+        yield* flushQueryUpdates;
+        expect(executions).toBe(1);
+
+        // Unmount long enough for cache TTL eviction, then remount while still hidden.
+        unmount();
+        yield* flushQueryUpdates;
+        vi.advanceTimersByTime(2_000);
+        const remount = registry.mount(harness.atom);
+        yield* Effect.addFinalizer(() => Effect.sync(remount));
+        expect(yield* read).toBe(2);
+        expect(executions).toBe(2);
+
+        // Returning to foreground after a cold rebuild under the latest signal must not double-read.
+        visibility.set(true);
+        yield* flushQueryUpdates;
+        expect(executions).toBe(2);
+
+        // Final values also skip deferred trigger refreshes across hidden/visible transitions.
+        visibility.set(false);
+        yield* flushQueryUpdates;
+        registry.set(trigger, 2);
+        yield* flushQueryUpdates;
+        visibility.set(true);
+        yield* flushQueryUpdates;
+        expect(executions).toBe(2);
+      }),
+  );
 });
 
 describe("runtime command runner", () => {

@@ -12,9 +12,11 @@ import {
   resolveCanonicalTagIds,
   resolveTagDraftScopeDefault,
   type ScratchThreadTagSource,
+  tagDraftScopeDefaultsEqual,
   type TagClientSyncApplyInput,
   type TagCreateInput,
   type TagDeleteInput,
+  type TagDraftScopeDefault,
   type TagEntity,
   TagError,
   TagId,
@@ -242,12 +244,59 @@ export function getSelectionTags(
   );
 }
 
+export function buildTagEditorScopePatch(input: {
+  initial: TagDraftScopeDefault;
+  mode: TagDraftScopeDefault["mode"];
+  preferredEnvironmentId: EnvironmentId | null;
+  rememberLastSelection: boolean;
+  repositoryKeys: ReadonlyArray<string>;
+  activeRepositoryKeys: ReadonlyArray<string>;
+  lastSelection: TagDraftScopeDefault["lastSelection"];
+  selectionCleared: boolean;
+}): { readonly draftScopeDefault?: TagDraftScopeDefault | null } {
+  const { initial, mode, preferredEnvironmentId, rememberLastSelection, lastSelection } = input;
+  // An appearance-only edit must leave selections saved by another client intact.
+  if (
+    !input.selectionCleared &&
+    mode === initial.mode &&
+    preferredEnvironmentId === (initial.preferredEnvironmentId ?? null) &&
+    rememberLastSelection === (initial.rememberLastSelection ?? false) &&
+    sameData(input.repositoryKeys, initial.mode === "scratch" ? [] : (initial.repositoryKeys ?? []))
+  ) {
+    return {};
+  }
+  const preferences = {
+    ...(preferredEnvironmentId === null ? {} : { preferredEnvironmentId }),
+    ...(rememberLastSelection ? { rememberLastSelection } : {}),
+    ...(!input.selectionCleared && lastSelection
+      ? {
+          lastSelection:
+            mode === "scratch" ? { ...lastSelection, repositoryKeys: [] } : lastSelection,
+        }
+      : {}),
+  };
+  const repositoryKeys = (
+    rememberLastSelection ? input.repositoryKeys : input.activeRepositoryKeys
+  ).map((key) => TrimmedNonEmptyString.make(key));
+  return {
+    draftScopeDefault: normalizeTagDraftScopeDefault(
+      mode === "scratch" ? { mode, ...preferences } : { mode, ...preferences, repositoryKeys },
+    ),
+  };
+}
+
 export function buildTagSelectionUpdate(
   tag: TagEntity,
   remember: boolean,
   environmentId: EnvironmentId,
   repositoryKeys: readonly string[],
+  current: Pick<MergedTagRegistry, "activeTagsById">,
 ): TagUpdateInput | null {
+  // Opening a scratch project can outlive a change to this tag on another device.
+  const latest = current.activeTagsById.get(tag.id);
+  if (!latest || !tagDraftScopeDefaultsEqual(latest.draftScopeDefault, tag.draftScopeDefault)) {
+    return null;
+  }
   const config = resolveTagDraftScopeDefault(tag);
   if (!remember && !config.rememberLastSelection) return null;
   const draftScopeDefault = normalizeTagDraftScopeDefault({

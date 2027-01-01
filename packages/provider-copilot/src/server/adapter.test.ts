@@ -252,17 +252,22 @@ describe("CopilotAdapter", () => {
     ])("a repository's GitHub login never replaces $name", ({ token, expected }) =>
       Effect.gen(function* () {
         const copilot = new FakeCopilotRuntime();
+        const host: NodeJS.ProcessEnv = {
+          PATH: "/usr/bin",
+          GH_TOKEN: "server-token",
+          GITHUB_TOKEN: "server-token",
+          COPILOT_GITHUB_TOKEN: "server-token",
+        };
         const instance = yield* copilotInstanceEnvironment(
           token === undefined
             ? []
-            : [{ name: "COPILOT_GITHUB_TOKEN", value: token, sensitive: true }],
-        ).pipe(
-          Effect.provideService(HostProcess.Environment, {
-            GH_TOKEN: "server-token",
-            GITHUB_TOKEN: "server-token",
-            COPILOT_GITHUB_TOKEN: "server-token",
-          }),
-        );
+            : [
+                { name: "COPILOT_GITHUB_TOKEN", value: token, sensitive: true },
+                { name: "PATH", value: "/instance/bin", sensitive: false },
+              ],
+        ).pipe(Effect.provideService(HostProcess.Environment, host));
+        host.PATH = "/opt/homebrew/bin:/usr/bin";
+        host.SSH_AUTH_SOCK = "/tmp/agent.sock";
         yield* AdapterHarness.open(yield* makeFakeCopilotAdapter(copilot, instance), {
           cwd: CWD,
           runtimePolicy: { environment: { GH_TOKEN: "repository-token" } },
@@ -270,6 +275,8 @@ describe("CopilotAdapter", () => {
         assert.strictEqual(copilot.environment.GH_TOKEN, expected);
         assert.strictEqual(copilot.environment.COPILOT_GITHUB_TOKEN, token);
         assert.isUndefined(copilot.environment.GITHUB_TOKEN);
+        assert.strictEqual(copilot.environment.PATH, token ? "/instance/bin" : host.PATH);
+        assert.strictEqual(copilot.environment.SSH_AUTH_SOCK, host.SSH_AUTH_SOCK);
       }),
     );
 
@@ -1120,12 +1127,9 @@ describe("CopilotAdapter", () => {
 
             // A follow-up turn must not inherit turn-scoped speed counters from the finished turn.
             const nextTurn = yield* thread.startTurn("Next question");
-            const nextTurnId = yield* nextTurn.providerTurnId;
-            const initialNext = harness
-              .providerTurns()
-              .findLast((entry) => entry.id === nextTurnId);
-            assert.isUndefined(initialNext?.tokenUsage?.turnOutputTokens);
-            assert.isUndefined(initialNext?.tokenUsage?.turnGenerationDurationMs);
+            const initialNext = yield* nextTurn.awaitStarted();
+            assert.isUndefined(initialNext.tokenUsage?.turnOutputTokens);
+            assert.isUndefined(initialNext.tokenUsage?.turnGenerationDurationMs);
             assert.isDefined(promptMessage);
             copilot.session.readPrompt(promptMessage);
             copilot.session.say("Next reply");
@@ -1236,14 +1240,22 @@ describe("CopilotAdapter", () => {
                 event.providerTurn.status === "running" &&
                 event.providerTurn.tokenUsage?.turnOutputTokens === 200,
             );
-            assert.equal(fresherLive.providerTurn.tokenUsage?.usedTokens, 12_200);
-            assert.equal(fresherLive.providerTurn.tokenUsage?.maxTokens, 200_000);
+            const liveUsage = fresherLive.providerTurn.tokenUsage;
+            assert.isDefined(liveUsage);
+            assert.equal(liveUsage.usedTokens, 12_200);
+            assert.equal(liveUsage.maxTokens, 200_000);
             copilot.session.idle();
             assert.equal((yield* turnWithoutUsageInfo.awaitTerminal()).status, "completed");
 
             // Turn 3 runs provisional Fusion + compaction + tool_call_delta and receives
             // assistant.usage without a new session.usage_info.
             const turn2 = yield* thread.startTurn("After context change");
+            const initial = yield* turn2.awaitStarted();
+            assert.deepEqual(initial.tokenUsage, {
+              usedTokens: 12_200,
+              maxTokens: 200_000,
+              updatedAt: liveUsage.updatedAt,
+            });
             assert.isDefined(promptMessage);
             copilot.session.readPrompt(promptMessage);
 
@@ -1311,6 +1323,7 @@ describe("CopilotAdapter", () => {
               model: "gpt-5.4",
               inputTokens: 21_000,
               outputTokens: 150,
+              maxPromptTokens: 200_000,
             });
             const live = yield* harness.awaitEventOf(
               "provider_turn.updated",
@@ -1331,15 +1344,42 @@ describe("CopilotAdapter", () => {
             copilot.session.idle();
             assert.equal((yield* turn2.awaitTerminal()).status, "completed");
 
-            const turn2Id = yield* turn2.providerTurnId;
             const completed = harness
               .providerTurns()
-              .findLast((entry) => entry.id === turn2Id && entry.status === "completed");
+              .findLast((entry) => entry.id === initial.id && entry.status === "completed");
             assert.deepInclude(completed?.turnTokenUsage, {
               usageStatus: "complete",
               generationOutputTokens: 150,
               generationDurationMs: 1_500,
             });
+            assert.equal(completed?.tokenUsage?.maxTokens, 200_000);
+            const switched = yield* thread.startTurn("Switch model", {
+              modelSelection: { ...MODEL, model: "custom-small" },
+            });
+            const switchedTurn = yield* switched.awaitStarted();
+            assert.strictEqual(switchedTurn.tokenUsage?.maxTokens, null);
+            assert.isDefined(promptMessage);
+            copilot.session.readPrompt(promptMessage);
+            copilot.session.emit("session.usage_info", {
+              currentTokens: 21_150,
+              tokenLimit: 32_000,
+              messagesLength: 7,
+            });
+            copilot.session.emit("session.model_change", {
+              cause: "rate_limit_auto_switch",
+              newModel: "fallback",
+            });
+            copilot.session.emit("assistant.usage", {
+              model: "fallback",
+              inputTokens: 21_500,
+              outputTokens: 100,
+            });
+            copilot.session.idle();
+            assert.equal((yield* switched.awaitTerminal()).status, "completed");
+            const switchedUsage = harness
+              .providerTurns()
+              .findLast((entry) => entry.id === switchedTurn.id)?.tokenUsage;
+            assert.strictEqual(switchedUsage?.maxTokens, null);
           }),
         ),
     );

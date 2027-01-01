@@ -222,7 +222,6 @@ import {
   migrateLegacyNewTaskDraft,
   modelOptionMemoryAtom,
   releaseUnusedComposerAttachmentFiles,
-  removeComposerDraftsForEnvironment,
   replaceComposerDraftAttachments,
   resetComposerDraftsLoadState,
   restoreCloudComposerDrafts,
@@ -1382,7 +1381,9 @@ describe("mobile composer drafts", () => {
       });
 
       appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {});
-      await clearComposerDraftsEnvironment(environmentId);
+      await clearComposerDraftsEnvironment(environmentId, [
+        EnvironmentId.make("direct-environment"),
+      ]);
       await releaseUnusedComposerAttachmentFiles([file]);
       expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
       expect(composerAttachmentCleanupMocks.releaseUploads).not.toHaveBeenCalled();
@@ -1434,6 +1435,60 @@ describe("mobile composer drafts", () => {
       expect(persisted.cloudDrafts.accountId).toBe("account-a");
     },
   );
+
+  it("writes separate relay archives once and keeps the primary account for cleanup retries", async () => {
+    using _load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    const primary = EnvironmentId.make("a");
+    const secondary = EnvironmentId.make("b");
+    const direct = EnvironmentId.make("b:direct");
+    const unreadable = { key: "b:future", draft: { text: "From a newer build" } };
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      cloudAccountId: "account-a",
+      drafts: {
+        "a:thread": DRAFT,
+        "b:thread": DRAFT,
+        "pending-task:queued": DRAFT,
+        "b:direct:thread": DRAFT,
+      },
+      unreadableDrafts: [unreadable],
+      signedOutDrafts: { "account-b": { drafts: { "b:older": DRAFT }, queuedMessages: [] } },
+    });
+    const queued = {
+      environmentId: secondary,
+      threadId: ThreadId.make("thread"),
+      messageId: MessageId.make("queued"),
+      commandId: CommandId.make("command"),
+      text: "Send later",
+      attachments: [],
+      createdAt: "2026-08-31T12:00:00.000Z",
+    };
+    appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, { queued: [queued] });
+
+    await archiveCloudComposerDrafts(
+      null,
+      new Set([primary, secondary]),
+      [primary, secondary, direct].values(),
+      new Map([[secondary, "account-b"]]),
+    );
+
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+    const saved = decodePersistedComposerState(JSON.parse(composerDraftFileMocks.getDocument()));
+    expect(saved.drafts).toEqual({ "b:direct:thread": DRAFT });
+    expect(saved.unreadableDrafts).toEqual([]);
+    expect(saved.cloudDrafts.accountId).toBe("account-a");
+    const { "account-a": a, "account-b": b } = saved.cloudDrafts.signedOut;
+    expect(a?.drafts).toEqual({ "a:thread": DRAFT });
+    expect(a?.queuedMessages).toEqual([]);
+    expect(a?.unreadableDrafts).toEqual([]);
+    expect(b?.drafts).toEqual({
+      "b:older": DRAFT,
+      "b:thread": DRAFT,
+      "pending-task:queued": DRAFT,
+    });
+    expect(b?.queuedMessages).toEqual([queued]);
+    expect(b?.unreadableDrafts).toEqual([unreadable]);
+  });
 
   it("removes an unreferenced local file and its pending upload", async () => {
     const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
@@ -1913,7 +1968,7 @@ describe("mobile composer drafts", () => {
     });
 
     await archiveCloudComposerDrafts("account-a", new Set([environmentId]), [environmentId]);
-    await clearComposerDraftsEnvironment(environmentId);
+    await clearComposerDraftsEnvironment(environmentId, []);
     await releaseUnusedComposerAttachmentFiles([file]);
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
 
@@ -1946,7 +2001,7 @@ describe("mobile composer drafts", () => {
       attachments: [file],
     });
 
-    await clearComposerDraftsEnvironment(environmentId);
+    await clearComposerDraftsEnvironment(environmentId, []);
     expect(composerAttachmentCleanupMocks.remove).toHaveBeenCalledWith(file.fileUri);
   });
 
@@ -2094,9 +2149,9 @@ describe("mobile composer drafts", () => {
     expect(composerContextSendBlockReason(merged.context)).toBeNull();
   });
 
-  it("removes only drafts owned by the selected environment", () => {
-    const environmentId = EnvironmentId.make("environment-cloud");
-    const retainedEnvironmentId = EnvironmentId.make("environment-local");
+  it("removes only drafts and picks owned by the selected environment", async () => {
+    const environmentId = EnvironmentId.make("b");
+    const retainedEnvironmentId = EnvironmentId.make("b:direct");
 
     const cloudDraft: ComposerDraft = {
       ...DRAFT,
@@ -2115,20 +2170,32 @@ describe("mobile composer drafts", () => {
       },
     };
 
-    expect(
-      removeComposerDraftsForEnvironment(
-        {
-          [`${environmentId}:thread-cloud`]: DRAFT,
-          "new-task:cloud-draft": cloudDraft,
-          [`${retainedEnvironmentId}:thread-local`]: DRAFT,
-          "new-task:local-draft": localDraft,
-        },
-        environmentId,
-      ),
-    ).toEqual({
-      [`${retainedEnvironmentId}:thread-local`]: DRAFT,
+    const unreadable = { key: "b:direct:future", draft: { text: "From a newer build" } };
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: {
+        "b:thread:cloud": DRAFT,
+        "new-task:cloud-draft": cloudDraft,
+        "b:direct:thread": DRAFT,
+        "new-task:local-draft": localDraft,
+      },
+      unreadableDrafts: [unreadable, { ...unreadable, key: "b:future" }],
+    });
+    const cloudPick = startComposerDraftOperation("b:empty");
+    const directPick = startComposerDraftOperation("b:direct:empty");
+    onTestFinished(cloudPick.finish);
+    onTestFinished(directPick.finish);
+
+    await clearComposerDraftsEnvironment(environmentId, [retainedEnvironmentId]);
+
+    const saved = decodePersistedComposerState(JSON.parse(composerDraftFileMocks.getDocument()));
+    expect(saved.drafts).toEqual({
+      "b:direct:thread": DRAFT,
       "new-task:local-draft": localDraft,
     });
+    expect(saved.unreadableDrafts).toEqual([unreadable]);
+    expect(cloudPick.signal.aborted).toBe(true);
+    expect(directPick.signal.aborted).toBe(false);
   });
 
   it("lands a still-debounced draft write when flushed", async () => {

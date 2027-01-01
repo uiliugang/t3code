@@ -1641,10 +1641,15 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
     return { runtime: recovered.endpointRuntime, origin };
   });
 
+  let controlProbe: { url: string; after: number; unavailable: boolean } | null = null;
   const deferRetry = Effect.fn("cloud.deferStandbyRetry")(function* (url: string, retryAfter = 0) {
     const attempt = Math.min(9, (retries.get(url)?.attempt ?? 0) + 1);
     const delay = Math.max(retryAfter, Math.min(300_000, 1000 * 2 ** attempt));
-    retries.set(url, { attempt, after: (yield* Clock.currentTimeMillis) + delay });
+    // Retry-After still applies when the failed primary becomes a standby.
+    const probeAfter =
+      controlProbe?.url === url && controlProbe.unavailable ? controlProbe.after : 0;
+    const after = Math.max(probeAfter, (yield* Clock.currentTimeMillis) + delay);
+    retries.set(url, { attempt, after });
   });
 
   const changeRelay = Effect.fn("cloud.changeRelay")(
@@ -1791,7 +1796,6 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
     return yield* linkState();
   });
 
-  let controlProbe: { url: string; after: number; unavailable: boolean } | null = null;
   let failedUrl: string | null = null;
   const checkRelayFailover = Effect.gen(function* () {
     const list = yield* readStandbyRelays(secrets);
@@ -1823,11 +1827,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       const delay = error
         ? Math.max(15000, error._tag === "RelayRequestError" ? (error.retryAfterMillis ?? 0) : 0)
         : 60000;
-      controlProbe = { url, after: now + delay, unavailable: error !== null };
-      if (error && delay > 15000) {
-        failedUrl = url;
-        return;
-      }
+      controlProbe = { url, after: (yield* Clock.currentTimeMillis) + delay, unavailable: !!error };
     } else if (!tunnelDown && controlProbe.unavailable) return;
     const unreachable = tunnelDown || controlProbe.unavailable;
     const failover = revoked || (unreachable && failedUrl === active.config.relayUrl);

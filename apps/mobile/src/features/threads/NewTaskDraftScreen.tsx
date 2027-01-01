@@ -214,10 +214,9 @@ function DraftContextChip(props: {
       accessibilityHint={props.accessibilityHint}
       accessibilityState={{ disabled: props.disabled, selected: props.active }}
       disabled={props.disabled}
-      hitSlop={4}
       onPress={props.onPress}
       className={cn(
-        "min-h-[34px] max-w-full flex-row items-center gap-1.5 rounded-lg border px-2.5 py-1.5 active:opacity-70",
+        "min-h-[48px] min-w-[48px] max-w-full flex-row items-center gap-1.5 rounded-lg border px-2.5 py-1.5 active:opacity-70",
         props.active
           ? "border-foreground bg-foreground"
           : props.tone === "warning"

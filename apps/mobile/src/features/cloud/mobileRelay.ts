@@ -1,4 +1,6 @@
 import { decodeRelayJwt } from "@t3tools/shared/relayJwt";
+import type { EnvironmentId } from "@t3tools/contracts";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import {
@@ -73,6 +75,16 @@ export function personalRelaySessions() {
 
 export function personalRelaySession() {
   return relays.sessions.find(({ relayUrl }) => relayUrl === relays.primary) ?? null;
+}
+
+export function personalRelayDraftOwner(session: PersonalRelaySession) {
+  return JSON.stringify([session.relayUrl, session.accountId]);
+}
+
+// Noise has no stored access token, and dropping an unlisted route clears any DPoP token.
+export function relaySourceKey(relayUrl: string, accountId: string, id: EnvironmentId) {
+  const bytes = new TextEncoder().encode(JSON.stringify([relayUrl, accountId, id]));
+  return "t3code.relay-source." + Base64Url.encode(bytes);
 }
 
 export function relayStorageUnavailable() {

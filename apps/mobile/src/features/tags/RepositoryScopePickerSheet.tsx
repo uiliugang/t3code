@@ -1,3 +1,4 @@
+import { useStableCallback } from "../../lib/useStableCallback";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   buildRootsFromSelectedProjects,
@@ -217,6 +218,7 @@ export function RepositoryScopePickerSheet(props: {
   const groupAttempts = useRef(new Map<string, { projectId: ProjectId; commandId: CommandId }>());
 
   const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
+  const readTagRegistry = useStableCallback(() => props.tagRegistry);
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
 
@@ -398,6 +400,7 @@ export function RepositoryScopePickerSheet(props: {
           remember,
           result.environmentId,
           selectedEntries.map((entry) => entry.repositoryKey),
+          readTagRegistry(),
         );
         if (update) {
           void updateTag(update).then((saved) => {

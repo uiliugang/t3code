@@ -1494,6 +1494,7 @@ export async function archiveCloudComposerDrafts(
   accountId: string | null,
   environmentIds: ReadonlySet<EnvironmentId>,
   knownEnvironmentIds: Iterable<EnvironmentId>,
+  ownerByEnvironment?: ReadonlyMap<EnvironmentId, string>,
 ): Promise<void> {
   await waitForComposerDraftsLoaded();
   if (!(await threadOutboxManager.load()))
@@ -1502,51 +1503,62 @@ export async function archiveCloudComposerDrafts(
   const cloud = appAtomRegistry.get(composerCloudDraftsAtom);
   const owner = accountId ?? cloud.accountId;
   if (owner === null) return;
-  const queued = Object.values(
-    appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
-  ).flat();
-  const current = appAtomRegistry.get(composerDraftsAtom);
-  const remaining = { ...current };
-  const savedDrafts = { ...cloud.signedOut[owner]?.drafts };
-  for (const [key, draft] of Object.entries(current)) {
-    const environmentId = composerDraftEnvironmentId(key, knownEnvironmentIds, queued, draft);
-    if (environmentId !== null && environmentIds.has(environmentId)) {
-      savedDrafts[key] = draft;
-      delete remaining[key];
+  const copyArchive = (id: string) => {
+    const saved = cloud.signedOut[id];
+    return {
+      ...saved,
+      drafts: { ...saved?.drafts },
+      unreadableDrafts: [...(saved?.unreadableDrafts ?? [])],
+      queuedMessages: new Map(
+        (saved?.queuedMessages ?? []).map((message) => [message.messageId, message]),
+      ),
+    };
+  };
+  const archives = new Map([[owner, copyArchive(owner)]]);
+  const archiveFor = (environmentId: EnvironmentId | null) => {
+    if (environmentId === null || !environmentIds.has(environmentId)) return;
+    const id = ownerByEnvironment?.get(environmentId) ?? owner;
+    let archive = archives.get(id);
+    if (!archive) {
+      archive = copyArchive(id);
+      archives.set(id, archive);
+    }
+    return archive;
+  };
+  const pending = new Map<string, EnvironmentId>();
+  const queued = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  for (const messages of Object.values(queued)) {
+    for (const message of messages) {
+      archiveFor(message.environmentId)?.queuedMessages.set(message.messageId, message);
+      pending.set(`pending-task:${message.messageId}`, message.environmentId);
     }
   }
-  const archivedUnreadable = unreadableDrafts.filter(({ key, draft }) => {
-    const environmentId = composerDraftEnvironmentId(
-      key,
-      knownEnvironmentIds,
-      queued,
-      unreadableOwnership(draft),
-    );
-    return environmentId !== null && environmentIds.has(environmentId);
-  });
-  const savedMessages = new Map(
-    (cloud.signedOut[owner]?.queuedMessages ?? []).map((message) => [message.messageId, message]),
-  );
-  for (const message of queued) {
-    if (environmentIds.has(message.environmentId)) savedMessages.set(message.messageId, message);
+  const known = [...knownEnvironmentIds];
+  const archiveForDraft = (key: string, draft: ReturnType<typeof unreadableOwnership>) =>
+    archiveFor(pending.get(key) ?? composerDraftEnvironmentId(key, known, [], draft));
+  const current = appAtomRegistry.get(composerDraftsAtom);
+  const remaining = { ...current };
+  for (const [key, draft] of Object.entries(current)) {
+    const archive = archiveForDraft(key, draft);
+    if (!archive) continue;
+    archive.drafts[key] = draft;
+    delete remaining[key];
   }
-  unreadableDrafts = unreadableDrafts.filter((entry) => !archivedUnreadable.includes(entry));
+  unreadableDrafts = unreadableDrafts.filter((entry) => {
+    const archive = archiveForDraft(entry.key, unreadableOwnership(entry.draft));
+    if (!archive) return true;
+    archive.unreadableDrafts.push(entry);
+    return false;
+  });
+  const signedOut = { ...cloud.signedOut };
+  for (const [id, archive] of archives) {
+    signedOut[id] = { ...archive, queuedMessages: [...archive.queuedMessages.values()] };
+  }
   appAtomRegistry.set(composerDraftsAtom, remaining);
   appAtomRegistry.set(composerCloudDraftsAtom, {
     // Retain the owner through removal so cold-start cleanup can retry before another account activates.
     accountId: owner,
-    signedOut: {
-      ...cloud.signedOut,
-      [owner]: {
-        ...cloud.signedOut[owner],
-        drafts: savedDrafts,
-        queuedMessages: [...savedMessages.values()],
-        unreadableDrafts: [
-          ...(cloud.signedOut[owner]?.unreadableDrafts ?? []),
-          ...archivedUnreadable,
-        ],
-      },
-    },
+    signedOut,
   });
   schedulePersistComposerState();
   await flushComposerDrafts();
@@ -2430,19 +2442,6 @@ export function clearComposerDraft(
   }
 }
 
-export function removeComposerDraftsForEnvironment(
-  drafts: Record<string, ComposerDraft>,
-  environmentId: EnvironmentId,
-): Record<string, ComposerDraft> {
-  const environmentPrefix = `${environmentId}:`;
-  return Object.fromEntries(
-    Object.entries(drafts).filter(
-      ([draftKey, draft]) =>
-        !draftKey.startsWith(environmentPrefix) && draft.project?.environmentId !== environmentId,
-    ),
-  );
-}
-
 export function createNewTaskDraft(
   project: {
     readonly environmentId: EnvironmentId;
@@ -2613,32 +2612,25 @@ export function findNewTaskDraftKeys(
     .map(([key]) => key);
 }
 
-export async function clearComposerDraftsEnvironment(environmentId: EnvironmentId): Promise<void> {
-  ensureComposerDraftsLoaded();
-  if (loadPromise !== null) {
-    await loadPromise;
-  }
-
+export async function clearComposerDraftsEnvironment(
+  environmentId: EnvironmentId,
+  knownEnvironmentIds: Iterable<EnvironmentId>,
+): Promise<void> {
+  await waitForComposerDraftsLoaded();
+  // The registry has already removed this environment. Pending editors follow outbox removal.
+  const known = [environmentId, ...knownEnvironmentIds];
+  const matches = (key: string, draft?: ReturnType<typeof unreadableOwnership>) =>
+    composerDraftEnvironmentId(key, known, [], draft) === environmentId;
   const current = appAtomRegistry.get(composerDraftsAtom);
-  const next = removeComposerDraftsForEnvironment(current, environmentId);
-  // Keys with no stored draft yet (an empty thread composer) can still have a pick running.
-  const environmentPrefix = `${environmentId}:`;
-  const removedAttachments = [
-    ...Object.entries(current)
-      .filter(([draftKey]) => next[draftKey] === undefined)
-      .flatMap(([, draft]) => draft.attachments),
-    ...dropUnreadableComposerDrafts(
-      (draftKey, { project }) =>
-        draftKey.startsWith(environmentPrefix) ||
-        (project?.environmentId ?? parseLegacyNewTaskDraftKey(draftKey)?.environmentId) ===
-          environmentId,
-    ),
-  ];
-  abortComposerDraftOperationsWhere(
-    (draftKey) =>
-      draftKey.startsWith(environmentPrefix) ||
-      (current[draftKey] !== undefined && next[draftKey] === undefined),
-  );
+  const next = { ...current };
+  const removedAttachments = [...dropUnreadableComposerDrafts(matches)];
+  for (const [key, draft] of Object.entries(current)) {
+    if (!matches(key, draft)) continue;
+    removedAttachments.push(...draft.attachments);
+    delete next[key];
+  }
+  // An empty thread composer can still have a pick running.
+  abortComposerDraftOperationsWhere((key) => matches(key, current[key]));
 
   if (persistTimer !== null) {
     clearTimeout(persistTimer);

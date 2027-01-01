@@ -85,7 +85,7 @@ function dismiss(id: number) {
   return true;
 }
 
-function subscribe(listener: () => void) {
+export function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -94,6 +94,10 @@ function subscribe(listener: () => void) {
 
 function getPresented() {
   return presented;
+}
+
+export function isPresenting() {
+  return presented !== null;
 }
 
 export function alert(...[title, message, buttons, options]: Parameters<typeof Alert.alert>): void {
@@ -112,11 +116,14 @@ export function verifyCode({
   reject,
   approve,
   onDismiss,
-}: CodeVerificationRequest): void {
+}: CodeVerificationRequest): boolean {
+  // Another dialog can open between the coordinator's render and its effect.
+  if (presented !== null) return false;
   submitRequest({
     kind: "alert",
     request: { title, code, message, buttons: [later, reject, approve], options: { onDismiss } },
   });
+  return true;
 }
 
 export function choose(title: string, choices: readonly AlertButton[]): void {
