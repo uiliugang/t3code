@@ -6064,6 +6064,7 @@ export const layer = Layer.unwrap(
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const comparisons = yield* ModelComparisonService.ModelComparisonService;
+    const runtimeDebug = yield* RuntimeDebug.RuntimeDebug;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerModelCatalogOption = yield* Effect.serviceOption(
@@ -6102,6 +6103,7 @@ export const layer = Layer.unwrap(
       Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
       OtlpEndpointCheck.layer,
       Layer.succeed(ModelComparisonService.ModelComparisonService, comparisons),
+      Layer.succeed(RuntimeDebug.RuntimeDebug, runtimeDebug),
       Layer.succeed(PullRequestReviewGuideService.PullRequestReviewGuideService, reviewGuides),
       Layer.succeed(PeerLinks.PeerLinks, peerLinks),
       ...(Option.isSome(peerModelCatalogOption)
