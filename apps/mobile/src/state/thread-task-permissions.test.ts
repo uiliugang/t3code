@@ -25,7 +25,7 @@ import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
 import { DateTime } from "effect";
-import { AsyncResult, type Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
@@ -158,17 +158,11 @@ vi.mock("@effect/atom-react", async () => {
   return { useAtomValue: <A>(atom: Atom.Atom<A>) => appAtomRegistry.get(atom) };
 });
 vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => null }));
-vi.mock("./session", async () => {
-  const { Atom } = await import("effect/reactivity");
-  return {
-    environmentSession: {
-      sessionStateValueAtom: (environmentId: string) =>
-        Atom.make({ sessionId: "session-" + environmentId }),
-    },
-    readEnvironmentScope: (environmentId: string, scope: string) =>
-      scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
-  };
-});
+vi.mock("./session", () => ({
+  environmentSession: { sessionStateValueAtom: () => Atom.make(null) },
+  readEnvironmentScope: (environmentId: string, scope: string) =>
+    scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
+}));
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
     selectedThread: state.thread,

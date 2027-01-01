@@ -63,6 +63,11 @@ const CLOSED_FINAL_AFTER_MS = 24 * 60 * 60 * 1_000;
 const FAILED_READ_BACKOFF_MS = 60 * 1_000;
 // Closed pull requests on active threads back off while sweeps keep seeing the same answer.
 const CLOSED_BACKOFF_MAX_MS = 60 * 60 * 1_000;
+// Batched hosts pack up to 25 PR summaries per GraphQL request; fold staggered long-cadence
+// groups near their next read into free batch slots so they lock onto shared sweeps.
+const BATCH_COALESCE_GROUP_SIZE = 25;
+const BATCH_COALESCE_MIN_INTERVAL_MS = QUIET_SYNC_INTERVAL_MS;
+const BATCH_COALESCE_MAX_LEAD_MS = 7 * 60 * 1_000;
 
 // Where a shell starts a command, past `NAME=value` and wrappers like `timeout 60` or `env -u NAME`.
 // A create command anywhere else, as in `echo "gh pr create"`, is text, not a command that runs.
@@ -619,15 +624,24 @@ export const make = Effect.gen(function* () {
   // link updates can skip groups the host already answered not-found for.
   const groupKeyByProjectPr = new Map<string, string>();
 
-  const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
-    if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return false;
-    if (requested.has(key)) return true;
+  type DueStatus =
+    | { readonly kind: "due" }
+    | { readonly kind: "skip" }
+    | { readonly kind: "wait"; readonly remainingMs: number; readonly intervalMs: number };
+
+  const dueStatus = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): DueStatus => {
+    if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return { kind: "skip" };
+    if (requested.has(key)) return { kind: "due" };
     const active = entries.filter((entry) => isUnsettled(entry.thread));
-    if (active.length === 0) return false;
+    if (active.length === 0) return { kind: "skip" };
     const last = lastSyncedAt.get(key);
     const sinceLastMs = last === undefined ? Number.POSITIVE_INFINITY : nowMs - last;
-    if (missing.has(key)) return sinceLastMs >= SLOW_SYNC_INTERVAL_MS;
-    if (retryStacks.has(key) || active.some((entry) => entry.link.snapshot === null)) return true;
+    if (missing.has(key)) {
+      return sinceLastMs >= SLOW_SYNC_INTERVAL_MS ? { kind: "due" } : { kind: "skip" };
+    }
+    if (retryStacks.has(key) || active.some((entry) => entry.link.snapshot === null)) {
+      return { kind: "due" };
+    }
     // Merged snapshots without mergedAt cannot settle threads; code-cli omits mergedAt for Meituan PRs.
     const isFinal = ({ link }: LinkEntry) => {
       const snapshot = link.snapshot;
@@ -646,8 +660,9 @@ export const make = Effect.gen(function* () {
           CLOSED_FINAL_AFTER_MS
       );
     };
-    if (active.every(isFinal)) return false;
+    if (active.every(isFinal)) return { kind: "skip" };
     const open = active.filter((entry) => entry.link.snapshot?.state === "open");
+    let intervalMs: number;
     if (open.length > 0) {
       const quiet = open.every((entry) => {
         const updatedAt = entry.link.snapshot?.updatedAt;
@@ -655,27 +670,29 @@ export const make = Effect.gen(function* () {
       });
       if (!quiet) {
         const unchanged = unchangedReads.get(key) ?? 0;
-        const interval =
+        intervalMs =
           ACTIVE_OPEN_BACKOFF_MS[Math.min(unchanged, ACTIVE_OPEN_BACKOFF_MS.length - 1)] ??
           ACTIVE_OPEN_BACKOFF_MS[2];
-        return sinceLastMs >= interval;
+      } else {
+        const unchanged = unchangedReads.get(key) ?? 0;
+        intervalMs = Math.min(
+          QUIET_SYNC_INTERVAL_MS * Math.max(1, unchanged),
+          QUIET_OPEN_BACKOFF_MAX_MS,
+        );
       }
+    } else {
+      // No open change request: a closed group whose sweeps keep returning the same answer backs
+      // off from the slow cadence up to an hour instead of asking the host every 15 minutes.
       const unchanged = unchangedReads.get(key) ?? 0;
-      const interval = Math.min(
-        QUIET_SYNC_INTERVAL_MS * Math.max(1, unchanged),
-        QUIET_OPEN_BACKOFF_MAX_MS,
-      );
-      return sinceLastMs >= interval;
+      intervalMs = Math.min(SLOW_SYNC_INTERVAL_MS * Math.max(1, unchanged), CLOSED_BACKOFF_MAX_MS);
     }
-    // No open change request: a closed group whose sweeps keep returning the same answer backs
-    // off from the slow cadence up to an hour instead of asking the host every 15 minutes.
-    const unchanged = unchangedReads.get(key) ?? 0;
-    const interval = Math.min(
-      SLOW_SYNC_INTERVAL_MS * Math.max(1, unchanged),
-      CLOSED_BACKOFF_MAX_MS,
-    );
-    return sinceLastMs >= interval;
+    return sinceLastMs >= intervalMs
+      ? { kind: "due" }
+      : { kind: "wait", remainingMs: intervalMs - sinceLastMs, intervalMs };
   };
+
+  const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean =>
+    dueStatus(key, entries, nowMs).kind === "due";
 
   const logSkipped =
     (message: string, fields: Record<string, unknown>) =>
@@ -1116,6 +1133,40 @@ export const make = Effect.gen(function* () {
       unbatched: { width: 25, reads: yield* Semaphore.make(25) },
     };
     const isPaused = (pauseKey: string, atMs: number) => (pausedUntil.get(pauseKey) ?? 0) > atMs;
+    const selectCoalescedKeys = (
+      hostGroups: ReadonlyArray<readonly [string, ReadonlyArray<LinkEntry>]>,
+    ): ReadonlySet<string> => {
+      const coalesced = new Set<string>();
+      const byCredential = Map.groupBy(hostGroups, ([key]) => groupInfo.get(key)!.stackScopeKey);
+      for (const credentialGroups of byCredential.values()) {
+        let strictlyDueCount = 0;
+        const candidates: Array<{ readonly key: string; readonly remainingMs: number }> = [];
+        for (const [key, entries] of credentialGroups) {
+          const status = dueStatus(key, entries, nowMs);
+          if (status.kind === "due") {
+            strictlyDueCount += 1;
+            continue;
+          }
+          if (status.kind !== "wait" || status.intervalMs < BATCH_COALESCE_MIN_INTERVAL_MS) {
+            continue;
+          }
+          const maxLeadMs = Math.min(BATCH_COALESCE_MAX_LEAD_MS, Math.floor(status.intervalMs / 2));
+          if (status.remainingMs <= maxLeadMs) {
+            candidates.push({ key, remainingMs: status.remainingMs });
+          }
+        }
+        if (strictlyDueCount === 0 || candidates.length === 0) continue;
+        const freeBatchSlots =
+          (BATCH_COALESCE_GROUP_SIZE - (strictlyDueCount % BATCH_COALESCE_GROUP_SIZE)) %
+          BATCH_COALESCE_GROUP_SIZE;
+        if (freeBatchSlots === 0) continue;
+        candidates.sort((left, right) => left.remainingMs - right.remainingMs);
+        for (const candidate of candidates.slice(0, freeBatchSlots)) {
+          coalesced.add(candidate.key);
+        }
+      }
+      return coalesced;
+    };
     // Judged once a slot is free, so a stack retry a sibling flags meanwhile still counts, and
     // pauses set during the sweep apply at once.
     const readIfDue = (
@@ -1123,10 +1174,11 @@ export const make = Effect.gen(function* () {
       entries: ReadonlyArray<LinkEntry>,
       pauseKey: string,
       reads: Semaphore.Semaphore,
+      coalesced: boolean,
     ) =>
       reads.withPermits(1)(
         Effect.suspend(() =>
-          isDue(key, entries, nowMs)
+          coalesced || isDue(key, entries, nowMs)
             ? Clock.currentTimeMillis.pipe(
                 Effect.flatMap((startedAtMs) =>
                   isPaused(pauseKey, startedAtMs) ? Effect.void : readGroup(key, entries, pauseKey),
@@ -1153,9 +1205,12 @@ export const make = Effect.gen(function* () {
         return pullRequests.batchesReads(referenceOf(hostGroups[0]![1][0]!)).pipe(
           Effect.flatMap((batches) => {
             const { width, reads } = batches ? pools.batched : pools.unbatched;
+            const coalescedKeys =
+              scope === "all" && batches ? selectCoalescedKeys(hostGroups) : undefined;
             return Effect.forEach(
               hostGroups,
-              ([key, entries]) => readIfDue(key, entries, pauseKey, reads),
+              ([key, entries]) =>
+                readIfDue(key, entries, pauseKey, reads, coalescedKeys?.has(key) === true),
               {
                 concurrency: width,
                 discard: true,

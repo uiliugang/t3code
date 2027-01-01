@@ -133,6 +133,7 @@ export const assetEnvironment = {
   verifyUrl: signedAssets.createUrl,
   createUrls: (target: Parameters<typeof signedAssets.createUrls>[0]) =>
     resolvedAssets(JSON.stringify([target.environmentId, target.resources])),
+  visibleAtom: signedAssets.visibleAtom,
 };
 
 export const projectFaviconUrlAtom = createProjectFaviconUrlAtomFamily({

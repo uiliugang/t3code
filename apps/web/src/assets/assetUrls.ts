@@ -37,7 +37,11 @@ export function preparedAssetBaseUrl(
 
 export type AssetUrlState = RuntimeAssetUrlState & { readonly waiting?: boolean };
 
-const revisionedAssetUrl = makeRevisionedAssetUrlFamily(assetEnvironment.createUrl);
+const revisionedAssetUrl = makeRevisionedAssetUrlFamily(
+  assetEnvironment.createUrl,
+  Date.now,
+  assetEnvironment.visibleAtom,
+);
 
 /**
  * Pass `revision` for a workspace file whose bytes can change under the same
