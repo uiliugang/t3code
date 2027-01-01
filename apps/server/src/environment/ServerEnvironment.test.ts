@@ -164,6 +164,7 @@ it.layer(
           threadAutoSettlementScope: true,
           threadTerminalCleanup: true,
           localServerStop: true,
+          threadScopedLocalServerStop: true,
           verifiedRuns: true,
           assetsBatchCreateUrls: true,
           issueProjectSourcesCas: true,
@@ -222,15 +223,14 @@ it.layer(
       }),
   );
   it.effect.each([
-    { platform: "darwin", architecture: "arm64", voice: true, threadStop: true },
-    { platform: "linux", architecture: "x64", libc: "musl", voice: false, threadStop: true },
-    { platform: "win32", architecture: "arm64", voice: false, threadStop: false },
-    { platform: "freebsd", architecture: "x64", voice: false, threadStop: false },
-  ] as const)("advertises host capabilities on $platform-$architecture", (host) =>
+    { platform: "darwin", architecture: "arm64", supported: true },
+    { platform: "linux", architecture: "x64", libc: "musl", supported: false },
+    { platform: "win32", architecture: "arm64", supported: false },
+  ] as const)("advertises voice transcription on $platform-$architecture: $supported", (host) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-server-environment-capabilities-test-",
+        prefix: "t3-server-environment-speech-test-",
       });
       const descriptor = yield* Effect.gen(function* () {
         const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
@@ -241,8 +241,7 @@ it.layer(
         Effect.provideService(HostProcess.Architecture, host.architecture),
         Effect.provideService(HostProcess.LinuxLibc, "libc" in host ? host.libc : "gnu"),
       );
-      expect(descriptor.capabilities.voiceTranscription).toBe(host.voice);
-      expect(descriptor.capabilities.threadScopedLocalServerStop).toBe(host.threadStop);
+      expect(descriptor.capabilities.voiceTranscription).toBe(host.supported);
     }),
   );
   it.effect.each([

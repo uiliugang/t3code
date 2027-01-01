@@ -335,7 +335,7 @@ export const make = Effect.gen(function* () {
       meituanTools: true,
       toolStatusFollowsSettings: true,
       localServerStop: true,
-      threadScopedLocalServerStop: hostPlatform === "darwin" || hostPlatform === "linux",
+      threadScopedLocalServerStop: true,
       threadWorkspaceMoves: true,
       previewTunnelSetting: true,
       remoteBrowsing: true,

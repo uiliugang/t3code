@@ -2568,7 +2568,7 @@ describe("Cross-project delegate_task", () => {
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getThreadRecords: (threadId) =>
                 Effect.succeed(threadId === childThreadId ? childProjection : parentProjection),
-              delegatedWaitState: (_threadId, { subagents }) =>
+              delegatedWaitState: (_, { subagents }) =>
                 Effect.succeed({ limitedRunIds: new Set<RunId>(), subagents }),
               hasReceipt: () => Effect.succeed(false),
               isProviderInstanceEnabledForProject: () => Effect.succeed(true),
