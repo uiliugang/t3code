@@ -1,3 +1,4 @@
+import { useCodeProvenanceSetting, closeTrace } from "~/codeProvenance";
 import { useDevelopmentPresets } from "../../hooks/useDevelopmentPresets";
 import { restoreDraftPresets } from "../chat/developmentPresetDraft";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
@@ -50,12 +51,28 @@ const LabsWarningAccepted = Schema.Boolean;
 /** Features still settling in. */
 export function LabsSettingsPanel() {
   const subsection = useSettingsSubsection();
+  const [provenance, setProvenance] = useCodeProvenanceSetting();
   const [enabled, setEnabled] = useDevelopmentPresets();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   return (
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection {...subsection("beta")}>
+        <SettingsRow
+          devicePreference
+          title={gt`Code provenance`}
+          description={gt`Trace selected lines in files and diffs to Git commits and matching thread changes.`}
+          control={
+            <Switch
+              checked={provenance}
+              aria-label={gt`Code provenance`}
+              onCheckedChange={(value) => {
+                if (!value) closeTrace();
+                setProvenance(value);
+              }}
+            />
+          }
+        />
         <IncrementalPrReviewRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <TaskBudgetRow />

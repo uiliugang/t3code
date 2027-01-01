@@ -166,6 +166,8 @@ import LargeFilePreview from "./LargeFilePreview";
 import { FULL_TEXT_MAX_BYTES } from "./largeTextProtocol";
 import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
+import { useTraceCode } from "~/codeProvenance";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import { projectFileCacheKey } from "./fileContentRevision";
 import {
   filePreviewReadErrorMessage,
@@ -1018,6 +1020,21 @@ function WorkspaceSourcePreview({
   return <SourceFilePreview {...props} name={name} text={text} cacheKey={cacheKey} />;
 }
 
+function useTraceFile(target: ScopedThreadRef | DraftId, cwd: string, path: string) {
+  const trace = useTraceCode(typeof target === "string" ? null : target);
+  return trace
+    ? ({ startLine, endLine, contents }: ReadOnlySourceQuoteSelection) =>
+        void trace({
+          cwd,
+          path,
+          startLine,
+          side: "file",
+          lines: contents.split(/\r?\n/, endLine).slice(startLine - 1),
+          version: { kind: "workspace", fingerprint: fileContentRevision(contents) },
+        })
+    : undefined;
+}
+
 interface EditableFileSurfaceProps {
   environmentId: EnvironmentId;
   projectId?: ProjectId | undefined;
@@ -1185,6 +1202,7 @@ function EditableFileSurface({
     });
   };
 
+  const traceFile = useTraceFile(composerDraftTarget, cwd, relativePath);
   const currentContents = () =>
     editorRef.current?.getText() ?? editedContents ?? externalFile.contents;
 
@@ -1473,6 +1491,9 @@ function EditableFileSurface({
           watchKeyboard
           toolbarElementRef={toolbarElementRef}
           resolveSelection={resolveEditorSelection}
+          onTrace={
+            traceFile ? (range) => traceFile({ ...range, contents: currentContents() }) : undefined
+          }
           onQuote={quoteSelectedRange}
           onComment={commentSelectedRange}
         />
@@ -1627,6 +1648,7 @@ function FilePreviewPanelContent({
   const fileTreeLayout = useClientSettings((settings) => settings.fileTreeLayout);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
+  const traceFile = useTraceFile(composerDraftTarget, cwd, relativePath ?? "");
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
@@ -2383,6 +2405,7 @@ function FilePreviewPanelContent({
               isHostFile ||
               !canWriteFiles ? (
               <WorkspaceSourcePreview
+                onTrace={isHostFile || file.data.truncated ? undefined : traceFile}
                 key={`${threadRef.threadId}:${relativePath}`}
                 cwd={cwd}
                 name={relativePath}

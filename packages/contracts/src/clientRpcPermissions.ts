@@ -24,6 +24,8 @@ import { WS_METHODS } from "./rpc.ts";
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.changeTaskBudget]: AuthOrchestrationOperateScope,
+  [WS_METHODS.reviewCodeProvenanceSummary]: AuthOrchestrationOperateScope,
+  [WS_METHODS.reviewCodeProvenance]: AuthFilesystemReadScope,
   [WS_METHODS.reviewSelectiveUndo]: AuthFilesystemWriteScope,
   [WS_METHODS.usageLimitLogin]: AuthProvidersManageScope,
   [WS_METHODS.serverGetAgentActivity]: AuthOrchestrationReadScope,
@@ -236,6 +238,8 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (method === WS_METHODS.reviewCodeProvenanceSummary)
+    return [AuthFilesystemReadScope, AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
   if (method === WS_METHODS.reviewSelectiveUndo)
     return [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthFilesystemWriteScope];
   if (

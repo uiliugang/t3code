@@ -379,6 +379,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.reviewGetBranchCommits]: "review",
   [WS_METHODS.reviewGetDiffPreview]: "review",
   [WS_METHODS.reviewSelectiveUndo]: "review",
+  [WS_METHODS.reviewCodeProvenanceSummary]: "review",
+  [WS_METHODS.reviewCodeProvenance]: "review",
   [WS_METHODS.reviewGetDiffFileContents]: "review",
   [WS_METHODS.terminalOpen]: "terminal",
   [WS_METHODS.terminalAttach]: "terminal",

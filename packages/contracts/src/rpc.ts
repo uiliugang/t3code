@@ -383,6 +383,9 @@ import {
 import {
   ReviewBranchCommitsInput,
   ReviewBranchCommitsResult,
+  CodeProvenanceSummaryInput,
+  CodeProvenanceInput,
+  CodeProvenanceResult,
   ReviewDiffFileContentsInput,
   ReviewDiffFileContentsResult,
   ReviewDiffPreviewError,
@@ -896,6 +899,8 @@ export const WS_METHODS = {
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
   reviewSelectiveUndo: "review.selectiveUndo",
+  reviewCodeProvenanceSummary: "review.codeProvenanceSummary",
+  reviewCodeProvenance: "review.codeProvenance",
   reviewGetDiffFileContents: "review.getDiffFileContents",
 
   terminalOpen: "terminal.open",
@@ -3318,6 +3323,17 @@ const WsReviewSelectiveUndoRpc = Rpc.make(WS_METHODS.reviewSelectiveUndo, {
   error: Schema.Union([SelectiveUndoError, EnvironmentAuthorizationError]),
 });
 
+const WsReviewCodeProvenanceSummaryRpc = Rpc.make(WS_METHODS.reviewCodeProvenanceSummary, {
+  payload: CodeProvenanceSummaryInput,
+  success: Schema.String,
+  error: Schema.Union([ReviewDiffPreviewError, TextGeneratorError, EnvironmentAuthorizationError]),
+});
+const WsReviewCodeProvenanceRpc = Rpc.make(WS_METHODS.reviewCodeProvenance, {
+  payload: CodeProvenanceInput,
+  success: CodeProvenanceResult,
+  error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
+});
+
 const WsReviewGetDiffFileContentsRpc = Rpc.make(WS_METHODS.reviewGetDiffFileContents, {
   payload: ReviewDiffFileContentsInput,
   success: ReviewDiffFileContentsResult,
@@ -4396,6 +4412,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsReviewGetBranchCommitsRpc,
   WsReviewGetDiffPreviewRpc,
   WsReviewSelectiveUndoRpc,
+  WsReviewCodeProvenanceSummaryRpc,
+  WsReviewCodeProvenanceRpc,
   WsReviewGetDiffFileContentsRpc,
   WsTerminalOpenRpc,
   WsTerminalAttachRpc,

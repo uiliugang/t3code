@@ -47,6 +47,7 @@ export default function ReadOnlySourcePreview(props: {
   readonly wordWrap?: boolean;
   /** Files with more lines than this render without highlighting; omitted keeps Pierre's limit. */
   readonly tokenizeMaxLength?: number;
+  readonly onTrace?: ((selection: ReadOnlySourceQuoteSelection) => void) | undefined;
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
 }) {
   const resolvedTheme = useRenderedAppearance();
@@ -220,6 +221,9 @@ export default function ReadOnlySourcePreview(props: {
           container={scrollContainer}
           resetKey={`${props.name}:${codeTheme}:${sourceRevision.version}`}
           resolveSelection={resolveQuoteSelection}
+          onTrace={
+            props.onTrace ? (range) => props.onTrace?.({ ...range, contents: text }) : undefined
+          }
           onQuote={(range) => {
             onQuoteSelection({ ...range, contents: text });
             selection.clear();

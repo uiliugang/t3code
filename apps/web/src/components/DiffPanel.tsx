@@ -1,3 +1,6 @@
+import { useTraceCode } from "~/codeProvenance";
+import { selectedDiffSource } from "~/reviewCommentContext";
+import { toastManager } from "~/components/ui/toast";
 import { SelectiveUndoBoundary, UndoChange } from "./diffs/SelectiveUndo";
 import { useCodeTheme } from "~/hooks/useCodeTheme";
 import { T, useGT, useMessages, plural, part } from "gt-react";
@@ -352,6 +355,7 @@ export default function DiffPanel({
     activeThread?.environmentId ?? null,
     serverConfig?.availableEditors ?? [],
   );
+  const traceCode = useTraceCode(threadRef);
   const getDiffFileContents = useAtomCommand(reviewEnvironment.diffFileContents);
   const atomRegistry = useContext(RegistryContext);
   const gitStatusScopeKey =
@@ -2103,6 +2107,61 @@ export default function DiffPanel({
                       </div>
                     ) : (
                       <AnnotatableCodeView
+                        onTrace={
+                          traceCode && threadRef && !toolCallSelection
+                            ? (file, range) => {
+                                const selection = selectedDiffSource(file, range);
+                                const path =
+                                  selection?.side === "old"
+                                    ? (file.prevName ?? file.name)
+                                    : file.name;
+                                const resolved = repositoryFileTarget(path);
+                                const cwd = resolved?.cwd ?? (isGitSelection ? gitCwd : activeCwd);
+                                const version = selectedTurn
+                                  ? {
+                                      kind: "turn" as const,
+                                      threadId: threadRef.threadId,
+                                      runId: selectedTurn.runId,
+                                    }
+                                  : selectedGitSource?.kind === "commit" &&
+                                      selectedGitSource.headRef
+                                    ? { kind: "commit" as const, sha: selectedGitSource.headRef }
+                                    : selectedGitSource?.kind === "branch-range" &&
+                                        selectedGitSource.mergeBase &&
+                                        selectedGitSource.mergeBase !== "HEAD"
+                                      ? {
+                                          kind: "branch-range" as const,
+                                          mergeBase: selectedGitSource.mergeBase,
+                                        }
+                                      : selectedGitSource?.kind === "working-tree"
+                                        ? { kind: "working-tree" as const }
+                                        : null;
+                                if (
+                                  !selection ||
+                                  !version ||
+                                  !cwd ||
+                                  isSelectedPatchTruncated ||
+                                  (!isGitSelection && repositorySections.length && !resolved?.cwd)
+                                ) {
+                                  toastManager.add({
+                                    type: "warning",
+                                    title: gt`Select up to 100 consecutive lines on one side of a complete diff.`,
+                                  });
+                                  return;
+                                }
+                                void traceCode(
+                                  {
+                                    ...selection,
+                                    cwd,
+                                    path: resolved?.path ?? path,
+                                    version,
+                                    repositoryTarget,
+                                  },
+                                  gitRepository?.repositoryPath,
+                                );
+                              }
+                            : undefined
+                        }
                         key={collapseScopeKey ?? reviewSectionId}
                         environmentId={activeThread?.environmentId}
                         projectId={activeThread?.projectId}
