@@ -943,11 +943,12 @@ export interface ProviderAdapterSessionRuntime {
   /**
    * False when the native session no longer holds a cancelled turn's request. Set only by
    * providers that can drop one, so a turn a restart cut off is settled like a Stop.
+   * "unknown" forbids replay when the adapter cannot verify the native history.
    */
   readonly nativeTurnKept?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly nativeTurnId: string;
-  }) => Effect.Effect<boolean, ProviderAdapterError>;
+  }) => Effect.Effect<boolean | "unknown", ProviderAdapterError>;
   /** Excludes turn-scoped options from native thread load matching. */
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
   readonly ensureThread: (

@@ -3361,6 +3361,39 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("only replays a missing Claude prompt when every user record has a valid UUID", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const environment = yield* savedClaudeHome(NATIVE_SESSION);
+      const h = yield* makeClaudeHarness({ environment });
+      yield* h.startTurn("Review the change.");
+      const running = yield* h.harness.awaitEventOf(
+        "provider_turn.updated",
+        (event) => event.providerTurn.status === "running",
+      );
+      const kept = h.runtime.nativeTurnKept!({
+        providerThread: h.lastProviderThread(),
+        nativeTurnId: running.providerTurn.nativeTurnRef?.nativeId ?? "",
+      });
+      const transcript = NodePath.join(
+        environment.CLAUDE_CONFIG_DIR,
+        "projects",
+        "-workspace",
+        `${NATIVE_SESSION}.jsonl`,
+      );
+      const user = (uuid?: string) => `${encodeJsonString({ type: "user", uuid })}\n`;
+      const earlier = user("aaaaaaaa-0000-4000-8000-000000000001");
+      yield* fileSystem.writeFileString(transcript, earlier);
+      assert.isFalse(yield* kept);
+      for (const uuid of [undefined, "", "not-a-valid-prompt-id"]) {
+        yield* fileSystem.writeFileString(transcript, earlier + user(uuid));
+        assert.equal(yield* kept, "unknown");
+      }
+      yield* fileSystem.writeFileString(transcript, user(h.claude.promptUuid(0)), { flag: "a" });
+      assert.isTrue(yield* kept);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("leaves no transcript copy behind when a fork is stopped after writing it", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

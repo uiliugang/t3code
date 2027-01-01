@@ -1836,23 +1836,17 @@ export function applyToProjection(
       };
     case "provider-thread.updated": {
       const previous = projection.providerThreads.find((thread) => thread.id === event.payload.id);
-      const nextBase =
+      const activatesThread =
         event.cleanup !== true &&
         event.payload.appThreadId === projection.thread.id &&
-        !isQueuedProviderThreadPlaceholder(event.payload) &&
-        releasesHeldBackgroundWork(previous, event.payload)
-          ? base
-          : projection;
+        !isQueuedProviderThreadPlaceholder(event.payload);
+      const nextBase =
+        activatesThread && releasesHeldBackgroundWork(previous, event.payload) ? base : projection;
       return {
         ...nextBase,
-        thread:
-          event.payload.appThreadId === nextBase.thread.id &&
-          !isQueuedProviderThreadPlaceholder(event.payload)
-            ? {
-                ...nextBase.thread,
-                activeProviderThreadId: event.payload.id,
-              }
-            : nextBase.thread,
+        thread: activatesThread
+          ? { ...nextBase.thread, activeProviderThreadId: event.payload.id }
+          : nextBase.thread,
         providerThreads: upsertById(
           nextBase.providerThreads,
           attributePendingBackgroundTasks(event.payload, previous, event),
@@ -4266,6 +4260,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = excluded.payload_json
             `);
               if (
+                event.cleanup !== true &&
                 event.payload.appThreadId !== null &&
                 !isQueuedProviderThreadPlaceholder(event.payload)
               ) {
