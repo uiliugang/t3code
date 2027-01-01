@@ -7,6 +7,7 @@ import {
   shortCommitSha,
   verificationBadge,
   workItemBlockedByVerification,
+  workItemNeedsDeliveryAcceptance,
   workItemVerificationActive,
 } from "@t3tools/client-runtime/work-item";
 import {
@@ -638,8 +639,7 @@ function DeliveryRow({
       summary.progress === "partially_released");
   const manage =
     p.meituanEnabled &&
-    !blockedByVerification &&
-    item.status !== "done" &&
+    !workItemNeedsDeliveryAcceptance(item) &&
     canManageMeituanRelease(track, summary);
   const active = summary.activeMcmThreadId !== undefined;
   const skip = manage && p.canSkipRelease && p.canRefreshDelivery;

@@ -371,6 +371,7 @@ function setup(
             }),
         }),
         Layer.mock(WorkItems.WorkItemService)({
+          withDeliveryCompletionLock: (_id, effect) => effect,
           get: (id) =>
             onGetHandler ? onGetHandler(id).pipe(Effect.as(item)) : Effect.succeed(item),
           mutate: () =>
@@ -560,6 +561,7 @@ function backlog(
           read: ({ id }) => read(id).pipe(Effect.as(base.detail())),
         }),
         Layer.mock(WorkItems.WorkItemService)({
+          withDeliveryCompletionLock: (_id, effect) => effect,
           get: (id) => Effect.sync(() => items.get(id)!),
           recordDelivery: (id, version, delivery) =>
             Effect.gen(function* () {

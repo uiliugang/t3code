@@ -18,7 +18,7 @@ import {
   formatStalePlanLabel,
   parseMcmPlanIdInput,
   pullRequestLabel,
-  workItemBlockedByVerification,
+  workItemNeedsDeliveryAcceptance,
   workItemExecutionIsActive,
 } from "@t3tools/client-runtime/work-item";
 import { useState } from "react";
@@ -126,18 +126,22 @@ export function RequirementDeliveryPanel({
   );
   const activeMcmThreadId = activeMcmExecution?.threadId ?? summary?.activeMcmThreadId;
   const releaseActionDisabled =
-    busyAction !== null || !enabled || workItemBlockedByVerification(item);
+    busyAction !== null || !enabled || workItemNeedsDeliveryAcceptance(item);
   const canManageRelease =
     enabled &&
     !item.archived &&
-    item.status !== "done" &&
+    (item.status !== "done" || item.acceptedAt !== null) &&
     !releaseSkipped &&
     delivery.evidence.anomaly === null &&
     canManageMeituanRelease(delivery.issue.provider, summary);
   const stalePlans = delivery.evidence.stalePlans ?? [];
   const hasBoundOrStalePlans = delivery.evidence.planIds.length > 0 || stalePlans.length > 0;
   const canManagePlansForItem =
-    enabled && !item.archived && item.status !== "done" && canManagePlans && canRefresh;
+    enabled &&
+    !item.archived &&
+    (item.status !== "done" || canManageRelease) &&
+    canManagePlans &&
+    canRefresh;
   const canManageActivePlans = canManagePlansForItem && !releaseSkipped;
   const canBindPlans =
     canManageRelease && canManagePlans && canRefresh && delivery.scope.changedServices.length > 0;
