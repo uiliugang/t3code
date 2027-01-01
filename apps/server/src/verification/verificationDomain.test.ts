@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Store from "./VerificationStore.ts";
+import repoTracksMigration from "../persistence/Migrations/235_VerificationRepoTracks.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import { decideVerificationAttempt, formatReworkFeedback } from "./decide.ts";
 import {
@@ -390,6 +391,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       yield* migration;
+      yield* repoTracksMigration;
       const store = yield* Store.VerificationStore;
       const workItemId = WorkItemId.make("task");
       const input = {

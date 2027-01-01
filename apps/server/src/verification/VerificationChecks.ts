@@ -184,7 +184,12 @@ export const make = Effect.gen(function* () {
   );
 
   const execute = Effect.fn("VerificationChecks.execute")(
-    function* (run: Store.StoredRun, attempt: VerificationAttempt, deadline: number) {
+    function* (
+      run: Store.StoredRun,
+      attempt: VerificationAttempt,
+      deadline: number,
+      selected = run.frozenSpec.checks,
+    ) {
       const { manifest } = attempt;
       const repositories = run.hostBindings;
       if (!repositories?.length || !manifest) return yield* blocked();
@@ -204,7 +209,7 @@ export const make = Effect.gen(function* () {
       let watch: Effect.Effect<never, VerificationError> | undefined;
       const checks: VerificationCheckResult[] = [];
       let reasonCode: VerificationReasonCode | null = null;
-      for (const check of run.frozenSpec.checks) {
+      for (const check of selected) {
         if (reasonCode) {
           checks.push({
             checkId: check.id,

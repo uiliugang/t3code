@@ -85,6 +85,7 @@ export const VerificationRepoSnapshot = Schema.Struct({
   candidateCommitSha: GitSha,
   candidateTreeSha: GitSha,
   checkpointRef: CheckpointRef,
+  branch: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
 });
 export type VerificationRepoSnapshot = typeof VerificationRepoSnapshot.Type;
 export const VerificationCandidateManifest = Schema.Struct({
@@ -245,7 +246,22 @@ const SpecIdentity = {
   digestVersion: DigestVersion,
   specHash: Digest,
 };
+export const VerificationRepoTrack = Schema.Struct({
+  repoKey: VerificationRepoKey,
+  threadId: ThreadId,
+  attemptCount: boundedInt(0, 20),
+  status: Schema.Literals([
+    "queued",
+    "editing",
+    "checking",
+    "ready",
+    "rework",
+    "cancelled",
+    "failed",
+  ]),
+});
 export const VerificationRun = Schema.Struct({
+  repoTracks: Schema.optionalKey(Schema.Array(VerificationRepoTrack).check(Schema.isMaxLength(32))),
   id: VerificationRunId,
   version: PositiveInt,
   workItemId: WorkItemId,
@@ -320,7 +336,8 @@ export const VerificationStartInput = Schema.Struct({
   workItemId: WorkItemId,
   specRevision: PositiveInt,
   spec: VerificationSpec,
-  participant: WorkItemParticipant,
+  participant: Schema.optionalKey(WorkItemParticipant),
+  repoParticipants: Schema.optionalKey(Schema.Record(VerificationRepoKey, WorkItemParticipant)),
 });
 export type VerificationStartInput = typeof VerificationStartInput.Type;
 export const VerificationStartResult = Schema.Struct({ run: VerificationRun });
@@ -358,6 +375,7 @@ export const VerificationInspectedRepository = Schema.Struct({
 export type VerificationInspectedRepository = typeof VerificationInspectedRepository.Type;
 export const VerificationInspectProjectResult = Schema.Struct({
   eligible: Schema.Boolean,
+  supportsRepoParticipants: Schema.optionalKey(Schema.Boolean),
   reason: Schema.NullOr(Schema.String),
   repository: Schema.NullOr(VerificationRepoTarget),
   repositories: Schema.optionalKey(Schema.Array(VerificationInspectedRepository)),
@@ -365,9 +383,15 @@ export const VerificationInspectProjectResult = Schema.Struct({
   approvedSpecs: Schema.optionalKey(Schema.Array(VerificationApprovedSpec)),
 });
 export type VerificationInspectProjectResult = typeof VerificationInspectProjectResult.Type;
-export const VerificationGetRunInput = Schema.Struct({ runId: VerificationRunId });
+export const VerificationGetRunInput = Schema.Struct({
+  runId: VerificationRunId,
+  checkAcceptedTrees: Schema.optionalKey(Schema.Boolean),
+});
 export type VerificationGetRunInput = typeof VerificationGetRunInput.Type;
-export const VerificationGetRunResult = VerificationStartResult;
+export const VerificationGetRunResult = Schema.Struct({
+  ...VerificationStartResult.fields,
+  driftedRepoKeys: Schema.optionalKey(Schema.Array(VerificationRepoKey)),
+});
 export type VerificationGetRunResult = typeof VerificationGetRunResult.Type;
 export const VerificationListAttemptsInput = Schema.Struct({ runId: VerificationRunId });
 export type VerificationListAttemptsInput = typeof VerificationListAttemptsInput.Type;

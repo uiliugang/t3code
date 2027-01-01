@@ -236,6 +236,14 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    (method === WS_METHODS.verificationGetRun || method === WS_METHODS.verificationSubscribeRun) &&
+    typeof input === "object" &&
+    input !== null &&
+    "checkAcceptedTrees" in input &&
+    input.checkAcceptedTrees
+  )
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
   if (method === WS_METHODS.reviewSelectiveUndo)
     return [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthFilesystemWriteScope];
   if (

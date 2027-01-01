@@ -51,6 +51,7 @@ export function VerifiedRuns({
           environmentId={environmentId}
           summary={item.verification}
           parent={review.reverifyParent}
+          accepted={!!evidence?.acceptedBundleSha && evidence.runId === item.verification.runId}
         />
       ) : null}
       {evidence ? (
@@ -67,6 +68,13 @@ export function VerifiedRuns({
               <strong>{repo.repoKey}</strong> · {gt`Baseline`}{" "}
               <code>{repo.baselineTreeSha.slice(0, 8)}</code> → {gt`Candidate`}{" "}
               <code>{repo.candidateTreeSha.slice(0, 8)}</code>
+              {repo.branch !== undefined ? (
+                <span className="block">
+                  {repo.branch ?? gt`Detached HEAD`} · {gt`Base commit`}{" "}
+                  <code>{repo.baseCommitSha}</code> → {gt`Candidate commit`}{" "}
+                  <code>{repo.candidateCommitSha}</code>
+                </span>
+              ) : null}
               <code className="block text-muted-foreground">{repo.checkpointRef}</code>
             </p>
           ))}
@@ -87,9 +95,11 @@ function RunDetails({
   environmentId,
   summary,
   parent,
+  accepted,
 }: {
   environmentId: EnvironmentId;
   summary: WorkItemVerificationSummary;
+  accepted: boolean;
   parent: WorkItemVerificationSummary["runId"] | undefined;
 }) {
   const m = useMessages();
@@ -98,6 +108,16 @@ function RunDetails({
   const target = { environmentId, input: { runId: summary.runId } };
   const live = useEnvironmentQuery(rpc.verificationRun(target));
   const run = live.data?.run;
+  const [checkTrees, setCheckTrees] = useState(false);
+  const preflight = useEnvironmentQuery(
+    checkTrees && accepted && run?.repoTracks
+      ? rpc.verificationGetRun({
+          environmentId,
+          input: { runId: summary.runId, checkAcceptedTrees: true },
+        })
+      : null,
+  );
+  const drift = preflight.data?.driftedRepoKeys;
   const attempts = useEnvironmentQuery(run ? rpc.verificationAttempts(target) : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -208,6 +228,41 @@ function RunDetails({
           >{gt`Revoke approval`}</Button>
         ) : null}
       </div>
+      {run?.repoTracks?.map((track) => (
+        <div key={track.repoKey} className="flex flex-wrap items-center gap-2">
+          <strong className="break-all" data-privacy="project">
+            {track.repoKey}
+          </strong>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: { environmentId, threadId: track.threadId },
+              })
+            }
+          >{gt`Open execution chat`}</Button>
+        </div>
+      ))}
+      {accepted && run?.repoTracks ? (
+        <div className="space-y-1">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={preflight.isPending}
+            onClick={() => (checkTrees ? preflight.refresh() : setCheckTrees(true))}
+          >{gt`Check branches before opening PRs`}</Button>
+          {!preflight.isPending && (preflight.error || drift) ? (
+            <p role="status" data-privacy="project" className="break-all">
+              {preflight.error ||
+                (drift?.length
+                  ? gt`Branches or worktrees differ from accepted trees in ${{ repositories: drift.join(", ") }}`
+                  : gt`All branch trees matched at the last check.`)}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {revoked ? <p className="text-muted-foreground">{gt`Command approval revoked.`}</p> : null}
       {attempts.data?.attempts.map((attempt) => (
         <div key={attempt.id} className="space-y-1 border-l-2 border-border pl-3">
