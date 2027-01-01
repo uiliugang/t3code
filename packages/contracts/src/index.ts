@@ -86,6 +86,7 @@ export * from "./browserImport.ts";
 export * from "./browserProfile.ts";
 export * from "./browserBridge.ts";
 export * from "./device.ts";
+export * from "./browserTest.ts";
 export * from "./preview.ts";
 export * from "./previewAutomation.ts";
 export * from "./previewCapture.ts";

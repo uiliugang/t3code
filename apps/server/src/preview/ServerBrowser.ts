@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Playwright callbacks run outside the Effect runtime.
 // Screencasts ignore emulated device scale; real 2x keeps captures sharp.
 // --disable-gpu uses cheaper software compositing while preserving SwiftShader WebGL.
+import { beginTestRecording } from "./BrowserTestRecorder.ts";
 import {
   BrowserProfile,
   BrowserProfileId,
@@ -573,6 +574,13 @@ export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effe
 export class ServerBrowser extends Context.Service<
   ServerBrowser,
   {
+    readonly recordTest?: (
+      threadId: string,
+      tabId: string,
+    ) => Effect.Effect<
+      Awaited<ReturnType<typeof beginTestRecording>>,
+      ServerBrowserTabNotFoundError | ServerBrowserLaunchError
+    >;
     readonly attachViewer: (input: {
       readonly threadId: string;
       readonly tabId: string;
@@ -6147,6 +6155,15 @@ const make = Effect.gen(function* () {
     });
 
   return ServerBrowser.of({
+    recordTest: Effect.fn("ServerBrowser.recordTest")(function* (threadId, tabId) {
+      if (isPrivateBrowserThread(threadId) || (yield* webExtension.hasTab(threadId, tabId)))
+        return yield* new ServerBrowserTabNotFoundError({ threadId, tabId });
+      const tab = yield* findTab(threadId, tabId);
+      return yield* Effect.tryPromise({
+        try: () => beginTestRecording(tab.page),
+        catch: (cause) => new ServerBrowserLaunchError({ cause }),
+      });
+    }),
     attachViewer,
     clearProfile,
     openPrivateTab,

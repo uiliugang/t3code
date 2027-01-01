@@ -1,3 +1,4 @@
+import * as BrowserTests from "./preview/BrowserTests.ts";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import * as MeituanOidcLogin from "./meituan/MeituanOidcLoginService.ts";
@@ -165,6 +166,7 @@ import {
   PersistChatAttachmentsError,
   RpcClientId,
   AuthAccessWriteScope,
+  BrowserTestError,
   AuthSettingsWriteScope,
   DeviceOperationError,
   EnvironmentAuthorizationError,
@@ -3919,6 +3921,7 @@ const layerWsRpc = (
         const previewLifetime = yield* Effect.abortSignal.pipe(
           Effect.provideService(Scope.Scope, socketScope ?? (yield* Effect.scope)),
         );
+        const browserTests = yield* BrowserTests.BrowserTests;
         const currentSessionId = currentSession.sessionId;
         const attachmentUploads = yield* AttachmentTransfer.makeUploads(
           socketScope ?? (yield* Effect.scope),
@@ -5584,6 +5587,38 @@ const layerWsRpc = (
               ),
               input,
             ),
+          [WS_METHODS.previewTests]: (input) => {
+            const command = browserTests.command(
+              input,
+              currentSessionId,
+              Effect.fn("preview.tests.record")(function* (action) {
+                const thread = yield* threadManagement
+                  .getThreadShell(action.threadId)
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (
+                  !thread ||
+                  thread.deletedAt ||
+                  thread.projectId !== input.projectId ||
+                  !serverBrowser.recordTest
+                )
+                  return yield* new BrowserTestError({
+                    message: "Select a live browser tab in this project.",
+                  });
+                return yield* serverBrowser.recordTest(action.threadId, action.tabId).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new BrowserTestError({
+                        cause: cause._tag,
+                        message: "Cannot attach to this tab. Choose a server or desktop browser.",
+                      }),
+                  ),
+                );
+              }),
+            );
+            return input.action.kind === "rule"
+              ? authorizeEffect(AuthSettingsWriteScope, command)
+              : command;
+          },
           [WS_METHODS.previewOpen]: Effect.fn("preview.open")(function* (input) {
             const entry = input.url && URL.parse(input.url);
             if (entry && entry.origin === NOISE_PREVIEW_ORIGIN) {

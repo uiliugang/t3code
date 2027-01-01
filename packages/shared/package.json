@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./browserTest": "./src/browserTest.ts",
     "./repositoryProjects": {
       "types": "./src/repositoryProjects.ts",
       "default": "./src/repositoryProjects.ts"

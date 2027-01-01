@@ -1,3 +1,5 @@
+import * as BrowserTestPullRequests from "./preview/BrowserTestPullRequests.ts";
+import * as BrowserTests from "./preview/BrowserTests.ts";
 import * as VerificationCommandApprovalWrites from "./verification/VerificationCommandApprovalWrites.ts";
 import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import * as MeituanOidcLogin from "./meituan/MeituanOidcLoginService.ts";
@@ -1141,7 +1143,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
   Layer.provideMerge(EnvironmentTheme.layer),
-  Layer.provideMerge(layerServerSettings),
+  Layer.provideMerge(
+    BrowserTests.layer.pipe(
+      Layer.provide(PreviewBrowser.layer),
+      Layer.provideMerge(layerServerSettings),
+    ),
+  ),
   Layer.provideMerge(layerSourceControlProviderRegistry),
   Layer.provideMerge(layerGit),
   Layer.provideMerge(layerVcs),
@@ -1866,6 +1873,13 @@ const layerMakeServer = Layer.unwrap(
         Layer.provide(WebExtensionBackend.layer),
         Layer.provide(ExternalChromiumBackend.layer),
         Layer.provide(BrowserBackendRegistry.layer),
+        Layer.provide(
+          BrowserTestPullRequests.layer.pipe(
+            Layer.provide(
+              layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService)),
+            ),
+          ),
+        ),
         Layer.provide(PreviewBrowser.layer),
         Layer.provide(PreviewAutomationBroker.layer),
         Layer.provideMerge(layerRuntimeServices),

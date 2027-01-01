@@ -77,6 +77,7 @@ export function LabsSettingsPanel() {
         />
         <RemoteBrowsingSettings />
         <SelectiveUndoRow />
+        <BrowserTestsRow />
         <MeituanIntegrationBetaRow />
       </SettingsSection>
     </SettingsPageContainer>
@@ -156,6 +157,29 @@ function SelectiveUndoRow() {
           settingKeys={["selectiveUndoEnabled"]}
           checked={settings.selectiveUndoEnabled}
           onCheckedChange={(checked) => updateSettings({ selectiveUndoEnabled: Boolean(checked) })}
+          aria-label={setting.title}
+        />
+      }
+    />
+  );
+}
+
+function BrowserTestsRow() {
+  const setting = useSearchableSetting()("browser-tests");
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting}
+      settingKeys={["browserTestsEnabled"]}
+      description={gt`Record and replay project tests in the browser. Agent, PR and workflow access each require separate approval.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["browserTestsEnabled"]}
+          checked={settings.browserTestsEnabled}
+          onCheckedChange={(checked) => updateSettings({ browserTestsEnabled: Boolean(checked) })}
           aria-label={setting.title}
         />
       }
