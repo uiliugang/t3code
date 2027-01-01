@@ -400,8 +400,15 @@ export const make = Effect.gen(function* () {
             cli.configuredWebOrigin!(input).pipe(Effect.mapError(fail("configuredWebOrigin"))),
         }),
 
-    getReviewIdentity: (input) =>
-      cli.getReviewIdentity(input).pipe(Effect.mapError(fail("getReviewIdentity"))),
+    withReviewCredential: (input, use) =>
+      cli
+        .withReviewCredential(
+          input,
+          cli
+            .getReviewIdentity(input)
+            .pipe(Effect.flatMap((identity) => use(identity).pipe(Effect.result))),
+        )
+        .pipe(Effect.mapError(fail("getReviewIdentity")), Effect.flatMap(Effect.fromResult)),
     getViewer: (input) => cli.getViewerUsername(input).pipe(Effect.mapError(fail("getViewer"))),
 
     listChangeRequests: (input) =>

@@ -10,6 +10,19 @@ import {
   resolveFileDiffPreviousPath,
 } from "~/lib/diffRendering";
 
+export type ReviewSelection =
+  | { mode: "manual"; from: string; to: string }
+  | { mode: "since"; to: string };
+
+export function resolveReviewRange(
+  selection: ReviewSelection | null,
+  progress: { readonly sha: string | null; readonly revision: number } | null,
+) {
+  return selection?.mode === "since"
+    ? { ...selection, from: progress?.sha ?? null, revision: progress?.revision }
+    : selection;
+}
+
 export function shortReviewSha(sha: string, commits: readonly PullRequestCommit[]) {
   let length = 9;
   while (

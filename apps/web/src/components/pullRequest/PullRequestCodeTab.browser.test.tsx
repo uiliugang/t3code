@@ -319,6 +319,7 @@ const tabIn =
 it("navigates incremental review pages and releases the shortcut when the experiment closes", async () => {
   const { tab } = setup({ paged: false });
   const a = "a".repeat(40);
+  const b = "b".repeat(40);
   const c = "c".repeat(40);
   const progress = {
     host: "github.com",
@@ -340,14 +341,14 @@ it("navigates incremental review pages and releases the shortcut when the experi
     complete: vi.fn(),
     reviewInput: {},
   };
-  const renderTab = (on: boolean) => (
-    <IncrementalReviewContext value={on ? enabled : null}>
+  const renderTab = (on: boolean, saved = progress) => (
+    <IncrementalReviewContext value={on ? { ...enabled, progress: saved } : null}>
       {cloneElement(tab(0), {
         detail: {
           ...detail,
           headSha: c,
           capabilities: { ...detail.capabilities, compareCommits: true },
-          commits: [a, c].map((oid) => ({
+          commits: [a, b, c].map((oid) => ({
             oid,
             messageHeadline: oid[0]!,
             committedDate: detail.createdAt,
@@ -359,6 +360,7 @@ it("navigates incremental review pages and releases the shortcut when the experi
   for (const [file, nextCursor] of [
     ["one.txt", "2"],
     ["two.txt", null],
+    ["new-baseline.txt", null],
   ] as const) {
     mocks.compare.mockResolvedValueOnce({
       _tag: "Success",
@@ -384,13 +386,22 @@ it("navigates incremental review pages and releases the shortcut when the experi
   await expect.element(screen.getByText("Last item", { exact: true })).toBeVisible();
   await userEvent.keyboard("k");
   await expect.element(screen.getByText("First item", { exact: true })).toBeVisible();
+  await screen.rerender(renderTab(true, { ...progress, sha: b, revision: 2 }));
+  await expect.element(screen.getByText("new-baseline.txt", { exact: true })).toBeVisible();
+  expect(mocks.compare).toHaveBeenLastCalledWith(
+    expect.objectContaining({ input: expect.objectContaining({ from: b, to: c }) }),
+    expect.anything(),
+  );
+  await screen.rerender(renderTab(true, { ...progress, sha: c, revision: 3 }));
+  await expect.element(screen.getByText("Already reviewed the current version")).toBeVisible();
+  await expect.element(screen.getByText("new-baseline.txt")).not.toBeInTheDocument();
   await screen.rerender(renderTab(false));
   await expect
     .element(screen.getByRole("button", { name: "Diff scope: All commits" }))
     .toBeVisible();
   await expect.element(screen.getByRole("button", { name: /Next item/ })).not.toBeInTheDocument();
   expect(enabled.mark).not.toHaveBeenCalled();
-  expect(mocks.compare).toHaveBeenCalledTimes(2);
+  expect(mocks.compare).toHaveBeenCalledTimes(3);
 });
 
 it("keeps the diff after a refresh that brings back the same page", async () => {

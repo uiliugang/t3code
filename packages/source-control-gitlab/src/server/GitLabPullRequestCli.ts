@@ -402,6 +402,7 @@ export interface GitLabMergeRequestDiffSlice {
 export class GitLabPullRequestCli extends Context.Service<
   GitLabPullRequestCli,
   {
+    readonly withReviewCredential: GitLabCli.GitLabCli["Service"]["withReviewCredential"];
     readonly configuredWebOrigin?: GitLabCli.GitLabCli["Service"]["configuredWebOrigin"];
 
     readonly getReviewIdentity: (input: {
@@ -2348,6 +2349,7 @@ export const make = Effect.gen(function* () {
 
   return GitLabPullRequestCli.of({
     configuredWebOrigin: gitlab.configuredWebOrigin,
+    withReviewCredential: gitlab.withReviewCredential,
     getReviewIdentity: Effect.fn("GitLabPullRequestCli.getReviewIdentity")(function* (input) {
       const result = yield* api({ cwd: input.cwd, host: input.host, path: "user" });
       const identity = decodeReviewIdentityJson(result.stdout);

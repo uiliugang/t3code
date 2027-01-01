@@ -613,12 +613,14 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ProviderViewerPermissions, PullRequestProviderError>;
 
-  readonly getReviewIdentity?: (
+  /** Keep identity, access checks and the entire review under a single credential. */
+  readonly withReviewCredential?: <A, E, R>(
     input: ProviderRepositoryRef,
-  ) => Effect.Effect<
-    { readonly accountId: string; readonly viewer: string },
-    PullRequestProviderError
-  >;
+    use: (identity: {
+      readonly accountId: string;
+      readonly viewer: string;
+    }) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | PullRequestProviderError, R>;
 
   readonly compareCommits?: (
     input: ProviderRepositoryRef & {

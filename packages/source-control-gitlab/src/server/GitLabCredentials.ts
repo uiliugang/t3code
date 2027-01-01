@@ -41,7 +41,7 @@ export class GitLabCredentials extends Context.Service<
 >()("@t3tools/source-control-gitlab/server/GitLabCredentials") {}
 
 /** @public */
-export const make = Effect.gen(function* () {
+export const makeTokenLookup = Effect.gen(function* () {
   const { process } = yield* SourceControlHost.SourceControlHost;
   const workingDirectory = yield* HostProcess.WorkingDirectory;
 
@@ -92,6 +92,12 @@ export const make = Effect.gen(function* () {
     return token === "" ? Option.none() : Option.some(Redacted.make(token));
   });
 
+  return lookup;
+});
+
+/** @public */
+export const make = Effect.gen(function* () {
+  const lookup = yield* makeTokenLookup;
   const cache = yield* Cache.makeWith(
     (host: string) => lookup(host).pipe(Effect.orElseSucceed(() => Option.none())),
     {

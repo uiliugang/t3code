@@ -9,6 +9,7 @@ import {
   type PullRequestReviewSaveResult,
   type PullRequestSubmitReviewInput,
 } from "@t3tools/contracts";
+import { PullRequestWebOrigin } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -58,33 +59,36 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
     return epoch();
   });
 
-  const account = Effect.fn("IncrementalReview.account")(function* (
+  const reviewKey = (project: SupportedProject, number: number, viewer: string) => ({
+    provider: project.kind,
+    host: project.origin,
+    repository: project.remote,
+    number,
+    viewer,
+  });
+
+  const withAccount = Effect.fn("IncrementalReview.withAccount")(function* <A>(
     project: SupportedProject,
     ref: PullRequestRef,
-    checkpoint?: PullRequestReviewCheckpoint,
-  ) {
-    const identify = project.api.getReviewIdentity ?? project.api.getRoutingIdentity;
-    if (project.inferredOrigin || !identify) return yield* unavailable();
-    const identity = yield* identify(target(project, ref.number)).pipe(
+    checkpoint: PullRequestReviewCheckpoint | undefined,
+    use: (identity: { accountId: string; viewer: string }) => Effect.Effect<A, PullRequestError>,
+  ): Effect.fn.Return<A, PullRequestError> {
+    const pin = project.api.withReviewCredential ?? project.api.withVerifiedCredential;
+    if (project.inferredOrigin || !pin) return yield* unavailable();
+    const result = yield* pin(target(project, ref.number), ({ accountId, viewer }) => {
+      if (
+        !accountId.trim() ||
+        !viewer.trim() ||
+        (ref.expectedAccountId && ref.expectedAccountId !== accountId) ||
+        (checkpoint && checkpoint.accountId !== accountId)
+      )
+        return Effect.fail(unavailable());
+      return use({ accountId, viewer }).pipe(Effect.result);
+    }).pipe(
+      Effect.provideService(PullRequestWebOrigin, project.origin),
       Effect.mapError(unavailable),
     );
-    if (
-      !identity.accountId.trim() ||
-      !identity.viewer.trim() ||
-      (ref.expectedAccountId && ref.expectedAccountId !== identity.accountId) ||
-      (checkpoint && checkpoint.accountId !== identity.accountId)
-    )
-      return yield* unavailable();
-    return {
-      identity,
-      key: {
-        provider: project.kind,
-        host: project.origin,
-        repository: project.remote,
-        number: ref.number,
-        viewer: identity.accountId,
-      },
-    };
+    return yield* Effect.fromResult(result);
   });
 
   const access = Effect.fn("IncrementalReview.access")(function* (
@@ -105,11 +109,15 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
   ): Effect.fn.Return<PullRequestReviewProgress, PullRequestError> {
     const session = yield* enabled();
     const project = yield* requireProject(input);
-    yield* access(project, input.number);
-    const { identity, key } = yield* account(project, input);
-    const progress = yield* store.reviewProgress(key).pipe(Effect.mapError(unavailable));
-    if ((yield* enabled()) !== session) return yield* unavailable();
-    return { ...identity, ...progress, host: project.host, epoch: session };
+    return yield* withAccount(project, input, undefined, (identity) =>
+      Effect.gen(function* () {
+        yield* access(project, input.number);
+        const key = reviewKey(project, input.number, identity.accountId);
+        const progress = yield* store.reviewProgress(key).pipe(Effect.mapError(unavailable));
+        if ((yield* enabled()) !== session) return yield* unavailable();
+        return { ...identity, ...progress, host: project.host, epoch: session };
+      }),
+    );
   });
 
   const save = Effect.fn("IncrementalReview.save")(function* (
@@ -117,7 +125,7 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
     input: PullRequestMarkReviewedInput,
   ): Effect.fn.Return<PullRequestReviewSaveResult, PullRequestError> {
     const { checkpoint, sha } = input;
-    const { key } = yield* account(project, input, checkpoint);
+    const key = reviewKey(project, input.number, checkpoint.accountId);
     return yield* settings
       .withSettingsSnapshot((current) =>
         current.incrementalPrReviewEnabled && checkpoint.epoch === epoch()
@@ -135,14 +143,19 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
   ) {
     yield* enabled(input.checkpoint);
     const project = yield* requireProject(input);
-    const head = yield* access(project, input.number);
-    if (head !== input.sha) {
-      const activity = yield* project.api
-        .getChangeRequestActivity(target(project, input.number))
-        .pipe(Effect.mapError(unavailable));
-      if (!activity.commits.some((commit) => commit.oid === input.sha)) return yield* unavailable();
-    }
-    return yield* save(project, input);
+    return yield* withAccount(project, input, input.checkpoint, () =>
+      Effect.gen(function* () {
+        const head = yield* access(project, input.number);
+        if (head !== input.sha) {
+          const activity = yield* project.api
+            .getChangeRequestActivity(target(project, input.number))
+            .pipe(Effect.mapError(unavailable));
+          if (!activity.commits.some((commit) => commit.oid === input.sha))
+            return yield* unavailable();
+        }
+        return yield* save(project, input);
+      }),
+    );
   });
 
   const compare = Effect.fn("IncrementalReview.compare")(function* (
@@ -153,43 +166,50 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
     const compareCommits = project.api.compareCommits;
     if (!project.api.capabilities.compareCommits || !compareCommits || input.from === input.to)
       return yield* unavailable();
-    const ref = target(project, input.number);
-    const head = yield* access(project, input.number);
-    const viewer = input.checkpoint ? yield* account(project, input, input.checkpoint) : null;
-    const progress = viewer
-      ? yield* store.reviewProgress(viewer.key).pipe(Effect.mapError(unavailable))
-      : null;
-    const activity = yield* project.api
-      .getChangeRequestActivity(ref)
-      .pipe(Effect.orElseSucceed(() => null));
-    // A saved baseline can be off the first page or have disappeared in a force push.
-    const belongs = (sha: string) =>
-      sha === head || activity?.commits.some((commit) => commit.oid === sha);
-    if ((!belongs(input.from) && progress?.sha !== input.from) || !belongs(input.to))
-      return yield* unavailable();
-    const diff = yield* compareCommits({
-      ...ref,
-      from: input.from,
-      to: input.to,
-      cursor: input.cursor,
-    }).pipe(Effect.mapError(unavailable));
-    if ((yield* enabled(input.checkpoint)) !== session) return yield* unavailable();
-    if (viewer) yield* account(project, input, input.checkpoint);
-    return {
-      ...diff,
-      threads: diff.historyRewritten ? [] : (activity?.reviewThreads ?? []),
-      threadsIncomplete:
-        !activity || activity.reviewThreadsTruncated === true || activity.commentsTruncated,
-    };
+    return yield* withAccount(project, input, input.checkpoint, ({ accountId }) =>
+      Effect.gen(function* () {
+        const ref = target(project, input.number);
+        const head = yield* access(project, input.number);
+        const progress = input.checkpoint
+          ? yield* store
+              .reviewProgress(reviewKey(project, input.number, accountId))
+              .pipe(Effect.mapError(unavailable))
+          : null;
+        if (input.checkpoint && input.checkpoint.revision !== progress?.revision)
+          return yield* unavailable();
+        const activity = yield* project.api
+          .getChangeRequestActivity(ref)
+          .pipe(Effect.orElseSucceed(() => null));
+        // A saved baseline can be off the first page or have disappeared in a force push.
+        const belongs = (sha: string) =>
+          sha === head || activity?.commits.some((commit) => commit.oid === sha);
+        if ((!belongs(input.from) && progress?.sha !== input.from) || !belongs(input.to))
+          return yield* unavailable();
+        const diff = yield* compareCommits({
+          ...ref,
+          from: input.from,
+          to: input.to,
+          cursor: input.cursor,
+        }).pipe(Effect.mapError(unavailable));
+        if ((yield* enabled(input.checkpoint)) !== session) return yield* unavailable();
+        return {
+          ...diff,
+          threads: diff.historyRewritten ? [] : (activity?.reviewThreads ?? []),
+          threadsIncomplete:
+            !activity || activity.reviewThreadsTruncated === true || activity.commentsTruncated,
+        };
+      }),
+    );
   });
 
-  const beforeReview = Effect.fn("IncrementalReview.beforeReview")(function* (
+  const withReview = Effect.fn("IncrementalReview.withReview")(function* <A>(
     project: SupportedProject,
     input: PullRequestSubmitReviewInput,
+    operation: Effect.Effect<A, PullRequestError>,
   ) {
-    if (!input.recordReview) return;
+    if (!input.recordReview) return yield* operation;
     yield* enabled(input.recordReview);
-    yield* account(project, input, input.recordReview);
+    return yield* withAccount(project, input, input.recordReview, () => operation);
   });
 
   const afterReview = Effect.fn("IncrementalReview.afterReview")(function* (
@@ -211,5 +231,5 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
     return yield* save(project, { ...input, checkpoint: input.recordReview, sha });
   });
 
-  return { reviewProgress, markReviewed, compare, beforeReview, afterReview };
+  return { reviewProgress, markReviewed, compare, withReview, afterReview };
 });

@@ -35,6 +35,39 @@ afterEach(() => {
 });
 
 layer("GitLabCli.layer", (it) => {
+  it.effect(
+    "pins the host login for all commands of one review and rejects a missing credential",
+    () =>
+      Effect.gen(function* () {
+        let login = "login-a";
+        const tokens: Array<string | undefined> = [];
+        mockedRun.mockImplementation(({ args, env }) => {
+          if (args[0] === "config") {
+            return Effect.succeed(
+              processOutput(args[2] === "token" && args[4] === "forge.test" ? login : ""),
+            );
+          }
+          if (args[0] === "api") {
+            tokens.push(env?.GITLAB_TOKEN);
+            login = "login-b";
+          }
+          return Effect.succeed(processOutput(""));
+        });
+        const glab = yield* GitLabCli.GitLabCli;
+        const checkout = { cwd: "/repo", host: "forge.test" };
+        const api = (path: string) => glab.execute({ ...checkout, args: ["api", path] });
+        const review = glab.withReviewCredential(
+          checkout,
+          api("user").pipe(Effect.andThen(api("projects/1/merge_requests/2"))),
+        );
+        yield* review;
+        yield* review;
+        login = "";
+        yield* Effect.flip(review);
+        expect(tokens).toEqual(["login-a", "login-a", "login-b", "login-b"]);
+      }).pipe(Effect.provideService(HostProcess.Environment, {})),
+  );
+
   it.effect("uses the discovered HTTP origin for a checkout's merge request command", () =>
     Effect.gen(function* () {
       mockedRun.mockImplementation(({ args }) =>

@@ -943,9 +943,9 @@ function withRateLimitBackoff(
         Effect.orElseSucceed(() => false),
       ),
     getViewerPermissions: interactive("getViewerPermissions", api.getViewerPermissions),
-    ...(api.getReviewIdentity === undefined
+    ...(api.withReviewCredential === undefined
       ? {}
-      : { getReviewIdentity: interactive("getReviewIdentity", api.getReviewIdentity) }),
+      : { withReviewCredential: api.withReviewCredential }),
     ...(api.compareCommits === undefined
       ? {}
       : { compareCommits: interactive("compareCommits", api.compareCommits) }),
@@ -4022,7 +4022,6 @@ const make = Effect.gen(function* () {
                   );
                 }
                 return pinnedHead(project, input, "submitReview", viewer.headSha).pipe(
-                  Effect.tap(() => incremental.beforeReview(project, input)),
                   Effect.flatMap((expectedHeadSha) =>
                     project.api
                       .submitReview({
@@ -4047,6 +4046,7 @@ const make = Effect.gen(function* () {
                 );
               },
             ),
+            (operation) => incremental.withReview(project, input, operation),
           );
         },
       ),

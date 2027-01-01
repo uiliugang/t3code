@@ -5,7 +5,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
+import * as GitLabCredentials from "./GitLabCredentials.ts";
 import * as Schema from "effect/Schema";
 import type * as DateTime from "effect/DateTime";
 
@@ -332,6 +334,11 @@ export interface GitLabRepositoryCloneUrls {
 export class GitLabCli extends Context.Service<
   GitLabCli,
   {
+    readonly withReviewCredential: <A, E, R>(
+      input: { readonly cwd: string; readonly host: string },
+      operation: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | GitLabCliError, R>;
+
     readonly configuredWebOrigin?: (input: {
       readonly cwd: string;
       readonly host: string;
@@ -561,8 +568,40 @@ export const make = Effect.gen(function* () {
   const { process } = yield* SourceControlHost.SourceControlHost;
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* HostProcess.Environment;
+  const lookupToken = yield* GitLabCredentials.makeTokenLookup;
   const defaultGitLabHost = defaultHost(environment);
   const defaultHostname = defaultGitLabHost.replace(/:\d+$/, "");
+
+  const reviewCredential = Context.Reference<{
+    host: string;
+    token: Redacted.Redacted<string>;
+  } | null>("t3/gitlab/ReviewCredential", { defaultValue: () => null });
+
+  const withReviewCredential: GitLabCli["Service"]["withReviewCredential"] = Effect.fn(
+    "GitLabCli.withReviewCredential",
+  )(function* (input, operation) {
+    const host = hostOf(input.host);
+    const ambient =
+      host === defaultGitLabHost
+        ? ENVIRONMENT_TOKEN_VARIABLES.map((name) => environment[name]?.trim()).find(Boolean)
+        : undefined;
+    // A login may change between operations, so bypass the media token cache.
+    const token = ambient
+      ? Redacted.make(ambient)
+      : yield* lookupToken(host).pipe(
+          Effect.map(Option.getOrNull),
+          Effect.orElseSucceed(() => null),
+        );
+    if (!token) {
+      return yield* new GitLabCliAuthenticationError({
+        operation: "execute",
+        command: "glab",
+        cwd: input.cwd,
+        cause: undefined,
+      });
+    }
+    return yield* operation.pipe(Effect.provideService(reviewCredential, { host, token }));
+  });
 
   // With no host named, glab picks one from the checkout's remotes.
   const checkoutHasOtherHost = (cwd: string) =>
@@ -661,6 +700,15 @@ export const make = Effect.gen(function* () {
       endpointEnv = { GLAB_API_PROTOCOL: protocol, GITLAB_API_HOST: configuredHost };
       namedHosts.push(endpoint.host);
     }
+    const pinned = yield* reviewCredential;
+    if (pinned && (!namedHosts.length || namedHosts.some((host) => hostOf(host) !== pinned.host))) {
+      return yield* new GitLabCliAuthenticationError({
+        operation: "execute",
+        command: "glab",
+        cwd: input.cwd,
+        cause: undefined,
+      });
+    }
     const withholdToken =
       namedHosts.length > 0
         ? namedHosts.some((host) => hostOf(host) !== defaultGitLabHost)
@@ -677,7 +725,14 @@ export const make = Effect.gen(function* () {
             ? {}
             : { GITLAB_HOST: endpoint?.host ?? input.host }),
           ...endpointEnv,
-          ...(withholdToken ? WITHOUT_ENVIRONMENT_TOKEN : {}),
+          ...(withholdToken || pinned ? WITHOUT_ENVIRONMENT_TOKEN : {}),
+          ...(pinned
+            ? {
+                GITLAB_TOKEN: Redacted.value(pinned.token),
+                CI_JOB_TOKEN: "",
+                GLAB_ENABLE_CI_AUTOLOGIN: "false",
+              }
+            : {}),
         },
         classifyFailure: classifyGlabFailure,
         notFoundDetail: RESOURCE_NOT_FOUND,
@@ -749,6 +804,7 @@ export const make = Effect.gen(function* () {
 
   return GitLabCli.of({
     configuredWebOrigin,
+    withReviewCredential,
     execute,
     listMergeRequests: Effect.fn("GitLabCli.listMergeRequests")(function* (input) {
       const limit = input.limit ?? 20;

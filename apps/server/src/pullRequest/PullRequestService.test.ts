@@ -1,6 +1,7 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { assert, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -2198,6 +2199,74 @@ it.effect.each([false])(
     }),
 );
 
+it.effect(
+  "binds GitLab incremental review access and progress to one login across an account switch",
+  () =>
+    Effect.gen(function* () {
+      const pinned = Context.Reference<string | null>("test/GitLabReviewAccount", {
+        defaultValue: () => null,
+      });
+      let current = "a";
+      const head = "b".repeat(40);
+      const provider = fakePullRequestProvider("gitlab");
+      const options = {
+        settings: { ...DEFAULT_SERVER_SETTINGS, incrementalPrReviewEnabled: true },
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/a",
+            repository: "acme/web",
+            provider: "gitlab",
+          }),
+        ],
+      };
+      const service = yield* makeService({
+        ...options,
+        providers: [
+          fakePullRequestProvider("gitlab", {
+            withReviewCredential: (_, use) =>
+              use({ accountId: current, viewer: current }).pipe(
+                Effect.provideService(pinned, current),
+              ),
+            getViewerPermissions: (input) =>
+              Effect.gen(function* () {
+                const login = (yield* pinned) ?? current;
+                current = "b";
+                if (login !== "a") {
+                  return yield* new PullRequestProviderError({
+                    provider: provider.kind,
+                    operation: "getViewerPermissions",
+                    reason: "not-found",
+                    detail: "No access",
+                  });
+                }
+                return { ...(yield* provider.getViewerPermissions(input)), headSha: head };
+              }),
+          }),
+        ],
+      });
+      const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
+      const checkpoint = yield* service.reviewProgress(ref);
+      assert.equal(checkpoint.accountId, "a");
+      yield* Effect.flip(service.reviewProgress(ref));
+      yield* Effect.flip(service.markReviewed({ ...ref, checkpoint, sha: head }));
+      current = "a";
+      assert.equal(yield* service.markReviewed({ ...ref, checkpoint, sha: head }), "saved");
+      current = "a";
+      assert.equal((yield* service.reviewProgress(ref)).sha, head);
+      const unpinned = yield* makeService({
+        ...options,
+        providers: [
+          fakePullRequestProvider("gitlab", {
+            getRoutingIdentity: () => Effect.succeed({ accountId: "b", viewer: "b" }),
+          }),
+        ],
+      });
+      yield* Effect.flip(unpinned.reviewProgress(ref));
+    }),
+);
+
 it.effect("disabling incremental review during a submission keeps the previous checkpoint", () =>
   Effect.gen(function* () {
     const head = "b".repeat(40);
@@ -2208,7 +2277,8 @@ it.effect("disabling incremental review during a submission keeps the previous c
       projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
       providers: [
         fakePullRequestProvider("github", {
-          getRoutingIdentity: () => Effect.succeed({ accountId: "7", viewer: "octocat" }),
+          withVerifiedCredential: (_, use) =>
+            use({ accountId: "7", viewer: "octocat", credentialFingerprint: "token" }),
           getChangeRequest: () => Effect.succeed({ ...hostedChangeRequest("Body"), headSha: head }),
           submitReview: () =>
             Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(sent))),
@@ -2258,7 +2328,8 @@ it.effect(
         providers: [
           fakePullRequestProvider("github", {
             capabilities: { ...provider.capabilities, compareCommits: true },
-            getRoutingIdentity: () => Effect.succeed({ accountId, viewer: "same-login" }),
+            withVerifiedCredential: (_, use) =>
+              use({ accountId, viewer: "same-login", credentialFingerprint: accountId }),
             getViewerPermissions: (input) =>
               provider
                 .getViewerPermissions(input)
@@ -2336,7 +2407,15 @@ it.effect(
         yield* service.submitReview({ ...approval, expectedHeadSha: c, recordReview: current }),
         "saved",
       );
-      assert.equal((yield* service.reviewProgress(reference)).revision, current.revision + 1);
+      const updated = yield* service.reviewProgress(reference);
+      assert.equal(updated.revision, current.revision + 1);
+      head = "d".repeat(40);
+      const range = { ...reference, from: c, to: head };
+      yield* Effect.flip(service.compare({ ...range, checkpoint: current }));
+      assert.equal(
+        (yield* service.compare({ ...range, checkpoint: updated })).patch,
+        `${c}..${head}`,
+      );
     }),
 );
 
