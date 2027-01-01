@@ -17,6 +17,7 @@ import {
   isForkComposerCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
+import { buildCodeProvenanceCitationMessages } from "@t3tools/shared/codeProvenanceCitations";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
@@ -40,6 +41,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   type ChatImageAttachment,
+  COMPOSER_CONTEXT_MAX_RECORDS,
   type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
@@ -1599,8 +1601,21 @@ export function useComposerSend(input: ComposerSendInput) {
     // Records bind attachments by the id each side knows: the local id for the optimistic
     // row, the upload id (or local id on the data-URL path) on the wire; the server
     // rebinds them to the persisted id.
-    const buildOutgoingMessageContext = (attachmentIds: ReadonlyArray<string>) =>
-      buildMessageContext({
+    const baseContextRecordCount =
+      composerTerminalContextsSnapshot.length +
+      composerReviewCommentsSnapshot.length +
+      composerPreviewAnnotationsSnapshot.length +
+      composerThreadContextsSnapshot.length +
+      composerEnvironmentContextsSnapshot.length +
+      (replyTo ? 1 : 0) +
+      composerAttachmentsSnapshot.length;
+    // Code-source quotes keep their readable text and add a safe locator old clients ignore.
+    const { texts: quoteTexts, records: quoteContextRecords } = buildCodeProvenanceCitationMessages(
+      quotes ?? [],
+      COMPOSER_CONTEXT_MAX_RECORDS - baseContextRecordCount,
+    );
+    const buildOutgoingMessageContext = (attachmentIds: ReadonlyArray<string>) => {
+      const base = buildMessageContext({
         terminalContexts: composerTerminalContextsSnapshot,
         reviewComments: composerReviewCommentsSnapshot,
         previewAnnotations: composerPreviewAnnotationsSnapshot,
@@ -1612,6 +1627,15 @@ export function useComposerSend(input: ComposerSendInput) {
           attachmentId: attachmentIds[index] ?? attachment.id,
         })),
       });
+      const baseIds = new Set((base?.records ?? []).map((record) => record.contextId));
+      const records = [
+        ...(base?.records ?? []),
+        ...quoteContextRecords
+          .map((record) => record as ComposerContextRecord)
+          .filter((record) => !baseIds.has(record.contextId)),
+      ];
+      return records.length === 0 ? undefined : { ...(base ?? { version: 1 as const }), records };
+    };
     const outgoingMessageContext = buildOutgoingMessageContext(
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );
@@ -1623,7 +1647,7 @@ export function useComposerSend(input: ComposerSendInput) {
       models: ctxSelectedProviderModels,
       effort: ctxSelectedPromptEffort,
       text: quotes?.length
-        ? [messageTextForSend, ...quotes.map((item) => item.text)].join("\n\n")
+        ? [messageTextForSend, ...quoteTexts].join("\n\n")
         : messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
     });
     if (

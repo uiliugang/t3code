@@ -74,7 +74,11 @@ it("shows a peer's evidence in the owning chat and retires the result and open q
   using _session = vi.spyOn(environmentSession, "sessionStateAtom").mockImplementation(sessions);
   using request = vi
     .spyOn(reviewEnvironment.codeProvenance, "run")
-    .mockReturnValue(Effect.succeed(result));
+    .mockImplementation((_registry, target) =>
+      Effect.succeed(
+        target.input.linesDigest === undefined ? result : { ...result, verifiedLines: ["secret"] },
+      ),
+    );
   localStorage.setItem("t3code:code-provenance", "true");
   function Panel() {
     const trace = useTraceCode(peer, owner);

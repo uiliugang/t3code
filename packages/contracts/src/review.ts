@@ -178,6 +178,12 @@ export const CodeProvenanceInput = Schema.Struct({
     Schema.Struct({ kind: Schema.Literal("turn"), threadId: ThreadId, runId: RunId }),
   ]),
   blob: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{4,64}$/))),
+  // Locator for recovering the selected lines without carrying their text: when present, `lines`
+  // holds one empty placeholder per selected line and the server verifies the recovered lines
+  // against this `fileContentRevision(JSON.stringify(lines))` digest.
+  linesDigest: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^\d+:[0-9a-f]{64}$/)),
+  ),
 });
 export type CodeProvenanceInput = typeof CodeProvenanceInput.Type;
 
@@ -215,6 +221,14 @@ export const CodeProvenanceResult = Schema.Struct({
   incomplete: Schema.Boolean,
   segments: Schema.Array(ProvenanceSegment),
   turns: Schema.Array(ProvenanceTurn),
+  // Returned only in recovery mode, after the recovered lines cover the complete requested range
+  // and match the locator digest.
+  verifiedLines: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(100),
+    ),
+  ),
 });
 export type CodeProvenanceResult = typeof CodeProvenanceResult.Type;
 

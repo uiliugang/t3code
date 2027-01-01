@@ -8,6 +8,8 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { codeProvenanceCitationsToPlainText } from "./codeProvenanceCitations.ts";
+
 const CITATION_PROTOCOL = "t3-citation:";
 const CITATION_HREF_PREFIX = `${CITATION_PROTOCOL}//v1/`;
 // Percent encoding needs up to nine characters per UTF-16 code unit; 1k covers keys and offsets.
@@ -137,18 +139,21 @@ export function collectAssistantCitations(text: string) {
 }
 
 export function assistantCitationsToPlainText(prompt: string): string {
-  return prompt.replace(CITATION_LINK, (source: string, href: string) => {
-    const citation = parseAssistantCitationHref(href);
-    if (!citation) return source;
-    return citation.comment === undefined
-      ? citation.text
-      : `${citation.text}\nComment: ${citation.comment}`;
-  });
+  return codeProvenanceCitationsToPlainText(
+    prompt.replace(CITATION_LINK, (source: string, href: string) => {
+      const citation = parseAssistantCitationHref(href);
+      if (!citation) return source;
+      return citation.comment === undefined
+        ? citation.text
+        : `${citation.text}\nComment: ${citation.comment}`;
+    }),
+  );
 }
 
 export function expandAssistantCitationsForProvider(prompt: string): string {
-  const matches = collectAssistantCitations(prompt);
-  if (matches.length === 0) return prompt;
+  const source = codeProvenanceCitationsToPlainText(prompt);
+  const matches = collectAssistantCitations(source);
+  if (matches.length === 0) return source;
   const citations: { id: string; citation: AssistantCitation }[] = [];
   const idsBySource = new Map<string, string>();
   let cursor = 0;
@@ -160,10 +165,10 @@ export function expandAssistantCitationsForProvider(prompt: string): string {
       idsBySource.set(match.source, id);
       citations.push({ id, citation: match.citation });
     }
-    text += `${prompt.slice(cursor, match.start)}[${id}]`;
+    text += `${source.slice(cursor, match.start)}[${id}]`;
     cursor = match.end;
   }
-  text += prompt.slice(cursor);
+  text += source.slice(cursor);
   const data = JSON.stringify(citations, null, 2)
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")

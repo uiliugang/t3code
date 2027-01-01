@@ -44,6 +44,7 @@ import {
   isImageAttachment,
   isVideoAttachment,
 } from "../../types";
+import { codeProvenanceCitationsToPlainText } from "@t3tools/shared/codeProvenanceCitations";
 import ChatMarkdown from "../ChatMarkdown";
 import {
   ArrowRightIcon,
@@ -1658,7 +1659,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   };
   return (
     <ChatMarkdown
-      text={text}
+      text={codeProvenanceCitationsToPlainText(text)}
       cwd={props.markdownCwd}
       threadRef={ctx.threadRef ?? undefined}
       skills={props.skills}

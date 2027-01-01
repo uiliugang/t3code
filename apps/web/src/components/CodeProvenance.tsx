@@ -3,9 +3,9 @@ import { serverEnvironment } from "~/state/server";
 import { useNavigate } from "@tanstack/react-router";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  EnvironmentId,
   ProviderInstanceId,
   AuthFilesystemReadScope,
-  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   type ThreadIssueLink,
   type ThreadPullRequestLink,
@@ -19,7 +19,7 @@ import {
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
 import { useGT } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -31,15 +31,31 @@ import {
   useVerifySource,
   useCitationVersion,
   useTraceCurrent,
+  forgetSummaries,
   provenanceEnabled,
+  removeQuote,
   setQuotes,
   updateTrace,
   useCodeProvenanceSetting,
   useProvenance,
   useTraceCode,
+  reconcileProvenanceQuotes,
+  readSessionReady,
+  readSessionSnapshot,
+  useSessionVerifying,
   type Citation,
+  type CitationOrigin,
+  type ProvenanceQuoteIO,
+  type ProvenanceQuoteLabels,
   type Trace,
 } from "~/codeProvenance";
+import {
+  clearStoredProvenanceQuotes,
+  provenanceLinesFingerprint,
+  readStoredProvenanceQuotes,
+} from "~/codeProvenancePersistence";
+import { useStableCallback } from "~/hooks/useStableCallback";
+import { appAtomRegistry, subscribeAtomChanges } from "~/rpc/atomRegistry";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useDiffPanelStore } from "~/diffPanelStore";
 import { openAssistantCitation, sideChatParentId } from "~/lib/assistantCitationNavigation";
@@ -54,11 +70,8 @@ import {
 } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
 import { readThreadShell, useProjects, useQuietThreadShell } from "~/state/entities";
-import {
-  readEnvironmentScope,
-  useEnvironmentScope,
-  useEnvironmentSessionId,
-} from "~/state/session";
+import { environmentSession, useEnvironmentScope, useEnvironmentSessionId } from "~/state/session";
+import { environmentShell } from "~/state/shell";
 import { reviewEnvironment } from "~/state/review";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { ThreadDetailsIssueRows } from "./chat/ThreadDetailsIssueRows";
@@ -69,13 +82,15 @@ function sourceCitation(
   trace: Trace,
   source: ProvenanceTurn | ProvenanceSegment,
   text: string,
+  origin: CitationOrigin,
 ): Citation {
   const { input, session, result } = trace;
   const revision = result!.revision;
+  const linesDigest = provenanceLinesFingerprint(input.lines);
   return {
     ref: trace.ref,
     repositoryPath: trace.repositoryPath ?? null,
-    input,
+    input: { ...input, linesDigest },
     session,
     revision,
     source: "runId" in source ? { runId: source.runId, threadId: source.threadId } : source,
@@ -95,6 +110,11 @@ function sourceCitation(
         revision,
       text,
     ].join("\n"),
+    owner: trace.owner,
+    ...(trace.ownerSession ? { ownerSession: trace.ownerSession } : {}),
+    origin,
+    linesDigest,
+    lineCount: input.lines.length,
   };
 }
 
@@ -102,10 +122,12 @@ function Quote({
   trace,
   source,
   text,
+  origin,
 }: {
   trace: Trace;
   source: ProvenanceTurn | ProvenanceSegment;
   text: string;
+  origin: CitationOrigin;
 }) {
   const gt = useGT();
   const key = scopedThreadKey(trace.owner);
@@ -116,16 +138,23 @@ function Quote({
       size="sm"
       variant="ghost"
       onClick={async () => {
-        const item = sourceCitation(trace, source, text);
-        if (!(await verify(item, trace.controller.signal))) {
-          if (!trace.controller.signal.aborted) closeTrace();
-          return;
-        }
         if (
-          trace.controller.signal.aborted ||
-          !readEnvironmentScope(trace.owner.environmentId, AuthOrchestrationOperateScope)
+          !readSessionReady(trace.owner.environmentId) ||
+          !readSessionReady(trace.ref.environmentId)
         )
           return;
+        const item = sourceCitation(trace, source, text, origin);
+        if (!(await verify(item, trace.controller.signal))) {
+          if (
+            !trace.controller.signal.aborted &&
+            readSessionReady(trace.owner.environmentId) &&
+            readSessionReady(trace.ref.environmentId)
+          )
+            closeTrace();
+          return;
+        }
+        const owner = readSessionSnapshot(trace.owner.environmentId);
+        if (trace.controller.signal.aborted || owner.kind !== "ready" || !owner.operate) return;
         const items = useProvenance.getState().quotes[key] ?? [];
         if (
           !items.some(
@@ -280,7 +309,17 @@ function TurnEvidence({
   const live = () => provenanceEnabled() && !controller.signal.aborted && canReadSource(ref, true);
   const verify = async () => {
     if (!live()) return false;
-    if (await verifySource(sourceCitation(trace, turn, ""), controller.signal)) return true;
+    if (
+      await verifySource(
+        sourceCitation(trace, turn, "", {
+          kind: "turn",
+          threadId: turn.threadId,
+          runId: turn.runId,
+        }),
+        controller.signal,
+      )
+    )
+      return true;
     if (controller.signal.aborted) return false;
     closeTrace();
     toastManager.add({
@@ -290,8 +329,11 @@ function TurnEvidence({
     return false;
   };
   const generate = async () => {
-    const allowed = () =>
-      live() && readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
+    const allowed = () => {
+      if (!live()) return false;
+      const snapshot = readSessionSnapshot(ref.environmentId);
+      return snapshot.kind === "ready" && snapshot.operate;
+    };
     if (busy || !allowed()) return;
     const model = (view as Window & { LanguageModel?: LocalModel }).LanguageModel;
     if (!model && !generator) {
@@ -370,6 +412,7 @@ function TurnEvidence({
         <Quote
           trace={trace}
           source={turn}
+          origin={{ kind: "turn", threadId: turn.threadId, runId: turn.runId }}
           text={candidate + " · " + turn.threadId + "/" + turn.runId + "\n" + turn.patch}
         />
       ) : null}
@@ -424,6 +467,12 @@ function TurnEvidence({
               <Quote
                 trace={trace}
                 source={turn}
+                origin={{
+                  kind: "message",
+                  threadId: turn.threadId,
+                  runId: turn.runId,
+                  messageId: message.id,
+                }}
                 text={
                   candidate +
                   " · " +
@@ -446,6 +495,7 @@ function TurnEvidence({
             <Quote
               trace={trace}
               source={turn}
+              origin={{ kind: "summary", threadId: turn.threadId, runId: turn.runId }}
               text={
                 candidate +
                 " · " +
@@ -480,6 +530,7 @@ function Results({
 }) {
   const gt = useGT();
   const { ref, input, result } = trace;
+  const verifiedLines = result?.verifiedLines ?? input.lines;
   const retry = useTraceCode(ref, trace.owner);
   const side =
     input.side === "file" ? gt`Workspace` : input.side === "old" ? gt`Old side` : gt`New side`;
@@ -522,7 +573,7 @@ function Results({
         ) : null}
         {result && !result.stale ? (
           <pre className="max-h-56 overflow-auto rounded bg-muted p-2" data-privacy="message">
-            {input.lines.join("\n")}
+            {verifiedLines.join("\n")}
           </pre>
         ) : null}
         {trace.error || result?.stale ? (
@@ -575,10 +626,13 @@ function Results({
                 <Quote
                   trace={trace}
                   source={segment}
+                  origin={{ kind: "segment", start, end, sha }}
                   text={
                     [range, sha ?? gt`Uncommitted`, title, author].join(" ") +
                     "\n" +
-                    input.lines.slice(start - input.startLine, end - input.startLine + 1).join("\n")
+                    verifiedLines
+                      .slice(start - input.startLine, end - input.startLine + 1)
+                      .join("\n")
                   }
                 />
               ) : null}
@@ -598,26 +652,82 @@ function Results({
 
 function CurrentResults({ trace, editable }: { trace: Trace; editable: boolean }) {
   const { environmentId } = trace.ref;
+  const sourceVerifying = useSessionVerifying(environmentId);
+  const ownerVerifying = useSessionVerifying(trace.owner.environmentId);
+  const verifying = sourceVerifying || ownerVerifying;
   const session = useEnvironmentSessionId(environmentId);
+  const ownerSession = useEnvironmentSessionId(trace.owner.environmentId);
   const files = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const history = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const current = useTraceCurrent(trace);
+  const reopen = useTraceCode(trace.ref, trace.owner);
   const valid =
+    !verifying &&
     files &&
     current &&
     trace.session === session &&
+    (trace.ownerSession === undefined || trace.ownerSession === ownerSession) &&
     (history || (trace.input.version.kind !== "turn" && !trace.result?.turns.length));
+  const wasVerifying = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Re-verify the source after a session revalidation settles instead of showing stale evidence.
+  useEffect(() => {
+    if (verifying) {
+      wasVerifying.current = true;
+      return;
+    }
+    if (!wasVerifying.current) return;
+    wasVerifying.current = false;
+    if (valid && reopen && useProvenance.getState().current === trace)
+      void reopen(trace.input, trace.repositoryPath);
+  }, [verifying, valid, reopen, trace]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Retire in-flight source requests on shell removal, session replacement or revocation.
   useEffect(() => {
-    if (!valid && useProvenance.getState().current === trace) closeTrace();
-  }, [trace, valid]);
+    if (!verifying && !valid && useProvenance.getState().current === trace) closeTrace();
+  }, [trace, valid, verifying]);
   return valid ? <Results trace={trace} history={history} editable={editable} /> : null;
 }
 
 function CitationPreview({ quote }: { quote: Citation }) {
   const gt = useGT();
   const verify = useVerifySource();
+  const sourceVerifying = useSessionVerifying(quote.ref.environmentId);
+  const ownerVerifying = useSessionVerifying(quote.owner?.environmentId ?? quote.ref.environmentId);
+  const verifying = sourceVerifying || ownerVerifying;
   const [status, setStatus] = useState<"closed" | "checking" | "open" | "unavailable">("closed");
+  const resume = useRef(false);
+  const verifyQuote = useStableCallback(() => verify(quote));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Hide a verified excerpt while the session revalidates and re-check it once the identity settles.
+  useEffect(() => {
+    if (verifying) {
+      if (status !== "closed") {
+        resume.current = true;
+        // oxlint-disable-next-line react/set-state-in-effect -- A revalidating session hides the open excerpt and asks for a fresh check when it settles.
+        setStatus("closed");
+      }
+      return;
+    }
+    if (!resume.current) return;
+    resume.current = false;
+    setStatus("checking");
+  }, [verifying, status]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Runs the source verification requested by the user or resumed after revalidation.
+  useEffect(() => {
+    if (verifying || status !== "checking") return;
+    let active = true;
+    void verifyQuote().then((verified) => {
+      if (active) setStatus(verified ? "open" : "unavailable");
+    });
+    return () => {
+      active = false;
+    };
+  }, [verifying, status, verifyQuote]);
+  if (verifying) {
+    return (
+      <div className="min-w-0 flex-1 p-1">
+        <p role="status">{gt`Source unavailable`}</p>
+      </div>
+    );
+  }
   return (
     <div className="min-w-0 flex-1 p-1">
       <Button
@@ -626,10 +736,10 @@ function CitationPreview({ quote }: { quote: Citation }) {
         variant="ghost"
         aria-expanded={status === "open"}
         disabled={status === "checking"}
-        onClick={async () => {
+        onClick={() => {
           if (status === "open") return setStatus("closed");
+          resume.current = false;
           setStatus("checking");
-          setStatus((await verify(quote)) ? "open" : "unavailable");
         }}
       >
         <span className="truncate">
@@ -663,26 +773,34 @@ function DraftQuote({
   const gt = useGT();
   const { environmentId } = quote.ref;
   const session = useEnvironmentSessionId(environmentId);
+  const ownerSession = useEnvironmentSessionId(thread.environmentId);
   const files = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const history = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const version = useCitationVersion(quote);
   const reopen = useTraceCode(quote.ref, thread);
+  const sourceVerifying = useSessionVerifying(environmentId);
+  const ownerVerifying = useSessionVerifying(thread.environmentId);
+  const verifying = sourceVerifying || ownerVerifying;
   const allowed =
+    !quote.unavailable &&
     reopen &&
     files &&
     session === quote.session &&
+    (quote.ownerSession === undefined || ownerSession === quote.ownerSession) &&
     (history || (!("runId" in quote.source) && quote.input.version.kind !== "turn"));
   return (
     <div className="flex items-start gap-1 rounded border bg-background p-1 text-xs">
       {allowed ? (
         <>
           <CitationPreview key={version} quote={quote} />
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => void reopen(quote.input, quote.repositoryPath)}
-          >{gt`View source`}</Button>
+          {verifying ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => void reopen(quote.input, quote.repositoryPath)}
+            >{gt`View source`}</Button>
+          )}
         </>
       ) : (
         gt`Source unavailable`
@@ -690,6 +808,113 @@ function DraftQuote({
       <Button type="button" size="sm" variant="ghost" onClick={remove}>{gt`Remove`}</Button>
     </div>
   );
+}
+
+const lastOwnerSessionByThread = new Map<string, string>();
+
+function useProvenanceQuoteRecovery(thread: ScopedThreadRef, enabled: boolean) {
+  const gt = useGT();
+  const ownerSession = useEnvironmentSessionId(thread.environmentId);
+  const requestProvenance = useAtomCommand(reviewEnvironment.codeProvenance, {
+    reportFailure: false,
+  });
+  const getIo = useStableCallback((): ProvenanceQuoteIO => ({
+    requestProvenance: async (target, call) => {
+      const result = await requestProvenance(target, call);
+      return result._tag === "Success"
+        ? { _tag: "Success" as const, value: result.value }
+        : { _tag: "Failure" as const };
+    },
+  }));
+  const getLabels = useStableCallback((): ProvenanceQuoteLabels => ({
+    candidate: (turn) =>
+      gt`Candidate · ${{ title: turn.title }} · Turn ${{ number: turn.ordinal }} · L${{ lines: turn.lines.join(", ") }}`,
+    uncommitted: gt`Uncommitted`,
+  }));
+  const threadKey = scopedThreadKey(thread);
+  const environmentId = thread.environmentId;
+  const threadId = thread.threadId;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps persisted draft citations in step with environment session, scope and shell changes while mounted
+  useEffect(() => {
+    if (!enabled || !ownerSession) return;
+    const previousOwnerSession = lastOwnerSessionByThread.get(threadKey);
+    if (previousOwnerSession !== undefined && previousOwnerSession !== ownerSession) {
+      clearStoredProvenanceQuotes(String(environmentId), previousOwnerSession);
+      forgetSummaries();
+    }
+    lastOwnerSessionByThread.set(threadKey, ownerSession);
+    let disposed = false;
+    let active: AbortController | null = null;
+    const subscriptions = new Map<string, () => void>();
+    const signatures = new Map<string, string>();
+    const envSignature = (id: EnvironmentId) => {
+      const shell = appAtomRegistry.get(environmentShell.stateValueAtom(id));
+      const removedAt = [...shell.removedAt.entries()]
+        .map(([removedThreadId, sequence]) => [String(removedThreadId), sequence] as const)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+      const snapshot = readSessionSnapshot(id);
+      return JSON.stringify([
+        shell.generation,
+        removedAt,
+        snapshot.kind,
+        snapshot.kind === "ready" ? snapshot.sessionId : null,
+        snapshot.kind === "ready" ? [snapshot.files, snapshot.history, snapshot.operate] : null,
+      ]);
+    };
+    const runReconcile = () => {
+      if (disposed) return;
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      void reconcileProvenanceQuotes({
+        thread: scopeThreadRef(environmentId, threadId),
+        ownerSession,
+        io: getIo(),
+        labels: getLabels(),
+        signal: controller.signal,
+      })
+        .catch(() => {})
+        .finally(() => {
+          if (active === controller) active = null;
+        });
+    };
+    const ensureEnv = (id: EnvironmentId) => {
+      const key = String(id);
+      if (subscriptions.has(key)) return;
+      signatures.set(key, envSignature(id));
+      const refresh = () => {
+        const next = envSignature(id);
+        if (signatures.get(key) === next) return;
+        signatures.set(key, next);
+        runReconcile();
+      };
+      const stopSession = subscribeAtomChanges(environmentSession.sessionStateAtom(id), refresh);
+      const stopShell = subscribeAtomChanges(environmentShell.stateValueAtom(id), refresh);
+      subscriptions.set(key, () => {
+        stopSession();
+        stopShell();
+      });
+    };
+    ensureEnv(environmentId);
+    for (const record of readStoredProvenanceQuotes(String(environmentId), ownerSession)) {
+      ensureEnv(EnvironmentId.make(record.sourceEnvironmentId));
+    }
+    let watchedQuotes = useProvenance.getState().quotes[threadKey] ?? [];
+    for (const quote of watchedQuotes) ensureEnv(quote.ref.environmentId);
+    const unsubscribeStore = useProvenance.subscribe((state) => {
+      const next = state.quotes[threadKey] ?? [];
+      if (next === watchedQuotes) return;
+      watchedQuotes = next;
+      for (const quote of next) ensureEnv(quote.ref.environmentId);
+    });
+    runReconcile();
+    return () => {
+      disposed = true;
+      active?.abort();
+      unsubscribeStore();
+      for (const stop of subscriptions.values()) stop();
+    };
+  }, [enabled, ownerSession, threadKey, environmentId, threadId, getIo, getLabels]);
 }
 
 export function ProvenanceDock({
@@ -702,6 +927,7 @@ export function ProvenanceDock({
   useProvenanceLifetime();
   const key = scopedThreadKey(thread);
   const [enabled] = useCodeProvenanceSetting();
+  useProvenanceQuoteRecovery(thread, enabled);
   const trace = useProvenance((state) =>
     state.current && scopedThreadKey(state.current.owner) === key ? state.current : null,
   );
@@ -716,12 +942,7 @@ export function ProvenanceDock({
           key={quote.ref.environmentId + quote.digest + quote.text}
           thread={thread}
           quote={quote}
-          remove={() =>
-            setQuotes(
-              key,
-              quotes.filter((item) => item !== quote),
-            )
-          }
+          remove={() => removeQuote(key, quote)}
         />
       ))}
     </>

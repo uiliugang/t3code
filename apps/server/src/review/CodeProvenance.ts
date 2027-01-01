@@ -6,6 +6,7 @@ import {
   type ProvenanceTurn,
   VcsRepositoryDetectionError,
 } from "@t3tools/contracts";
+import { codeProvenanceLinesDigest } from "@t3tools/shared/codeProvenanceCitations";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -19,7 +20,9 @@ import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 const operation = "ReviewService.codeProvenance";
 
 function parseBlame(output: string, input: CodeProvenanceInput) {
+  const recovery = input.linesDigest !== undefined;
   const segments: ProvenanceSegment[] = [];
+  const recoveredLines: string[] = [];
   let count = 0;
   let hash = "";
   let title = "";
@@ -28,13 +31,16 @@ function parseBlame(output: string, input: CodeProvenanceInput) {
   for (const line of output.split("\n")) {
     const header = /^([0-9a-f]{40,64}) \d+ (\d+)(?: \d+)?$/.exec(line);
     if (header) {
-      if (Number(header[2]) !== input.startLine + count) return [];
+      if (Number(header[2]) !== input.startLine + count) return null;
       hash = header[1]!;
     } else if (line.startsWith("author ")) author = line.slice(7, 263);
     else if (line.startsWith("author-time ")) time = Number(line.slice(12));
     else if (line.startsWith("summary ")) title = line.slice(8, 520);
     else if (line.startsWith("\t")) {
-      if (!hash || line.slice(1).replace(/\r$/, "") !== input.lines[count]) return [];
+      if (!hash) return null;
+      const content = line.slice(1).replace(/\r$/, "");
+      if (!recovery && content !== input.lines[count]) return null;
+      recoveredLines.push(content);
       // A checkpoint is a synthetic commit, never a user's commit.
       const sha = /^0+$/.test(hash) || title.startsWith("t3 checkpoint ref=") ? null : hash;
       const end = input.startLine + count++;
@@ -52,10 +58,14 @@ function parseBlame(output: string, input: CodeProvenanceInput) {
       hash = "";
     }
   }
-  return count === input.lines.length ? segments : [];
+  return count === input.lines.length ? { segments, lines: recoveredLines } : null;
 }
 
-function matchingHunks(patch: string, input: CodeProvenanceInput) {
+function matchingHunks(
+  patch: string,
+  input: CodeProvenanceInput,
+  selectedLines: ReadonlyArray<string>,
+) {
   const lines: number[] = [];
   const hunks: string[] = [];
   for (const hunk of patch.split(/^@@ /m).slice(1)) {
@@ -66,7 +76,7 @@ function matchingHunks(patch: string, input: CodeProvenanceInput) {
     for (const row of hunk.split("\n").slice(1)) {
       if (!row.startsWith("+")) continue;
       const text = row.slice(1).replace(/\r$/, "");
-      if (text.trim() && text === input.lines[number - input.startLine]) lines.push(number);
+      if (text.trim() && text === selectedLines[number - input.startLine]) lines.push(number);
       number++;
     }
     if (before !== lines.length) hunks.push("@@ " + hunk);
@@ -202,11 +212,19 @@ export const makeCodeProvenance = Effect.gen(function* () {
       root,
       contents,
     ).pipe(Effect.orElseSucceed(() => ""));
-    let segments = parseBlame(output, input);
+    const recovery = input.linesDigest !== undefined;
+    const parsedBlame = parseBlame(output, input);
+    let segments = parsedBlame?.segments ?? [];
+    let recoveredLines: ReadonlyArray<string> | undefined = parsedBlame?.lines;
     if (!segments.length && contents !== undefined) {
       const fileLines = contents.split(/\r?\n/);
       const tracked = yield* run(["ls-tree", revision, "--", relative], root);
-      if (!tracked && lines.every((line, index) => fileLines[startLine - 1 + index] === line))
+      const range = fileLines.slice(startLine - 1, startLine - 1 + lines.length);
+      if (
+        !tracked &&
+        range.length === lines.length &&
+        (recovery || lines.every((line, index) => range[index] === line))
+      ) {
         segments = [
           {
             start: startLine,
@@ -217,6 +235,18 @@ export const makeCodeProvenance = Effect.gen(function* () {
             author: "",
           },
         ];
+        recoveredLines = range;
+      }
+    }
+    let selectedLines: ReadonlyArray<string> = lines;
+    if (recovery) {
+      if (
+        !segments.length ||
+        recoveredLines === undefined ||
+        codeProvenanceLinesDigest(recoveredLines) !== input.linesDigest
+      )
+        return stale;
+      selectedLines = recoveredLines;
     }
     if (!segments.length) return stale;
     const turns: ProvenanceTurn[] = [];
@@ -235,7 +265,7 @@ export const makeCodeProvenance = Effect.gen(function* () {
           ],
           root,
         );
-        const match = matchingHunks(patch, input);
+        const match = matchingHunks(patch, input, selectedLines);
         if (!match.lines.length) return null;
         const authored = yield* checkpoints.listAuthoredPaths({
           cwd: root,
@@ -269,6 +299,14 @@ export const makeCodeProvenance = Effect.gen(function* () {
       ((yield* readFile) !== contents || (yield* run(["rev-parse", "HEAD"])).trim() !== revision)
     )
       return stale;
-    return { root, revision, segments, turns, incomplete, stale: false };
+    return {
+      root,
+      revision,
+      segments,
+      turns,
+      incomplete,
+      stale: false,
+      ...(recovery ? { verifiedLines: selectedLines } : {}),
+    };
   });
 });

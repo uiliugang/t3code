@@ -114,6 +114,7 @@ import {
   assistantCitationLabel,
   parseAssistantCitationHref,
 } from "@t3tools/shared/assistantCitations";
+import type { CodeProvenanceCitationLocator } from "@t3tools/shared/codeProvenanceCitations";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
   hasThreadLinks,
@@ -131,6 +132,12 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { ComposerContextSheet } from "../../components/ComposerContextSheet";
+import {
+  codeProvenanceCitationEnvironmentAllowed,
+  codeProvenanceCitationFromMessage,
+  codeProvenanceCitationSessionAllowed,
+} from "../../lib/codeProvenanceCitations";
+import { CodeProvenanceCitationSheet } from "./CodeProvenanceCitationSheet";
 import { writeComposerContextClipboard } from "../../lib/composerContextClipboard";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { codexArtifactTemplatePresentationLabel } from "@t3tools/shared/codexArtifactTemplatesCopy";
@@ -3306,6 +3313,9 @@ function UserMessageContent(props: UserMessageContentProps) {
   const locale = useFormattingLocale();
   const [selected, setSelected] = useState<{ contextId: string; label: string } | null>(null);
   const [selectedCitation, setSelectedCitation] = useState<AssistantCitation | null>(null);
+  const [selectedProvenance, setSelectedProvenance] = useState<{
+    readonly locator: CodeProvenanceCitationLocator | null;
+  } | null>(null);
   const navigation = useNavigation();
   const openThreadLink = useOpenThreadLink(props.environmentId);
   const { selectedThread } = useThreadSelection();
@@ -3317,6 +3327,13 @@ function UserMessageContent(props: UserMessageContentProps) {
       linkedThreadEnvironmentIds(props.text, props.environmentId),
     ),
   );
+  const linkedProvenanceEnvironments = useLinkedEnvironments(
+    props.text.includes("t3-provenance://") ? props.environmentId : null,
+  );
+  const provenanceLinkedEnvironments =
+    linkedProvenanceEnvironments instanceof Map
+      ? linkedProvenanceEnvironments
+      : new Map<EnvironmentId, string>();
   const threadIcons = useThreadChipIcons(props.environmentId, liveText, props.context?.records);
   const checkpoints = useFileLinkCheckpoints(props.text, props.linkHandlers, props.reply);
   const displayLabel = (label: string, contextId: string) => {
@@ -3336,8 +3353,34 @@ function UserMessageContent(props: UserMessageContentProps) {
     }),
   );
   const onLinkPress = (href: string) => {
+    const provenance = codeProvenanceCitationFromMessage(props.context?.records, href);
+    if (provenance) {
+      setSelected(null);
+      setSelectedCitation(null);
+      const candidate = provenance.locator;
+      let locator: CodeProvenanceCitationLocator | null = null;
+      if (
+        candidate !== null &&
+        codeProvenanceCitationEnvironmentAllowed(
+          candidate,
+          props.environmentId,
+          provenanceLinkedEnvironments,
+        )
+      ) {
+        const session = appAtomRegistry.get(
+          environmentSession.sessionStateAtom(candidate.environmentId),
+        );
+        // Re-check the current identity and scopes at click time; a revalidating session keeps
+        // the locator so the sheet hides it and verifies again once the session settles.
+        if (session.waiting || codeProvenanceCitationSessionAllowed(candidate, session))
+          locator = candidate;
+      }
+      setSelectedProvenance({ locator });
+      return;
+    }
     const citation = parseAssistantCitationHref(href);
     if (citation) {
+      setSelectedProvenance(null);
       setSelectedCitation(citation);
       return;
     }
@@ -3372,6 +3415,7 @@ function UserMessageContent(props: UserMessageContentProps) {
       });
       return;
     }
+    setSelectedProvenance(null);
     setSelected({
       contextId: reference.contextId,
       label: record ? displayLabel(record.label, record.contextId) : gt`Context unavailable`,
@@ -3484,6 +3528,12 @@ function UserMessageContent(props: UserMessageContentProps) {
             setSelected(null);
             setSelectedCitation(null);
           }}
+        />
+      ) : null}
+      {selectedProvenance ? (
+        <CodeProvenanceCitationSheet
+          locator={selectedProvenance.locator}
+          onClose={() => setSelectedProvenance(null)}
         />
       ) : null}
     </>

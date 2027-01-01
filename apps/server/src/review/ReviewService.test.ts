@@ -11,6 +11,8 @@ import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import {
   EventId,
   ProjectId,
+  RunId,
+  ThreadId,
   WorkspaceRootId,
   ProviderInstanceId,
   CodeProvenanceResult,
@@ -242,6 +244,7 @@ describe("ReviewService", () => {
             false,
           );
           assert.strictEqual(before.segments[0]?.sha, first);
+          assert.isUndefined(before.verifiedLines);
           const after = yield* service.codeProvenance(
             { ...source, side: "new", lines: ["limit=3", "wait()"] },
             true,
@@ -256,6 +259,64 @@ describe("ReviewService", () => {
             [[1]],
           );
           assert.strictEqual(after.turns[0]?.messages[0]?.id, "m1");
+          const recoveredHistory = yield* service.codeProvenance(
+            {
+              ...source,
+              side: "new",
+              lines: ["", ""],
+              linesDigest: fileContentRevision(JSON.stringify(["limit=3", "wait()"])),
+            },
+            true,
+          );
+          assert.deepEqual(recoveredHistory.verifiedLines, ["limit=3", "wait()"]);
+          assert.deepEqual(
+            recoveredHistory.segments.map((segment) => segment.sha),
+            [second, first],
+          );
+          assert.deepEqual(
+            recoveredHistory.turns.map((turn) => turn.lines),
+            [[1]],
+          );
+          const recoveredTurn = yield* service.codeProvenance(
+            {
+              cwd,
+              path,
+              startLine: 1,
+              side: "new",
+              version: {
+                kind: "turn",
+                threadId: ThreadId.make("thread-0"),
+                runId: RunId.make("run-1"),
+              },
+              lines: ["", ""],
+              linesDigest: fileContentRevision(JSON.stringify(["limit=3", "wait()"])),
+            },
+            true,
+          );
+          assert.deepEqual(recoveredTurn.verifiedLines, ["limit=3", "wait()"]);
+          assert.strictEqual(recoveredTurn.turns[0]?.messages[0]?.id, "m1");
+          const wrongHistoryDigest = yield* service.codeProvenance(
+            {
+              ...source,
+              side: "new",
+              lines: ["", ""],
+              linesDigest: fileContentRevision(JSON.stringify(["limit=3", "wrong()"])),
+            },
+            false,
+          );
+          assert.isTrue(wrongHistoryDigest.stale);
+          assert.isUndefined(wrongHistoryDigest.verifiedLines);
+          const incompleteHistoryRange = yield* service.codeProvenance(
+            {
+              ...source,
+              side: "new",
+              lines: ["", "", ""],
+              linesDigest: fileContentRevision(JSON.stringify(["limit=3", "wait()", "missing()"])),
+            },
+            false,
+          );
+          assert.isTrue(incompleteHistoryRange.stale);
+          assert.isUndefined(incompleteHistoryRange.verifiedLines);
           assert.deepEqual(
             (yield* service.codeProvenance({ ...source, side: "new", lines: ["limit=3"] }, false))
               .turns,
@@ -320,6 +381,65 @@ describe("ReviewService", () => {
           assert.deepEqual(
             result.segments.map((segment) => segment.sha),
             [second, first, null],
+          );
+          assert.isUndefined(result.verifiedLines);
+          const recoveredWorkspace = yield* service.codeProvenance(
+            {
+              ...workspace,
+              lines: ["", "", ""],
+              linesDigest: fileContentRevision(JSON.stringify(["limit=3", "wait()", "log()"])),
+            },
+            false,
+          );
+          assert.deepEqual(recoveredWorkspace.verifiedLines, ["limit=3", "wait()", "log()"]);
+          assert.deepEqual(
+            recoveredWorkspace.segments.map((segment) => segment.sha),
+            [second, first, null],
+          );
+          const wrongWorkspaceDigest = yield* service.codeProvenance(
+            {
+              ...workspace,
+              lines: ["", "", ""],
+              linesDigest: fileContentRevision(JSON.stringify(["limit=3", "wait()", "changed()"])),
+            },
+            false,
+          );
+          assert.isTrue(wrongWorkspaceDigest.stale);
+          assert.isUndefined(wrongWorkspaceDigest.verifiedLines);
+          const incompleteWorkspaceRange = yield* service.codeProvenance(
+            {
+              ...workspace,
+              lines: ["", "", "", ""],
+              linesDigest: fileContentRevision(
+                JSON.stringify(["limit=3", "wait()", "log()", "extra"]),
+              ),
+            },
+            false,
+          );
+          assert.isTrue(incompleteWorkspaceRange.stale);
+          assert.isUndefined(incompleteWorkspaceRange.verifiedLines);
+          const untrackedPath = "untracked.ts";
+          const untrackedContents = "alpha()\nbeta()\n";
+          yield* fs.writeFileString(cwd + "/" + untrackedPath, untrackedContents);
+          const recoveredUntracked = yield* service.codeProvenance(
+            {
+              cwd,
+              path: untrackedPath,
+              startLine: 1,
+              side: "file",
+              version: {
+                kind: "workspace",
+                fingerprint: fileContentRevision(untrackedContents),
+              },
+              lines: ["", ""],
+              linesDigest: fileContentRevision(JSON.stringify(["alpha()", "beta()"])),
+            },
+            false,
+          );
+          assert.deepEqual(recoveredUntracked.verifiedLines, ["alpha()", "beta()"]);
+          assert.deepEqual(
+            recoveredUntracked.segments.map((segment) => segment.sha),
+            [null],
           );
           yield* fs.writeFileString(cwd + "/" + path, contents + "extra");
           assert.isTrue((yield* service.codeProvenance(workspace, false)).stale);
