@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Socket from "effect/socket/Socket";
 import { vi } from "vite-plus/test";
@@ -26,6 +27,7 @@ it.effect("probes a direct endpoint without minting and opens Noise against its 
     const otherPublicLink = `t3noise://pair#env=${environmentId}&pin=${Base64Url.encode(otherKey)}`;
     let savedKey: string | null = Base64Url.encode(key);
     let compatibility = false;
+    let signedIn = false;
     let mintCalls = 0;
     let wsUrl: string | null = null;
     const website = yield* Effect.acquireRelease(
@@ -71,7 +73,9 @@ it.effect("probes a direct endpoint without minting and opens Noise against its 
     });
     const dependencies = Layer.mergeAll(
       Layer.mock(CloudSession)({
-        identity: Effect.succeedNone,
+        identity: Effect.sync(() =>
+          signedIn ? Option.some({ accountId: "account-1" }) : Option.none(),
+        ),
         clerkToken: Effect.succeed("token"),
       }),
       Layer.mock(ManagedRelayClient)({
@@ -139,7 +143,12 @@ it.effect("probes a direct endpoint without minting and opens Noise against its 
     savedKey = Base64Url.encode(key);
     compatibility = false;
     website.mockClear();
-    mintCalls = 0;
+    expect(yield* Effect.flip(noise.openRelay!(environmentId, endpoint))).toMatchObject({
+      _tag: "ConnectionTransientError",
+      reason: "session-pending",
+    });
+    expect(mintCalls).toBe(0);
+    signedIn = true;
     expect(yield* Effect.flip(noise.openRelay!(environmentId, endpoint))).toMatchObject({
       reason: "approval-pending",
     });
@@ -189,7 +198,7 @@ it.effect("only permits compatibility for a legacy response before any host key 
     });
     const dependencies = Layer.mergeAll(
       Layer.mock(CloudSession)({
-        identity: Effect.succeedNone,
+        identity: Effect.succeedSome({ accountId: "account-1" }),
         clerkToken: Effect.succeed("token"),
       }),
       Layer.mock(ManagedRelayClient)({

@@ -12,12 +12,14 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
+import { CloudSession } from "../platform/capabilities.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
 import {
   BearerConnectionTarget,
+  ConnectionTransientError,
   RelayConnectionTarget,
   type SupervisorConnectionState,
 } from "./model.ts";
@@ -54,6 +56,20 @@ const LEARNED_THEN_RELAY_ENTRY: ConnectionCatalogEntry = {
   enabled: true,
 };
 
+const DIRECT_ENTRY: ConnectionCatalogEntry = {
+  target: LEARNED,
+  enabled: true,
+  profile: Option.some(
+    new BearerConnectionProfile({
+      connectionId: LEARNED.connectionId,
+      environmentId,
+      label: "Host",
+      httpBaseUrl: "https://old.example.test/",
+      wsBaseUrl: "wss://old.example.test/",
+    }),
+  ),
+};
+
 function makeRelayLease(): ConnectionDriver.EnvironmentConnectionLease {
   return {
     prepared: {
@@ -70,6 +86,7 @@ function makeRelayLease(): ConnectionDriver.EnvironmentConnectionLease {
       subscribeServerConfig: () => Stream.never,
       ready: Effect.void,
       probe: Effect.never,
+      socketOpened: Effect.void,
       inboundFrames: Effect.succeed(0),
       awaitingReply: Effect.succeed(false),
       closed: Effect.never,
@@ -104,6 +121,11 @@ function makeVisibility(initiallyVisible: boolean, onListenerCount?: (count: num
 function makeSupervisorLayer(
   visibility: ConnectionWakeups.ClientVisibilitySource,
   preflight: () => Effect.Effect<ConnectionDriver.RoutePreflight>,
+  changes: Stream.Stream<ConnectionWakeups.ConnectionWakeup> = Stream.never,
+  connect: ConnectionDriver.ConnectionDriver["Service"]["connect"] = () =>
+    Effect.succeed(makeRelayLease()),
+  checkHost: ConnectionDriver.ConnectionDriver["Service"]["checkHost"] = () =>
+    Effect.succeed("unchecked"),
 ) {
   return Layer.mergeAll(
     Layer.succeed(
@@ -112,14 +134,14 @@ function makeSupervisorLayer(
     ),
     Layer.succeed(
       ConnectionWakeups.ConnectionWakeups,
-      ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never, visibility }),
+      ConnectionWakeups.ConnectionWakeups.of({ changes, visibility }),
     ),
     Layer.succeed(
       ConnectionDriver.ConnectionDriver,
       ConnectionDriver.ConnectionDriver.of({
-        connect: () => Effect.succeed(makeRelayLease()),
+        connect,
         preflight,
-        checkHost: () => Effect.succeed("unchecked"),
+        checkHost,
       }),
     ),
   );
@@ -148,6 +170,227 @@ const settle = Effect.gen(function* () {
   yield* Effect.yieldNow;
   yield* Effect.yieldNow;
 });
+
+it.effect(
+  "loading credentials keeps a live relay session while changing accounts replaces it",
+  () =>
+    Effect.gen(function* () {
+      const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+      const supervisor = yield* EnvironmentSupervisor.make(RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(
+        Effect.provide(
+          makeSupervisorLayer(
+            makeVisibility(true).source,
+            () => Effect.succeed("silent"),
+            Stream.fromQueue(wakeups),
+          ),
+        ),
+      );
+      yield* awaitConnectedState(supervisor.state, 1);
+      yield* Queue.offer(wakeups, "credentials-loaded");
+      yield* TestClock.adjust("1 second");
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+        phase: "connected",
+        generation: 1,
+      });
+      yield* Queue.offer(wakeups, "credentials-changed");
+      yield* awaitConnectedState(supervisor.state, 2);
+    }),
+);
+
+it.effect.each(["before", "during"] as const)(
+  "signing out cancels a relay replacement %s adoption",
+  (when) =>
+    Effect.gen(function* () {
+      const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+      const started = yield* Deferred.make<void>();
+      const cancelled = yield* Deferred.make<void>();
+      const probed = yield* Deferred.make<void>();
+      const direct = makeRelayLease();
+      let dials = 0;
+      const supervisor = yield* EnvironmentSupervisor.make(DIRECT_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(
+        Effect.provide(
+          makeSupervisorLayer(
+            makeVisibility(true).source,
+            () => Effect.succeed("silent"),
+            Stream.fromQueue(wakeups),
+            () =>
+              ++dials === 1
+                ? Effect.succeed({
+                    ...direct,
+                    prepared: { ...direct.prepared, target: LEARNED },
+                    session: {
+                      ...direct.session,
+                      probe: Deferred.succeed(probed, undefined).pipe(Effect.andThen(Effect.never)),
+                    },
+                  })
+                : Deferred.succeed(started, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                    Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined)),
+                  ),
+          ),
+        ),
+      );
+      yield* awaitConnectedState(supervisor.state, 1);
+      yield* supervisor.updateEntry!({ ...DIRECT_ENTRY, alternateRoutes: [RELAY_ENTRY] });
+      yield* Queue.offer(wakeups, "application-active-long");
+      yield* Deferred.await(probed);
+      yield* TestClock.adjust("200 millis");
+      expect(yield* Deferred.isDone(started)).toBe(true);
+      if (when === "during") {
+        yield* TestClock.adjust("1500 millis");
+        expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connecting");
+        expect(dials).toBe(2);
+      }
+      yield* Queue.offer(wakeups, "credentials-changed");
+      yield* TestClock.adjust(0);
+      expect(yield* Deferred.isDone(cancelled)).toBe(true);
+      if (when === "before")
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+        });
+    }),
+);
+
+it.effect("signing out during an adopted host check cancels it before the relay dials", () =>
+  Effect.gen(function* () {
+    const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+    const probe = yield* Deferred.make<never, ConnectionTransientError>();
+    const checking = yield* Deferred.make<void>();
+    const cancelled = yield* Deferred.make<void>();
+    let identity = Option.some({ accountId: "account-1" });
+    let dials = 0;
+    const lease = makeRelayLease();
+    const supervisor = yield* EnvironmentSupervisor.make(RELAY_ENTRY, {
+      initiallyDesired: true,
+    }).pipe(
+      Effect.provide(
+        makeSupervisorLayer(
+          makeVisibility(true).source,
+          () => Effect.succeed("silent"),
+          Stream.fromQueue(wakeups),
+          () =>
+            Effect.sync(() => {
+              dials++;
+              return { ...lease, session: { ...lease.session, probe: Deferred.await(probe) } };
+            }),
+          () =>
+            Deferred.succeed(checking, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined)),
+            ),
+        ),
+      ),
+      Effect.provideService(CloudSession, {
+        identity: Effect.sync(() => identity),
+        clerkToken: Effect.never,
+      }),
+    );
+    yield* awaitConnectedState(supervisor.state, 1);
+    yield* Queue.offer(wakeups, "application-active-probe");
+    yield* TestClock.adjust(0);
+    yield* TestClock.adjust("200 millis");
+    expect(yield* Deferred.isDone(checking)).toBe(true);
+    yield* Deferred.fail(
+      probe,
+      new ConnectionTransientError({ reason: "transport", detail: "Closed." }),
+    );
+    yield* TestClock.adjust(0);
+    expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connecting");
+    identity = Option.none();
+    yield* Queue.offer(wakeups, "credentials-changed");
+    yield* TestClock.adjust(0);
+    expect(yield* Deferred.isDone(cancelled)).toBe(true);
+    expect((yield* SubscriptionRef.get(supervisor.state)).lastFailure?.reason).toBe(
+      "session-pending",
+    );
+    yield* TestClock.adjust("1 second");
+    expect(dials).toBe(1);
+  }),
+);
+
+it.effect.each(["pinned", "independent"] as const)(
+  "loading credentials only wakes a direct route that needs the account (%s)",
+  (mode) =>
+    Effect.gen(function* () {
+      const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+      let dials = 0;
+      const supervisor = yield* EnvironmentSupervisor.make(DIRECT_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(
+        Effect.provide(
+          makeSupervisorLayer(
+            makeVisibility(true).source,
+            () => Effect.succeed("silent"),
+            Stream.fromQueue(wakeups),
+            (_entry, report) =>
+              Effect.gen(function* () {
+                dials++;
+                if (mode === "independent")
+                  return yield* new ConnectionTransientError({
+                    reason: "network",
+                    detail: "Offline.",
+                  });
+                yield* report({
+                  stage: "opening",
+                  prepared: { ...makeRelayLease().prepared, transport: "noise" },
+                });
+                if (dials === 1)
+                  return yield* new ConnectionTransientError({
+                    reason: "session-pending",
+                    detail: "No account.",
+                  });
+                return yield* Effect.never;
+              }),
+          ),
+        ),
+      );
+      yield* TestClock.adjust(0);
+      expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("backoff");
+      yield* Queue.offer(wakeups, "credentials-loaded");
+      yield* TestClock.adjust(0);
+      expect(dials).toBe(mode === "pinned" ? 2 : 1);
+      if (mode === "pinned") {
+        yield* Queue.offer(wakeups, "credentials-changed");
+        yield* TestClock.adjust(0);
+        expect(dials).toBe(3);
+      }
+    }),
+);
+
+it.effect("only an attempt that missed the account restarts when credentials load", () =>
+  Effect.gen(function* () {
+    const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+    let dials = 0;
+    yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, { initiallyDesired: true }).pipe(
+      Effect.provide(
+        makeSupervisorLayer(
+          makeVisibility(true).source,
+          () => Effect.succeed("silent"),
+          Stream.fromQueue(wakeups),
+          (_entry, _report, options) => {
+            if (++dials === 1)
+              options?.onRouteFailure?.(
+                new ConnectionTransientError({ reason: "session-pending", detail: "No account." }),
+              );
+            return Effect.never;
+          },
+        ),
+      ),
+    );
+    yield* TestClock.adjust(0);
+    expect(dials).toBe(1);
+    for (let i = 0; i < 2; i++) {
+      yield* Queue.offer(wakeups, "credentials-loaded");
+      yield* TestClock.adjust(0);
+      expect(dials).toBe(2);
+    }
+  }),
+);
 
 it.effect("a resume does not adopt a route withdrawn while its replacement connected", () =>
   Effect.gen(function* () {
@@ -194,6 +437,7 @@ it.effect("a resume does not adopt a route withdrawn while its replacement conne
                   subscribeServerConfig: () => Stream.never,
                   ready: Effect.void,
                   probe: Deferred.succeed(probed, undefined).pipe(Effect.andThen(Effect.never)),
+                  socketOpened: Effect.void,
                   inboundFrames: Effect.succeed(0),
                   awaitingReply: Effect.succeed(false),
                   closed: Effect.never,

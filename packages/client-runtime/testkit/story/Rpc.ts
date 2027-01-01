@@ -550,6 +550,12 @@ export const Rpc = {
           yield* TestClock.adjust(0);
           expect(wire.sentAcks(configReq.id)).toHaveLength(count);
         }
+        yield* TestClock.adjust("5 seconds");
+        expect(wire.sentPings()).toBe(1);
+        host.endpointBehavior(host.httpBaseUrl).suppressPong = true;
+        yield* TestClock.adjust("15 seconds");
+        expect((yield* Effect.flip(session.closed)).reason).toBe("transport");
+        expect(wsConstructorCalls).toBe(0);
       }),
     );
   },

@@ -5,8 +5,9 @@ import {
   type ServerConfig,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import { groupThreadListUpdates, setThreadListBackgrounded } from "./thread-list-updates";
 import {
   createThreadRowPermissionsAtom,
   DEFAULT_THREAD_ROW_PERMISSIONS,
@@ -61,6 +62,17 @@ describe("createThreadRowPermissionsAtom", () => {
       moveThreadPermissionAtom: (id) => (id === ENV_A ? moveA : moveB),
     });
 
+    vi.useFakeTimers();
+    using _cleanup = {
+      [Symbol.dispose]: () => {
+        registry.dispose();
+        setThreadListBackgrounded(false);
+        vi.useRealTimers();
+      },
+    };
+    const displayed = groupThreadListUpdates(permissionsAtom);
+    const redraw = vi.fn();
+    registry.subscribe(displayed, redraw);
     const initial = registry.get(permissionsAtom);
     expect(initial.get(ENV_A)).toEqual(DEFAULT_THREAD_ROW_PERMISSIONS);
     expect(initial.get(ENV_B)).toEqual(DEFAULT_THREAD_ROW_PERMISSIONS);
@@ -96,5 +108,17 @@ describe("createThreadRowPermissionsAtom", () => {
       canMoveThreads: false,
     });
     expect(deniedB.get(ENV_A)).toBe(granted.get(ENV_A));
+
+    // The list groups both replies while callers of the source already see the current grants.
+    expect(registry.get(displayed)).toBe(initial);
+    vi.advanceTimersByTime(300);
+    expect(redraw).toHaveBeenCalledTimes(1);
+    expect(registry.get(displayed)).toBe(deniedB);
+
+    registry.set(sessionA, AsyncResult.success(sessionState([])));
+    setThreadListBackgrounded(true);
+    expect(registry.get(displayed).get(ENV_A)?.canOperateThread).toBe(false);
+    registry.set(sessionB, AsyncResult.success(sessionState([AuthOrchestrationOperateScope])));
+    expect(registry.get(displayed).get(ENV_B)?.canOperateThread).toBe(true);
   });
 });

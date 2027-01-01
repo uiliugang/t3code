@@ -1,5 +1,7 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
-import { describe, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 
 import * as Story from "../testkit/story/Story.ts";
 
@@ -163,6 +165,60 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
         Auth.setIdentity(relayHost, null, { origin: "http://192.168.1.44:3773" }),
         Onboarding.pairDirectly(relayHost),
         Onboarding.expectRoutes(relayHost, { pairedOverConnect: true }),
+      );
+    },
+  );
+
+  it.effect(
+    "reopens a paired host over its working route unless saved priority is requested",
+    () => {
+      const lan = "http://192.168.1.52:3773";
+      const relay = "https://paired-host.example.test";
+      const host = Story.Host.define("env-paired-host", {
+        label: "Paired Host",
+        httpBaseUrl: lan,
+        aliasOrigins: [relay],
+        dpopEnabled: true,
+      });
+
+      const savedRelay = Deferred.makeUnsafe<void>();
+      return Story.make({
+        name: "paired-host-cold-start",
+        initialCloudAccount: { accountId: "account-1" },
+        hosts: [host],
+        seedStorage: (storage) => {
+          storage.onLastConnectedRouteSaved = (_, routeId) => {
+            if (routeId === "relay") Deferred.doneUnsafe(savedRelay, Effect.void);
+          };
+        },
+      })(
+        Story.Relay.linkHost(host, { httpBaseUrl: relay }),
+        Connection.setEndpoint(host, { origin: lan, httpSilent: true, socketSilent: true }),
+        Story.Client.registerBearer(host, { connectionId: "bearer:lan" }),
+        Story.Client.registerRelay(host),
+        Story.advance("600 millis"),
+        Story.Client.awaitConnected(host),
+        Connection.expectState(host, { phase: "connected", prepared: { httpBaseUrl: relay } }),
+        Story.do("wait for the relay route to be saved", () => Deferred.await(savedRelay)),
+
+        // Reopening away from home skips the LAN's head start without changing the saved order.
+        Story.Client.restart(),
+        Story.Client.awaitConnected(host),
+        Connection.expectState(host, { phase: "connected", prepared: { httpBaseUrl: relay } }),
+        Connection.expectEntry(host, { targetTag: "BearerConnectionTarget" }),
+
+        Connection.setEndpoint(host, { origin: lan, httpSilent: false, socketSilent: false }),
+        Story.do("restart with saved priority", (state) => state.restart({ routeOrder: "saved" })),
+        Story.Client.awaitConnected(host),
+        Connection.expectState(host, { generation: 1, prepared: { httpBaseUrl: lan } }),
+
+        Story.Client.setEnabled(host, false),
+        Story.do("reorder while switched off", (state) =>
+          state.registry().reorderRoutes(host.environmentId, ["relay", "bearer:lan"]),
+        ),
+        Story.do("no previous choice overrides the new order", (state) => {
+          expect(state.storage.lastConnectedRoutes.has(host.environmentId)).toBe(false);
+        }),
       );
     },
   );
