@@ -65,7 +65,10 @@ const make = Effect.gen(function* () {
   const sessions = yield* SessionStore.SessionStore;
 
   const run = Effect.fnUntraced(function* (session: AuthSessionId, input: MessageBookmarkInput) {
-    if (!(yield* sessions.isSessionActive(session))) return locked;
+    if (!(yield* sessions.isSessionActive(session))) {
+      yield* sql`DELETE FROM message_bookmark_logins WHERE session = ${session}`;
+      return locked;
+    }
     if (input.type === "register") {
       const key = secret();
       yield* sql`INSERT INTO message_bookmark_owners VALUES (${digest(key)})`;
@@ -89,7 +92,7 @@ const make = Effect.gen(function* () {
     if (!login) return locked;
     const { owner } = login;
     if (input.type === "lock") {
-      yield* sql`DELETE FROM message_bookmark_logins WHERE proof = ${proof}`;
+      yield* sql`DELETE FROM message_bookmark_logins WHERE session = ${session} AND owner = ${owner}`;
       return locked;
     }
     if (input.type === "remove" || input.type === "edit") {
@@ -156,9 +159,25 @@ const make = Effect.gen(function* () {
     `;
     let cursor = "";
     if (input.type === "list") {
-      const versions =
-        yield* sql`SELECT b.id, b.revision, m.updated_at, p.title, t.title, (${readable}) AS readable ${from}`;
-      cursor = digest(yield* encodeVersions(versions));
+      const versions = yield* sql<{
+        id: string;
+        revision: number;
+        readable: number;
+        updatedAt: string | null;
+        project: string | null;
+        thread: string | null;
+      }>`
+        SELECT b.id, b.revision, (${readable}) AS readable,
+          m.updated_at AS updatedAt, p.title AS project, t.title AS thread ${from}
+      `;
+      // Restricted sources must not influence the cursor: it is returned to the client.
+      cursor = digest(
+        yield* encodeVersions(
+          versions.map((version) =>
+            version.readable ? version : { id: version.id, revision: version.revision },
+          ),
+        ),
+      );
       if (input.cursor === cursor) return { type: "unchanged" } as const;
     }
     const rows = yield* sql<Row>`

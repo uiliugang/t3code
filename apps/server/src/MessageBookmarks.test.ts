@@ -163,3 +163,139 @@ it.effect(
       assert.equal((yield* execute(session, { type: "list", proof })).type, "locked");
     }).pipe(Effect.provide(services)),
 );
+
+it.effect(
+  "refreshes source titles, hides restricted names from cursors, and revokes a session's own proofs",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sessions = yield* SessionStore.SessionStore;
+      const { execute } = yield* MessageBookmarks.MessageBookmarks;
+      const web = (yield* sessions.issue({ subject: "one-time-token" })).sessionId;
+      const phone = (yield* sessions.issue({ subject: "one-time-token" })).sessionId;
+      const key = yield* execute(web, { type: "register" });
+      if (key.type !== "registered") return assert.fail("register failed");
+      const webLogin = yield* execute(web, { type: "unlock", key: key.key });
+      const phoneLogin = yield* execute(phone, { type: "unlock", key: key.key });
+      if (webLogin.type !== "unlocked" || phoneLogin.type !== "unlocked")
+        return assert.fail("unlock failed");
+      const proof = webLogin.proof;
+      const phoneProof = phoneLogin.proof;
+      const body = "alpha\n\n~~~ts\none()\n~~~";
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+    VALUES ('p','Alpha','/project','[]','0','0')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,provider_instance_id,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+    VALUES ('t','p','T1','test','test','test','test','0','0','{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,role,streaming,created_at,updated_at,payload_json)
+    VALUES ('m','t','assistant',0,'0','0',json_object('text',${body}))`;
+      const target = { threadId: ThreadId.make("t"), messageId: MessageId.make("m") };
+      const source = yield* execute(web, { type: "inspect", proof, ...target });
+      if (source.type !== "content") return assert.fail("missing source");
+      const saved = yield* execute(web, {
+        type: "create",
+        proof,
+        ...target,
+        version: source.version,
+        kind: "message",
+        index: 0,
+        title: "发布核对",
+        note: "上线前核对超时",
+        tags: "值班",
+      });
+      if (saved.type !== "saved") return assert.fail("save failed");
+
+      const initial = yield* execute(web, { type: "list", proof });
+      if (initial.type !== "list") return assert.fail("initial list failed");
+      assert.equal(initial.items[0]?.source?.project, "Alpha");
+      assert.equal(
+        (yield* execute(web, { type: "list", proof, cursor: initial.cursor })).type,
+        "unchanged",
+      );
+      yield* sql`UPDATE projection_projects SET title = 'Beta' WHERE project_id = 'p'`;
+      const renamedProject = yield* execute(web, { type: "list", proof, cursor: initial.cursor });
+      if (renamedProject.type !== "list") return assert.fail("project rename ignored");
+      assert.equal(renamedProject.items[0]?.source?.project, "Beta");
+      yield* sql`UPDATE orchestration_v2_projection_threads SET title = 'T2' WHERE thread_id = 't'`;
+      const renamedThread = yield* execute(web, {
+        type: "list",
+        proof,
+        cursor: renamedProject.cursor,
+      });
+      if (renamedThread.type !== "list") return assert.fail("thread rename ignored");
+      assert.equal(renamedThread.items[0]?.source?.thread, "T2");
+
+      yield* sql`INSERT INTO message_bookmark_restrictions SELECT owner, project_id FROM message_bookmarks`;
+      const restricted = yield* execute(web, {
+        type: "list",
+        proof,
+        cursor: renamedThread.cursor,
+      });
+      if (restricted.type !== "list") return assert.fail("revocation ignored");
+      assert.isNull(restricted.items[0]?.source);
+      assert.equal(restricted.items[0]?.title, "发布核对");
+      assert.equal(
+        (yield* execute(web, { type: "read", proof, id: saved.id })).type,
+        "unavailable",
+      );
+      assert.equal(
+        (yield* execute(web, { type: "inspect", proof, ...target })).type,
+        "unavailable",
+      );
+      assert.equal(
+        (yield* execute(web, { type: "verify", proof, ...target, version: source.version })).type,
+        "unavailable",
+      );
+      yield* sql`UPDATE projection_projects SET title = 'HiddenProject' WHERE project_id = 'p'`;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET title = 'HiddenThread' WHERE thread_id = 't'`;
+      yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_object('text','hidden change'),updated_at='9' WHERE message_id='m'`;
+      assert.equal(
+        (yield* execute(web, { type: "list", proof, cursor: restricted.cursor })).type,
+        "unchanged",
+      );
+
+      const edited = yield* execute(web, {
+        type: "edit",
+        proof,
+        id: saved.id,
+        revision: 1,
+        title: "回滚检查",
+        note: "上线前核对超时",
+        tags: "值班",
+      });
+      assert.equal(edited.type, "ok");
+      const editedList = yield* execute(web, { type: "list", proof, cursor: restricted.cursor });
+      if (editedList.type !== "list") return assert.fail("title edit ignored");
+      assert.equal(editedList.items[0]?.title, "回滚检查");
+      assert.isNull(editedList.items[0]?.source);
+
+      yield* sql`DELETE FROM message_bookmark_restrictions`;
+      const restored = yield* execute(web, { type: "list", proof, cursor: editedList.cursor });
+      if (restored.type !== "list") return assert.fail("restored access ignored");
+      assert.equal(restored.items[0]?.source?.project, "HiddenProject");
+      assert.equal(restored.items[0]?.source?.thread, "HiddenThread");
+      const read = yield* execute(web, { type: "read", proof, id: saved.id });
+      if (read.type !== "content") return assert.fail("restored read failed");
+      assert.equal(read.text, "hidden change");
+
+      const extra = yield* execute(phone, { type: "unlock", key: key.key });
+      if (extra.type !== "unlocked") return assert.fail("re-unlock failed");
+      const otherKey = yield* execute(phone, { type: "register" });
+      if (otherKey.type !== "registered") return assert.fail("register second owner failed");
+      const foreign = yield* execute(phone, { type: "unlock", key: otherKey.key });
+      if (foreign.type !== "unlocked") return assert.fail("second unlock failed");
+      assert.equal((yield* execute(phone, { type: "lock", proof: phoneProof })).type, "locked");
+      assert.equal((yield* execute(phone, { type: "list", proof: phoneProof })).type, "locked");
+      assert.equal((yield* execute(phone, { type: "list", proof: extra.proof })).type, "locked");
+      assert.equal((yield* execute(phone, { type: "list", proof: foreign.proof })).type, "list");
+      assert.equal((yield* execute(web, { type: "list", proof })).type, "list");
+
+      const expiring = yield* execute(phone, { type: "unlock", key: key.key });
+      if (expiring.type !== "unlocked") return assert.fail("unlock before revocation failed");
+      yield* sessions.revoke(phone);
+      assert.equal((yield* execute(phone, { type: "list", proof: expiring.proof })).type, "locked");
+      const [remaining] = yield* sql<{
+        count: number;
+      }>`SELECT COUNT(*) AS count FROM message_bookmark_logins WHERE session = ${phone}`;
+      assert.equal(Number(remaining?.count), 0);
+    }).pipe(Effect.provide(services)),
+);
