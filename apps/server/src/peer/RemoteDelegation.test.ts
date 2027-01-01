@@ -80,6 +80,7 @@ import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import { makeSpanCollector } from "../testUtils/spanCollector.ts";
+import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -1011,6 +1012,7 @@ const makeLaptop = (
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
         {
           databaseLayer: layerDatabase,
+          settings: { taskBudgetsEnabled: true },
           runEffectWorker: false,
           continuationRequests: Layer.succeed(
             ProviderContinuationRequests.ProviderContinuationRequests,
@@ -1109,6 +1111,7 @@ const makeLaptop = (
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
+      budgets: Context.get(here, TaskBudgets.TaskBudgets),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
@@ -2884,6 +2887,53 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
       expect(yield* Ref.get(thread.interrupted)).toBe(4);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "charges one remote child across follow-ups and checks the parent before forwarding",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        yield* a.budgets.change({
+          threadId: parentThreadId,
+          revision: 0,
+          action: { type: "set", overrides: { agents: 1, tokens: 150 }, restore: [] },
+        });
+        const delegated = yield* delegateToBox(a);
+        const child = {
+          environmentId: box.environmentId,
+          threadId: delegated.remoteChild.threadId,
+        };
+        const report = (tokens: number) =>
+          a.budgets.reportRemote(parentThreadId, child, {
+            tokens,
+            usd: tokens / 1000,
+            incompleteTokens: false,
+            incompleteCost: false,
+          });
+        yield* report(100);
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const send = (message: string) => a.call("t3_thread_send", { ...child, message });
+        const sent = yield* send("Continue");
+        expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+        yield* report(150);
+        yield* report(100);
+        const snapshot = Option.getOrThrow(
+          yield* Stream.runHead(a.budgets.subscribe(parentThreadId)),
+        )[0]!;
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        yield* taskResult(a, (sent.structuredContent as { taskId: NodeId }).taskId);
+        expect(snapshot.used).toMatchObject({ agents: 1, tokens: 150, usd: 0.15 });
+        expect(snapshot.status).toBe("draining");
+        expect((yield* send("Over budget")).isError).toBe(true);
+        yield* a.budgets.change({ threadId: parentThreadId, revision: 1, action: { type: "end" } });
+        expect((yield* send("After end")).isError).toBe(true);
+        expect(yield* Ref.get(thread.sent)).toEqual(["Continue"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a follow-up sent after the parent's own run ended is still a task", () =>

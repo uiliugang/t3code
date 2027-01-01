@@ -10372,9 +10372,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const goal = continuesRestartGoal ? goalsByNativeThread.get(threadId) : undefined;
               const activeGoal = goal?.status === "active" ? goal : undefined;
               if (activeGoal?.objective === restartObjective) {
-                if (offered || turnInput.onPromptOffer === undefined) break;
+                if (offered) break;
+                const offer =
+                  continuation === undefined
+                    ? turnInput.onPromptOffer
+                    : turnInput.onRetryOffer?.(turnInput.providerTurnOrdinal);
+                if (offer === undefined) break;
                 offered = true;
-                yield* turnInput.onPromptOffer;
+                yield* offer;
                 continue;
               }
               restartObjective = activeGoal?.objective;

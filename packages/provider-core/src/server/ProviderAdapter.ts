@@ -665,6 +665,10 @@ export interface ProviderAdapterTurnInput {
    * fails, fail the start without sending the prompt.
    */
   readonly onPromptOffer?: Effect.Effect<void, ProviderAdapterTurnStartError>;
+  /** Before an adapter starts a new provider turn to retry a failure within the same attempt. */
+  readonly onRetryOffer?: (
+    providerTurnOrdinal: number,
+  ) => Effect.Effect<void, ProviderAdapterTurnStartError>;
   /**
    * Set when `message` carries pending context and the user's own text probably names a grouped
    * command such as `/git/hello`. An adapter whose provider has that command now sends this text

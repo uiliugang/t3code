@@ -1,6 +1,7 @@
 import {
   LinkedTaskUsage,
   type OrchestrationV2AppThread,
+  type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2StoredEvent,
@@ -16,6 +17,7 @@ import {
   ThreadId,
   ProjectId,
 } from "@t3tools/contracts";
+import * as BigDecimal from "effect/BigDecimal";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -240,11 +242,27 @@ function bill(usage: TurnTokenUsage, model: string, rates: RateTable, overrides:
   };
 }
 
+function updateUsd(total: number, previous: number, current: number) {
+  if (previous === current) return total;
+  const delta = BigDecimal.subtract(
+    BigDecimal.fromNumberUnsafe(current),
+    BigDecimal.fromNumberUnsafe(previous),
+  );
+  return BigDecimal.toNumberUnsafe(BigDecimal.sum(BigDecimal.fromNumberUnsafe(total), delta));
+}
+
+type RemoteChild = Pick<OrchestrationV2RemoteTaskChild, "environmentId" | "threadId">;
+const remoteRequest = (root: ThreadId, child: RemoteChild) =>
+  "remote:" + JSON.stringify([root, child.environmentId, child.threadId]);
+const unknownRemote = { tokens: 0, usd: 0, incompleteTokens: true, incompleteCost: true };
+const retryRequest = (attempt: string, ordinal: number) => `retry:${ordinal}:${attempt}`;
+
 interface Admission {
   readonly thread: Pick<OrchestrationV2AppThread, "id" | "projectId" | "title" | "lineage">;
   readonly run: Pick<OrchestrationV2Run, "id" | "ordinal" | "modelSelection" | "rootNodeId">;
   readonly attempt: Pick<OrchestrationV2RunAttempt, "id" | "reason">;
   readonly automaticRetry: boolean;
+  readonly retryOrdinal?: number;
 }
 
 export class TaskBudgets extends Context.Service<
@@ -268,7 +286,7 @@ export class TaskBudgets extends Context.Service<
     ) => Effect.Effect<string | null, TaskBudgetError>;
     readonly reportRemote: (
       threadId: ThreadId,
-      id: string,
+      child: RemoteChild,
       usage: LinkedTaskUsage,
     ) => Effect.Effect<void, TaskBudgetError>;
     readonly begin: (input: Admission) => Effect.Effect<string | null, TaskBudgetError>;
@@ -480,7 +498,7 @@ const make = Effect.gen(function* () {
 
   const reportRemote = Effect.fn("TaskBudgets.reportRemote")(function* (
     threadId: ThreadId,
-    id: string,
+    child: RemoteChild,
     usage: LinkedTaskUsage,
   ) {
     if (!tracking) return;
@@ -489,13 +507,13 @@ const make = Effect.gen(function* () {
         const before = yield* read(threadId);
         if (!before) return;
         const view = before.view;
-        const request = "remote:" + id;
+        const request = remoteRequest(view.threadId, child);
         const [row] = yield* sql<{
           usage: string;
         }>`SELECT usage FROM task_budget_requests WHERE id=${request} AND root_id=${view.threadId}`;
         const last = row
           ? decodeRemote(row.usage)
-          : { tokens: 0, usd: 0, incompleteTokens: true, incompleteCost: true };
+          : { tokens: 0, usd: 0, incompleteTokens: false, incompleteCost: false };
         if (
           usage.tokens < last.tokens ||
           usage.usd < last.usd ||
@@ -514,8 +532,9 @@ const make = Effect.gen(function* () {
             ...view,
             used: {
               ...view.used,
+              agents: view.used.agents + Number(!row),
               tokens: view.used.tokens + (usage.tokens - last.tokens),
-              usd: view.used.usd + (usage.usd - last.usd),
+              usd: updateUsd(view.used.usd, last.usd, usage.usd),
             },
           },
         });
@@ -528,6 +547,7 @@ const make = Effect.gen(function* () {
     run,
     attempt,
     automaticRetry,
+    retryOrdinal,
   }: Admission) {
     const preferences = yield* settings.getSettings;
     if (!tracking && !preferences.taskBudgetsEnabled) return null;
@@ -546,11 +566,18 @@ const make = Effect.gen(function* () {
         const current = evaluate(before, yield* Clock.currentTimeMillis);
         const view = current.view;
         const child = !view.members.some((member) => member.threadId === thread.id);
-        const retry = automaticRetry || attempt.reason === "retry";
+        const retry = retryOrdinal !== undefined || automaticRetry || attempt.reason === "retry";
         const reason =
           denial(view, child ? "agents" : undefined) ?? (retry ? denial(view, "retries") : null);
         if (reason) return reason;
         if (child && agentSlotFull(current)) return "Task subagent limit reached.";
+        if (
+          retryOrdinal !== undefined &&
+          !current.active.some((entry) => entry.attempt === attempt.id)
+        )
+          return "This attempt is no longer active.";
+        const requestId =
+          retryOrdinal === undefined ? attempt.id : retryRequest(attempt.id, retryOrdinal);
         const request = {
           node: run.rootNodeId ?? "",
           model: run.modelSelection.model,
@@ -562,7 +589,7 @@ const make = Effect.gen(function* () {
         };
         const inserted = yield* sql`
         INSERT OR IGNORE INTO task_budget_requests(id, root_id, usage)
-        VALUES (${attempt.id}, ${view.threadId}, ${encodeRequest(request)}) RETURNING id
+        VALUES (${requestId}, ${view.threadId}, ${encodeRequest(request)}) RETURNING id
       `;
         if (!inserted.length)
           return "This request may already have started. Check its result before retrying.";
@@ -572,16 +599,19 @@ const make = Effect.gen(function* () {
           blockedByFailure: false,
           missingTokens: current.missingTokens + 1,
           missingCosts: current.missingCosts + 1,
-          active: [
-            ...current.active,
-            {
-              threadId: thread.id,
-              attempt: attempt.id,
-              run: run.id,
-              node: request.node,
-              waiting: [],
-            },
-          ],
+          active:
+            retryOrdinal !== undefined
+              ? current.active
+              : [
+                  ...current.active,
+                  {
+                    threadId: thread.id,
+                    attempt: attempt.id,
+                    run: run.id,
+                    node: request.node,
+                    waiting: [],
+                  },
+                ],
           view: {
             ...view,
             members: child ? [...view.members, newMember(thread.id)] : view.members,
@@ -606,9 +636,13 @@ const make = Effect.gen(function* () {
       if (event.type === "provider-turn.updated") {
         const { runAttemptId, turnTokenUsage, nodeId } = event.payload;
         if (!runAttemptId || !turnTokenUsage || turnTokenUsage.localCommand) continue;
+        // An adapter retry keeps the run attempt but starts a separate provider turn.
+        const retryId = retryRequest(runAttemptId, event.payload.ordinal);
         const [row] = yield* sql<{
+          id: string;
           usage: string;
-        }>`SELECT usage FROM task_budget_requests WHERE id = ${runAttemptId}`;
+        }>`SELECT id, usage FROM task_budget_requests WHERE id IN (${runAttemptId}, ${retryId})
+          ORDER BY id = ${retryId} DESC LIMIT 1`;
         if (!row) continue;
         const last = decodeRequest(row.usage);
         if (last.node !== nodeId) continue;
@@ -635,11 +669,15 @@ const make = Effect.gen(function* () {
           actual.reported === last.reported
         )
           continue;
-        yield* sql`UPDATE task_budget_requests SET usage = ${encodeRequest(actual)} WHERE id = ${runAttemptId}`;
+        yield* sql`UPDATE task_budget_requests SET usage = ${encodeRequest(actual)} WHERE id = ${row.id}`;
         const view = before.view;
         const members = view.members.map((member) =>
           member.threadId === threadId
-            ? { ...member, tokens: member.tokens + delta, usd: member.usd + cost }
+            ? {
+                ...member,
+                tokens: member.tokens + delta,
+                usd: updateUsd(member.usd, last.usd, actual.usd),
+              }
             : member,
         );
         yield* save(before, {
@@ -653,7 +691,11 @@ const make = Effect.gen(function* () {
               price && !view.prices.some((p) => p.model === model)
                 ? [...view.prices.slice(-15), price]
                 : view.prices,
-            used: { ...view.used, tokens: view.used.tokens + delta, usd: view.used.usd + cost },
+            used: {
+              ...view.used,
+              tokens: view.used.tokens + delta,
+              usd: updateUsd(view.used.usd, last.usd, actual.usd),
+            },
           },
         });
       } else if (
@@ -720,13 +762,20 @@ const make = Effect.gen(function* () {
         `;
         if (!inserted.length && before.remote.length === remote.length) continue;
         const view = before.view;
+        // A follow-up has its own task and lifecycle, but the peer reports cumulative thread usage.
+        const added =
+          agent.remoteChild && inserted.length
+            ? (yield* sql`INSERT OR IGNORE INTO task_budget_requests(id,root_id,usage)
+              VALUES (${remoteRequest(view.threadId, agent.remoteChild)},${view.threadId},${encodeRemote(unknownRemote)}) RETURNING id`)
+                .length
+            : inserted.length;
         yield* save(before, {
           ...before,
           remote,
           pending: before.pending.filter((id) => id !== agent.id),
-          missingTokens: before.missingTokens + (agent.remoteChild ? inserted.length : 0),
-          missingCosts: before.missingCosts + (agent.remoteChild ? inserted.length : 0),
-          view: { ...view, used: { ...view.used, agents: view.used.agents + inserted.length } },
+          missingTokens: before.missingTokens + (agent.remoteChild ? added : 0),
+          missingCosts: before.missingCosts + (agent.remoteChild ? added : 0),
+          view: { ...view, used: { ...view.used, agents: view.used.agents + added } },
         });
       }
     }
