@@ -75,7 +75,7 @@ import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointServi
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
-import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/usageLimitRecovery.ts";
+import { MAX_OVERDUE_ARM_MS, explicitLimitResume } from "./orchestration-v2/usageLimitRecovery.ts";
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
@@ -426,9 +426,16 @@ function heldForLimitRecovery(
     return false;
   const resetMs = Date.parse(thread.usageLimitResetAt);
   const recovery = thread.limitRecovery;
+  // Mirror the Orchestrator: workflow steps and tasks delegated from a linked environment
+  // are not auto-resumed, but an explicit per-thread resume still holds the worktree.
+  const automaticLimitRecovery =
+    thread.delegatedFrom == null && thread.lineage.workflowStep !== true;
   if (recovery?.runId === thread.latestRunId && recovery.resetAt === thread.usageLimitResetAt)
     // An auto-resume holds until its continuation replaces the failed run.
-    return recovery.autoResume || (recovery.snooze === true && resetMs > now);
+    return (
+      (recovery.autoResume === true && (explicitLimitResume(recovery) || automaticLimitRecovery)) ||
+      (recovery.snooze === true && resetMs > now)
+    );
   // The recovery worker arms this failure on a later tick; hold it until then.
   // Like the worker, skip a reset that had already passed when the run ended
   // or that is too overdue to arm.
@@ -438,7 +445,10 @@ function heldForLimitRecovery(
     now - resetMs > MAX_OVERDUE_ARM_MS
   )
     return false;
-  return settings.autoResumeLimitedThreads || (settings.snoozeLimitedThreads && resetMs > now);
+  return (
+    (settings.autoResumeLimitedThreads && automaticLimitRecovery) ||
+    (settings.snoozeLimitedThreads && resetMs > now)
+  );
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */

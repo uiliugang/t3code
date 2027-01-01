@@ -211,11 +211,13 @@ it("reports linked task usage only to the parent that delegated the thread", () 
   const linkedScope = (
     senderThread: NonNullable<McpInvocationContext.McpClientCaller["senderThread"]> | null,
     questionCursor: string | null = "cursor",
+    peerEnvironmentId: EnvironmentId | null = delegatedFrom.environmentId,
   ): McpInvocationContext.McpInvocationScope => ({
     ...client,
     client: {
       ...claudeCode,
       linked: true,
+      ...(peerEnvironmentId === null ? {} : { peerEnvironmentId }),
       ...(senderThread === null ? {} : { senderThread }),
     },
     ...(questionCursor === null ? {} : { questionCursor }),
@@ -229,6 +231,17 @@ it("reports linked task usage only to the parent that delegated the thread", () 
       }),
       { delegatedFrom },
     ),
+  ).toBe(false);
+  // A linked peer cannot claim another environment in the header to see its delegated task.
+  expect(
+    linkedTaskUsageVisible(
+      linkedScope({ ...delegatedFrom }, "cursor", EnvironmentId.make("environment:other")),
+      { delegatedFrom },
+    ),
+  ).toBe(false);
+  // Legacy unbound link tokens have no server-authenticated peer identity to bind usage to.
+  expect(
+    linkedTaskUsageVisible(linkedScope({ ...delegatedFrom }, "cursor", null), { delegatedFrom }),
   ).toBe(false);
   expect(
     linkedTaskUsageVisible(

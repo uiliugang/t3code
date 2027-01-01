@@ -60,7 +60,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { explicitLimitResume, limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 export interface SettlementPullRequest {
   readonly state: "open" | "closed" | "merged";
@@ -596,9 +596,9 @@ export const make = Effect.gen(function* () {
                 );
               const armed =
                 recovery?.limitRecovery?.autoResume === true &&
-                recovery.delegatedFrom == null &&
                 recovery.limitRecovery.runId === recovery.latestRunId &&
-                recovery.limitRecovery.resetAt === recovery.usageLimitResetAt;
+                recovery.limitRecovery.resetAt === recovery.usageLimitResetAt &&
+                (recovery.delegatedFrom == null || explicitLimitResume(recovery.limitRecovery));
               if (
                 armed ||
                 (arm?.type === "thread.metadata.update" &&

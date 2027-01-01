@@ -4939,6 +4939,13 @@ it.effect(
         settledOverride: "settled",
         pinnedAt: now,
       });
+      yield* create("delegated", {
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("environment:cleanup-parent"),
+          threadId: id("cleanup-parent"),
+          title: "Cleanup parent",
+        },
+      });
       const queuedBehindLimitFailedRunId = RunId.make(
         "run:cleanup-snapshot:queued-behind-limit:failed",
       );
@@ -5208,6 +5215,7 @@ it.effect(
           id("rolled-back-kept"),
           id("watched-pr"),
           id("linked"),
+          id("delegated"),
           id("queued-behind-limit"),
           id("family-root"),
           id("family-child"),
@@ -5242,6 +5250,7 @@ it.effect(
         settledOverride: thread.settledOverride,
         pinnedAt: thread.pinnedAt,
         lineage: thread.lineage,
+        delegatedFrom: thread.delegatedFrom ?? null,
         linkOrigin: thread.linkOrigin,
         activeRunId: thread.activeRunId,
         status: thread.status,
@@ -5292,6 +5301,11 @@ it.effect(
         sessionId: "session:cleanup-snapshot",
         label: "Linked environment",
         access: "full-access",
+      });
+      assert.deepEqual(byId.get(id("delegated"))?.delegatedFrom, {
+        environmentId: EnvironmentId.make("environment:cleanup-parent"),
+        threadId: id("cleanup-parent"),
+        title: "Cleanup parent",
       });
       assert.equal(byId.get(id("linked"))?.settledOverride, "settled");
       assert.equal(DateTime.formatIso(byId.get(id("linked"))!.pinnedAt!), DateTime.formatIso(now));
@@ -5390,6 +5404,12 @@ it.effect(
       const failedId = id("failed");
       const runningId = id("running");
       const backgroundId = id("background");
+      const delegatedId = id("delegated");
+      const delegatedFrom = {
+        environmentId: EnvironmentId.make("environment:watchdog-snapshot-parent"),
+        threadId: id("remote-parent"),
+        title: "Remote parent",
+      };
       const botId = id("archived-bot");
       const archivedWorkerId = id("archived-worker");
       const settledWorkerId = id("settled-worker");
@@ -5599,6 +5619,16 @@ it.effect(
       );
       yield* store.apply(
         threadCreatedEvent(
+          "event:watchdog-snapshot:create:delegated",
+          makeThread(delegatedId, now, {
+            projectId,
+            title: "Delegated thread",
+            delegatedFrom,
+          }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
           "event:watchdog-snapshot:create:bot",
           makeThread(botId, now, {
             projectId,
@@ -5660,7 +5690,7 @@ it.effect(
 
       assert.sameMembers(
         snapshot.threads.map((thread) => thread.id),
-        [failedId, runningId, backgroundId],
+        [failedId, runningId, backgroundId, delegatedId],
       );
       assert.sameMembers(
         snapshot.archivedThreads.map((thread) => thread.id),
@@ -5709,6 +5739,7 @@ it.effect(
         settledOverride: thread.settledOverride,
         snoozedUntil: thread.snoozedUntil ?? null,
         lineage: thread.lineage,
+        delegatedFrom: thread.delegatedFrom ?? null,
         workflowRun: thread.workflowRun ?? null,
         verificationRun: thread.verificationRun ?? null,
         pendingRuntimeRequest: thread.pendingRuntimeRequest,
@@ -5747,6 +5778,7 @@ it.effect(
       assert.equal(running.blockedOnThreadWait, true);
 
       const background = byId.get(backgroundId)!;
+      assert.deepEqual(byId.get(delegatedId)?.delegatedFrom, delegatedFrom);
       assert.deepEqual(
         background.pendingBackgroundTasks?.map((task) => [task.taskId, task.kind]),
         [["bg-task", "command"]],

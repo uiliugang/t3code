@@ -887,6 +887,8 @@ function seedUsageLimitChild(input: {
   readonly now: DateTime.Utc;
   readonly resetAt: string;
   readonly armed: boolean;
+  readonly explicitResume?: boolean;
+  readonly delegatedFrom?: OrchestrationV2AppThread["delegatedFrom"];
 }) {
   return Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
@@ -941,9 +943,12 @@ function seedUsageLimitChild(input: {
             resetAt: input.resetAt,
             autoResume: true,
             snooze: false,
+            ...(input.explicitResume === true ? { explicitResume: true } : {}),
           }
         : undefined,
     );
+    const childWithDelegatedFrom =
+      input.delegatedFrom === undefined ? child : { ...child, delegatedFrom: input.delegatedFrom };
     const run: OrchestrationV2Run = {
       id: runId,
       threadId: childId,
@@ -975,7 +980,7 @@ function seedUsageLimitChild(input: {
           id: EventId.make(`created:${childId}`),
           threadId: childId,
           occurredAt: input.now,
-          payload: child,
+          payload: childWithDelegatedFrom,
         },
         {
           type: "run.created",
@@ -1054,6 +1059,96 @@ it.effect("skips auto-settling a failed delegated child armed for usage-limit au
       }).pipe(Effect.provide(layerTest));
     }),
   ),
+);
+
+it.effect(
+  "auto-settles a failed child delegated from a linked environment whose usage-limit recovery is only automatic",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nowIso = "2026-08-28T12:00:00.000Z";
+        const nowUtc = DateTime.makeUnsafe(nowIso);
+        yield* TestClock.setTime(Date.parse(nowIso));
+        const {
+          layer: layerTest,
+          activation,
+          candidateReads,
+          dispatchedAutoSettles,
+        } = yield* makeRealSettlementEnv({
+          name: "settlement-delegated-auto-limit",
+          settings: { autoResumeLimitedThreads: true },
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const { childId } = yield* seedUsageLimitChild({
+            id: "delegated-auto-limit-child",
+            parentId: "delegated-auto-limit-parent",
+            now: nowUtc,
+            resetAt: "2026-08-29T12:00:00.000Z",
+            armed: true,
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("linked-parent"),
+              threadId: ThreadId.make("thread:linked-parent"),
+              title: "Linked parent",
+            },
+          });
+          const service = yield* ThreadSettlementService.make;
+          yield* service.start();
+          yield* Deferred.succeed(activation, undefined);
+          yield* Queue.take(candidateReads);
+          yield* service.drain;
+          assert.deepStrictEqual(dispatchedAutoSettles, [childId]);
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(childId)).thread.settledOverride,
+            "settled",
+          );
+        }).pipe(Effect.provide(layerTest));
+      }),
+    ),
+);
+
+it.effect(
+  "skips auto-settling a failed child delegated from a linked environment with an explicit usage-limit resume",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nowIso = "2026-08-28T12:00:00.000Z";
+        const nowUtc = DateTime.makeUnsafe(nowIso);
+        yield* TestClock.setTime(Date.parse(nowIso));
+        const {
+          layer: layerTest,
+          activation,
+          candidateReads,
+          dispatchedAutoSettles,
+        } = yield* makeRealSettlementEnv({
+          name: "settlement-delegated-explicit-limit",
+          settings: { autoResumeLimitedThreads: true },
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const { childId } = yield* seedUsageLimitChild({
+            id: "delegated-explicit-limit-child",
+            parentId: "delegated-explicit-limit-parent",
+            now: nowUtc,
+            resetAt: "2026-08-29T12:00:00.000Z",
+            armed: true,
+            explicitResume: true,
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("linked-parent"),
+              threadId: ThreadId.make("thread:linked-parent"),
+              title: "Linked parent",
+            },
+          });
+          const service = yield* ThreadSettlementService.make;
+          yield* service.start();
+          yield* Deferred.succeed(activation, undefined);
+          yield* Queue.take(candidateReads);
+          yield* service.drain;
+          assert.deepStrictEqual(dispatchedAutoSettles, []);
+          assert.isNull((yield* orchestrator.getThreadProjection(childId)).thread.settledOverride);
+        }).pipe(Effect.provide(layerTest));
+      }),
+    ),
 );
 
 it.effect(

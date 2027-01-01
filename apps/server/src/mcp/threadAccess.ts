@@ -264,13 +264,17 @@ export const linkedTaskUsageVisible = (
   thread: Pick<OrchestrationV2ThreadShell, "delegatedFrom">,
 ) => {
   const delegatedFrom = thread.delegatedFrom;
-  const sender = scope.client?.senderThread;
+  const client = scope.client;
+  const peerEnvironmentId = client?.peerEnvironmentId;
+  const sender = client?.senderThread;
   return (
-    scope.client?.linked === true &&
+    client?.linked === true &&
+    peerEnvironmentId !== undefined &&
     scope.questionCursor !== undefined &&
     delegatedFrom != null &&
     sender !== undefined &&
-    sender.environmentId === delegatedFrom.environmentId &&
+    sender.environmentId === peerEnvironmentId &&
+    delegatedFrom.environmentId === peerEnvironmentId &&
     sender.threadId === delegatedFrom.threadId
   );
 };

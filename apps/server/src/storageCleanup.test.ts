@@ -71,6 +71,7 @@ import { workspaceFixture } from "../testkit/workspaceFixtures.ts";
 import { beforeAll, describe, expect, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
+  EnvironmentId,
   EventId,
   ProjectId,
   ProviderInstanceId,
@@ -245,13 +246,39 @@ describe("V2 storage cleanup eligibility", () => {
       resetIn: DAY_MS,
       idle: true,
     },
+    {
+      name: "delegated from a linked environment and set to auto-resume",
+      autoResume: true,
+      delegatedFrom: true,
+      resetIn: DAY_MS,
+      idle: true,
+    },
+    {
+      name: "delegated from a linked environment and explicitly resumed",
+      autoResume: true,
+      explicitResume: true,
+      delegatedFrom: true,
+      resetIn: DAY_MS,
+      idle: false,
+    },
+    {
+      name: "delegated and not yet armed, with only auto-resume enabled",
+      armed: false,
+      autoResumeSetting: true,
+      settingsOff: true,
+      delegatedFrom: true,
+      resetIn: DAY_MS,
+      idle: true,
+    },
   ])(
     "treats a usage-limited thread $name as idle: $idle",
     ({
       autoResume = false,
+      explicitResume = false,
       snooze = false,
       armed = true,
       autoResumeSetting = false,
+      delegatedFrom = false,
       settled,
       settingsOff,
       resetIn,
@@ -267,7 +294,24 @@ describe("V2 storage cleanup eligibility", () => {
             lastErrorClass: "usage_limit",
             usageLimitResetAt: resetAt,
             settledOverride: settled ? "settled" : null,
-            limitRecovery: armed ? { runId, resetAt, autoResume, snooze } : null,
+            ...(delegatedFrom
+              ? {
+                  delegatedFrom: {
+                    environmentId: EnvironmentId.make("environment:parent"),
+                    threadId: ThreadId.make("thread:parent"),
+                    title: "Parent",
+                  },
+                }
+              : {}),
+            limitRecovery: armed
+              ? {
+                  runId,
+                  resetAt,
+                  autoResume,
+                  snooze,
+                  ...(explicitResume ? { explicitResume: true } : {}),
+                }
+              : null,
           },
           NOW_MS,
           { autoResumeLimitedThreads: autoResumeSetting, snoozeLimitedThreads: !settingsOff },
