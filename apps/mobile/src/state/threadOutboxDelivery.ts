@@ -1091,6 +1091,7 @@ export function createThreadOutboxDelivery(): {
       input: {
         commandId: queuedMessage.commandId,
         creationSource: "mobile",
+        composerSessionId: queuedMessage.composerSessionId,
         threadId: queuedMessage.threadId,
         message: {
           messageId: queuedMessage.messageId,
@@ -1317,38 +1318,41 @@ export function createThreadOutboxDelivery(): {
     }
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
-      input: buildProjectThreadStartTurnInput(
-        {
-          projectId: creation.projectId,
-          projectCwd,
-          threadId: queuedMessage.threadId,
-          commandId: queuedMessage.commandId,
-          messageId: queuedMessage.messageId,
-          createdAt: queuedMessage.createdAt,
-          titleText: queuedMessage.text,
-          ...serializeComposerMessageForServer(
-            trimMessageText(queuedMessage.text),
-            uploadedComposerContext(
-              queuedMessage.context,
-              queuedMessage.attachments,
-              prepared.attachments,
+      input: {
+        composerSessionId: queuedMessage.composerSessionId,
+        ...buildProjectThreadStartTurnInput(
+          {
+            projectId: creation.projectId,
+            projectCwd,
+            threadId: queuedMessage.threadId,
+            commandId: queuedMessage.commandId,
+            messageId: queuedMessage.messageId,
+            createdAt: queuedMessage.createdAt,
+            titleText: queuedMessage.text,
+            ...serializeComposerMessageForServer(
+              trimMessageText(queuedMessage.text),
+              uploadedComposerContext(
+                queuedMessage.context,
+                queuedMessage.attachments,
+                prepared.attachments,
+              ),
             ),
-          ),
-          uploadedAttachments: prepared.attachments,
-          modelSelection: sendSettings.modelSelection,
-          runtimeMode: sendSettings.runtimeMode,
-          interactionMode: sendSettings.interactionMode,
-          workspaceMode: workspace.workspaceMode,
-          branch: workspace.branch,
-          worktreePath: workspace.worktreePath,
-          startFromOrigin: workspace.startFromOrigin ?? false,
-          ...(workspace.repositories === undefined
-            ? {}
-            : { worktreeRepositories: workspace.repositories }),
-          worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
-        },
-        m,
-      ),
+            uploadedAttachments: prepared.attachments,
+            modelSelection: sendSettings.modelSelection,
+            runtimeMode: sendSettings.runtimeMode,
+            interactionMode: sendSettings.interactionMode,
+            workspaceMode: workspace.workspaceMode,
+            branch: workspace.branch,
+            worktreePath: workspace.worktreePath,
+            startFromOrigin: workspace.startFromOrigin ?? false,
+            ...(workspace.repositories === undefined
+              ? {}
+              : { worktreeRepositories: workspace.repositories }),
+            worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
+          },
+          m,
+        ),
+      },
     });
     if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return;
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn", m);

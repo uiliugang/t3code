@@ -248,17 +248,18 @@ import Migration0228 from "./Migrations/228_SharedSessionSubagentIndexes.ts";
 import Migration0229 from "./Migrations/229_LaunchNotices.ts";
 import Migration0230 from "./Migrations/230_VerificationRuns.ts";
 import Migration0231 from "./Migrations/231_ScheduledTaskSilentWhenNoOp.ts";
-import Migration0232 from "./Migrations/232_ModelComparisons.ts";
-import Migration0233 from "./Migrations/233_TaskBudgets.ts";
-import Migration0234 from "./Migrations/234_PullRequestReviewProgress.ts";
-import Migration0235 from "./Migrations/235_MessageBookmarks.ts";
-import Migration0236 from "./Migrations/236_VerificationRepoTracks.ts";
-import Migration0237 from "./Migrations/237_BrowserTests.ts";
-import Migration0238 from "./Migrations/238_RuntimeDebug.ts";
-import Migration0239 from "./Migrations/239_DeveloperIncidents.ts";
-import Migration0240 from "./Migrations/240_VerificationOptimization.ts";
-import Migration0241 from "./Migrations/241_VerificationBlindReview.ts";
-import Migration0242 from "./Migrations/242_VerificationParallelTracks.ts";
+import Migration0232 from "./Migrations/232_PersonalPrompts.ts";
+import Migration0233 from "./Migrations/233_ModelComparisons.ts";
+import Migration0234 from "./Migrations/234_TaskBudgets.ts";
+import Migration0235 from "./Migrations/235_PullRequestReviewProgress.ts";
+import Migration0236 from "./Migrations/236_MessageBookmarks.ts";
+import Migration0237 from "./Migrations/237_VerificationRepoTracks.ts";
+import Migration0238 from "./Migrations/238_BrowserTests.ts";
+import Migration0239 from "./Migrations/239_RuntimeDebug.ts";
+import Migration0240 from "./Migrations/240_DeveloperIncidents.ts";
+import Migration0241 from "./Migrations/241_VerificationOptimization.ts";
+import Migration0242 from "./Migrations/242_VerificationBlindReview.ts";
+import Migration0243 from "./Migrations/243_VerificationParallelTracks.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -495,17 +496,18 @@ const migrationEntries = [
   [229, "LaunchNotices", Migration0229],
   [230, "VerificationRuns", Migration0230],
   [231, "ScheduledTaskSilentWhenNoOp", Migration0231],
-  [232, "ModelComparisons", Migration0232],
-  [233, "TaskBudgets", Migration0233],
-  [234, "PullRequestReviewProgress", Migration0234],
-  [235, "MessageBookmarks", Migration0235],
-  [236, "VerificationRepoTracks", Migration0236],
-  [237, "BrowserTests", Migration0237],
-  [238, "RuntimeDebug", Migration0238],
-  [239, "DeveloperIncidents", Migration0239],
-  [240, "VerificationOptimization", Migration0240],
-  [241, "VerificationBlindReview", Migration0241],
-  [242, "VerificationParallelTracks", Migration0242],
+  [232, "PersonalPrompts", Migration0232],
+  [233, "ModelComparisons", Migration0233],
+  [234, "TaskBudgets", Migration0234],
+  [235, "PullRequestReviewProgress", Migration0235],
+  [236, "MessageBookmarks", Migration0236],
+  [237, "VerificationRepoTracks", Migration0237],
+  [238, "BrowserTests", Migration0238],
+  [239, "RuntimeDebug", Migration0239],
+  [240, "DeveloperIncidents", Migration0240],
+  [241, "VerificationOptimization", Migration0241],
+  [242, "VerificationBlindReview", Migration0242],
+  [243, "VerificationParallelTracks", Migration0243],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -560,17 +562,37 @@ export function checkMigrationHistory(
   const outboxConflict =
     throughId >= outboxId &&
     previewHistory.some((row) => row.id === outboxId && row.name === "WorkflowOpenedRunReceipts");
-  const history = outboxConflict
+  const normalized = outboxConflict
     ? previewHistory.map((row) =>
         row.id === outboxId && row.name === "WorkflowOpenedRunReceipts"
           ? { id: outboxId, name: outboxName }
           : row,
       )
     : previewHistory;
-  const latest = history.at(-1)?.id ?? 0;
+  // Only the original prompt-history preview ended at this exact id/name pair.
+  // Keep the old head below 232 so read-only preflight still requires an owner upgrade.
+  const head = normalized.at(-1);
+  const promptConflict = throughId >= 232 && head?.id === 231 && head.name === "PersonalPrompts";
+  const latest = head?.id ?? 0;
+  // The integration preview numbered ModelComparisons through VerificationParallelTracks
+  // one slot earlier. Validate the entire recorded suffix before moving any row.
+  const comparisonConflict =
+    latest <= 242 &&
+    throughId > latest &&
+    normalized.some((row) => row.id === 232 && row.name === "ModelComparisons");
+  const history = comparisonConflict
+    ? [
+        ...normalized.filter((row) => row.id < 232),
+        { id: 232, name: "PersonalPrompts" },
+        ...normalized.filter((row) => row.id >= 232).map((row) => ({ ...row, id: row.id + 1 })),
+      ]
+    : promptConflict
+      ? [...normalized.slice(0, -1), { id: 231, name: "ScheduledTaskSilentWhenNoOp" }]
+      : normalized;
+  const validatedThrough = comparisonConflict ? latest + 1 : latest;
   const names = new Map(history.map(({ id, name }) => [id, name]));
   for (const [id, name] of migrationManifest) {
-    if (id < FIRST_V2_MIGRATION_ID || id > latest || id > throughId) continue;
+    if (id < FIRST_V2_MIGRATION_ID || id > validatedThrough || id > throughId) continue;
     const actual = names.get(id);
     if (actual !== name) {
       return {
@@ -578,7 +600,14 @@ export function checkMigrationHistory(
       };
     }
   }
-  return { history, latest, preview: previewHistory !== recorded, outboxConflict };
+  return {
+    history,
+    latest,
+    preview: previewHistory !== recorded,
+    outboxConflict,
+    promptConflict,
+    comparisonConflict,
+  };
 }
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
@@ -586,7 +615,14 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false, outboxConflict: false };
+  if (tables.length === 0)
+    return {
+      latest: 0,
+      preview: false,
+      outboxConflict: false,
+      promptConflict: false,
+      comparisonConflict: false,
+    };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
@@ -607,7 +643,55 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
     latest: result.latest,
     preview: result.preview,
     outboxConflict: result.outboxConflict,
+    promptConflict: result.promptConflict,
+    comparisonConflict: result.comparisonConflict,
   };
+});
+
+const reconcileComparisonConflict = Effect.fn("reconcileComparisonConflict")(function* (
+  latest: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`SELECT id, data FROM model_comparisons LIMIT 0`;
+      for (let id = latest; id >= 232; id--) {
+        const moved = yield* sql`
+        UPDATE effect_sql_migrations SET migration_id = ${id + 1}
+        WHERE migration_id = ${id} AND name = ${manifestNames.get(id + 1)!} RETURNING migration_id
+      `;
+        if (moved.length !== 1)
+          return yield* new Migrator.MigrationError({
+            kind: "BadState",
+            message: "Comparison preview migration history changed during upgrade.",
+          });
+      }
+      yield* Migration0232;
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (232, 'PersonalPrompts')`;
+      return [[232, "PersonalPrompts"]] as const;
+    }),
+  );
+});
+
+const reconcilePromptConflict = Effect.fn("reconcilePromptConflict")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const moved = yield* sql`
+        UPDATE effect_sql_migrations SET migration_id = 232
+        WHERE migration_id = 231 AND name = 'PersonalPrompts' RETURNING migration_id
+      `;
+      if (moved.length === 0) return [];
+      // Reject a mismatched preview layout before claiming its schema is installed.
+      yield* sql`SELECT connect_account FROM auth_sessions LIMIT 0`;
+      yield* sql`SELECT connect_account FROM auth_pairing_links LIMIT 0`;
+      yield* sql`SELECT message_id, owner, digest, delivered_at FROM personal_prompts LIMIT 0`;
+      yield* sql`SELECT source_id, owner, digest, revision FROM personal_prompt_favorites LIMIT 0`;
+      yield* Migration0231;
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (231, 'ScheduledTaskSilentWhenNoOp')`;
+      return [[231, "ScheduledTaskSilentWhenNoOp"]] as const;
+    }),
+  );
 });
 
 const reconcileV2OutboxConflict = Effect.fn("reconcileV2OutboxConflict")(function* () {
@@ -664,6 +748,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     latest: latestRecordedId,
     preview,
     outboxConflict,
+    promptConflict,
+    comparisonConflict,
   } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   if (
@@ -675,15 +761,26 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   }
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
   const reconciled = outboxConflict ? yield* reconcileV2OutboxConflict() : [];
+  const promptMigrations = promptConflict ? yield* reconcilePromptConflict() : [];
+  const comparisonMigrations = comparisonConflict
+    ? yield* reconcileComparisonConflict(latestRecordedId)
+    : [];
+  const installedThrough = comparisonConflict
+    ? latestRecordedId + 1
+    : promptConflict
+      ? 232
+      : latestRecordedId;
   const pending = migrationEntries.filter(
     ([id]) =>
-      id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
+      id > installedThrough && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
   );
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [
     ...previewMigrations,
     ...reconciled,
+    ...promptMigrations,
+    ...comparisonMigrations,
   ];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {

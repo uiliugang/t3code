@@ -81,7 +81,7 @@ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as BrowserTests from "../preview/BrowserTests.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import browserTestsMigration from "../persistence/Migrations/237_BrowserTests.ts";
+import browserTestsMigration from "../persistence/Migrations/238_BrowserTests.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";

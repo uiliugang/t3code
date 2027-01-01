@@ -11,7 +11,7 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as SqlClient from "effect/sql/SqlClient";
-import migration from "../persistence/Migrations/237_BrowserTests.ts";
+import migration from "../persistence/Migrations/238_BrowserTests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as BrowserTests from "./BrowserTests.ts";

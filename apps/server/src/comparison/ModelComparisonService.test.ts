@@ -8,7 +8,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
-import migration from "../persistence/Migrations/232_ModelComparisons.ts";
+import migration from "../persistence/Migrations/233_ModelComparisons.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Comparison from "./ModelComparisonService.ts";

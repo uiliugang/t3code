@@ -1,7 +1,9 @@
 import * as NodeUtil from "node:util";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 
 import {
   CommandId,
+  type MessageId,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderThread,
@@ -24,6 +26,7 @@ import { routineSpan } from "@t3tools/shared/observability";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
+import type * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -54,6 +57,7 @@ import * as EventStore from "./EventStore.ts";
 import * as TaskBudgets from "./TaskBudgets.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as PersonalPrompts from "./PersonalPrompts.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<
@@ -120,6 +124,7 @@ export interface ProjectCommandWriteResult {
 }
 
 export interface EventSinkV2Shape {
+  readonly recordPromptDelivery: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
     source: Stream.Stream<A, E, R>,
@@ -348,6 +353,7 @@ const matchesProviderThreadWithDefaults = (stored: string, expected: string) => 
 const layerBase: Layer.Layer<
   EventSinkV2,
   never,
+  | Digest.Digest
   | CommandReceiptStore.CommandReceiptStoreV2
   | EffectOutbox.EffectOutboxV2
   | EventStore.EventStoreV2
@@ -361,6 +367,7 @@ const layerBase: Layer.Layer<
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const budgets = yield* Effect.serviceOption(TaskBudgets.TaskBudgets);
+    const recordPersonalPrompt = yield* PersonalPrompts.makeRecorder;
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -1398,6 +1405,24 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
+          if (
+            input.commandType === "message.dispatch" ||
+            input.commandType === "thread.create" ||
+            input.commandType === "queued-run.edit"
+          ) {
+            const sender = yield* PersonalPrompts.Author;
+            if (
+              sender &&
+              (sender.commandId === input.commandId ||
+                `${sender.commandId}:initial-message` === input.commandId)
+            ) {
+              for (const event of normalized) {
+                if (event.type === "message.updated" && event.threadId === input.threadId) {
+                  yield* recordPersonalPrompt(sender, event.payload);
+                }
+              }
+            }
+          }
           const cancelledEffectIds =
             input.cancelUnsettledEffects === undefined
               ? []
@@ -1804,6 +1829,17 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      recordPromptDelivery: Effect.fn("EventSink.recordPromptDelivery")(function* (
+        threadId: ThreadId,
+        messageId: MessageId,
+      ) {
+        const time = DateTime.formatIso(yield* DateTime.now);
+        // A failed history write must never turn an accepted send into a provider retry.
+        yield* sql`UPDATE personal_prompts SET delivered_at = ${time}
+          WHERE thread_id = ${threadId} AND message_id = ${messageId} AND delivered_at IS NULL`.pipe(
+          Effect.catch(() => Effect.logWarning("Could not record personal prompt delivery.")),
+        );
+      }),
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>
@@ -1941,13 +1977,13 @@ const layerBase: Layer.Layer<
 );
 
 /** Share the worker's outbox instance: enqueue wakeups are in-memory. */
-export const layerFromStores = layerBase;
+export const layerFromStores = layerBase.pipe(Layer.provide(NodeCrypto.layerDigest));
 
 export const layer: Layer.Layer<
   EventSinkV2,
   never,
   EventStore.EventStoreV2 | ProjectionStore.ProjectionStoreV2 | SqlClient.SqlClient
-> = layerBase.pipe(
+> = layerFromStores.pipe(
   Layer.provide(
     Layer.mergeAll(
       CommandReceiptStore.layer,

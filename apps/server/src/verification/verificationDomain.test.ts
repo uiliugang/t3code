@@ -23,10 +23,10 @@ import { resolveReview } from "./VerificationBlindReview.ts";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Store from "./VerificationStore.ts";
-import optimizationMigration from "../persistence/Migrations/240_VerificationOptimization.ts";
-import repoTracksMigration from "../persistence/Migrations/236_VerificationRepoTracks.ts";
-import reviewMigration from "../persistence/Migrations/241_VerificationBlindReview.ts";
-import parallelMigration from "../persistence/Migrations/242_VerificationParallelTracks.ts";
+import optimizationMigration from "../persistence/Migrations/241_VerificationOptimization.ts";
+import repoTracksMigration from "../persistence/Migrations/237_VerificationRepoTracks.ts";
+import reviewMigration from "../persistence/Migrations/242_VerificationBlindReview.ts";
+import parallelMigration from "../persistence/Migrations/243_VerificationParallelTracks.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import { decideVerificationAttempt, formatReworkFeedback } from "./decide.ts";
 import {

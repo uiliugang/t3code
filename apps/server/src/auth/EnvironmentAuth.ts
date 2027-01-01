@@ -572,6 +572,8 @@ export class EnvironmentAuth extends Context.Service<
       ServerAuthInvalidCredentialError | ServerAuthInternalError
     >;
     readonly createPairingLink: (input?: {
+      readonly connectAccount?: string;
+      readonly boundSessionId?: AuthSessionId;
       readonly ttl?: Duration.Duration;
       readonly label?: string;
       readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
@@ -589,6 +591,7 @@ export class EnvironmentAuth extends Context.Service<
      * device key gets one that waits for approval, and keeps it across retries.
      */
     readonly issueConnectCredential: (input: {
+      readonly connectAccount?: string;
       readonly proofKeyThumbprint: string;
       readonly requireApproval: boolean;
     }) => Effect.Effect<
@@ -632,6 +635,7 @@ export class EnvironmentAuth extends Context.Service<
       input?: AuthCreatePairingCredentialInput,
       /** Only a proof from this key redeems the code. */
       proofKeyThumbprint?: string,
+      boundSessionId?: AuthSessionId,
     ) => Effect.Effect<
       AuthPairingCredentialResult,
       ServerAuthInternalError | ManagedLimits.ManagedPolicyRefusedError
@@ -1120,7 +1124,7 @@ export const make = Effect.gen(function* () {
 
   type ResolvedBootstrapGrant = Pick<
     PairingGrantStore.BootstrapGrant,
-    "scopes" | "subject" | "label"
+    "scopes" | "subject" | "label" | "connectAccount"
   > & {
     readonly method: PairingGrantStore.BootstrapGrant["method"] | "reusable-dev-token";
   };
@@ -1254,6 +1258,7 @@ export const make = Effect.gen(function* () {
                 .issue({
                   method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
                   subject: grant.subject,
+                  ...(grant.connectAccount ? { connectAccount: grant.connectAccount } : {}),
                   scopes: grantedScopes,
                   ...(input?.proofKeyThumbprint
                     ? {
@@ -1308,6 +1313,8 @@ export const make = Effect.gen(function* () {
     function* (input: Parameters<EnvironmentAuth["Service"]["createPairingLink"]>[0]) {
       const createdAt = yield* DateTime.now;
       const issued = yield* bootstrapCredentials.issueOneTimeToken({
+        ...(input?.connectAccount ? { connectAccount: input.connectAccount } : {}),
+        ...(input?.boundSessionId ? { boundSessionId: input.boundSessionId } : {}),
         scopes: input?.scopes ?? AuthStandardClientScopes,
         subject: input?.subject ?? "one-time-token",
         ...(input?.ttl ? { ttl: input.ttl } : {}),
@@ -1382,15 +1389,14 @@ export const make = Effect.gen(function* () {
 
   const issueConnectCredential: EnvironmentAuth["Service"]["issueConnectCredential"] = Effect.fn(
     "EnvironmentAuth.issueConnectCredential",
-  )(function* ({ proofKeyThumbprint, requireApproval }) {
+  )(function* (input) {
     if (!ManagedLimits.allowsConnect(managedPolicy))
       return yield* ManagedLimits.refuseConnect(managedPolicy);
-    return yield* issueConnectCredentialLocked({ proofKeyThumbprint, requireApproval }).pipe(
-      connectTrustLock.withPermits(1),
-    );
+    return yield* issueConnectCredentialLocked(input).pipe(connectTrustLock.withPermits(1));
   });
   // Untraced: the issueConnectCredential span above already covers it.
   const issueConnectCredentialLocked = Effect.fnUntraced(function* ({
+    connectAccount,
     proofKeyThumbprint,
     requireApproval,
   }: Parameters<EnvironmentAuth["Service"]["issueConnectCredential"]>[0]) {
@@ -1402,10 +1408,11 @@ export const make = Effect.gen(function* () {
     const pending = yield* bootstrapCredentials
       .findPendingConnect(proofKeyThumbprint, !mustWait)
       .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
-    if (Option.isSome(pending)) {
+    if (Option.isSome(pending) && pending.value.connectAccount === connectAccount) {
       return { credential: pending.value.credential, expiresAt: pending.value.expiresAt };
     }
     const issued = yield* createPairingLink({
+      ...(connectAccount ? { connectAccount } : {}),
       scopes: AuthStandardClientScopes,
       subject: CLOUD_CONNECT_SUBJECT,
       // Long enough for someone to notice the request and approve it.
@@ -1431,6 +1438,7 @@ export const make = Effect.gen(function* () {
         const session = yield* sessions
           .issue({
             subject: SessionStore.NOISE_SESSION_SUBJECT,
+            ...(grant.connectAccount ? { connectAccount: grant.connectAccount } : {}),
             method: "dpop-access-token",
             proofKeyThumbprint,
             scopes,
@@ -1564,8 +1572,10 @@ export const make = Effect.gen(function* () {
   const issuePairingCredential: EnvironmentAuth["Service"]["issuePairingCredential"] = (
     input,
     proofKeyThumbprint,
+    boundSessionId,
   ) =>
     createPairingLink({
+      ...(boundSessionId && proofKeyThumbprint ? { boundSessionId } : {}),
       ...(proofKeyThumbprint ? { proofKeyThumbprint } : {}),
       scopes: input?.access
         ? mcpClientScopes(input.access)

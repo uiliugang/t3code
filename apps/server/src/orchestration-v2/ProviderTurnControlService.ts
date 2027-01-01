@@ -524,6 +524,7 @@ export const layer: Layer.Layer<
                 }),
               ),
             );
+          yield* eventSink.recordPromptDelivery(input.threadId, message.id);
         },
         (effect, input) =>
           effect.pipe(

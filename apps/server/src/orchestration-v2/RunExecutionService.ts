@@ -3006,6 +3006,11 @@ export const layer: Layer.Layer<
             ),
           ),
           Effect.tap(() => launches.accepted(input.attempt.id)),
+          Effect.tap(() =>
+            input.resume
+              ? Effect.void
+              : eventSink.recordPromptDelivery(input.run.threadId, input.message.messageId),
+          ),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

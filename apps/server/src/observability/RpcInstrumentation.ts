@@ -23,6 +23,8 @@ const RPC_AGGREGATES = {
   [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.searchThreads]: "orchestration",
+  [ORCHESTRATION_V2_WS_METHODS.readPersonalPrompts]: "orchestration",
+  [ORCHESTRATION_V2_WS_METHODS.writePersonalPrompt]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.searchThread]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.changeTaskBudget]: "orchestration",

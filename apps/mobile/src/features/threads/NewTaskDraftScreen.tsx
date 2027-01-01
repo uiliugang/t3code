@@ -135,7 +135,7 @@ import { cn } from "../../lib/cn";
 import { BotPetIcon } from "../bot/BotPetIcon";
 import { useEffectiveBotPetStyle } from "../../state/bot";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { environmentSession, readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
 // Below this (keyboard up on iPad, phone landscape) the hero cannot fit above the composer,
 // so the project and environment pickers move into the composer controls instead.
@@ -846,6 +846,9 @@ export function NewTaskDraftScreen(props: {
     }
     const draft = getComposerDraftSnapshot(draftKey);
     if (appAtomRegistry.get(composerContextImportsAtom)[draftKey]) return null;
+    const composerSessionId = appAtomRegistry.get(
+      environmentSession.sessionStateValueAtom(selectedProject.environmentId),
+    )?.sessionId;
     const modelSelection =
       resolveSelectableModelSelection(
         selectedEnvironmentServerConfig,
@@ -956,7 +959,9 @@ export function NewTaskDraftScreen(props: {
     }
     // Persist locally before clearing or leaving the draft; server setup runs on the thread.
     flow.setSubmitting(true);
-    const queued = await settlePromise(() => enqueueThreadOutboxMessage(message));
+    const queued = await settlePromise(() =>
+      enqueueThreadOutboxMessage({ ...message, composerSessionId }),
+    );
     flow.setSubmitting(false);
     if (AsyncResult.isFailure(queued)) {
       const error = squashAtomCommandFailure(queued);

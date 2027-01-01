@@ -67,6 +67,7 @@ export * from "./sshBridge.ts";
 export * from "./threadMetadataMcp.ts";
 export * from "./threadPullRequest.ts";
 export * from "./threadSearch.ts";
+export * from "./personalPrompts.ts";
 export * from "./threadTags.ts";
 export * from "./tags.ts";
 export * from "./threadTitle.ts";

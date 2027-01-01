@@ -60,6 +60,18 @@ owner's personal notes editable. Guest links, MCP and scheduled tasks have no pe
 Source text is read from live projections for explicit actions and stays out of the bookmark
 table and sync feed.
 
+## Personal data
+
+A user role is not an author. Ordinary pairing establishes a session, not an account. Only a
+verified Connect mint identifies an account across sessions: bind its issuer and subject to the
+grant before exchange, including Noise. A direct route can inherit that identity only when the
+authenticated Connect session requests pairing bound to its own proof key. Never infer the account
+from the currently linked host, a device label, or a key seen on an unrelated login.
+
+Record authorship only on the first commit of a matching interactive command. A replayed receipt
+does not transfer authorship, and a committed prompt is not delivery. Private copies still depend
+on a live readable source, including when the copy has been edited.
+
 ## Non-standard principals
 
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)

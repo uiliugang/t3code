@@ -121,6 +121,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     draftSendState(routeThreadKey);
 
   return async ({
+    composerSessionId,
     threadId,
     project,
     branch,
@@ -135,6 +136,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     isCurrentSend,
     draftChangedDuringPreparation,
   }: {
+    readonly composerSessionId: import("@t3tools/contracts").AuthSessionId | undefined;
     readonly threadId: ThreadId;
     readonly project: EnvironmentProject;
     readonly branch: string;
@@ -335,6 +337,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
               const result = await startThreadTurn({
                 environmentId,
                 input: {
+                  composerSessionId,
                   threadId: targetThreadId,
                   ...(candidate
                     ? { commandId: CommandId.make(`comparison:${candidate.threadId}:${attempt}`) }

@@ -853,6 +853,12 @@ const SETTINGS_ROWS = [
     searchTerms: ["beta Meituan 美团 MIS MEP ONES MCM mtskills daxiang 大象 oidc cloud sandbox"],
   },
   {
+    id: "personal-prompts",
+    title: msg("Prompt history"),
+    to: "/settings/labs",
+    searchTerms: [msg("Labs"), msg("composer search favorites")],
+  },
+  {
     id: "bot-beta",
     title: msg("Bot"),
     to: "/settings/bot",

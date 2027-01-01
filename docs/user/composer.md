@@ -86,6 +86,14 @@ Quoted text and comments count toward the message length limit and are preserved
 
 On web and desktop, press `ArrowUp` in an empty composer to recall earlier prompts in the thread. Older prompts load as you reach them. Press `ArrowDown` to move forward. Recall restores prompt text along with thread and machine mentions. Editing a recalled prompt turns it into a normal draft.
 
+### Search across threads
+
+Turn on **Prompt history** in **Settings → Labs** (on mobile, under **Chat → Labs**). Open it from the composer's attachment menu, or assign a shortcut on web or desktop. Search starts in the current project. Switch to **All projects** for connected environments or **Favorites** for saved copies.
+
+**Insert** adds only the text at the caret or after the selection. It never sends. Reattach old files and references separately. On web and desktop, editing a favorite changes only your copy.
+
+History includes only delivered prompts that the server can attribute to you and that you can still read. Ordinary pairings have separate histories. Turning the experiment off hides the picker without deleting your favorites.
+
 ## Suggested next prompt
 
 Open **Settings → Chat → Composer** to enable suggestions after a turn and choose which source

@@ -8,11 +8,13 @@ import {
   type ProjectWorkspaceConfig,
   type ServerSettings,
   type ServerSettingsPatch,
+  type WorktreeCleanupRules,
 } from "@t3tools/contracts";
 import {
   clearProjectSettingsOverrides,
   mergedWorktreeCleanupPatch,
   resolveProjectSettings,
+  resolveWorktreeCleanup,
 } from "@t3tools/shared/projectSettings";
 
 import { mSource, msg } from "gt-react-native";
@@ -93,15 +95,116 @@ export function resolveMobileSettingsTargets(
   });
 }
 
+export function supportsWorktreeRule(
+  target: ScopedMobileSettingsTarget,
+  rule: keyof WorktreeCleanupRules,
+) {
+  const { capabilities } = target.environment.serverConfig.environment;
+  if (capabilities.storageCleanup !== true) return false;
+  if (target.projectId !== null && capabilities.projectWorktreeCleanup !== true) return false;
+  switch (rule) {
+    case "worktreeKeepWhen":
+      return capabilities.storageCleanupRun === true;
+    case "worktreeSettledAfterDays":
+      return capabilities.settledWorktreeCleanup === true;
+    case "worktreeSubagentSettledAfterDays":
+      return capabilities.subagentSettledWorktreeCleanup === true;
+    default:
+      return true;
+  }
+}
+
+function supportedRules(target: ScopedMobileSettingsTarget, rules: Partial<WorktreeCleanupRules>) {
+  return Object.fromEntries(
+    Object.entries(rules).filter(([key]) =>
+      supportsWorktreeRule(target, key as keyof WorktreeCleanupRules),
+    ),
+  );
+}
+
+function supportsWorktreePatch(target: ScopedMobileSettingsTarget, patch: ServerSettingsPatch) {
+  const { capabilities } = target.environment.serverConfig.environment;
+  if (patch.worktreesDirectory !== undefined && capabilities.worktreesDirectory !== true)
+    return false;
+  if (
+    (patch.worktreeCleanup !== undefined || patch.autoDeleteMergedBranches !== undefined) &&
+    !supportsWorktreeRule(target, "worktreeOnMerge")
+  )
+    return false;
+  const rules =
+    patch.worktreeCleanup?.mode === "custom" ? patch.worktreeCleanup.rules : patch.storageCleanup;
+  return (
+    !rules ||
+    Object.keys(rules).every(
+      (key) =>
+        !key.startsWith("worktree") ||
+        supportsWorktreeRule(target, key as keyof WorktreeCleanupRules),
+    )
+  );
+}
+
+function environmentPatch(
+  target: ScopedMobileSettingsTarget,
+  patch: ServerSettingsPatch,
+): ServerSettingsPatch {
+  const { settings } = target;
+  const next = mergedWorktreeCleanupPatch(settings, patch, false);
+  if (!next.storageCleanup || settings.worktreeCleanup === null) return next;
+  // A separate environment policy takes precedence over storageCleanup. Only an off policy
+  // needs a full set of disabled rules when changing one of them.
+  const changes = Object.fromEntries(
+    Object.entries(next.storageCleanup).filter(([key]) => key.startsWith("worktree")),
+  );
+  if (Object.keys(changes).length === 0 || next.worktreeCleanup?.mode === "off") return next;
+  // Off still reads worktreeKeepWhen from storageCleanup and suppresses merged branch deletion.
+  // Only enable a custom policy for an actual trigger (including zero days after settlement).
+  if (
+    settings.worktreeCleanup.mode === "off" &&
+    !Object.values(changes).some((value) => value === true || typeof value === "number")
+  )
+    return next;
+  return {
+    ...next,
+    worktreeCleanup: {
+      mode: "custom",
+      rules:
+        settings.worktreeCleanup.mode === "custom"
+          ? changes
+          : supportedRules(target, { ...resolveWorktreeCleanup(settings, null), ...changes }),
+    },
+  };
+}
+
+// Project edits replace the whole entry, including rules defaulted while decoding older servers.
+function projectEntry(target: ScopedMobileSettingsTarget, entry: Record<string, unknown> | null) {
+  if (entry === null) return null;
+  const { worktreeCleanup, ...rest } = entry;
+  if (worktreeCleanup === undefined) return entry;
+  if (!supportsWorktreeRule(target, "worktreeOnMerge")) return rest;
+  const cleanup = worktreeCleanup as ServerSettingsPatch["worktreeCleanup"];
+  if (cleanup?.mode !== "custom") return entry;
+  return {
+    ...entry,
+    worktreeCleanup: {
+      mode: "custom",
+      rules: supportedRules(target, {
+        ...resolveWorktreeCleanup(target.settings, null),
+        ...cleanup.rules,
+      }),
+    },
+  };
+}
+
 export function planMobileScopedSettingsPatch(
   targets: readonly ScopedMobileSettingsTarget[],
   projectSelected: boolean,
   patch: ServerSettingsPatch,
 ) {
+  if (!targets.every((target) => supportsWorktreePatch(target, patch))) return [];
   if (!projectSelected) {
     return targets.map((target) => ({
       environmentId: target.environment.environmentId,
-      patch: mergedWorktreeCleanupPatch(target.settings, patch, false),
+      patch: environmentPatch(target, patch),
     }));
   }
   const keys = Object.keys(patch);
@@ -129,7 +232,8 @@ export function planMobileScopedSettingsPatch(
       }
     }
     const overrides = writes.get(target.environment.environmentId) ?? {};
-    overrides[target.projectId] = next;
+    if (patch.worktreeCleanup === null) delete next.autoDeleteMergedBranches;
+    overrides[target.projectId] = projectEntry(target, next);
     writes.set(target.environment.environmentId, overrides);
   }
   return [...writes].map(([environmentId, projectSettingsOverrides]) => ({
@@ -156,10 +260,13 @@ export function planMobileScopedSettingsClear(
   for (const target of targets) {
     if (target.projectId === null) continue;
     const overrides = writes.get(target.environment.environmentId) ?? {};
-    overrides[target.projectId] = clearProjectSettingsOverrides(
-      target.environment.serverConfig.settings,
-      target.projectId,
-      keys,
+    overrides[target.projectId] = projectEntry(
+      target,
+      clearProjectSettingsOverrides(
+        target.environment.serverConfig.settings,
+        target.projectId,
+        keys,
+      ),
     );
     writes.set(target.environment.environmentId, overrides);
   }

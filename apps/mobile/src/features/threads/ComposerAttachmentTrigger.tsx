@@ -25,6 +25,7 @@ export function ComposerAttachmentTrigger(props: {
   readonly onPickFiles?: () => Promise<void>;
   /** Present when the environment can keep a key out of chat. */
   readonly onAddSecret?: () => void;
+  readonly onPromptHistory?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -59,6 +60,9 @@ export function ComposerAttachmentTrigger(props: {
     ...MEDIA_MENU_ACTIONS,
     ...(props.supportsFiles && props.onPickFiles ? [FILES_MENU_ACTION] : []),
     ...(props.onAddSecret ? [SECRET_MENU_ACTION] : []),
+    ...(props.onPromptHistory
+      ? [{ id: "history", title: msg("Prompt history"), image: "clock" }]
+      : []),
   ];
 
   if (props.disabled) {
@@ -83,6 +87,8 @@ export function ComposerAttachmentTrigger(props: {
           void props.onPickFiles?.();
         } else if (nativeEvent.event === "secret") {
           props.onAddSecret?.();
+        } else if (nativeEvent.event === "history") {
+          props.onPromptHistory?.();
         }
       }}
     >
