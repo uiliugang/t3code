@@ -1,4 +1,4 @@
-import { AppliedPreset } from "@t3tools/client-runtime/development-presets";
+import { AppliedPreset, trackPresetSkills } from "@t3tools/client-runtime/development-presets";
 import { relayStorageKey } from "./cloud/personalRelay";
 import {
   composerFileAttachmentMimeType,
@@ -491,6 +491,7 @@ const DraftPreset = Schema.Struct({
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     envMode: DraftThreadEnvModeSchema,
+    workspaceExplicit: Schema.optionalKey(Schema.Boolean),
     branch: Schema.NullOr(Schema.String),
     startFromOrigin: Schema.Boolean,
     worktreePath: Schema.NullOr(Schema.String),
@@ -3746,6 +3747,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               delete nextDraftsByThreadKey[threadKey];
             } else {
               nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            const session = state.draftThreadsByThreadKey[threadKey];
+            if (session?.preset) {
+              const preset = trackPresetSkills(session.preset, prompt);
+              if (preset !== session.preset) {
+                return {
+                  draftsByThreadKey: nextDraftsByThreadKey,
+                  draftThreadsByThreadKey: {
+                    ...state.draftThreadsByThreadKey,
+                    [threadKey]: { ...session, preset },
+                  },
+                };
+              }
             }
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });

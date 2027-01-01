@@ -634,6 +634,7 @@ export function NewTaskFlowProvider(
       branches: allBranchRefs,
       projectCwd: selectedProject?.workspaceRoot ?? null,
       mainBranchOnly: newWorktreesMainBranchOnly,
+      presetApplied: !!selectedProjectDraft.preset,
     });
   const workspaceSelection = resolveWorkspaceSelection(selectedProjectDraft.workspaceSelection);
   const workspaceMode = workspaceSelection.mode;

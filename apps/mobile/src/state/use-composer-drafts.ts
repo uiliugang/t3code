@@ -1,9 +1,9 @@
 import {
   AppliedPreset,
   restorePresetText,
-  retainsPresetModel,
+  restorePresetSettings,
+  trackPresetSkills,
 } from "@t3tools/client-runtime/development-presets";
-import { isRuntimeModeAbove } from "@t3tools/contracts";
 import {
   type AttachmentAddition,
   insertInAddedOrder,
@@ -16,6 +16,7 @@ import { getMessages, msg } from "gt-react-native";
 
 import {
   EnvironmentId as EnvironmentIdSchema,
+  isRuntimeModeAbove,
   ModelSelection as ModelSelectionSchema,
   ComposerContextId,
   ComposerContextRecord,
@@ -933,6 +934,11 @@ function withComposerDraft(
     const next = { ...current };
     delete next[draftKey];
     return next;
+  }
+  const previous = current[draftKey];
+  if (draft.preset && draft.preset === previous?.preset && draft.text !== previous.text) {
+    const preset = trackPresetSkills(draft.preset, draft.text);
+    if (preset !== draft.preset) return { ...current, [draftKey]: { ...draft, preset } };
   }
   return { ...current, [draftKey]: draft };
 }
@@ -1971,28 +1977,37 @@ export function restoreMobilePresetDrafts() {
       if (!draft.preset) continue;
       const { preset, ...rest } = draft;
       const before = preset.previous;
+      const { runtimeMode, interactionMode, restoreWorkspace, restoreModel } =
+        restorePresetSettings(preset, before, {
+          modelSelection: draft.modelSelection,
+          runtimeMode: draft.runtimeMode,
+          interactionMode: draft.interactionMode,
+          workspace: draft.workspaceSelection,
+        });
       const canRestore =
-        before.project?.environmentId === draft.project?.environmentId ||
-        (!draft.attachments.length &&
-          !draft.context?.records.length &&
-          !pastedSecretReferenceFiles(draft.text).length);
-      const mode = draft.runtimeMode ?? preset.runtimeMode;
-      const runtimeMode =
-        !before.runtimeMode || isRuntimeModeAbove(before.runtimeMode, mode)
-          ? "approval-required"
-          : before.runtimeMode;
+        draft.project?.environmentId === preset.environmentId &&
+        draft.project.projectId === preset.projectId &&
+        (before.project?.environmentId === draft.project.environmentId ||
+          (!isRuntimeModeAbove(runtimeMode, before.runtimeMode ?? "approval-required") &&
+            !draft.workspaceSelection?.worktreePath &&
+            !draft.workspaceSelection?.pullRequestReference &&
+            !draft.workspaceSelection?.repositories &&
+            !draft.attachments.length &&
+            !draft.context?.records.length &&
+            !pastedSecretReferenceFiles(draft.text).length));
       next = withComposerDraft(next, key, {
         ...rest,
-        ...(canRestore ? before : {}),
-        text: restorePresetText(draft.text, preset.insertedSkills),
+        ...(canRestore ? { project: before.project } : {}),
+        ...(canRestore && restoreModel ? { modelSelection: before.modelSelection } : {}),
         ...(canRestore &&
-        before.project?.environmentId === draft.project?.environmentId &&
-        draft.modelSelection &&
-        !retainsPresetModel(preset, draft.modelSelection)
-          ? { modelSelection: draft.modelSelection }
+        restoreWorkspace &&
+        !draft.workspaceSelection?.repositories &&
+        !draft.workspaceSelection?.pullRequestReference
+          ? { workspaceSelection: before.workspaceSelection }
           : {}),
+        text: restorePresetText(draft.text, preset),
         runtimeMode,
-        interactionMode: before.interactionMode ?? "default",
+        interactionMode,
       });
     }
     return next;

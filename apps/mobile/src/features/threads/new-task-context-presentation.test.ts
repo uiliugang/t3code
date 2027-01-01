@@ -52,6 +52,13 @@ describe("filterNewTaskBranches", () => {
 
 it.each([
   { mainBranchOnly: true, mode: "worktree", branch: "feature/a", expected: "team/origin/main" },
+  {
+    mainBranchOnly: true,
+    mode: "worktree",
+    branch: "release",
+    presetApplied: true,
+    expected: "release",
+  },
   { mainBranchOnly: false, mode: "worktree", branch: "feature/a", expected: "feature/a" },
   { mainBranchOnly: true, mode: "local", branch: "feature/a", expected: "feature/a" },
   { mainBranchOnly: true, mode: "worktree", branch: "master", expected: "master" },
@@ -76,6 +83,7 @@ it.each([
       ],
       projectCwd: "/repo",
       mainBranchOnly: input.mainBranchOnly,
+      presetApplied: "presetApplied" in input && input.presetApplied,
     }),
   ).toMatchObject({ mode: input.mode, branch: input.expected });
 });

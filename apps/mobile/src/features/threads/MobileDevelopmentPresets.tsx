@@ -9,12 +9,11 @@ import {
   presetIssues,
   presetNameIssue,
   presetNeedsConfirmation,
-  presetText,
+  presetDraftContent,
   presetProjectKey,
   presetSelection,
   presetAccessLabel,
   makeAppliedPreset,
-  presetInsertedSkills,
   type DevelopmentPreset,
 } from "@t3tools/client-runtime/development-presets";
 import { isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
@@ -41,7 +40,7 @@ import {
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { useNewTaskFlow } from "./new-task-flow-provider";
-import { isSameRepository } from "./new-task-project-selection";
+import { resolvePresetProject } from "./new-task-project-selection";
 import { useComposerEffectiveSkills } from "./useComposerEffectiveSkills";
 import { checkMobileWorkspace } from "./mobilePresetSend";
 
@@ -155,12 +154,7 @@ function Picker({
     label: env.environmentLabel,
   }));
   const targetId = preset?.environmentId ?? flow.selectedEnvironmentId;
-  const target =
-    targetId === project?.environmentId
-      ? project
-      : flow.routeDraftProjects.find(
-          (p) => p.environmentId === targetId && isSameRepository(p, project),
-        );
+  const target = resolvePresetProject(flow.routeDraftProjects, project, targetId);
   const targetSession = useEnvironmentSessionId(targetId);
   const config = useEnvironmentServerConfig(targetId);
   const runtime = useRemoteEnvironmentRuntime(targetId);
@@ -212,6 +206,10 @@ function Picker({
       gt`Remove these attachments or references before moving the draft: ${{ names: names.join(", ") }}`,
     );
   }
+  if (editor?.apply && !target && runtime?.connectionState === "connected")
+    issues.push(
+      gt`No matching repository folder was found. Choose another project or environment.`,
+    );
   if (editor?.apply && !targetSession)
     issues.push(gt`Connect to verify your identity before opening personal presets.`);
   if (editor?.apply && flow.pullRequestReference)
@@ -360,7 +358,13 @@ function Picker({
       return;
     }
     const moving = target.environmentId !== project.environmentId;
-    const text = presetText(original.text, composerDraftHasUserContent(original), preset);
+    const content = presetDraftContent(
+      original.text,
+      composerDraftHasUserContent(original),
+      preset,
+      original.preset,
+    );
+    const { text } = content;
     const previous = original.preset?.previous ?? {
       project: original.project,
       modelSelection: original.modelSelection,
@@ -368,24 +372,21 @@ function Picker({
       interactionMode: original.interactionMode,
       workspaceSelection: original.workspaceSelection,
     };
+    const selection = presetSelection(preset, model);
     const applied = makeAppliedPreset(
       { ...preset, skills: [...new Set([...(original.preset?.skills ?? []), ...preset.skills])] },
       owner,
       target.environmentId,
       target.id,
       targetSession,
-      presetInsertedSkills(
-        original.text,
-        composerDraftHasUserContent(original),
-        preset,
-        original.preset?.insertedSkills,
-      ),
+      content,
+      selection,
     );
     applyMobilePresetDraft(draftKey, original, {
       ...original,
       preset: { ...applied, previous },
       text,
-      modelSelection: presetSelection(preset, model),
+      modelSelection: selection,
       runtimeMode: preset.runtimeMode,
       interactionMode: preset.interactionMode,
       project: { ...original.project, environmentId: target.environmentId, projectId: target.id },
@@ -394,7 +395,7 @@ function Picker({
         mode: preset.workspace,
         worktreePath: null,
         branch: preset.workspace === "local" ? null : preset.branch,
-        startFromOrigin: preset.startFromOrigin,
+        startFromOrigin: preset.workspace === "worktree" && preset.startFromOrigin,
         followsCurrentCheckout: preset.workspace === "local",
       },
     });

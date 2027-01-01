@@ -1,13 +1,12 @@
 import {
   capturePreset,
   makeAppliedPreset,
-  presetInsertedSkills,
   restorePresetText,
-  retainsPresetModel,
+  restorePresetSettings,
   presetHasSkill,
   presetIssues,
   presetNeedsConfirmation,
-  presetText,
+  presetDraftContent,
   verifyPresetWorkspace,
   type DevelopmentPreset,
 } from "@t3tools/client-runtime/development-presets";
@@ -105,11 +104,18 @@ export function applyDraftPreset(
     runtimeMode: previousMode,
     interactionMode: draft?.interactionMode ?? session.interactionMode,
     envMode: session.envMode,
+    workspaceExplicit: session.workspaceExplicit === true,
     branch: session.branch,
     startFromOrigin: session.startFromOrigin,
     worktreePath: session.worktreePath,
   };
-  const text = presetText(draft?.prompt ?? "", composerDraftHasUserContent(draft), preset);
+  const content = presetDraftContent(
+    draft?.prompt ?? "",
+    composerDraftHasUserContent(draft),
+    preset,
+    session.preset,
+  );
+  const { text } = content;
   const skills = [...new Set([...(session.preset?.skills ?? []), ...preset.skills])].filter(
     (name) => presetHasSkill(text, name),
   );
@@ -119,12 +125,8 @@ export function applyDraftPreset(
     ref.environmentId,
     ref.projectId,
     targetSession,
-    presetInsertedSkills(
-      draft?.prompt ?? "",
-      composerDraftHasUserContent(draft),
-      preset,
-      session.preset?.insertedSkills,
-    ),
+    content,
+    selection,
   );
   for (const env of [session.environmentId, ref.environmentId]) {
     appAtomRegistry.set(
@@ -159,47 +161,65 @@ export function restoreDraftPresets() {
     const id = DraftId.make(key);
     const draft = store.getComposerDraft(id);
     const before = session.preset.previous;
+    const { runtimeMode, interactionMode, restoreModel, restoreWorkspace } = restorePresetSettings(
+      session.preset,
+      before,
+      {
+        modelSelection: draft?.activeProvider
+          ? draft.modelSelectionByProvider[draft.activeProvider]
+          : undefined,
+        runtimeMode: draft?.runtimeMode ?? session.runtimeMode,
+        interactionMode: draft?.interactionMode ?? session.interactionMode,
+        workspace: {
+          mode: session.envMode,
+          branch: session.branch,
+          worktreePath: session.worktreePath,
+          startFromOrigin: session.startFromOrigin,
+        },
+      },
+    );
     const canRestore =
-      session.environmentId === before.environmentId ||
-      (presetBoundContext(draft).length === 0 &&
-        readProject(before) !== null &&
-        readEnvironmentScope(before.environmentId, AuthOrchestrationOperateScope));
-    const current = draft?.runtimeMode ?? session.runtimeMode;
-    const runtimeMode = isRuntimeModeAbove(before.runtimeMode, current)
-      ? "approval-required"
-      : before.runtimeMode;
+      session.environmentId === session.preset.environmentId &&
+      session.projectId === session.preset.projectId &&
+      session.environmentSelection !== "auto" &&
+      (session.environmentId === before.environmentId ||
+        (!isRuntimeModeAbove(runtimeMode, before.runtimeMode) &&
+          !session.worktreePath &&
+          !session.worktreeRepositories &&
+          !session.checkoutPullRequest &&
+          presetBoundContext(draft).length === 0 &&
+          readProject(before) !== null &&
+          readEnvironmentScope(before.environmentId, AuthOrchestrationOperateScope)));
+    if (draft) {
+      const text = restorePresetText(draft.prompt, session.preset);
+      if (text !== draft.prompt) store.setPrompt(id, text);
+    }
     store.setDraftThreadContext(id, {
       preset: null,
       runtimeMode,
-      interactionMode: before.interactionMode,
+      interactionMode,
       ...(canRestore
         ? {
             projectRef: before,
             environmentSelection: before.environmentSelection,
+            branch: session.branch,
             loadBalancedEnvironmentId: null,
+          }
+        : {}),
+      ...(canRestore && restoreWorkspace && !session.checkoutPullRequest
+        ? {
             envMode: before.envMode,
+            workspaceExplicit: before.workspaceExplicit ?? false,
             branch: before.branch,
             worktreePath: before.worktreePath,
             startFromOrigin: before.startFromOrigin,
           }
         : {}),
     });
-    if (draft) {
-      const text = restorePresetText(draft.prompt, session.preset.insertedSkills);
-      if (text !== draft.prompt) store.setPrompt(id, text);
-    }
-    const selected = draft?.activeProvider
-      ? draft.modelSelectionByProvider[draft.activeProvider]
-      : undefined;
-    if (
-      canRestore &&
-      (session.environmentId !== before.environmentId ||
-        !selected ||
-        retainsPresetModel(session.preset, selected))
-    )
+    if (canRestore && restoreModel)
       store.setModelSelection(id, before.modelSelection, { explicit: true, replaceOptions: true });
     store.setRuntimeMode(id, runtimeMode);
-    store.setInteractionMode(id, before.interactionMode);
+    store.setInteractionMode(id, interactionMode);
   }
 }
 

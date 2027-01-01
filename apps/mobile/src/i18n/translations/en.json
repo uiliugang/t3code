@@ -7363,6 +7363,7 @@
     "Remove these attachments or references before moving the draft: ",
     ["names"]
   ],
+  "404df5f3ed78a936": "No matching repository folder was found. Choose another project or environment.",
   "38900b3f0482e5b5": "Choose a single project without a pending checkout before applying a preset.",
   "5387a491b98ed018": "Personal presets are saved on this device. Applying a preset does not send a message.",
   "bb3d45845cb2f870": "Personal",

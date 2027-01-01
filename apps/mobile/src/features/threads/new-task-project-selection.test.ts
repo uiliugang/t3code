@@ -11,6 +11,7 @@ import {
   newTaskListEnvironmentId,
   resolveDraftProjectSelection,
   resolveEnvironmentProjectMatch,
+  resolvePresetProject,
   resolveNewTaskScratchOption,
 } from "./new-task-project-selection";
 
@@ -128,6 +129,9 @@ describe("resolveEnvironmentProjectMatch", () => {
     };
     const root = at("root", "server", "/srv/t3code", "");
     const web = at("web", "server", "/srv/t3code", "/apps/web");
+    const source = at("mine", "mac", "/work/t3code", "/apps/web");
+    expect(resolvePresetProject([source, root, web], source, web.environmentId)).toBe(web);
+    expect(resolvePresetProject([source, root], source, web.environmentId)).toBeNull();
 
     expect(
       resolveEnvironmentProjectMatch([root, web], at("mine", "mac", "/work/t3code", "/apps/web")),

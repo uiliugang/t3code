@@ -12,10 +12,11 @@ import {
 } from "@t3tools/contracts";
 import {
   capturePreset,
+  presetDraftContent,
+  restorePresetText,
   presetIssues,
   presetNeedsConfirmation,
   presetSelection,
-  presetText,
   verifyPresetWorkspace,
   type PresetTarget,
 } from "./developmentPresets.ts";
@@ -97,13 +98,30 @@ describe("development presets", () => {
     expect(presetSelection({ ...copy, effort: null }, model)).toEqual({ instanceId, model: "M" });
   });
   it("decides prefill before adding skills and never overwrites text, whitespace, references or attachments", () => {
-    expect(presetText("", false, preset)).toBe("检查风险\n  列出证据\n$K1 $K2");
-    expect(presetText("", true, preset)).toBe("$K1 $K2");
-    expect(presetText("   ", false, preset)).toBe("   $K1 $K2");
-    const text = presetText("keep\n  $K3 $K1", false, preset);
+    expect(presetDraftContent("", false, preset).text).toBe("检查风险\n  列出证据\n$K1 $K2");
+    expect(presetDraftContent("", true, preset).text).toBe("$K1 $K2");
+    const spaces = presetDraftContent("   ", false, preset);
+    expect(spaces.text).toBe("   $K1 $K2");
+    expect(restorePresetText(spaces.text, spaces)).toBe("   ");
+    const { text } = presetDraftContent("keep\n  $K3 $K1", false, preset);
     expect(text).toBe("keep\n  $K3 $K1\n$K2");
-    expect(presetText(text, false, preset)).toBe(text);
-    expect(presetText(text, false, { ...preset, prompt: "replacement", skills: [] })).toBe(text);
+    expect(presetDraftContent(text, false, preset).text).toBe(text);
+    expect(
+      presetDraftContent(text, false, { ...preset, prompt: "replacement", skills: [] }).text,
+    ).toBe(text);
+  });
+  it("removes only automatically inserted mentions across successive presets and intervening edits", () => {
+    const first = presetDraftContent("keep $K3 $K1", false, preset);
+    const second = presetDraftContent(
+      first.text + " more",
+      false,
+      { ...preset, skills: ["K3", "K4"] },
+      first,
+    );
+    expect(second.insertedSkills).toEqual(["K2", "K4"]);
+    expect(restorePresetText(second.text + "，核对 $K40", second)).toBe(
+      "keep $K3 $K1 more，核对 $K40",
+    );
   });
   it("requires a fresh confirmation for new privileges or targets and rejects prohibited modes even in plan mode", () => {
     expect(presetNeedsConfirmation("approval-required", "auto-accept-edits", false)).toBe(true);

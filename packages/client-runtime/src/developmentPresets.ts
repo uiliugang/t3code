@@ -14,7 +14,12 @@ import {
   type ManagedPolicySummary,
   type ProviderRuntimeModeLimit,
 } from "@t3tools/contracts";
-import { createModelSelection, getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import {
+  createModelSelection,
+  getModelSelectionStringOptionValue,
+  modelSelectionsEqual,
+} from "@t3tools/shared/model";
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import * as Schema from "effect/Schema";
@@ -112,18 +117,31 @@ export function presetNameIssue(
 }
 
 export function presetHasSkill(text: string, name: string) {
-  return text.split(/\s+/).some((word) => word === `$${name}` || word === `/${name}`);
+  return (
+    text.split(/\s+/).some((word) => word === `$${name}` || word === `/${name}`) ||
+    Array.from(text.matchAll(SKILL_MENTION_PATTERN)).some((match) => match[2] === name)
+  );
 }
 
-export function presetText(
+type PresetSkillInsertion = Pick<AppliedPreset, "insertedSkills" | "skillSeparators">;
+
+export function presetDraftContent(
   text: string,
   hasContext: boolean,
   preset: Pick<DevelopmentPreset, "prompt" | "skills">,
+  previous?: PresetSkillInsertion,
 ) {
   const body = text.length === 0 && !hasContext ? preset.prompt : text;
-  const skills = [...new Set(preset.skills)].filter((name) => !presetHasSkill(body, name));
-  const suffix = skills.map((name) => `$${name}`).join(" ");
-  return suffix ? body + (body && !/\s$/.test(body) ? "\n" : "") + suffix : body;
+  const retained = previous?.insertedSkills.filter((name) => presetHasSkill(text, name)) ?? [];
+  const added = [...new Set(preset.skills)].filter((name) => !presetHasSkill(body, name));
+  const skillSeparators = { ...previous?.skillSeparators };
+  let result = body;
+  for (const [index, name] of added.entries()) {
+    const separator = index > 0 ? " " : body && !/\s$/.test(body) ? "\n" : "";
+    result += separator + `$${name}`;
+    skillSeparators[name] = separator;
+  }
+  return { text: result, insertedSkills: [...retained, ...added], skillSeparators };
 }
 
 export function presetAccessLabel(mode: RuntimeMode, m: M) {
@@ -345,11 +363,22 @@ export function presetFields(
 }
 
 export const AppliedPreset = Schema.Struct({
+  workspace: Schema.optionalKey(
+    Schema.Struct({
+      mode: Schema.Literals(["local", "worktree"]),
+      branch: Schema.NullOr(Schema.String),
+      startFromOrigin: Schema.Boolean,
+    }),
+  ),
+  effortOptionId: Schema.optionalKey(Schema.String),
   model: Schema.String,
   effort: Schema.NullOr(Schema.String),
   interactionMode: ProviderInteractionMode,
   targetSession: Schema.String,
   insertedSkills: Schema.Array(Schema.String),
+  skillSeparators: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Literals(["", " ", "\n"])),
+  ),
   name: Schema.String,
   owner: Schema.String,
   environmentId: EnvironmentId,
@@ -366,15 +395,23 @@ export function makeAppliedPreset(
   environmentId: EnvironmentId,
   projectId: ProjectId,
   targetSession: string,
-  insertedSkills: readonly string[],
+  insertion: PresetSkillInsertion,
+  selection: ModelSelection,
 ): AppliedPreset {
   return {
+    workspace: {
+      mode: preset.workspace,
+      branch: preset.workspace === "worktree" ? preset.branch : null,
+      startFromOrigin: preset.workspace === "worktree" && preset.startFromOrigin,
+    },
+    ...(selection.options?.[0] ? { effortOptionId: selection.options[0].id } : {}),
     name: preset.name,
     model: preset.model,
     effort: preset.effort,
     interactionMode: preset.interactionMode,
     targetSession,
-    insertedSkills,
+    insertedSkills: insertion.insertedSkills,
+    ...(insertion.skillSeparators ? { skillSeparators: insertion.skillSeparators } : {}),
     owner,
     environmentId,
     projectId,
@@ -384,30 +421,76 @@ export function makeAppliedPreset(
   };
 }
 
-// Only remove a still intact trailing group. A user may have moved or edited any other mention.
-export function restorePresetText(text: string, insertedSkills: readonly string[]) {
-  const suffix = insertedSkills.map((name) => `$${name}`).join(" ");
-  if (!suffix || !text.endsWith(suffix)) return text;
-  const prefix = text.slice(0, -suffix.length);
-  if (prefix && !/\s$/.test(prefix)) return text;
-  return prefix;
+// Once deleted, a skill typed again belongs to the user.
+export function trackPresetSkills<T extends AppliedPreset>(preset: T, text: string): T {
+  if (!preset.insertedSkills.length) return preset;
+  const remaining = new Set(Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => match[2]));
+  const insertedSkills = preset.insertedSkills.filter((name) => remaining.has(name));
+  return insertedSkills.length === preset.insertedSkills.length
+    ? preset
+    : { ...preset, insertedSkills };
 }
 
-export function presetInsertedSkills(
-  before: string,
-  hasContext: boolean,
-  preset: DevelopmentPreset,
-  previous: readonly string[] = [],
+export function restorePresetText(
+  text: string,
+  { insertedSkills, skillSeparators }: PresetSkillInsertion,
 ) {
-  const base = before.length || hasContext ? before : preset.prompt;
-  const added = preset.skills.filter((name) => !presetHasSkill(base, name));
-  return added.length ? added : previous;
+  if (!insertedSkills.length) return text;
+  const pending = new Set(insertedSkills);
+  return text.replace(SKILL_MENTION_PATTERN, (token, prefix: string, name: string) => {
+    if (!pending.delete(name)) return token;
+    return prefix === skillSeparators?.[name] ? "" : prefix;
+  });
 }
 
-export function retainsPresetModel(applied: AppliedPreset, model: ModelSelection | undefined) {
-  return (
-    model?.instanceId === applied.instanceId &&
-    model.model === applied.model &&
-    (getModelSelectionStringOptionValue(model, "reasoningEffort") ?? null) === applied.effort
+export function restorePresetSettings(
+  applied: AppliedPreset,
+  before: {
+    runtimeMode?: RuntimeMode | undefined;
+    interactionMode?: ProviderInteractionMode | undefined;
+  },
+  current: {
+    modelSelection: ModelSelection | undefined;
+    runtimeMode: RuntimeMode | undefined;
+    interactionMode: ProviderInteractionMode | undefined;
+    workspace:
+      | {
+          mode: "local" | "worktree";
+          branch: string | null;
+          worktreePath: string | null;
+          startFromOrigin?: boolean | undefined;
+        }
+      | undefined;
+  },
+) {
+  const picked = createModelSelection(
+    applied.instanceId,
+    applied.model,
+    applied.effort === null
+      ? []
+      : [{ id: applied.effortOptionId ?? "reasoningEffort", value: applied.effort }],
   );
+  const workspace = current.workspace;
+  const mode = current.runtimeMode ?? applied.runtimeMode;
+  const previous = before.runtimeMode ?? "approval-required";
+  return {
+    restoreModel: !current.modelSelection || modelSelectionsEqual(picked, current.modelSelection),
+    restoreWorkspace:
+      !applied.workspace ||
+      (!!workspace &&
+        !workspace.worktreePath &&
+        workspace.mode === applied.workspace.mode &&
+        workspace.branch === applied.workspace.branch &&
+        !!workspace.startFromOrigin === applied.workspace.startFromOrigin),
+    runtimeMode:
+      mode !== applied.runtimeMode
+        ? mode
+        : isRuntimeModeAbove(previous, mode)
+          ? ("approval-required" as const)
+          : previous,
+    interactionMode:
+      current.interactionMode && current.interactionMode !== applied.interactionMode
+        ? current.interactionMode
+        : (before.interactionMode ?? ("default" as const)),
+  };
 }
