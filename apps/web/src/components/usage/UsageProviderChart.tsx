@@ -1,3 +1,6 @@
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { Button } from "../ui/button";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import type { UsageProviderKind } from "@t3tools/contracts";
 import { T, useGT, useLocale, useMessages } from "gt-react";
@@ -5,6 +8,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 import type { DailyTotals, HourlyTotals } from "@t3tools/shared/usageMerge";
 import {
+  makeWindow,
+  usageDayChange,
   formatDayShort,
   formatHourShort,
   formatTokens,
@@ -24,6 +29,7 @@ const NONE_LOADING: ReadonlySet<UsageProviderKind> = new Set();
 export type UsageChartMetric = "tokens" | "cost";
 
 interface UsageProviderChartProps {
+  readonly showDailyTrend?: boolean;
   readonly providers: readonly UsageProviderKind[];
   readonly providerOrder?: readonly UsageProviderKind[];
   readonly loadingProviders?: ReadonlySet<UsageProviderKind>;
@@ -306,6 +312,7 @@ function UsageChartPlot({
   loadingProviders,
   format,
   formatTooltipPeriod,
+  onSelectDay,
   children,
 }: {
   readonly periods: readonly string[];
@@ -315,6 +322,7 @@ function UsageChartPlot({
   readonly loadingProviders: ReadonlySet<UsageProviderKind>;
   readonly format: (value: number) => string;
   readonly formatTooltipPeriod: (period: string) => string;
+  readonly onSelectDay: ((index: number) => void) | undefined;
   readonly children: React.ReactNode;
 }) {
   // The pointer's x as a fraction of the plot, so a period change re-derives the hovered bucket.
@@ -382,6 +390,12 @@ function UsageChartPlot({
     <div
       ref={plotRef}
       className="relative h-56 flex-1"
+      onPointerUp={(event) => {
+        if (!onSelectDay || event.button !== 0) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const fraction = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
+        onSelectDay(Math.round(fraction * (periods.length - 1)));
+      }}
       onMouseMove={handleMove}
       onMouseLeave={() => {
         hoverPositionRef.current = null;
@@ -389,7 +403,7 @@ function UsageChartPlot({
       }}
     >
       <svg
-        className="h-full w-full"
+        className="h-full w-full overflow-visible"
         viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
         preserveAspectRatio="none"
         aria-hidden
@@ -436,6 +450,7 @@ export function UsageProviderChart({
   resolution,
   timeZone,
   hour12,
+  showDailyTrend,
 }: UsageProviderChartProps) {
   const gt = useGT();
   const locale = useLocale();
@@ -454,6 +469,16 @@ export function UsageProviderChart({
     loadingProviders,
   );
 
+  const [picked, setPicked] = useState<number | null>(null);
+  const index = picked ?? periods.length - 1;
+  const day = periods[index];
+  const column = columns[index];
+  const today = makeWindow(1, new Date(`${useNowMinute()}:00Z`)).untilDay;
+  const dailyTrend = showDailyTrend && resolution === "day";
+  const change =
+    loadingProviders.size > 0
+      ? null
+      : usageDayChange(column?.total ?? 0, columns[index - 1]?.total);
   const toY = (value: number) => valueToY(value, scale.max);
   const seriesClassName = (loading: boolean) =>
     cn("transition-opacity", loading && "opacity-40 delay-150");
@@ -470,88 +495,153 @@ export function UsageProviderChart({
 
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex gap-2">
-        <div aria-hidden className="relative h-56 w-14 shrink-0">
-          {scale.labeled
-            ? scale.ticks.map((tick) => (
-                <span
-                  key={tick}
-                  className="absolute right-0 -translate-y-1/2 text-3xs text-muted-foreground tabular-nums"
-                  style={{ top: `${(toY(tick) / VIEW_HEIGHT) * 100}%` }}
-                >
-                  {tick === 0 ? "0" : format(tick)}
-                </span>
-              ))
-            : null}
+      {dailyTrend && day && column && (
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+          <div className="flex flex-wrap items-baseline gap-2" aria-live="polite">
+            <span className="text-xl font-semibold">{format(column.total)}</span>
+            {change !== null && (
+              <span className="text-xs text-muted-foreground">
+                {gt`${{ change: new Intl.NumberFormat(locale, { style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 1 }).format(change / 100) }} vs. previous day`}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 text-sm">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt`Previous day`}
+              disabled={index === 0}
+              onClick={() => setPicked(index - 1)}
+            >
+              <ChevronLeftIcon />
+            </Button>
+            <span>{day === today ? gt`Today so far` : formatPeriod(day)}</span>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt`Next day`}
+              disabled={index === periods.length - 1}
+              onClick={() => setPicked(index + 1)}
+            >
+              <ChevronRightIcon />
+            </Button>
+          </div>
         </div>
+      )}
+      {periods.length > 1 && (
+        <>
+          <div className="flex gap-2">
+            <div aria-hidden className="relative h-56 w-14 shrink-0">
+              {scale.labeled
+                ? scale.ticks.map((tick) => (
+                    <span
+                      key={tick}
+                      className="absolute right-0 -translate-y-1/2 text-3xs text-muted-foreground tabular-nums"
+                      style={{ top: `${(toY(tick) / VIEW_HEIGHT) * 100}%` }}
+                    >
+                      {tick === 0 ? "0" : format(tick)}
+                    </span>
+                  ))
+                : null}
+            </div>
 
-        <UsageChartPlot
-          periods={periods}
-          columns={columns}
-          stepX={stepX}
-          providers={providers}
-          loadingProviders={loadingProviders}
-          format={format}
-          formatTooltipPeriod={formatTooltipPeriod}
-        >
-          {scale.ticks.map((tick) => {
-            const y = toY(tick);
-            return (
-              <line
-                key={tick}
-                x1={0}
-                x2={VIEW_WIDTH}
-                y1={y}
-                y2={y}
-                stroke="currentColor"
-                strokeWidth={1}
-                className="text-border"
-                vectorEffect="non-scaling-stroke"
-              />
-            );
-          })}
+            <UsageChartPlot
+              periods={periods}
+              columns={columns}
+              stepX={stepX}
+              providers={providers}
+              loadingProviders={loadingProviders}
+              format={format}
+              formatTooltipPeriod={formatTooltipPeriod}
+              onSelectDay={dailyTrend ? setPicked : undefined}
+            >
+              {scale.ticks.map((tick) => {
+                const y = toY(tick);
+                return (
+                  <line
+                    key={tick}
+                    x1={0}
+                    x2={VIEW_WIDTH}
+                    y1={y}
+                    y2={y}
+                    stroke="currentColor"
+                    strokeWidth={1}
+                    className="text-border"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                );
+              })}
 
-          {paths.map(({ provider, loading, area }) => (
-            <path
-              key={provider}
-              d={area}
-              className={seriesClassName(loading)}
-              fill={PROVIDER_PRESENTATION[provider].color}
-              fillOpacity={0.12}
-            />
-          ))}
-          {paths.map(({ provider, loading, line }) => (
-            <path
-              key={provider}
-              d={line}
-              className={seriesClassName(loading)}
-              fill="none"
-              stroke={PROVIDER_PRESENTATION[provider].color}
-              strokeWidth={2}
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-        </UsageChartPlot>
-      </div>
+              {paths.map(({ provider, loading, area }) => (
+                <path
+                  key={provider}
+                  d={area}
+                  className={seriesClassName(loading)}
+                  fill={PROVIDER_PRESENTATION[provider].color}
+                  fillOpacity={0.12}
+                />
+              ))}
+              {paths.map(({ provider, loading, line }) => (
+                <path
+                  key={provider}
+                  d={line}
+                  className={seriesClassName(loading)}
+                  fill="none"
+                  stroke={PROVIDER_PRESENTATION[provider].color}
+                  strokeWidth={2}
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
+              {dailyTrend && column && (
+                <g>
+                  <line
+                    x1={index * stepX}
+                    x2={index * stepX}
+                    y1={PLOT_TOP}
+                    y2={VIEW_HEIGHT}
+                    stroke="currentColor"
+                    strokeDasharray="4 4"
+                    className="text-muted-foreground"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  {column.bands.map(
+                    ({ provider, value }) =>
+                      value > 0 && (
+                        <circle
+                          key={provider}
+                          cx={index * stepX}
+                          cy={toY(value)}
+                          r={5}
+                          stroke="var(--background)"
+                          strokeWidth={2}
+                          fill={PROVIDER_PRESENTATION[provider].color}
+                        />
+                      ),
+                  )}
+                </g>
+              )}
+            </UsageChartPlot>
+          </div>
 
-      <div
-        aria-hidden
-        className="flex justify-between pl-16 text-3xs text-muted-foreground uppercase"
-      >
-        <span>{periods[0] === undefined ? "" : formatPeriod(periods[0])}</span>
-        <span>
-          {periods[Math.floor(periods.length / 2)] === undefined
-            ? ""
-            : formatPeriod(periods[Math.floor(periods.length / 2)] ?? "")}
-        </span>
-        <span>
-          {periods[periods.length - 1] === undefined
-            ? ""
-            : formatPeriod(periods[periods.length - 1] ?? "")}
-        </span>
-      </div>
-
-      {/* The plot and its axes are hover-only; this carries the same figures for screen readers.
+          <div
+            aria-hidden
+            className="flex justify-between pl-16 text-3xs text-muted-foreground uppercase"
+          >
+            <span>{periods[0] === undefined ? "" : formatPeriod(periods[0])}</span>
+            <span>
+              {periods.length < 3 || periods[Math.floor(periods.length / 2)] === undefined
+                ? ""
+                : formatPeriod(periods[Math.floor(periods.length / 2)] ?? "")}
+            </span>
+            <span>
+              {periods[periods.length - 1] === undefined
+                ? ""
+                : formatPeriod(periods[periods.length - 1] ?? "")}
+            </span>
+          </div>
+        </>
+      )}
+      {/* The table carries the same figures for screen readers.
           sr-only sits on a wrapper: Firefox does not clip a table's caption by the table's own box. */}
       <div className="sr-only">
         <table>
