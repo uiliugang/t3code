@@ -50,7 +50,7 @@ export function presetProjectKey(environmentId: EnvironmentId, projectId: Projec
   return JSON.stringify([environmentId, projectId]);
 }
 
-export function presetEffort(model: ServerProviderModel | undefined) {
+function presetEffort(model: ServerProviderModel | undefined) {
   const descriptor = model?.capabilities?.optionDescriptors?.find(
     (d) => d.id === "reasoningEffort" || (d.type === "select" && d.role === "reasoning"),
   );
