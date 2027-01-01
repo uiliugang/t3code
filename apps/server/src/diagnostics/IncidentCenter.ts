@@ -384,7 +384,15 @@ const make = Effect.gen(function* () {
     const rights = yield* access(round.author);
     const config = rights?.config;
     if (!rights?.pullRequests || !config || config.target.repository !== round.target.repository) {
-      return latest(item, { ...round, gap: "unverified", observedFrom: null, passedAt: null });
+      return latest(item, {
+        ...round,
+        ...(round.report.pr?.state === "merged" && !round.deployment
+          ? { pending: "unverified" as const }
+          : {}),
+        gap: "unverified",
+        observedFrom: null,
+        passedAt: null,
+      });
     }
     const current =
       (round.report.pr?.state === "merged" &&

@@ -649,6 +649,15 @@ it.effect(
           observedFrom: null,
           passedAt: null,
         });
+        const { repair: _repair, ...noCheckout } = policy;
+        yield* fs.writeFileString(file, yield* encode(noCheckout));
+        yield* center.change(manager, { type: "scan" });
+        expect(yield* roundOf(site)).toMatchObject({
+          pending: "unverified",
+          gap: "unverified",
+          passedAt: null,
+        });
+        yield* fs.writeFileString(file, yield* encode(policy));
       }).pipe(Effect.provide(layerFor(target.base)));
       const switchedAt = yield* Clock.currentTimeMillis;
       yield* TestClock.adjust("15 minutes");
