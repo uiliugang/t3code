@@ -82,6 +82,7 @@ import {
   KEYBINDINGS_DEFAULTS_DIGEST,
   mergeWithDefaultKeybindings,
 } from "@t3tools/shared/keybindings";
+import { makeNoiseRpcSocket } from "@t3tools/shared/noiseRpcSocket";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -94,11 +95,18 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
-import { Headers, HttpRouter, HttpServer } from "effect/http";
+import {
+  Headers,
+  HttpRouter,
+  HttpServer,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import * as Context from "effect/Context";
 import * as Ws from "./ws.ts";
 import { type Rpc, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
@@ -116,6 +124,7 @@ import {
   initialThreadStreamState,
 } from "../../../packages/client-runtime/src/state/threadStream.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
@@ -1899,6 +1908,56 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       client.stdin.write("\n");
       const blocked = yield* takePongs.pipe(Effect.timeoutOption("2 seconds"));
       assert.deepEqual(Option.getOrUndefined(blocked), ["permessage-deflate", "plain"]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "treats a Noise E2EE read error as a close so the upgraded RPC route finishes and releases its client",
+  () =>
+    Effect.gen(function* () {
+      const closeEvents: Array<Socket.CloseEvent> = [];
+      const noiseSocket = makeNoiseRpcSocket(
+        {
+          pull: Effect.succeed([new Uint8Array([255, 255, 255, 255])]),
+          upgrade: Socket.SocketUpgradeError.unsupported,
+        },
+        {
+          write: (frame) =>
+            Effect.sync(() => {
+              if (Socket.isCloseEvent(frame)) closeEvents.push(frame);
+            }),
+          writeAll: () => Effect.die("Unexpected raw batch"),
+        },
+        { write: (bytes) => bytes, read: (bytes) => bytes },
+      );
+      const disconnected = yield* Deferred.make<number>();
+      const httpEffect = yield* Effect.gen(function* () {
+        const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
+        yield* RpcServer.make(RpcGroup.make(), {
+          ...WS_RPC_SERVER_OPTIONS,
+          onDisconnect: (clientId) => Deferred.succeed(disconnected, clientId).pipe(Effect.asVoid),
+        }).pipe(Effect.provideService(RpcServer.Protocol, protocol), Effect.forkScoped);
+        return httpEffect;
+      }).pipe(Effect.provide(RpcSerialization.layerJson));
+      const request = Object.create(
+        HttpServerRequest.fromWeb(new Request("http://noise.invalid/")),
+        {
+          headers: { value: {} },
+          upgrade: {
+            value: Effect.succeed(withSocketHeartbeat(Ws.closeOnSocketReadError(noiseSocket))),
+          },
+        },
+      ) as HttpServerRequest.HttpServerRequest;
+      const response = yield* httpEffect.pipe(
+        Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+        Effect.scoped,
+      );
+      assert.isTrue(HttpServerResponse.isHttpServerResponse(response));
+      assert.deepEqual(
+        closeEvents.map((event) => event.code),
+        [1002],
+      );
+      assert.equal(yield* Deferred.await(disconnected), 0);
     }).pipe(Effect.scoped),
 );
 
