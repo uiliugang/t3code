@@ -1442,6 +1442,8 @@ describe("V2 environment commands", () => {
             prepareWorktree: {
               projectCwd: "/workspace/project",
               baseBranch: "main",
+              baseRefByRootId: { api: "release", web: "main" },
+              startFromOrigin: false,
             },
           },
         }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
@@ -1480,6 +1482,11 @@ describe("V2 environment commands", () => {
         );
         expect(launches).toHaveLength(2);
         expect(launches[0]?.reuseExistingThread).toBe(true);
+        expect(launches[0]?.workspaceStrategy).toMatchObject({
+          type: "worktree",
+          baseRefByRootId: { api: "release", web: "main" },
+          startFromOrigin: false,
+        });
         expect(launches[1]?.reuseExistingThread).toBe(true);
       }).pipe(Effect.provide(layerTestRandom)),
   );

@@ -2166,12 +2166,9 @@ export function useComposerSend(input: ComposerSendInput) {
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
-      const liveDraftSession = draftId
-        ? useComposerDraftStore.getState().getDraftSession(draftId)
-        : null;
-      const appliedPreset = liveDraftSession?.preset;
+      const appliedPreset =
+        isLocalDraftThread && !preparedCheckout ? draftThread?.preset : undefined;
       const presetBranches =
-        !preparedCheckout &&
         appliedPreset &&
         appliedPreset.workspace?.mode === "worktree" &&
         resolvedEnvMode === "worktree" &&
@@ -2215,7 +2212,9 @@ export function useComposerSend(input: ComposerSendInput) {
                       ...(baseBranchForWorktree === undefined
                         ? plainProjectBaseBranch && { plainProjectBaseBranch }
                         : { baseBranch: baseBranchForWorktree }),
-                      ...(resolvedStartFromOrigin ? { startFromOrigin: true } : {}),
+                      ...(appliedPreset || resolvedStartFromOrigin
+                        ? { startFromOrigin: resolvedStartFromOrigin }
+                        : {}),
                       ...(resolvedWorktreeRepositories
                         ? { repositories: resolvedWorktreeRepositories }
                         : {}),
