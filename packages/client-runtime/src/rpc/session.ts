@@ -312,6 +312,8 @@ export interface RpcSession {
     input?: ServerConfigSubscriptionInput,
   ) => ServerConfigSubscription;
   readonly ready: Effect.Effect<void, ConnectionAttemptError>;
+  /** Completes once the host accepts the WebSocket upgrade, and fails if the socket ends before. */
+  readonly socketOpened: Effect.Effect<void, ConnectionTransientError>;
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   /** Frames received so far: proof the socket is alive that needs no reply. */
   readonly inboundFrames: Effect.Effect<number>;
@@ -602,21 +604,22 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const socketUrl = new URL(connection.socketUrl);
     socketUrl.searchParams.set(SOCKET_FRAME_PARTS_QUERY_PARAM, "1");
     socketUrl.searchParams.set(SOCKET_ACK_WINDOW_QUERY_PARAM, String(DEFAULT_SOCKET_ACK_WINDOW));
+    const clock = yield* Clock.Clock;
+    const withPings = (socket: Socket.Socket) =>
+      withIdleOnlyClientPings(socket, clock, {
+        pingInterval,
+        pingTimeout,
+        onPingTimeout: (silence) => {
+          pingTimedOutAfter = silence;
+        },
+        pingCohort,
+      });
     const ordinarySocketLayer = () =>
       Layer.effect(
         Socket.Socket,
-        Effect.gen(function* () {
-          const clock = yield* Clock.Clock;
-          const socket = joinSocketFrameParts(yield* Effect.service(Socket.Socket));
-          return withIdleOnlyClientPings(socket, clock, {
-            pingInterval,
-            pingTimeout,
-            onPingTimeout: (silence) => {
-              pingTimedOutAfter = silence;
-            },
-            pingCohort,
-          });
-        }),
+        Effect.map(Effect.service(Socket.Socket), (socket) =>
+          withPings(joinSocketFrameParts(socket)),
+        ),
       ).pipe(
         Layer.provide(
           Socket.layerWebSocket(socketUrl.toString(), {
@@ -629,20 +632,22 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const layerSocket = approved
       ? Layer.succeed(
           Socket.Socket,
-          Socket.make({
-            writer: approved.socket.writer,
-            reader: Effect.map(approved.socket.reader, (reader) => ({
-              upgrade: reader.upgrade,
-              pull: Effect.tap(reader.pull, (frames) =>
-                Effect.sync(() => {
-                  if (frames.length > 0) {
-                    inboundFrames += frames.length;
-                    awaitingReply.closeUnsafe();
-                  }
-                }),
-              ),
-            })),
-          }),
+          withPings(
+            Socket.make({
+              writer: approved.socket.writer,
+              reader: Effect.map(approved.socket.reader, (reader) => ({
+                upgrade: reader.upgrade,
+                pull: Effect.tap(reader.pull, (frames) =>
+                  Effect.sync(() => {
+                    if (frames.length > 0) {
+                      inboundFrames += frames.length;
+                      awaitingReply.closeUnsafe();
+                    }
+                  }),
+                ),
+              })),
+            }),
+          ),
         )
       : ordinarySocketLayer();
     const layerProtocol = Layer.effect(
@@ -745,10 +750,12 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const protocolContext = yield* Layer.build(layerProtocol).pipe(
       Effect.withSpan("environment.websocket.connect"),
     );
+    const socketOpened = Deferred.await(connected).pipe(
+      Effect.raceFirst(Deferred.await(disconnected)),
+    );
     // Building the protocol only starts the socket; this span times the
     // handshake up to the first open, without making `connect` wait for it.
-    yield* Deferred.await(connected).pipe(
-      Effect.raceFirst(Deferred.await(disconnected)),
+    yield* socketOpened.pipe(
       Effect.withSpan("environment.websocket.open"),
       Effect.ignore,
       Effect.forkScoped,
@@ -1166,6 +1173,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       subscribeServerConfig,
       ready: initialConfig.pipe(Effect.asVoid),
       probe,
+      socketOpened,
       inboundFrames: Effect.sync(() => inboundFrames),
       awaitingReply: Effect.sync(() => awaitingReply.isOpen()),
       awaitRequest: awaitingReply.await,

@@ -10,6 +10,7 @@ import {
   parseSshBridgeBaseUrl,
 } from "@t3tools/contracts";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -234,6 +235,37 @@ export const resolveDirectBearerWebSocketConnection = Effect.fn(
     }),
 );
 
+/** The HTTP request a server sees for an upgrade, which is what a DPoP proof signs. */
+const upgradeRequestUrl = (url: URL) =>
+  `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}${url.pathname}`;
+
+/**
+ * Where the socket can set headers, a DPoP client authenticates the upgrade as
+ * it does any HTTP request, without waiting for a ticket.
+ */
+export const resolveDirectDpopWebSocketConnection = Effect.fn(
+  "clientRuntime.authorization.resolveDirectDpopWebSocketConnection",
+)(function* <E>(input: {
+  readonly wsBaseUrl: string;
+  readonly accessToken: string;
+  readonly createProof: (input: {
+    readonly method: "GET";
+    readonly url: string;
+    readonly accessToken: string;
+  }) => Effect.Effect<string, E>;
+}) {
+  const url = rpcSocketUrl(input.wsBaseUrl);
+  const upgradeProof = yield* input.createProof({
+    method: "GET",
+    url: upgradeRequestUrl(url),
+    accessToken: input.accessToken,
+  });
+  return {
+    socketUrl: url.toString(),
+    socketHeaders: { authorization: `DPoP ${input.accessToken}`, dpop: upgradeProof },
+  };
+});
+
 export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   "clientRuntime.authorization.resolveRemoteWebSocketConnectionUrl",
 )(function* (input: {
@@ -256,9 +288,15 @@ export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   return url.toString();
 });
 
+// Once issued, signing the upgrade no longer needs the access token.
+export const DpopTicketIssued = Context.Reference<() => void>(
+  "@t3tools/client-runtime/authorization/DpopTicketIssued",
+  { defaultValue: () => () => {} },
+);
+
 /**
  * A DPoP client's RPC ticket is bound to its key, so the upgrade carries a
- * proof too. A WebSocket cannot set headers, so it rides in the `dpop` query
+ * proof too. For clients without upgrade headers it rides in the `dpop` query
  * parameter and names the socket URL as the HTTP request the server sees.
  */
 export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
@@ -294,13 +332,13 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
   });
   const url = rpcSocketUrl(input.wsBaseUrl);
-  const upgradeHttpUrl = `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}${url.pathname}`;
+  (yield* DpopTicketIssued)();
   const upgradeProof = yield* input.createProof({
     method: "GET",
     url:
       parseSshBridgeBaseUrl(input.httpBaseUrl) !== null
         ? environmentDpopTargetUrl(input.httpBaseUrl, "/ws")
-        : upgradeHttpUrl,
+        : upgradeRequestUrl(url),
     accessToken: Redacted.value(issued.ticket),
   });
   url.searchParams.set("wsTicket", Redacted.value(issued.ticket));
