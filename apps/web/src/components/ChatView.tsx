@@ -1,3 +1,4 @@
+import { verificationTaskLink } from "@t3tools/client-runtime/work-item";
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import { resolveWorkspaceCwd, resolveWorkspaceSummaryBinding } from "@t3tools/contracts";
 import {
@@ -1426,14 +1427,21 @@ export default function ChatView(props: ChatViewProps) {
         },
       };
     }
-    if (activeThread?.verificationRun) {
-      const { workItemId } = activeThread.verificationRun;
-      const detailEnvironmentId = activeThread.environmentId;
+    const task = verificationTaskLink(
+      activeThread,
+      activeThread
+        ? environmentById.get(activeThread.environmentId)?.serverConfig?.environment.capabilities
+        : undefined,
+    );
+    if (task) {
       return {
-        title: activeThread.title || workItemId,
+        title: activeThread?.title || task.workItemId,
         relation: { label: gt`Verified run for task`, actionLabel: gt`Open task` },
         open: () => {
-          void navigate({ to: "/requirements", search: { workItemId, detailEnvironmentId } });
+          void navigate({
+            to: "/requirements",
+            search: { environmentId: task.detailEnvironmentId, ...task },
+          });
         },
       };
     }

@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   VerificationAttemptId,
   VerificationRunId,
   CommandId,
@@ -15,6 +16,7 @@ import {
   verificationDefaults,
   verificationDraftFromSpec,
   verificationProgress,
+  verificationTaskLink,
   verificationReview,
   workItemBlockedByVerification,
   workItemVerificationActive,
@@ -302,6 +304,20 @@ it("round-trips approved combined checks, service commands and per-repository pr
   expect(buildVerificationSpec(repositories, restored)).toEqual(spec);
   expect(buildVerificationSpec([repositories[0]!], restored)).toBeNull();
   expect(buildVerificationSpec([repositories[1]!], restored)).toBeNull();
+});
+
+it("keeps a verification backlink on its execution host and hides it on older hosts", () => {
+  const workItemId = WorkItemId.make("same-item");
+  const thread = {
+    environmentId: EnvironmentId.make("linked"),
+    verificationRun: { runId: VerificationRunId.make("run"), workItemId },
+  };
+  expect(verificationTaskLink(thread, { verifiedRuns: true })).toEqual({
+    detailEnvironmentId: thread.environmentId,
+    workItemId,
+  });
+  expect(verificationTaskLink(thread, {})).toBeNull();
+  expect(verificationTaskLink(thread, { verifiedRuns: false })).toBeNull();
 });
 
 it("rechecks the original evidence after a failed retry but never accepts stale, paused or superseded work", () => {

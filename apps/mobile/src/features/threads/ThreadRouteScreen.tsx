@@ -2,6 +2,7 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { terminalEnvironment } from "../../state/terminal";
 import * as Dialog from "../../components/ui/Dialog";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import { verificationTaskLink } from "@t3tools/client-runtime/work-item";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -1705,6 +1706,24 @@ function ThreadRouteContent(
           ? gt({ context: "agent status" })`Failed`
           : undefined;
   const activityItems: AppBarMenuItem[] = [];
+  const task = verificationTaskLink(
+    selectedThread,
+    routeEnvironmentRuntime?.serverConfig?.environment.capabilities,
+  );
+  if (task && !props.inspectorPresentation) {
+    activityItems.push({
+      id: "verification-task",
+      title: gt`Task details`,
+      icon: "checklist",
+      onPress: () =>
+        navigation.dispatch(
+          StackActions.push("Requirements", {
+            environmentId: task.detailEnvironmentId,
+            itemId: task.workItemId,
+          }),
+        ),
+    });
+  }
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",
