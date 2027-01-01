@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
+import { BrowserTestResultLink } from "./preview/BrowserTests";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -337,6 +338,9 @@ export function ThreadRouteView({
         <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
       </BackgroundThreadContext>
       {background ? null : redirect}
+      {!background && serverThreadRef ? (
+        <BrowserTestResultLink threadRef={serverThreadRef} />
+      ) : null}
     </SidebarInset>
   );
 }

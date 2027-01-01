@@ -63,6 +63,22 @@ export const IncidentEvent = Schema.Struct({
   ),
 });
 export type IncidentEvent = typeof IncidentEvent.Type;
+export const IncidentFailureReason = Schema.Literals([
+  "executor-unavailable",
+  "model-unavailable",
+  "repository-unapproved",
+  "base-mismatch",
+  "worktree-failed",
+  "tests-failed",
+  "approval-denied",
+  "cancelled",
+  "pr-closed",
+  "receipt-unknown",
+  "sync-failed",
+  "rule-disabled",
+  "permission-revoked",
+]);
+export type IncidentFailureReason = typeof IncidentFailureReason.Type;
 export const IncidentReport = Schema.Struct({
   session: Schema.Literals([
     "unknown",
@@ -79,6 +95,8 @@ export const IncidentReport = Schema.Struct({
   ]),
   tests: Schema.Literals(["unknown", "passed", "failed", "partial"]),
   revision: Schema.NullOr(IncidentCommit),
+  reason: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(120)))),
+  sessionUrl: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048)))),
   pr: Schema.NullOr(
     Schema.Struct({
       number: Positive,

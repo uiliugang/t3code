@@ -26,7 +26,14 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as IncidentCenter from "./IncidentCenter.ts";
 import * as IncidentLog from "./IncidentLog.ts";
-import { observe, ruleWindow, retryAllowed } from "./incidentPolicy.ts";
+import {
+  needsVerification,
+  observe,
+  reportReason,
+  retryAllowed,
+  ruleWindow,
+  safeSessionLink,
+} from "./incidentPolicy.ts";
 
 const manager = { sessionId: AuthSessionId.make("maintainer"), scopes: AuthStandardClientScopes };
 const reader = { ...manager, sessionId: AuthSessionId.make("reader") };
@@ -383,6 +390,41 @@ it("requires a merged ancestor in this runtime and continuous coverage, excludes
     end: 12,
     ids: ["11", "12"],
   });
+  expect(
+    retryAllowed({
+      ...reopened,
+      syncFailed: true,
+      report: { ...reopened.report, session: "cancelled" },
+    }),
+  ).toBe(true);
+  expect(
+    retryAllowed({
+      ...reopened,
+      syncFailed: true,
+      report: { ...reopened.report, session: "unknown" },
+    }),
+  ).toBe(false);
+  const unmerged: IncidentRound = {
+    ...prior,
+    recurrence: null,
+    report: { ...prior.report, pr: null },
+  };
+  expect(
+    needsVerification({ ...unmerged, report: { ...unmerged.report, session: "cancelled" } }),
+  ).toBe(false);
+  expect(
+    needsVerification({ ...unmerged, report: { ...unmerged.report, session: "approval" } }),
+  ).toBe(true);
+  expect(reportReason({ ...report, session: "denied" })).toBe("approval-denied");
+  expect(reportReason({ ...report, tests: "failed" })).toBe("tests-failed");
+  expect(safeSessionLink("/sessions/J")).toBe("/sessions/J");
+  expect(safeSessionLink("https://broker.example/sessions/J")).toBe(
+    "https://broker.example/sessions/J",
+  );
+  expect(safeSessionLink("javascript:alert(1)")).toBeNull();
+  expect(safeSessionLink("https://user:pass@broker.example/session")).toBeNull();
+  expect(safeSessionLink("//other.example/session")).toBeNull();
+  expect(safeSessionLink("/a/..//other.example/session")).toBeNull();
 });
 
 it("keeps merged repairs pending until the running build contains the merge and uses the configured observation window", () => {
@@ -729,6 +771,366 @@ it.effect(
           FROM developer_incident_state WHERE environment=${environment}`;
         expect(row?.count).toBe(3);
       }).pipe(Effect.provide(layerFor(build)));
+    }).pipe(
+      Effect.provide(
+        AuthSessions.layer.pipe(
+          Layer.provideMerge(Sqlite.layerMemory),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "verifies uncertain launches, keeps one repair across evidence and clicks, and exposes approval outcomes",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const file = dir + "/policy.json";
+      const sessions = yield* AuthSessions.AuthSessionRepository;
+      yield* sessions.create({
+        ...manager,
+        subject: "paired",
+        method: "bearer-access-token",
+        issuedAt: yield* DateTime.now,
+        expiresAt: DateTime.add(yield* DateTime.now, { days: 2 }),
+        client: {
+          deviceType: "desktop",
+          ipAddress: null,
+          label: null,
+          userAgent: null,
+          os: null,
+          browser: null,
+        },
+      });
+      const config = {
+        environment,
+        grants: [
+          {
+            session: manager.sessionId,
+            manage: true,
+            repository: true,
+            repair: true,
+            pullRequests: true,
+          },
+        ],
+        repair: { target, runner: "/approved/broker", checkout: "/approved/t3" },
+      };
+      yield* fs.writeFileString(file, yield* encode(config));
+      const makeReport = (overrides: Partial<IncidentReport> = {}): IncidentReport => ({
+        session: "running",
+        tests: "unknown",
+        revision: null,
+        pr: null,
+        ...overrides,
+      });
+      const startReports = new Map<string, IncidentReport>();
+      const statusReports = new Map<string, IncidentReport>();
+      const lost = new Set<string>();
+      const starts: Array<{ incident: string; session: string; hasEvidence: boolean }> = [];
+      const statuses: Array<{ incident: string; hasEvidence: boolean }> = [];
+      const worktrees: string[][] = [];
+      let failWorktree = false;
+      let duringWorktree: Effect.Effect<void> = Effect.void;
+      const ok = (stdout: string) => ({
+        code: ChildProcessSpawner.ExitCode(0),
+        stdout,
+        stderr: "",
+        timedOut: false,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        stdoutInvalidUtf8: false,
+        stderrInvalidUtf8: false,
+      });
+      const failed = () => ({ ...ok(""), code: ChildProcessSpawner.ExitCode(1) });
+      const receipt = (
+        request: { incident: string; session: string; target?: typeof target },
+        report: IncidentReport,
+      ) =>
+        JSON.stringify({
+          environment,
+          incident: request.incident,
+          session: request.session,
+          target: request.target ?? target,
+          report,
+        });
+      const layer = IncidentCenter.layer.pipe(
+        Layer.provide(ServerConfig.layerTest(dir, dir)),
+        Layer.provide(Layer.succeed(HostProcess.Environment, { T3CODE_INCIDENT_POLICY: file })),
+        Layer.provide(
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(environment),
+          }),
+        ),
+        Layer.provide(
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              Effect.gen(function* () {
+                if (input.command !== config.repair.runner) {
+                  if (input.args.includes("worktree")) {
+                    worktrees.push([...input.args]);
+                    yield* duringWorktree;
+                    if (failWorktree) return failed();
+                    return ok("");
+                  }
+                  if (input.args.includes("remote")) return ok(target.repository);
+                  if (input.args.includes("rev-parse")) return ok(target.base);
+                  if (input.args.includes("--is-ancestor")) return failed();
+                  return ok("");
+                }
+                const action = input.args[0];
+                const request = JSON.parse(input.stdin ?? "{}") as {
+                  incident: string;
+                  session: string;
+                  target?: typeof target;
+                };
+                if (action === "start") {
+                  starts.push({
+                    incident: request.incident,
+                    session: request.session,
+                    hasEvidence: "evidence" in (JSON.parse(input.stdin ?? "{}") as object),
+                  });
+                  if (lost.has(request.incident)) return ok("");
+                  return ok(receipt(request, startReports.get(request.incident) ?? makeReport()));
+                }
+                statuses.push({
+                  incident: request.incident,
+                  hasEvidence: "evidence" in (JSON.parse(input.stdin ?? "{}") as object),
+                });
+                if (action === "stop") {
+                  return ok(receipt(request, makeReport({ session: "cancelled" })));
+                }
+                return ok(receipt(request, statusReports.get(request.incident) ?? makeReport()));
+              }),
+          }),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const center = yield* IncidentCenter.IncidentCenter;
+        const detail = (key: string) => center.read(manager, { session: manager.sessionId, key });
+        const repair = (key: string, previous: string | null) =>
+          center.change(manager, { type: "repair", key, previous, target });
+        const scan = () => center.change(manager, { type: "scan" });
+        const latest = (key: string) =>
+          detail(key).pipe(
+            Effect.map((result) => result?.incidents.find((item) => item.key === key)),
+          );
+        yield* center.change(manager, { type: "toggle", enabled: true });
+        startReports.set(site, makeReport({ sessionUrl: "/sessions/J" }));
+        statusReports.set(site, makeReport({ sessionUrl: "/sessions/J" }));
+        for (let i = 0; i < 3; i++) {
+          yield* TestClock.adjust("1 minute");
+          yield* IncidentLog.record(site);
+        }
+        yield* scan();
+        yield* repair(site, null);
+        let item = yield* latest(site);
+        expect(item?.count).toBe(3);
+        expect(item?.rounds).toHaveLength(1);
+        let round = item!.rounds[0]!;
+        expect(round.report).toMatchObject({ session: "running", sessionUrl: "/sessions/J" });
+        expect(starts).toHaveLength(1);
+
+        yield* TestClock.adjust("1 minute");
+        yield* IncidentLog.record(site);
+        statusReports.set(site, makeReport({ session: "approval", sessionUrl: "/sessions/J" }));
+        yield* scan();
+        item = yield* latest(site);
+        round = item!.rounds[0]!;
+        expect(item?.count).toBe(4);
+        expect(round.report.session).toBe("approval");
+        const repeated = center.change(manager, {
+          type: "repair",
+          key: site,
+          previous: round.id,
+          target,
+        });
+        yield* Effect.all([repeated, repeated], { concurrency: 2 });
+
+        yield* TestClock.adjust("1 minute");
+        yield* IncidentLog.record(site);
+        statusReports.set(
+          site,
+          makeReport({
+            session: "completed",
+            tests: "passed",
+            revision: "b".repeat(40),
+            pr: { number: 1, state: "open", mergedAt: null, merge: null },
+            sessionUrl: "/sessions/J",
+          }),
+        );
+        yield* scan();
+        yield* TestClock.adjust("1 minute");
+        yield* IncidentLog.record(site);
+        yield* scan();
+        item = yield* latest(site);
+        round = item!.rounds[0]!;
+        const result = yield* detail(site);
+        expect(item?.count).toBe(6);
+        expect(result?.events).toHaveLength(6);
+        expect(item?.rounds).toHaveLength(1);
+        expect(round.report.pr?.number).toBe(1);
+        expect(round.report.pr?.state).toBe("open");
+        expect(starts).toHaveLength(1);
+        expect(statuses.every((entry) => !entry.hasEvidence)).toBe(true);
+        expect(starts.every((entry) => entry.hasEvidence)).toBe(true);
+
+        statusReports.set(
+          site,
+          makeReport({
+            session: "completed",
+            tests: "passed",
+            revision: "b".repeat(40),
+            pr: { number: 1, state: "closed", mergedAt: null, merge: null },
+          }),
+        );
+        yield* scan();
+        item = yield* latest(site);
+        round = item!.rounds[0]!;
+        expect(round.report.pr?.state).toBe("closed");
+        expect(round.report.reason).toBe("pr-closed");
+        expect(round.deployment).toBeNull();
+        expect(round.passedAt).toBeNull();
+        expect(starts).toHaveLength(1);
+
+        const asset = "AssetAccess.signingKey";
+        yield* IncidentLog.record(asset);
+        yield* scan();
+        lost.add(asset);
+        startReports.set(asset, makeReport());
+        statusReports.set(asset, makeReport({ sessionUrl: "/sessions/L" }));
+        yield* repair(asset, null);
+        let assetItem = yield* latest(asset);
+        let assetRound = assetItem!.rounds[0]!;
+        expect(assetItem?.count).toBe(1);
+        expect(assetItem?.rounds[0]?.report.session).toBe("unknown");
+        expect(assetItem?.rounds[0]?.syncFailed).toBe(true);
+        expect(assetItem?.rounds[0]?.report.reason).toBe("receipt-unknown");
+        expect(starts).toHaveLength(2);
+        statusReports.set(asset, makeReport({ sessionUrl: "/sessions/L" }));
+        yield* center.change(manager, { type: "sync", key: asset, round: assetRound.id });
+        assetItem = yield* latest(asset);
+        assetRound = assetItem!.rounds[0]!;
+        expect(assetItem?.rounds).toHaveLength(1);
+        expect(assetRound.report).toMatchObject({
+          session: "running",
+          sessionUrl: "/sessions/L",
+        });
+        expect(assetRound.syncFailed).toBe(false);
+        expect(starts).toHaveLength(2);
+        yield* scan();
+        expect(starts).toHaveLength(2);
+
+        const connected = "SessionStore.markConnected";
+        yield* IncidentLog.record(connected);
+        yield* scan();
+        const worktreesBefore = worktrees.length;
+        failWorktree = true;
+        yield* repair(connected, null);
+        let connectedItem = yield* latest(connected);
+        const failedRound = connectedItem!.rounds[0]!;
+        expect(failedRound.report.session).toBe("worktree-failed");
+        expect(failedRound.report.reason).toBe("worktree-failed");
+        expect(starts).toHaveLength(2);
+        expect(worktrees).toHaveLength(worktreesBefore + 1);
+        yield* scan();
+        expect((yield* latest(connected))?.rounds).toHaveLength(1);
+        expect(starts).toHaveLength(2);
+
+        failWorktree = false;
+        startReports.set(connected, makeReport());
+        statusReports.set(connected, makeReport());
+        yield* repair(connected, failedRound.id);
+        connectedItem = yield* latest(connected);
+        expect(connectedItem?.rounds).toHaveLength(2);
+        expect(connectedItem?.rounds[1]?.id).not.toBe(failedRound.id);
+        expect(starts).toHaveLength(3);
+        expect(worktrees).toHaveLength(worktreesBefore + 2);
+        expect(worktrees[worktreesBefore]!.join(" ")).not.toBe(
+          worktrees[worktreesBefore + 1]!.join(" "),
+        );
+
+        const retry = (previous: string) => repair(connected, previous);
+        let current = (yield* latest(connected))!.rounds.at(-1)!;
+        statusReports.set(connected, makeReport({ session: "model-unavailable" }));
+        yield* scan();
+        current = (yield* latest(connected))!.rounds.at(-1)!;
+        expect(current.report.reason).toBe("model-unavailable");
+        expect(starts).toHaveLength(3);
+
+        startReports.set(connected, makeReport({ session: "cancelled" }));
+        yield* retry(current.id);
+        current = (yield* latest(connected))!.rounds.at(-1)!;
+        expect(current.report.reason).toBe("cancelled");
+        expect(starts).toHaveLength(4);
+
+        startReports.set(connected, makeReport({ session: "denied" }));
+        yield* retry(current.id);
+        current = (yield* latest(connected))!.rounds.at(-1)!;
+        expect(current.report.reason).toBe("approval-denied");
+        expect(starts).toHaveLength(5);
+
+        startReports.set(
+          connected,
+          makeReport({ session: "completed", tests: "failed", pr: null }),
+        );
+        yield* retry(current.id);
+        current = (yield* latest(connected))!.rounds.at(-1)!;
+        expect(current.report).toMatchObject({ session: "completed", tests: "failed" });
+        expect(current.report.reason).toBe("tests-failed");
+        expect(starts).toHaveLength(6);
+        statusReports.set(
+          connected,
+          makeReport({
+            session: "completed",
+            tests: "passed",
+            revision: "c".repeat(40),
+            pr: { number: 2, state: "open", mergedAt: null, merge: null },
+          }),
+        );
+        yield* scan();
+        current = (yield* latest(connected))!.rounds.at(-1)!;
+        expect(current.report).toMatchObject({ tests: "passed", pr: { number: 2, state: "open" } });
+        expect(starts).toHaveLength(6);
+        expect(current.deployment).toBeNull();
+        expect(current.passedAt).toBeNull();
+
+        const withdrawn = "SessionStore.markDisconnected";
+        yield* IncidentLog.record(withdrawn);
+        yield* scan();
+        const started = starts.length;
+        duringWorktree = fs
+          .writeFileString(
+            file,
+            yield* encode({
+              ...config,
+              grants: [{ ...config.grants[0]!, repair: false }],
+            }),
+          )
+          .pipe(Effect.orDie);
+        yield* repair(withdrawn, null);
+        duringWorktree = Effect.void;
+        let withdrawnItem = yield* latest(withdrawn);
+        let withdrawnRound = withdrawnItem!.rounds[0]!;
+        expect(withdrawnRound.report).toMatchObject({
+          session: "revoked",
+          reason: "permission-revoked",
+        });
+        expect(withdrawnItem?.decision).toBe("denied");
+        expect(starts).toHaveLength(started);
+        yield* scan();
+        withdrawnItem = yield* latest(withdrawn);
+        expect(withdrawnItem?.rounds).toHaveLength(1);
+        expect(starts).toHaveLength(started);
+        yield* fs.writeFileString(file, yield* encode(config));
+        startReports.set(withdrawn, makeReport());
+        statusReports.set(withdrawn, makeReport());
+        yield* repair(withdrawn, withdrawnRound.id);
+        withdrawnItem = yield* latest(withdrawn);
+        expect(withdrawnItem?.rounds).toHaveLength(2);
+        expect(starts).toHaveLength(started + 1);
+      }).pipe(Effect.provide(layer));
     }).pipe(
       Effect.provide(
         AuthSessions.layer.pipe(

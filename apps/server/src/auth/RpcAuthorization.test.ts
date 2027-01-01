@@ -95,6 +95,17 @@ describe("RPC authorization scopes", () => {
       AuthTerminalOperateScope,
     ]);
   });
+  it("separates browser test viewing, replay and rule management scopes", () => {
+    const scopes = (kind: string) =>
+      clientRpcRequiredScopes(WS_METHODS.previewTests, { action: { kind } });
+    expect(scopes("list")).toEqual([AuthOrchestrationReadScope]);
+    for (const kind of ["save", "remove", "record", "run", "cancel"])
+      expect(scopes(kind)).toEqual([AuthPreviewOperateScope]);
+    expect(scopes("rule")).toEqual([AuthPreviewOperateScope, AuthSettingsWriteScope]);
+    expect(clientRpcRequiredScopes(WS_METHODS.previewTests, undefined)).toEqual([
+      AuthOrchestrationReadScope,
+    ]);
+  });
   it("protects comparison evidence, independent reviews and shell verification separately", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.modelComparisonGet)).toBe(
       AuthOrchestrationReadScope,

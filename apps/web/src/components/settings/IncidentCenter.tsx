@@ -215,7 +215,13 @@ function Session({
   incident: string;
 }) {
   const gt = useGT();
-  const { pr, session, tests, revision } = round.report;
+  const { pr, session, tests, revision, reason, sessionUrl } = round.report;
+  const sessionHref =
+    typeof sessionUrl === "string" &&
+    ((sessionUrl.startsWith("/") && !sessionUrl.startsWith("//")) ||
+      /^https?:\/\//i.test(sessionUrl))
+      ? sessionUrl
+      : null;
   const states = {
     unknown: gt`Launch unconfirmed`,
     running: gt`Running`,
@@ -228,6 +234,21 @@ function Session({
     "model-unavailable": gt`Model unavailable`,
     "worktree-failed": gt`Worktree preparation failed`,
     revoked: gt`Authorization withdrawn`,
+  };
+  const reasons: Record<string, string> = {
+    "executor-unavailable": gt`Repair executor unavailable`,
+    "model-unavailable": states["model-unavailable"],
+    "repository-unapproved": gt`Repository not authorized`,
+    "base-mismatch": gt`Base commit changed`,
+    "worktree-failed": states["worktree-failed"],
+    "tests-failed": gt`Tests failed`,
+    "approval-denied": states.denied,
+    cancelled: states.cancelled,
+    "pr-closed": gt`Pull request closed without merging`,
+    "receipt-unknown": gt`Launch receipt unconfirmed`,
+    "sync-failed": gt`Status sync failed`,
+    "rule-disabled": gt`Rule disabled`,
+    "permission-revoked": states.revoked,
   };
   const gaps = {
     coverage: gt`Inspection gap`,
@@ -254,6 +275,14 @@ function Session({
       </summary>
       <div data-privacy="title">
         {round.id} · {round.author} · {round.matches}
+        {sessionHref && (
+          <>
+            {" · "}
+            <a className="underline" target="_blank" rel="noreferrer" href={sessionHref}>
+              {gt`Repair session`}
+            </a>
+          </>
+        )}
       </div>
       {round.rule ? <Conditions rule={round.rule} /> : gt`Manual repair`}
       <Target target={round.target} />
@@ -270,6 +299,7 @@ function Session({
         · {revision}
       </p>
       {round.syncFailed && <p className="text-warning-foreground">{gt`Sync failed`}</p>}
+      {reason && Object.hasOwn(reasons, reason) && <p data-privacy="message">{reasons[reason]}</p>}
       {pr ? (
         <div>
           <a
@@ -361,6 +391,20 @@ export function IncidentCenter({
     setConfirm(undefined);
     query.refresh();
   };
+  const refresh = async () => {
+    if (manage && enabled && data.canRepair) {
+      for (const entry of data.incidents) {
+        const latest = entry.rounds.at(-1);
+        if (latest?.report.session === "unknown" && latest.syncFailed) {
+          await execute({
+            environmentId,
+            input: { type: "sync", key: entry.key, round: latest.id },
+          });
+        }
+      }
+    }
+    query.refresh();
+  };
   const statuses = {
     complete: gt`Complete`,
     partial: gt`Incomplete coverage`,
@@ -416,7 +460,7 @@ export function IncidentCenter({
               onClick={() => change({ type: "scan" })}
             >{gt`Inspect now`}</Button>
           )}
-          <Button variant="ghost" size="sm" onClick={query.refresh}>{gt`Refresh`}</Button>
+          <Button variant="ghost" size="sm" onClick={() => void refresh()}>{gt`Refresh`}</Button>
           <span>
             {gt`Last complete inspection`} · {time(data.lastSuccess)}
           </span>

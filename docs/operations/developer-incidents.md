@@ -58,7 +58,9 @@
 - `status` 只能核实原会话及对应修复 PR。只有确认从未启动才能报告 `not-started`。回执丢失时禁止重发启动请求。
 - `stop` 只停止指定会话，不修改 PR。
 
-三种动作均返回原样的 `environment`、`incident`、`session`、`target` 以及符合 [IncidentReport](../../packages/contracts/src/incidents.ts) 的 `report`。只返回结构化结果。时间单位为 UTC 毫秒。合并状态、时间和提交必须来自对应修复 PR 的代码托管记录。
+三种动作均返回原样的 `environment`、`incident`、`session`、`target` 以及符合 [IncidentReport](../../packages/contracts/src/incidents.ts) 的 `report`。只返回结构化结果。时间单位为 UTC 毫秒。合并状态、时间和提交必须来自对应修复 PR 的代码托管记录。`report` 可附带 `reason`（失败或未启动原因代码）与 `sessionUrl`（会话跳转地址，仅接受同源相对路径或有效 http(s) 地址，拒绝凭据和其他协议）。
+
+`status` 也用于回执丢失后的核实：界面刷新和巡检会核对未知结果并关联原会话，不会重发 `start`。已结束会话不会因陈旧回执退回运行中；测试失败、等待或拒绝审批、取消、模型不可用和关闭未合并 PR 均保留原因，只有维护人员明确重试才创建新尝试。推送和创建 PR 必须停在审批处，合并、发布和观察不得由自动修复发起。
 
 ## 验证部署
 

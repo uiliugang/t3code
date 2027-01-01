@@ -5,6 +5,7 @@ import {
   IncidentCommit,
   IncidentError,
   IncidentEvent,
+  type IncidentFailureReason,
   type IncidentQuery,
   type IncidentReport,
   type IncidentRound,
@@ -34,10 +35,13 @@ import * as IncidentRepair from "./IncidentRepair.ts";
 import {
   DEFAULT_OBSERVATION_MS,
   IncidentPolicy,
+  needsVerification,
   observe,
   permissions,
+  reportReason,
   retryAllowed,
   ruleWindow,
+  safeSessionLink,
   sameTarget,
   type RepairConfig,
 } from "./incidentPolicy.ts";
@@ -122,10 +126,18 @@ function updated(state: State, item: IncidentSummary): State {
 function latest(item: IncidentSummary, round: IncidentRound): IncidentSummary {
   return { ...item, rounds: [...item.rounds.slice(0, -1), round] };
 }
-function reported(round: IncidentRound, report: IncidentReport | null): IncidentRound {
+function reported(
+  round: IncidentRound,
+  report: IncidentReport | null,
+  fallback?: IncidentFailureReason,
+): IncidentRound {
   const prior = round.report.pr;
+  const priorSession = round.report.session;
   if (
     !report ||
+    (priorSession === "completed" && report.session !== "completed") ||
+    (["denied", "failed", "cancelled"].includes(priorSession) &&
+      ["unknown", "running", "approval"].includes(report.session)) ||
     (prior && prior.number !== report.pr?.number) ||
     (prior?.state === "merged" &&
       (report.pr?.state !== "merged" ||
@@ -133,9 +145,29 @@ function reported(round: IncidentRound, report: IncidentReport | null): Incident
         (prior.mergedAt !== null && prior.mergedAt !== report.pr.mergedAt))) ||
     (report.pr?.mergedAt != null && report.pr.mergedAt < round.started)
   ) {
-    return { ...round, syncFailed: true };
+    const reason = reportReason(round.report) ?? fallback ?? null;
+    const link = safeSessionLink(round.report.sessionUrl);
+    return {
+      ...round,
+      syncFailed: true,
+      report: {
+        ...round.report,
+        ...(reason !== null || round.report.reason !== undefined ? { reason } : {}),
+        ...(link !== null || round.report.sessionUrl !== undefined ? { sessionUrl: link } : {}),
+      },
+    };
   }
-  return { ...round, report, syncFailed: false };
+  const reason = reportReason(report);
+  const link = safeSessionLink(report.sessionUrl);
+  return {
+    ...round,
+    report: {
+      ...report,
+      ...(reason !== null || report.reason !== undefined ? { reason } : {}),
+      ...(link !== null || report.sessionUrl !== undefined ? { sessionUrl: link } : {}),
+    },
+    syncFailed: false,
+  };
 }
 function references(config: RepairConfig, site: IncidentSite) {
   return config.references?.filter((ref) => ref.site === site).map((ref) => ref.number) ?? [];
@@ -318,25 +350,43 @@ const make = Effect.gen(function* () {
           return;
         const rights = yield* access(round.author);
         const rule = round.rule;
-        const allowed =
-          rights?.repair &&
-          state.owner &&
+        const ownerAllowed =
+          !!state.owner &&
           state.enabledAt !== null &&
           state.enabledAt <= round.started &&
-          (yield* access(state.owner))?.manage &&
-          sameTarget(rights.config?.target, round.target) &&
-          rights.config?.runner === config.runner &&
-          rights.config.checkout === config.checkout &&
-          (!rule ||
-            state.rules.some(
-              (r) => r.id === rule.id && r.enabledAt === rule.enabledAt && r.author === rule.author,
-            ));
-        if (!allowed || !prepared) {
-          const failed = reported(round, {
-            ...round.report,
-            session: allowed ? "worktree-failed" : "revoked",
-          });
-          yield* save(updated(state, latest(item, failed)));
+          !!(yield* access(state.owner))?.manage;
+        const permissionAllowed =
+          ownerAllowed &&
+          rights?.repair === true &&
+          rights.config !== undefined &&
+          sameTarget(rights.config.target, round.target) &&
+          rights.config.runner === config.runner &&
+          rights.config.checkout === config.checkout;
+        const ruleAllowed =
+          !rule ||
+          state.rules.some(
+            (r) => r.id === rule.id && r.enabledAt === rule.enabledAt && r.author === rule.author,
+          );
+        const allowed = permissionAllowed && ruleAllowed;
+        if (!allowed || prepared !== "ready") {
+          const reason: IncidentFailureReason = !allowed
+            ? permissionAllowed
+              ? "rule-disabled"
+              : "permission-revoked"
+            : prepared === "ready"
+              ? "worktree-failed"
+              : prepared;
+          const failed = reported(
+            round,
+            { ...round.report, session: allowed ? "worktree-failed" : "revoked", reason },
+            reason,
+          );
+          const decision: IncidentSummary["decision"] = !allowed
+            ? permissionAllowed
+              ? "inactive"
+              : "denied"
+            : item.decision;
+          yield* save(updated(state, { ...latest(item, failed), decision }));
           return;
         }
         const result = yield* repair.invoke(config, {
@@ -351,7 +401,19 @@ const make = Effect.gen(function* () {
             previous: item.rounds.flatMap((r) => (r.report.pr ? [r.report.pr.number] : [])),
           },
         });
-        yield* save(updated(state, latest(item, reported(round, result))));
+        yield* save(
+          updated(
+            state,
+            latest(
+              item,
+              reported(
+                round,
+                result.report,
+                result.unavailable ? "executor-unavailable" : "receipt-unknown",
+              ),
+            ),
+          ),
+        );
       }),
     );
   });
@@ -399,17 +461,20 @@ const make = Effect.gen(function* () {
     if (!rights?.pullRequests || !config || config.target.repository !== round.target.repository) {
       return unverified(item, round);
     }
-    const current =
-      (round.report.pr?.state === "merged" &&
-        round.report.pr.merge &&
-        round.report.pr.mergedAt !== null &&
-        !round.syncFailed) ||
-      retryAllowed(round)
-        ? round
-        : reported(
-            round,
-            yield* repair.invoke(config, { environment, key: item.key, round, action: "status" }),
-          );
+    let current = round;
+    if (needsVerification(round)) {
+      const result = yield* repair.invoke(config, {
+        environment,
+        key: item.key,
+        round,
+        action: "status",
+      });
+      current = reported(
+        round,
+        result.report,
+        result.unavailable ? "executor-unavailable" : "sync-failed",
+      );
+    }
     const pr = current.report.pr;
     if (current.recurrence) return latest(item, { ...current, gap: null });
     if (pr?.state !== "merged") return latest(item, current);
@@ -625,7 +690,14 @@ const make = Effect.gen(function* () {
                       incidents: state.incidents.map((item) => {
                         const prior = item.rounds.at(-1);
                         return prior && preparing.has(prior.id)
-                          ? latest(item, reported(prior, { ...prior.report, session: "revoked" }))
+                          ? latest(
+                              item,
+                              reported(
+                                prior,
+                                { ...prior.report, session: "revoked" },
+                                "permission-revoked",
+                              ),
+                            )
                           : item;
                       }),
                     },
@@ -695,7 +767,19 @@ const make = Effect.gen(function* () {
             round: prior,
             key: item.key,
           });
-          yield* save(updated(state, latest(item, reported(prior, result))));
+          yield* save(
+            updated(
+              state,
+              latest(
+                item,
+                reported(
+                  prior,
+                  result.report,
+                  result.unavailable ? "executor-unavailable" : "sync-failed",
+                ),
+              ),
+            ),
+          );
           return [];
         }),
       );

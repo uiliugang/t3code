@@ -9,6 +9,7 @@ import {
   type AuthEnvironmentScope,
   IncidentCommit,
   type IncidentEvent,
+  type IncidentReport,
   type IncidentRound,
   type IncidentRule,
   IncidentSite,
@@ -83,8 +84,55 @@ export function sameTarget(a: IncidentTarget | undefined, b: IncidentTarget) {
 
 export function retryAllowed(round: IncidentRound) {
   const { session, pr } = round.report;
-  if (round.syncFailed || ["unknown", "running", "approval"].includes(session)) return false;
+  if (["unknown", "running", "approval"].includes(session)) return false;
   return !pr || pr.state === "closed" || round.recurrence !== null;
+}
+
+export function safeSessionLink(value: string | null | undefined) {
+  if (!value || value.length > 2048) return null;
+  if (/[\u0000-\u0020\u007f\\]/.test(value)) return null;
+  if (value.startsWith("/")) {
+    if (value.startsWith("//")) return null;
+    try {
+      const parsed = new URL(value, "https://same-environment.invalid");
+      return parsed.origin === "https://same-environment.invalid" &&
+        !parsed.pathname.startsWith("//")
+        ? parsed.pathname + parsed.search + parsed.hash
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      !parsed.username &&
+      !parsed.password
+      ? parsed.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function reportReason(report: IncidentReport) {
+  if (report.reason) return report.reason;
+  if (report.session === "worktree-failed") return "worktree-failed";
+  if (report.session === "model-unavailable") return "model-unavailable";
+  if (report.session === "cancelled") return "cancelled";
+  if (report.session === "denied") return "approval-denied";
+  if (report.pr?.state === "closed") return "pr-closed";
+  if (report.tests === "failed" || report.tests === "partial") return "tests-failed";
+  return null;
+}
+
+export function needsVerification(round: IncidentRound) {
+  if (round.recurrence) return false;
+  const { session, pr } = round.report;
+  if (pr?.state === "merged" && pr.merge && pr.mergedAt !== null && !round.syncFailed) return false;
+  if (["unknown", "running", "approval"].includes(session)) return true;
+  if (pr !== null) return ["open", "inaccessible", "sync-failed", "merged"].includes(pr.state);
+  return ["completed", "denied", "failed"].includes(session);
 }
 
 export function ruleWindow(

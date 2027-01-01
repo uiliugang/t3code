@@ -250,6 +250,23 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (method === WS_METHODS.previewTests) {
+    const action =
+      typeof input === "object" && input !== null && "action" in input ? input.action : null;
+    const kind =
+      typeof action === "object" && action !== null && "kind" in action ? String(action.kind) : "";
+    if (kind === "list") return [AuthOrchestrationReadScope];
+    if (kind === "rule") return [AuthPreviewOperateScope, AuthSettingsWriteScope];
+    if (
+      kind === "save" ||
+      kind === "remove" ||
+      kind === "record" ||
+      kind === "run" ||
+      kind === "cancel"
+    )
+      return [AuthPreviewOperateScope];
+    return [AuthOrchestrationReadScope];
+  }
   if (method === WS_METHODS.reviewCodeProvenanceSummary)
     return [AuthFilesystemReadScope, AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
   if (method === WS_METHODS.runtimeDebugGet)

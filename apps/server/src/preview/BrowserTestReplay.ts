@@ -6,6 +6,11 @@ import {
   sensitiveField,
 } from "@t3tools/shared/browserTest";
 import type { Browser, Locator } from "playwright-core";
+import {
+  browserTestStepSensitive,
+  isSensitiveBrowserTest,
+  sanitizeBrowserTestDefinition,
+} from "./browserTestRedaction.ts";
 
 type Progress = Pick<BrowserTestRun, "build" | "page" | "status" | "reason" | "actual">;
 
@@ -16,13 +21,15 @@ export async function replayPage(
 ) {
   const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
   const page = await context.newPage();
-  const timeout = run.test.timeout * 1000;
+  const test = sanitizeBrowserTestDefinition(run.test);
+  const timeout = test.timeout * 1000;
   page.setDefaultTimeout(timeout);
   const resolve = (value: string) => interpolateTest(value, values);
   const address = (value: string) => run.origin + new URL(resolve(value)).pathname;
-  const secret = run.test.parameters.some((p) => p.kind === "secret");
+  const sensitiveRun = isSensitiveBrowserTest(run.test) || isSensitiveBrowserTest(test);
+  let sensitive = sensitiveRun;
   const redact = (value: string) =>
-    secret || sensitiveValue.test(value) || sensitiveField.test(value)
+    sensitive || sensitiveValue.test(value) || sensitiveField.test(value)
       ? "[redacted]"
       : value.slice(0, 256);
   let build = "";
@@ -32,7 +39,7 @@ export async function replayPage(
     build,
     status,
     reason,
-    page: secret ? run.origin : recordedAddress(page.url()).slice(0, 2048),
+    page: sensitive ? run.origin : recordedAddress(page.url()).slice(0, 2048),
     ...(actual === undefined ? {} : { actual: redact(actual) }),
   });
   const healthy = () =>
@@ -91,10 +98,11 @@ export async function replayPage(
   return async (step?: BrowserTestStep): Promise<Progress> => {
     const failure = healthy();
     if (failure) return failure;
+    if (step && browserTestStepSensitive(step, test)) sensitive = true;
     const check = step && ["visible", "value", "text"].includes(step.kind);
     let el: Locator | undefined;
     try {
-      if (!step) await page.goto(address(run.test.start));
+      if (!step) await page.goto(address(test.start));
       else if (step.kind === "navigate") await page.goto(address(step.target));
       else if (step.kind === "reload") await page.reload();
       else {

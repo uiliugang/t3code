@@ -41,14 +41,25 @@ interface SessionRequest {
   };
 }
 
+export type IncidentPrepareResult =
+  | "ready"
+  | "executor-unavailable"
+  | "repository-unapproved"
+  | "base-mismatch"
+  | "worktree-failed";
+export interface IncidentInvocation {
+  readonly report: IncidentReport | null;
+  readonly unavailable: boolean;
+}
+
 export class IncidentRepair extends Context.Service<
   IncidentRepair,
   {
-    readonly prepare: (config: RepairConfig, id: string) => Effect.Effect<boolean>;
+    readonly prepare: (config: RepairConfig, id: string) => Effect.Effect<IncidentPrepareResult>;
     readonly invoke: (
       config: RepairConfig,
       request: SessionRequest,
-    ) => Effect.Effect<IncidentReport | null>;
+    ) => Effect.Effect<IncidentInvocation>;
     readonly contains: (
       config: RepairConfig,
       merge: string,
@@ -131,7 +142,8 @@ const make = Effect.gen(function* () {
     return lines?.split("\n").filter(Schema.is(IncidentCommit)) ?? null;
   });
   const prepare = Effect.fn("IncidentRepair.prepare")(function* (config: RepairConfig, id: string) {
-    if (!path.isAbsolute(config.runner) || !(yield* approved(config))) return false;
+    if (!path.isAbsolute(config.runner)) return "executor-unavailable" as const;
+    if (!(yield* approved(config))) return "repository-unapproved" as const;
     const { base, branch: ref } = config.target;
     if (
       (yield* output(config.checkout, [
@@ -140,18 +152,20 @@ const make = Effect.gen(function* () {
         "refs/heads/" + ref + "^{commit}",
       ])) !== base
     )
-      return false;
+      return "base-mismatch" as const;
     if (
       (yield* output(config.checkout, ["worktree", "add", "-b", branch(id), folder(id), base])) ===
       null
     )
-      return false;
-    return (yield* output(folder(id), ["rev-parse", "HEAD"])) === base;
+      return "worktree-failed" as const;
+    return (yield* output(folder(id), ["rev-parse", "HEAD"])) === base
+      ? ("ready" as const)
+      : ("worktree-failed" as const);
   });
   const invoke = Effect.fn("IncidentRepair.invoke")(
     function* (config: RepairConfig, request: SessionRequest) {
       const { round, action, evidence } = request;
-      if (!path.isAbsolute(config.runner)) return null;
+      if (!path.isAbsolute(config.runner)) return { report: null, unavailable: true };
       // The host's private session broker owns model credentials and PR approval. Never
       // register these sessions with the environment-wide thread or Bot projections.
       const result = yield* runner
@@ -183,18 +197,18 @@ const make = Effect.gen(function* () {
             })) + "\n",
         })
         .pipe(Effect.orElseSucceed(() => null));
-      if (result?.code !== 0) return null;
+      if (result === null || result.code !== 0) return { report: null, unavailable: true };
       const receipt = decodeReceipt(result.stdout);
-      if (receipt._tag === "None") return null;
+      if (receipt._tag === "None") return { report: null, unavailable: false };
       const value = receipt.value;
       return value.environment === request.environment &&
         value.incident === request.key &&
         value.session === round.id &&
         sameTarget(value.target, round.target)
-        ? value.report
-        : null;
+        ? { report: value.report, unavailable: false }
+        : { report: null, unavailable: false };
     },
-    Effect.orElseSucceed(() => null),
+    Effect.orElseSucceed(() => ({ report: null, unavailable: true })),
   );
   return IncidentRepair.of({ prepare, invoke, contains, suspects });
 });

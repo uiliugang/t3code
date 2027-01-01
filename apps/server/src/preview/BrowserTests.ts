@@ -1,5 +1,10 @@
 import {
+  AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  AuthSessionId,
+  WS_METHODS,
+  authScopeRequiredResponse,
+  clientRpcRequiredScopes,
   type AuthEnvironmentScope,
   EnvironmentAuthorizationError,
   BrowserTestError,
@@ -14,6 +19,7 @@ import {
   browserTestOrigin,
   browserTestProblems,
   browserTestValues,
+  sensitiveField,
   sensitiveValue,
 } from "@t3tools/shared/browserTest";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -23,10 +29,12 @@ import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SessionStore from "../auth/SessionStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
@@ -34,6 +42,11 @@ import { loadPlaywright } from "./ServerBrowserContexts.ts";
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 import { replayPage } from "./BrowserTestReplay.ts";
 import type { beginTestRecording } from "./BrowserTestRecorder.ts";
+import {
+  redactBrowserTestRule,
+  redactBrowserTestRun,
+  sanitizeBrowserTestDefinition,
+} from "./browserTestRedaction.ts";
 
 type Recorder = Awaited<ReturnType<typeof beginTestRecording>>;
 type RecordAction = Extract<BrowserTestCommand["action"], { kind: "record" }>;
@@ -67,6 +80,11 @@ const readRule = Schema.decodeSync(Schema.fromJsonString(BrowserTestRule));
 const readRun = Schema.decodeSync(Schema.fromJsonString(BrowserTestRun));
 const isError = Schema.is(BrowserTestError);
 const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
+const sessionAuthorizationError = (scope: AuthEnvironmentScope) =>
+  new EnvironmentAuthorizationError({
+    message: "Authentication session is revoked or expired. Sign in again to access browser tests.",
+    ...authScopeRequiredResponse(scope),
+  });
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const safeError = (error: unknown) =>
   isError(error)
@@ -78,6 +96,14 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const settings = yield* ServerSettings.ServerSettingsService;
   const browser = yield* PreviewBrowser.PreviewBrowser;
+  // The server always provides SessionStore; focused tests may construct this service alone.
+  const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const sessionActive = (sessionId: string) =>
+    Option.isNone(sessions)
+      ? Effect.succeed(true)
+      : sessions.value
+          .isSessionActive(AuthSessionId.make(sessionId))
+          .pipe(Effect.orElseSucceed(() => false));
   const scope = yield* Effect.scope;
   const slots = yield* Semaphore.make(2);
   const control = yield* Semaphore.make(1);
@@ -130,7 +156,7 @@ const make = Effect.gen(function* () {
     }>`SELECT definition FROM browser_tests WHERE project_id=${project} AND id=${id} AND removed=0 ${version === undefined ? sql`` : sql`AND version=${version}`} ORDER BY version DESC LIMIT 1`;
     if (!row)
       return yield* new BrowserTestError({ message: "Saved project test or version not found." });
-    return readTest(row.definition);
+    return sanitizeBrowserTestDefinition(readTest(row.definition));
   });
   const rules = Effect.fn("BrowserTests.rules")(function* (source: string) {
     if (!(yield* config).browserTestsEnabled) return [];
@@ -141,12 +167,12 @@ const make = Effect.gen(function* () {
     }>`SELECT * FROM browser_test_rules WHERE source=${source}`;
     return rows.map((row) => ({
       projectId: ProjectId.make(row.project_id),
-      rule: readRule(row.rule),
+      rule: redactBrowserTestRule(readRule(row.rule)),
       enabledAt: Math.max(since, Number(row.enabled_at), source === "pr" ? scannerStarted : 0),
     }));
   }, Effect.mapError(safeError));
   const persist = Effect.fn("BrowserTests.persist")(function* (run: BrowserTestRun) {
-    yield* sql`UPDATE browser_test_runs SET report=${encode(run)} WHERE run_id=${run.runId}`;
+    yield* sql`UPDATE browser_test_runs SET report=${encode(redactBrowserTestRun(run))} WHERE run_id=${run.runId}`;
   });
   const execute = Effect.fn("BrowserTests.execute")(function* (
     initial: BrowserTestRun,
@@ -158,7 +184,12 @@ const make = Effect.gen(function* () {
       status: BrowserTestRun["status"],
       reason: string,
     ) {
-      run = { ...run, status, reason, ended: yield* Clock.currentTimeMillis };
+      run = redactBrowserTestRun({
+        ...run,
+        status,
+        reason,
+        ended: yield* Clock.currentTimeMillis,
+      });
       yield* persist(run);
       return run;
     });
@@ -167,6 +198,7 @@ const make = Effect.gen(function* () {
       return (
         !token.cancelled &&
         current.browserTestsEnabled &&
+        (run.source !== "manual" || (yield* sessionActive(run.actor))) &&
         (run.source !== "workflow" || current.workflowsEnabled) &&
         (run.source !== "agent" ||
           resolveProjectSettings(current, token.project).settings.enableAgentBrowserAccess)
@@ -206,7 +238,7 @@ const make = Effect.gen(function* () {
       );
       if (!next)
         return yield* finish("unknown", "Result lost. Check for side effects before retrying.");
-      run = { ...run, ...next };
+      run = redactBrowserTestRun({ ...run, ...next });
       if (next.status !== "running") return yield* finish(next.status, next.reason);
       if (action) run = { ...run, completed: run.completed + 1 };
       yield* persist(run);
@@ -242,6 +274,10 @@ const make = Effect.gen(function* () {
     const current = yield* config;
     if (!current.browserTestsEnabled)
       return yield* new BrowserTestError({ message: "Enable Browser regression tests in Labs." });
+    if (meta.source === "manual" && !(yield* sessionActive(meta.actor)))
+      return yield* new BrowserTestError({
+        message: "Authentication session is revoked or expired.",
+      });
     if (
       meta.source === "agent" &&
       !resolveProjectSettings(current, project).settings.enableAgentBrowserAccess
@@ -269,15 +305,24 @@ const make = Effect.gen(function* () {
       const value = values[p.name] ?? "";
       if (p.kind !== "default" && !value)
         return yield* new BrowserTestError({ message: `Missing parameter ${p.name}.` });
-      if (p.kind === "secret" && meta.source !== "manual")
+      if (
+        meta.source !== "manual" &&
+        (p.kind === "secret" || sensitiveValue.test(value) || value === "[redacted]")
+      )
         return yield* new BrowserTestError({
           message: "Sensitive parameters require manual entry.",
         });
-      parameters[p.name] = p.kind === "secret" || sensitiveValue.test(value) ? "[redacted]" : value;
+      parameters[p.name] =
+        p.kind === "secret" ||
+        sensitiveValue.test(value) ||
+        sensitiveField.test(p.name) ||
+        sensitiveField.test(value)
+          ? "[redacted]"
+          : value;
     }
     const token = { id, project, source: meta.source, cancelled: false };
     const attempt = Effect.fn("BrowserTests.attempt")(function* (previous?: BrowserTestRun) {
-      const run: BrowserTestRun = {
+      const run = redactBrowserTestRun({
         ...meta,
         runId: SecureRandom.uuidV4Unsafe(),
         origin,
@@ -291,7 +336,7 @@ const make = Effect.gen(function* () {
         reason: "",
         attempt: (previous?.attempt ?? 0) + 1,
         ...(previous ? { previous: previous.runId } : {}),
-      };
+      });
       const event = encode([project, id, meta.source, ...key, run.attempt]);
       const rows =
         yield* sql`INSERT INTO browser_test_runs VALUES(${run.runId},${project},${id},${event},${run.started},${encode(run)}) ON CONFLICT(event) DO NOTHING RETURNING run_id`;
@@ -300,7 +345,7 @@ const make = Effect.gen(function* () {
           report: string;
         }>`SELECT report FROM browser_test_runs WHERE event=${event}`;
         if (!row) return yield* new BrowserTestError({ message: "Run unavailable." });
-        return { existing: true, run: readRun(row.report) };
+        return { existing: true, run: redactBrowserTestRun(readRun(row.report)) };
       }
       active.set(run.runId, token);
       return { existing: false, run };
@@ -310,7 +355,7 @@ const make = Effect.gen(function* () {
       const [retry] = yield* sql<{
         report: string;
       }>`SELECT report FROM browser_test_runs WHERE event=${encode([project, id, meta.source, ...key, first.run.attempt + 1])}`;
-      return retry ? readRun(retry.report) : first.run;
+      return retry ? redactBrowserTestRun(readRun(retry.report)) : first.run;
     }
     const task = Effect.gen(function* () {
       const perform = (run: BrowserTestRun) =>
@@ -341,7 +386,13 @@ const make = Effect.gen(function* () {
     return options.wait ? yield* Fiber.join(fiber) : first.run;
   }, Effect.mapError(safeError));
   const command: BrowserTests["Service"]["command"] = Effect.fn("BrowserTests.command")(
-    function* ({ projectId: project, action }, { sessionId: actor, scopes }, open) {
+    function* (input, { sessionId: actor, scopes }, open) {
+      const { projectId: project, action } = input;
+      const requiredScopes = clientRpcRequiredScopes(WS_METHODS.previewTests, input);
+      const missingScope = requiredScopes.find((scope) => !scopes.includes(scope));
+      if (missingScope !== undefined) return yield* rpcAuthorizationError(missingScope);
+      if (!(yield* sessionActive(actor)))
+        return yield* sessionAuthorizationError(requiredScopes[0] ?? AuthOrchestrationReadScope);
       const canManageRules = scopes.includes(AuthSettingsWriteScope);
       if (action.kind === "rule" && !canManageRules)
         return yield* rpcAuthorizationError(AuthSettingsWriteScope);
@@ -351,14 +402,26 @@ const make = Effect.gen(function* () {
         }>`SELECT definition FROM browser_tests AS t WHERE project_id=${project} AND removed=0 AND version=(SELECT MAX(version) FROM browser_tests WHERE project_id=t.project_id AND id=t.id) ORDER BY rowid DESC`;
         const entries = yield* sql<{
           rule: string;
-        }>`SELECT rule FROM browser_test_rules WHERE project_id=${project}`;
+          definition: string | null;
+        }>`SELECT r.rule, t.definition FROM browser_test_rules r
+           LEFT JOIN browser_tests t ON t.project_id=r.project_id AND t.id=r.id
+             AND t.version=json_extract(r.rule,'$.version')
+           WHERE r.project_id=${project}`;
         const runs = yield* sql<{
           report: string;
         }>`SELECT report FROM browser_test_runs WHERE project_id=${project} ${action.id ? sql`AND id=${action.id}` : sql``} ${action.runId ? sql`AND run_id=${action.runId}` : sql``} ${action.pullRequest ? sql`AND json_extract(report,'$.repository')=${action.pullRequest.repository} AND json_extract(report,'$.number')=${action.pullRequest.number} AND json_extract(report,'$.requested')=${action.pullRequest.sha}` : sql``} ${action.before ? sql`AND started<${action.before}` : sql``} ORDER BY started DESC LIMIT 30`;
         return {
-          tests: tests.map((row) => readTest(row.definition)),
-          rules: entries.map((row) => readRule(row.rule)),
-          runs: runs.map((row) => readRun(row.report)),
+          tests: tests.map((row) => sanitizeBrowserTestDefinition(readTest(row.definition))),
+          rules: entries.map((row) => {
+            const rule = readRule(row.rule);
+            return row.definition === null
+              ? { ...rule, values: {} }
+              : redactBrowserTestRule(
+                  rule,
+                  sanitizeBrowserTestDefinition(readTest(row.definition)),
+                );
+          }),
+          runs: runs.map((row) => redactBrowserTestRun(readRun(row.report))),
         };
       }
       if (action.kind === "cancel") {
@@ -414,7 +477,7 @@ const make = Effect.gen(function* () {
             message: "A newer version exists. Reopen this test.",
           });
         const version = (action.base?.version ?? 0) + 1;
-        const test = { ...action.draft, id, version };
+        const test = { ...sanitizeBrowserTestDefinition(action.draft), id, version };
         yield* sql`INSERT INTO browser_tests(project_id,id,version,definition) VALUES(${project},${id},${version},${encode(test)})`;
         return { tests: [test] };
       }
@@ -472,7 +535,7 @@ const make = Effect.gen(function* () {
         const [row] = yield* sql<{
           report: string;
         }>`SELECT report FROM browser_test_runs WHERE project_id=${project} AND id=${action.id} AND run_id=${action.previous}`;
-        previous = row && readRun(row.report);
+        previous = row && redactBrowserTestRun(readRun(row.report));
         if (
           !previous ||
           previous.test.version !== action.version ||

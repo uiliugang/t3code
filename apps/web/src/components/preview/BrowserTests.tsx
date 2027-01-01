@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
@@ -13,11 +13,15 @@ import type {
   ScopedThreadRef,
   ProjectId,
   EnvironmentId,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
+  appendBrowserTestReport,
   browserTestOrigin,
   browserTestProblems,
   browserTestReport,
+  browserTestRunIdFromSearch,
+  browserTestRunLink,
   exportBrowserTest,
   recordedAddress,
 } from "@t3tools/shared/browserTest";
@@ -33,15 +37,17 @@ import {
   TestTube2,
   Trash2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useComposerDraftStore } from "~/composerDraftStore";
+import { configuredHostedAppUrl } from "~/hostedPairing";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useStableCallback } from "~/hooks/useStableCallback";
-import { useProject } from "~/state/entities";
+import { useProject, useQuietThreadShell } from "~/state/entities";
 import { previewEnvironment } from "~/state/preview";
 import { serverEnvironment } from "~/state/server";
 import { environmentThreadShells } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -55,7 +61,13 @@ import { Input } from "../ui/input";
 import { Select, SelectTrigger, SelectValue, SelectItem, SelectPopup } from "../ui/select";
 import { Switch } from "../ui/switch";
 
-type Props = { threadRef: ScopedThreadRef; tabId: string | null; url: string };
+type Props = {
+  threadRef: ScopedThreadRef;
+  tabId: string | null;
+  url: string;
+  deepLinkRunId?: string | undefined;
+  onDismiss?: (() => void) | undefined;
+};
 type Recording = NonNullable<BrowserTestResult["recording"]>;
 type Session = { tabId: string; recordingId: string };
 // Numbered editor rows are controlled by their current position.
@@ -122,7 +134,7 @@ export function BrowserTests(props: Props) {
   const run = useAtomCommand(previewEnvironment.tests, { reportFailure: false });
   return enabled && projectId && permitted ? (
     <ProjectTests
-      key={JSON.stringify([threadRef.environmentId, projectId])}
+      key={JSON.stringify([threadRef.environmentId, projectId, threadRef.threadId])}
       {...props}
       send={(action) =>
         run({ environmentId: threadRef.environmentId, input: { projectId, action } })
@@ -170,6 +182,8 @@ export function ProjectTests({
   title,
   tabId,
   url,
+  deepLinkRunId,
+  onDismiss,
 }: Props & {
   send: (
     action: BrowserTestCommand["action"],
@@ -188,7 +202,32 @@ export function ProjectTests({
     value: gt`Value matches`,
   };
   const { environmentId } = threadRef;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(deepLinkRunId));
+  const [deepLinkPending, setDeepLinkPending] = useState(Boolean(deepLinkRunId));
+  const [targetThreadId, setTargetThreadId] = useState<ThreadId>(threadRef.threadId);
+  const currentThread = useQuietThreadShell(threadRef);
+  const targetThreads = useAtomValue(environmentThreadShells.visibleThreadShellsAtom)
+    .filter(
+      (thread) =>
+        thread.environmentId === environmentId &&
+        thread.archivedAt === null &&
+        thread.deletedAt === null,
+    )
+    .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  const targetOptions =
+    (currentThread && (currentThread.archivedAt !== null || currentThread.deletedAt !== null)) ||
+    targetThreads.some((thread) => thread.id === threadRef.threadId)
+      ? targetThreads.map((thread) => ({ id: thread.id, title: thread.title }))
+      : [
+          { id: threadRef.threadId, title: currentThread?.title ?? "" },
+          ...targetThreads.map((thread) => ({ id: thread.id, title: thread.title })),
+        ];
+  const targetOption = targetOptions.find((option) => option.id === targetThreadId);
+  const targetLabel = (option: { id: ThreadId; title: string } | undefined) =>
+    option
+      ? option.title ||
+        (option.id === threadRef.threadId ? gt`Current thread` : gt`Untitled thread`)
+      : "";
   const [data, setData] = useState<BrowserTestResult>({});
   const [error, setError] = useState("");
   const [session, setSession] = useState<Session | null>(null);
@@ -219,11 +258,33 @@ export function ProjectTests({
     }
     return result.value;
   });
-  const refresh = useStableCallback(async (requestedId?: string) => {
+  const refresh = useStableCallback(async (requestedId?: string, requestedRunId?: string) => {
     const id = requestedId ?? selected?.id;
-    const result = await command({ kind: "list", ...(id ? { id } : {}) });
-    if (result) setData(result);
+    const runId = requestedRunId ?? deepLinkRunId;
+    const result = await command({
+      kind: "list",
+      ...(id ? { id } : {}),
+      ...(runId ? { runId } : {}),
+    });
+    if (!result) {
+      setData({});
+      setDeepLinkPending(false);
+      return;
+    }
+    if (runId && !result.runs?.some((run) => run.runId === runId)) {
+      setError(gt`This result is unavailable or you no longer have access.`);
+      setData({ ...result, runs: [] });
+      setDeepLinkPending(false);
+      return;
+    }
+    setData(result);
+    setDeepLinkPending(false);
   });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a result deep link reads that run from the environment once per URL
+  useEffect(() => {
+    if (!open || !deepLinkRunId) return;
+    void refresh(undefined, deepLinkRunId);
+  }, [deepLinkRunId, open, refresh]);
   const record = useStableCallback(
     async (
       current: Session,
@@ -268,6 +329,42 @@ export function ProjectTests({
     const timer = setInterval(() => void refresh(), 1500);
     return () => clearInterval(timer);
   }, [open, pending, refresh]);
+  const dismiss = useStableCallback(() => {
+    setOpen(false);
+    onDismiss?.();
+  });
+  const attaching = useRef(false);
+  const commitToDraft = useStableCallback((run: BrowserTestRun, target: ThreadId) => {
+    if (!open || !targetOption || targetOption.id !== target) return;
+    const targetRef = { environmentId, threadId: target };
+    const drafts = useComposerDraftStore.getState();
+    const report = browserTestReport(
+      run,
+      environmentId,
+      browserTestRunLink(environmentId, threadRef.threadId, run.runId, resultLinkOrigin()),
+    );
+    drafts.setPrompt(
+      targetRef,
+      appendBrowserTestReport(drafts.getComposerDraft(targetRef)?.prompt ?? "", report),
+    );
+    dismiss();
+  });
+  const attachToDraft = async (run: BrowserTestRun) => {
+    if (!targetOption || attaching.current) return;
+    attaching.current = true;
+    try {
+      const result = await command({ kind: "list", runId: run.runId });
+      const verified = result?.runs?.find((current) => current.runId === run.runId);
+      if (!verified) {
+        setData({});
+        if (result) setError(gt`This result is unavailable or you no longer have access.`);
+        return;
+      }
+      commitToDraft(verified, targetOption.id);
+    } finally {
+      attaching.current = false;
+    }
+  };
   const choose = (test: BrowserTestVersion | null) => {
     select(test);
     if (test) void refresh(test.id);
@@ -455,7 +552,7 @@ export function ProjectTests({
             </Button>
           )}
         </div>
-      ) : (
+      ) : deepLinkRunId ? null : (
         <>
           <Button
             variant="ghost"
@@ -525,7 +622,13 @@ export function ProjectTests({
           ) : null}
         </DialogPopup>
       </Dialog>
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) onDismiss?.();
+        }}
+      >
         <DialogPopup className="sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>{selected?.name ?? gt`Project tests`}</DialogTitle>
@@ -537,6 +640,11 @@ export function ProjectTests({
             {error && !retry ? (
               <p role="alert" className="text-sm text-destructive">
                 {error}
+              </p>
+            ) : null}
+            {deepLinkPending ? (
+              <p role="status" className="text-muted-foreground text-sm">
+                <T>Loading…</T>
               </p>
             ) : null}
             {draft ? (
@@ -878,7 +986,11 @@ export function ProjectTests({
                 {data.runs
                   ?.filter((r) => !selected || r.test.id === selected.id)
                   .map((r) => (
-                    <details key={r.runId} className="space-y-2 text-sm">
+                    <details
+                      key={r.runId}
+                      className="space-y-2 text-sm"
+                      open={r.runId === deepLinkRunId ? true : undefined}
+                    >
                       <summary className="cursor-pointer break-words">
                         {r.test.name} · {versionLabel(r.test.version)} · {r.source} · {r.status} ·{" "}
                         {r.completed}/{r.test.steps.length} · {r.build || gt`Unknown build`}
@@ -898,7 +1010,16 @@ export function ProjectTests({
                         </a>
                       ) : null}
                       <pre className="whitespace-pre-wrap break-all rounded-lg bg-muted p-3 text-xs">
-                        {browserTestReport(r, environmentId)}
+                        {browserTestReport(
+                          r,
+                          environmentId,
+                          browserTestRunLink(
+                            environmentId,
+                            threadRef.threadId,
+                            r.runId,
+                            resultLinkOrigin(),
+                          ),
+                        )}
                       </pre>
                       <div className="flex flex-wrap gap-2">
                         {["queued", "running"].includes(r.status) ? (
@@ -928,24 +1049,38 @@ export function ProjectTests({
                         <Button size="sm" variant="outline" onClick={() => download(r.test)}>
                           <T>Export Playwright</T>
                         </Button>
+                        <Select
+                          value={targetThreadId}
+                          onValueChange={(value) => {
+                            if (value) setTargetThreadId(value as ThreadId);
+                          }}
+                        >
+                          <SelectTrigger
+                            size="sm"
+                            aria-label={gt`Choose a thread`}
+                            className="max-w-56"
+                          >
+                            <SelectValue>{targetLabel(targetOption)}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {targetOptions.map((option) => (
+                              <SelectItem key={option.id} value={option.id}>
+                                {targetLabel(option)}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => {
-                            const drafts = useComposerDraftStore.getState();
-                            drafts.setPrompt(
-                              threadRef,
-                              [
-                                drafts.getComposerDraft(threadRef)?.prompt,
-                                browserTestReport(r, environmentId),
-                              ]
-                                .filter(Boolean)
-                                .join("\n\n"),
-                            );
-                            setOpen(false);
-                          }}
+                          disabled={!targetOption}
+                          onClick={() => attachToDraft(r)}
                         >
-                          <T>Add to current draft</T>
+                          {targetOption?.id === threadRef.threadId ? (
+                            <T>Add to current draft</T>
+                          ) : (
+                            <T>Add to selected draft</T>
+                          )}
                         </Button>
                       </div>
                     </details>
@@ -1111,6 +1246,67 @@ function Rule({
         ) : null}
       </div>
     </details>
+  );
+}
+
+function resultLinkOrigin() {
+  return typeof window !== "undefined" && /^https?:$/.test(window.location.protocol)
+    ? window.location.origin
+    : configuredHostedAppUrl();
+}
+
+export function BrowserTestResultLink({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const runId = useLocation({
+    select: (location) => browserTestRunIdFromSearch(location.searchStr),
+  });
+  if (!runId) return null;
+  return (
+    <BrowserTestResultLinkDialog
+      key={JSON.stringify([threadRef.environmentId, threadRef.threadId, runId])}
+      threadRef={threadRef}
+      runId={runId}
+    />
+  );
+}
+
+function BrowserTestResultLinkDialog({
+  threadRef,
+  runId,
+}: {
+  threadRef: ScopedThreadRef;
+  runId: string;
+}) {
+  const navigate = useNavigate();
+  const workspace = useAtomValue(environmentThreadShells.threadWorkspaceAtom(threadRef));
+  const projectId = workspace?.projectId;
+  const project = useProject(
+    projectId ? scopeProjectRef(threadRef.environmentId, projectId) : null,
+  );
+  const run = useAtomCommand(previewEnvironment.tests, { reportFailure: false });
+  if (!projectId) return null;
+  return (
+    <ProjectTests
+      key={runId}
+      threadRef={threadRef}
+      tabId={null}
+      url=""
+      deepLinkRunId={runId}
+      onDismiss={() => {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(threadRef),
+          search: (previous: Record<string, unknown>) => {
+            const { browserTestRun: _dismissed, ...rest } = previous;
+            return rest;
+          },
+          replace: true,
+        });
+      }}
+      title={project?.title ?? projectId}
+      send={(action) =>
+        run({ environmentId: threadRef.environmentId, input: { projectId, action } })
+      }
+    />
   );
 }
 

@@ -1,4 +1,9 @@
-import type { BrowserTestDraft, BrowserTestRun, BrowserTestVersion } from "@t3tools/contracts";
+import type {
+  BrowserTestDraft,
+  BrowserTestRun,
+  BrowserTestStep,
+  BrowserTestVersion,
+} from "@t3tools/contracts";
 
 const parameter = /\{\{([A-Za-z][A-Za-z0-9_]*)\}\}/g;
 export const sensitiveField =
@@ -94,18 +99,148 @@ export function browserTestValues(test: BrowserTestDraft, input: Readonly<Record
 export function interpolateTest(value: string, values: Readonly<Record<string, string>>) {
   return value.replace(parameter, (_, name: string) => values[name] ?? "");
 }
-export function browserTestReport(run: BrowserTestRun, environment: string) {
+const hostedSegment = (value: string) =>
+  encodeURIComponent(value).replace(
+    /[.!~*'()]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+export function browserTestRunLink(
+  environmentId: string,
+  threadId: string,
+  runId: string,
+  origin = "https://app.t3.codes",
+) {
+  const url = new URL(
+    `/threads/${hostedSegment(environmentId)}/${hostedSegment(threadId)}`,
+    origin,
+  );
+  url.searchParams.set("browserTestRun", runId);
+  return url.toString();
+}
+
+export function browserTestRunIdFromSearch(search: string) {
+  const runId =
+    new URLSearchParams(search.startsWith("?") ? search.slice(1) : search)
+      .get("browserTestRun")
+      ?.trim() ?? "";
+  return /^[\w.-]{1,128}$/.test(runId) ? runId : undefined;
+}
+
+export function appendBrowserTestReport(existing: string, report: string) {
+  if (!report) return existing;
+  return existing ? `${existing}\n\n${report}` : report;
+}
+
+export function browserTestParameterDisplay(
+  test: BrowserTestDraft,
+  input: Readonly<Record<string, string>>,
+) {
+  const values = browserTestValues(test, input);
+  return Object.fromEntries(
+    test.parameters.map((parameter) => {
+      const value = values[parameter.name] ?? "";
+      const sensitive =
+        parameter.kind === "secret" ||
+        sensitiveField.test(parameter.name) ||
+        sensitiveValue.test(value) ||
+        value === "[redacted]";
+      return [parameter.name, sensitive ? "[redacted]" : value];
+    }),
+  );
+}
+
+const isSensitiveStep = (step: BrowserTestStep) =>
+  sensitiveField.test(step.target) ||
+  sensitiveValue.test(step.target) ||
+  sensitiveValue.test(step.value) ||
+  step.value.includes("{{SECRET}}");
+
+/** Keeps secret inputs and sensitive evidence out of every report surface. */
+export function redactBrowserTestRun(run: BrowserTestRun): BrowserTestRun {
+  const parameters = browserTestParameterDisplay(run.test, run.parameters);
+  const runSensitive =
+    run.test.parameters.some((parameter) => parameter.kind === "secret") ||
+    run.test.steps.some(isSensitiveStep);
+  const failureStep = run.test.steps[run.completed];
+  const redactValue = (step: BrowserTestStep | undefined, value: string) => {
+    if (value === "") return "";
+    const sensitive =
+      runSensitive ||
+      sensitiveValue.test(value) ||
+      sensitiveField.test(value) ||
+      (step !== undefined && isSensitiveStep(step));
+    return sensitive ? "[redacted]" : value;
+  };
+  return {
+    ...run,
+    parameters,
+    reason: run.reason === "Mismatch." ? run.reason : redactValue(failureStep, run.reason),
+    page: runSensitive ? run.origin : recordedAddress(run.page).slice(0, 2048),
+    ...(run.actual === undefined ? {} : { actual: redactValue(failureStep, run.actual) }),
+  };
+}
+
+export function browserTestStepState(
+  run: BrowserTestRun,
+  index: number,
+): "done" | "failed" | "pending" {
+  if (index < run.completed) return "done";
+  if (
+    index === run.completed &&
+    run.reason !== "" &&
+    !["passed", "unchecked", "queued", "running"].includes(run.status)
+  )
+    return "failed";
+  return "pending";
+}
+
+export function browserTestReport(run: BrowserTestRun, environment: string, link?: string) {
+  const safe = redactBrowserTestRun(run);
+  const parameters = safe.parameters;
+  const runSensitive =
+    run.test.parameters.some((parameter) => parameter.kind === "secret") ||
+    run.test.steps.some(isSensitiveStep);
+  const failureStep = run.test.steps[run.completed];
+  const displayTarget = (step: BrowserTestStep) => {
+    if (sensitiveValue.test(step.target)) return "[redacted]";
+    if (step.kind === "navigate") return recordedAddress(step.target) || run.origin;
+    return step.target;
+  };
+  const displayValue = (step: BrowserTestStep) => {
+    if (step.value === "") return "";
+    const value = interpolateTest(step.value, parameters);
+    const sensitive =
+      runSensitive ||
+      sensitiveValue.test(step.value) ||
+      sensitiveField.test(step.target) ||
+      step.value.includes("{{SECRET}}") ||
+      value === "[redacted]" ||
+      sensitiveValue.test(value);
+    return sensitive ? "[redacted]" : value;
+  };
+  const status = run.status;
+  const failed =
+    run.reason !== "" && !["passed", "unchecked", "queued", "running"].includes(status);
+  const safeText = (value: string, fallback = "") =>
+    sensitiveValue.test(value) ? "[redacted]" : value || fallback;
   return [
-    `${run.test.name} v${run.test.version} · ${run.status} · ${run.runId}`,
-    `${environment} · ${run.origin} · ${run.build || "unknown build"} · ${run.source} ${run.actor}`,
-    `${run.test.start} · ${JSON.stringify(run.parameters)}`,
-    ...run.test.steps.map(
-      (s, i) =>
-        `${i + 1}. ${i < run.completed ? "✓" : i === run.completed && run.reason ? "×" : "–"} ${s.kind} ${s.target} ${interpolateTest(s.value, run.parameters)}`,
-    ),
-    run.actual !== undefined ? `Actual: ${run.actual}` : "",
-    run.page,
-    run.reason,
+    `${safeText(run.test.name)} v${run.test.version} · ${status} · ${run.runId}`,
+    `${environment} · ${run.origin} · ${safeText(run.build, "unknown build")} · ${run.source} ${safeText(run.actor)}`,
+    `${recordedAddress(run.test.start) || run.origin} · ${JSON.stringify(parameters)}`,
+    ...run.test.steps.map((step, index) => {
+      const state = browserTestStepState(run, index);
+      const mark = state === "done" ? "✓" : state === "failed" ? "×" : "–";
+      const value = displayValue(step);
+      return `${index + 1}. ${mark} ${step.kind} ${displayTarget(step)}${value === "" ? "" : ` ${value}`}`;
+    }),
+    failed && failureStep && failureStep.value !== ""
+      ? `Expected: ${displayValue(failureStep)}`
+      : "",
+    safe.actual !== undefined ? `Actual: ${safe.actual}` : "",
+    safe.page,
+    safe.reason,
+    link ? `Result: ${link}` : "",
     "Screenshot and console omitted because they may contain credentials.",
   ]
     .filter(Boolean)
