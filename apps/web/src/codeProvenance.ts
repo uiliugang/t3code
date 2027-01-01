@@ -431,11 +431,18 @@ function quoteClearGeneration(key: string): number {
   return quoteClearGenerations.get(key) ?? 0;
 }
 
-/** Citations rebuilt from storage by recovery, never new edits made after the send began. */
-const recoveredCitations = new WeakSet<Citation>();
+// A recheck replaces the citation object. Keep only its edit identity, never a reference
+// to the old citation, whose source may no longer be readable.
+const citationEdits = new WeakMap<Citation, symbol>();
+const restoredEdit = Symbol();
+function editOf(item: Citation) {
+  const edit = citationEdits.get(item) ?? Symbol();
+  citationEdits.set(item, edit);
+  return edit;
+}
 
-function trackRecovered(item: Citation): Citation {
-  recoveredCitations.add(item);
+function trackRecovered(item: Citation, previous?: Citation): Citation {
+  citationEdits.set(item, previous ? editOf(previous) : restoredEdit);
   return item;
 }
 
@@ -446,8 +453,8 @@ function trackRecovered(item: Citation): Citation {
  */
 export function clearSentQuotes(key: string, sent: readonly Citation[]) {
   const current = useProvenance.getState().quotes[key] ?? [];
-  const sentItems = new Set(sent);
-  const next = current.filter((item) => !sentItems.has(item) && !recoveredCitations.has(item));
+  const sentItems = new Set([restoredEdit, ...sent.map(editOf)]);
+  const next = current.filter((item) => !sentItems.has(editOf(item)));
   const parsed = parseScopedThreadKey(key);
   const ownerThreadId =
     parsed?.threadId ?? sent.find((item) => item.owner !== undefined)?.owner?.threadId;
@@ -478,7 +485,7 @@ export function clearSentQuotes(key: string, sent: readonly Citation[]) {
   commitQuotes(
     key,
     (previous) => {
-      const kept = previous.filter((item) => !sentItems.has(item) && !recoveredCitations.has(item));
+      const kept = previous.filter((item) => !sentItems.has(editOf(item)));
       return kept.length === previous.length ? previous : kept;
     },
     { sync: false },
@@ -1070,7 +1077,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       if (key) liveUnavailable.add(key);
       commitQuotes(ownerKey, (previous) =>
         previous.map((candidate) =>
-          candidate === item ? trackRecovered(sanitizedCitation(candidate)) : candidate,
+          candidate === item ? trackRecovered(sanitizedCitation(candidate), candidate) : candidate,
         ),
       );
       forgetSummaries(item.ref.environmentId);
@@ -1082,7 +1089,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       if (key) liveUnavailable.add(key);
       commitQuotes(ownerKey, (previous) =>
         previous.map((candidate) =>
-          candidate === item ? trackRecovered(sanitizedCitation(candidate)) : candidate,
+          candidate === item ? trackRecovered(sanitizedCitation(candidate), candidate) : candidate,
         ),
       );
       forgetSummaries(item.ref.environmentId);
@@ -1117,14 +1124,14 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       if (key) liveUnavailable.add(key);
       commitQuotes(ownerKey, (previous) =>
         previous.map((candidate) =>
-          candidate === item ? trackRecovered(sanitizedCitation(candidate)) : candidate,
+          candidate === item ? trackRecovered(sanitizedCitation(candidate), candidate) : candidate,
         ),
       );
       forgetSummaries(item.ref.environmentId);
       continue;
     }
     if (rebuilt !== item) {
-      trackRecovered(rebuilt);
+      trackRecovered(rebuilt, item);
       commitQuotes(ownerKey, (previous) =>
         previous.map((candidate) => (candidate === item ? rebuilt : candidate)),
       );

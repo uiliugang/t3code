@@ -317,7 +317,7 @@ const environmentBoardCapabilitiesAtom = Atom.family((key: string) => {
       const config = get(serverEnvironment.configValueAtom(environmentId));
       capabilities.set(environmentId, {
         workItemsSupported: config?.workItems === true,
-        verifiedRuns: supportsVerifiedRuns(config?.environment.capabilities),
+        verifiedRuns: supportsVerifiedRuns(config?.environment?.capabilities),
         ledgerActions: config?.workItemLedgerActions === true,
         canMutate: get(serverEnvironment.mutateWorkItem.permissionAtom(environmentId)),
         canCompleteTodo: get(

@@ -831,8 +831,8 @@ it("does not re-insert an in-flight citation after send clears the sent quotes",
   }
 });
 
-it("keeps new citations quoted after send started", async () => {
-  installHarness();
+it("keeps new citations quoted after send started through a recheck", async () => {
+  const harness = installHarness();
   localStorage.setItem("t3code:code-provenance", "true");
   await using screen = await renderPanel();
   try {
@@ -848,6 +848,14 @@ it("keeps new citations quoted after send started", async () => {
     await page.getByRole("button", { name: "Quote in draft" }).click();
     await expect.element(screen.getByRole("button", { name: "src/second.ts · L1" })).toBeVisible();
 
+    const latest = useProvenance.getState().quotes[key]!.at(-1);
+    await act(() =>
+      appAtomRegistry.set(harness.shell, {
+        ...EMPTY_SHELL_STATE,
+        removedAt: new Map([[DISCUSSION, 5]]),
+      }),
+    );
+    await expect.poll(() => useProvenance.getState().quotes[key]?.at(-1) !== latest).toBe(true);
     await act(() => {
       clearSentQuotes(key, sent);
       return Promise.resolve();

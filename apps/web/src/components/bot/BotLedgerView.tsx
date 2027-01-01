@@ -1127,7 +1127,7 @@ export function BotLedgerView({
               </div>
             ) : (
               <BotLedgerContent
-                showVerifiedRuns={supportsVerifiedRuns(config?.environment.capabilities)}
+                showVerifiedRuns={supportsVerifiedRuns(config?.environment?.capabilities)}
                 board={board}
                 columns={ledger.columns}
                 projectNames={projectNames}
