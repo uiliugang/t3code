@@ -1,4 +1,11 @@
-import type { TerminalCommandMark, TerminalSummary } from "@t3tools/contracts";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous PTY input tracking needs a streaming digest to avoid buffering typed secrets.
+import * as NodeCrypto from "node:crypto";
+import {
+  TERMINAL_BRACKETED_PASTE_END,
+  TERMINAL_BRACKETED_PASTE_START,
+  type TerminalCommandMark,
+  type TerminalSummary,
+} from "@t3tools/contracts";
 
 // Private PTY frames are consumed before both the history writer and terminal fanout.
 // Never export the per-process token to programs launched from the interactive shell.
@@ -77,6 +84,9 @@ export class CommandBlocks {
   private position = 0;
   private nextId = 0;
   private ready = false;
+  private pendingLines = 0;
+  private partialLine = false;
+  private inputHash: NodeCrypto.Hash | undefined;
   private interrupted = false;
   private replay: { line: string; original: TerminalCommandMark } | undefined;
   lastLongCommand: TerminalSummary["lastLongCommand"];
@@ -99,6 +109,23 @@ export class CommandBlocks {
 
   input(data: string) {
     this.ready = false;
+    // A shell may print its next prompt before reading typeahead. Track submissions and
+    // the unfinished tail separately, without retaining anything typed into a program.
+    if (!this.pendingLines && !this.partialLine) this.inputHash = NodeCrypto.createHash("sha256");
+    this.inputHash?.update(
+      data
+        .replaceAll(TERMINAL_BRACKETED_PASTE_START, "")
+        .replaceAll(TERMINAL_BRACKETED_PASTE_END, "")
+        .replaceAll("\r", "\n"),
+    );
+    for (const char of data) {
+      if (char === "\r" || char === "\n") {
+        if (this.partialLine) this.pendingLines++;
+        this.partialLine = false;
+      } else {
+        this.partialLine = true;
+      }
+    }
     if (data.includes("\x03")) this.interrupted = true;
   }
 
@@ -107,6 +134,7 @@ export class CommandBlocks {
     const original = this.marks.find((mark) => mark.id === commandId);
     if (
       !this.ready ||
+      this.pending.length > 0 ||
       prompt?.id !== promptId ||
       !original?.command ||
       /[\x00-\x08\x0b-\x1f\x7f]|\[REDACTED\]/i.test(original.command + original.cwd)
@@ -124,6 +152,7 @@ export class CommandBlocks {
 
   commitRerun(replay: { line: string; original: TerminalCommandMark }) {
     this.ready = false;
+    this.pendingLines++;
     this.replay = replay;
   }
 
@@ -167,7 +196,17 @@ export class CommandBlocks {
       exitCode: code,
       ...(code === 130 && this.interrupted ? { interrupted: true } : {}),
     };
-    this.ready = !start;
+    if (start && this.pendingLines > 0) {
+      // One command can span several submitted lines. Only retire them together if the
+      // shell accepted the entire batch verbatim (history recall can also be multiline).
+      const wholeBatch =
+        this.pendingLines > 1 &&
+        !this.partialLine &&
+        this.inputHash?.digest("hex") === NodeCrypto.hash("sha256", data + "\n");
+      this.pendingLines = wholeBatch ? 0 : this.pendingLines - 1;
+      this.inputHash = undefined;
+    }
+    this.ready = !start && !this.partialLine && this.pendingLines === 0;
     this.interrupted = false;
     this.marks.push({ ...mark, offset: this.position });
     let size = 0;

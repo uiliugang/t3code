@@ -2423,6 +2423,76 @@ it.layer(
     expect(tracker.rerun(3, 4)).toBeUndefined();
   });
 
+  it("keeps queued input separate from the command that just finished", () => {
+    const tracker = new CommandBlocks("session", () => 0);
+    tracker.input("sleep 1\rprintf next\r");
+    tracker.append(0, "C;/tmp\x1fsleep 1");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 2)).toBeUndefined();
+    tracker.input(TERMINAL_BRACKETED_PASTE_START + "printf ");
+    tracker.input("pending" + TERMINAL_BRACKETED_PASTE_END);
+    tracker.append(0, "C;/tmp\x1fprintf next");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 4)).toBeUndefined();
+    tracker.input("\r");
+    tracker.append(0, "C;/tmp\x1fprintf pending");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 6)).toBeDefined();
+    tracker.input(TERMINAL_BRACKETED_PASTE_START + "printf one |\r");
+    tracker.input("cat" + TERMINAL_BRACKETED_PASTE_END);
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 7)).toBeUndefined();
+    tracker.input("\r");
+    tracker.append(0, "C;/tmp\x1fprintf one |\ncat");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 9)).toBeDefined();
+  });
+
+  it.effect("rejects rerun after reconnect without touching typeahead in the PTY", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(10, {
+        env: { SHELL: "/bin/bash" },
+        providerShellPaths: { source: "/env.sh", zshDirectory: "/zsh", bashRc: "/bashrc" },
+      }).pipe(Effect.provide(layerWithHostPlatform("darwin")));
+      const input = openInput({ commandBlocks: true });
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const prefix = "\x1b]777;T3;" + ptyAdapter.spawnInputs[0]!.env.T3_COMMAND_TOKEN + ";";
+      const mark = (kind: string, value: string) =>
+        prefix + kind + ";" + input.cwd + "\x1f" + value + "\x07";
+      const events = yield* Queue.unbounded<void>();
+      const stop = yield* manager.subscribe((event) =>
+        event.type === "output" && event.commandMark
+          ? Queue.offer(events, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(stop));
+      const target = { threadId: input.threadId, terminalId: input.terminalId };
+      yield* manager.write({ ...target, data: "printf OK\r" });
+      process.emitData(mark("C", "printf OK") + mark("P", "0"));
+      yield* Queue.take(events);
+      yield* Queue.take(events);
+      yield* manager.write({ ...target, data: "sleep 1\r" });
+      process.emitData(mark("C", "sleep 1"));
+      yield* Queue.take(events);
+      const ahead = 'printf "prefix-" && ';
+      yield* manager.write({ ...target, data: ahead });
+      process.emitData(mark("P", "0"));
+      yield* Queue.take(events);
+      const snapshot = yield* manager.open(input);
+      const rerun = {
+        ...target,
+        data: "",
+        expectedPid: process.pid,
+        rerun: { sessionGeneration: snapshot.sessionGeneration!, commandId: 1, promptId: 4 },
+      };
+      expect(yield* manager.write(rerun).pipe(Effect.flip)).toMatchObject({
+        _tag: "TerminalProcessChangedError",
+      });
+      expect(process.writes).toEqual(["printf OK\r", "sleep 1\r", ahead]);
+    }),
+  );
+
   it.effect(
     "keeps authenticated command boundaries out of history and consumes rerun approval once at the same idle prompt",
     () =>
@@ -2473,6 +2543,7 @@ it.layer(
         yield* manager
           .write({ ...rerun, rerun: { ...rerun.rerun, sessionGeneration: "stale" } })
           .pipe(Effect.flip);
+        expect(yield* manager.writeAuthorized(rerun, Effect.succeed(false))).toBe(false);
         expect(process.writes).toEqual([]);
         yield* manager.write(rerun);
         yield* manager.write(rerun).pipe(Effect.flip);

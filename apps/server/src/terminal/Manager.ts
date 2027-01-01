@@ -4779,11 +4779,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }
       yield* assertValidCwd(replay.original.cwd);
       const group = yield* foregroundProcessGroup(process.pid);
+      if (canWrite && !(yield* canWrite)) return false;
       return yield* Effect.try({
         try: () => {
           if (
             group !== process.pid ||
             isStopped() ||
+            heldLines.has(process) ||
             activePastes.has(process) ||
             session.pendingProcessEventIndex < session.pendingProcessEvents.length ||
             session.commands !== commands ||
@@ -4804,7 +4806,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       Effect.try({
         try: () => {
           session.inputCount += 1;
-          if (!input.reply) session.commands?.input(data);
+          session.commands?.input(data);
           process.write(PtyAdapter.ptyInput(data, binary));
           // Without a viewer there is no delivery to compare, and a refused write must retire nothing.
           if (viewerId === undefined) session.omittedQueries = [];
