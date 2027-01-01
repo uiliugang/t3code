@@ -426,6 +426,7 @@ export type TerminalSessionSnapshot = typeof TerminalSessionSnapshot.Type;
 export const TerminalSummary = Schema.Struct({
   lastLongCommand: Schema.optionalKey(
     Schema.Struct({
+      startedAt: Schema.optionalKey(Schema.Number),
       id: Schema.String,
       succeeded: Schema.Boolean,
     }),

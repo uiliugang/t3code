@@ -19,6 +19,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { getFileMetadataQueryAtom } from "~/hooks/useFileMetadata";
@@ -323,8 +324,8 @@ function CommandRow({
   };
   const failure = block.exitCode !== null && block.exitCode !== 0 && !block.interrupted;
   return (
-    <div className="border-b border-border/60 text-xs">
-      <div className="flex flex-wrap items-center gap-x-1 px-1.5 py-1">
+    <div className="@container border-b border-border/60 text-xs">
+      <div className="flex flex-wrap items-center gap-1 px-1.5 py-1">
         <Button
           variant="ghost"
           size="icon-micro"
@@ -334,67 +335,81 @@ function CommandRow({
         >
           {collapsed ? <ChevronRight /> : <ChevronDown />}
         </Button>
-        <div className="min-w-24 flex-1 overflow-x-auto font-mono" data-privacy="message">
-          <strong className="block whitespace-pre">{block.command}</strong>
-          <span className="block text-muted-foreground whitespace-nowrap" data-privacy="project">
-            {block.cwd}
-          </span>
-        </div>
+        <Tooltip>
+          <TooltipTrigger
+            render={<div className="min-w-0 flex-1 font-mono" data-privacy="message" />}
+          >
+            <strong className="block truncate">{block.command}</strong>
+            <span className="block truncate text-muted-foreground" data-privacy="project">
+              {block.cwd}
+            </span>
+          </TooltipTrigger>
+          <TooltipPopup variant="code">
+            <div className="max-w-96 whitespace-pre-wrap wrap-anywhere" data-privacy="message">
+              {block.command}
+            </div>
+            <div className="max-w-96 wrap-anywhere" data-privacy="project">
+              {block.cwd}
+            </div>
+          </TooltipPopup>
+        </Tooltip>
         <ResultLabel block={block} />
-        <Button
-          variant="ghost-muted"
-          size="icon-micro"
-          title={gt`Copy command`}
-          aria-label={gt`Copy command`}
-          onClick={() => copy(block.command)}
-        >
-          <Copy />
-        </Button>
-        <Button
-          variant="ghost-muted"
-          size="icon-micro"
-          disabled={!block.output}
-          title={gt`Copy output`}
-          aria-label={gt`Copy output`}
-          onClick={() => copy(block.output)}
-        >
-          <Files />
-        </Button>
-        <Button
-          variant="ghost-muted"
-          size="icon-micro"
-          title={gt`Find in commands`}
-          aria-label={gt`Find in commands`}
-          onClick={onSearch}
-        >
-          <Search />
-        </Button>
-        {failure && onEdit && (
+        <div className="flex w-full flex-wrap items-center justify-end gap-1 @lg:w-auto">
           <Button
-            variant="secondary"
-            size="micro"
-            onClick={() => attach(commandExcerpt(commandExcerptSource(block)), true)}
+            variant="ghost-muted"
+            size="icon-micro"
+            title={gt`Copy command`}
+            aria-label={gt`Copy command`}
+            onClick={() => copy(block.command)}
           >
-            <T>Attach to chat</T>
+            <Copy />
           </Button>
-        )}
-        {previous && (
           <Button
-            variant="ghost"
-            size="icon-xs"
-            title={gt`Review terminal excerpt`}
-            aria-label={gt`Review terminal excerpt`}
-            onClick={() => setRange(commandExcerptSource(block))}
+            variant="ghost-muted"
+            size="icon-micro"
+            disabled={!block.output}
+            title={gt`Copy output`}
+            aria-label={gt`Copy output`}
+            onClick={() => copy(block.output)}
           >
-            <SlidersHorizontal />
+            <Files />
           </Button>
-        )}
-        {!block.running && (
-          <Button variant="ghost" size="micro" onClick={onRerun}>
-            <RotateCw />
-            <T>Rerun</T>
+          <Button
+            variant="ghost-muted"
+            size="icon-micro"
+            title={gt`Find in commands`}
+            aria-label={gt`Find in commands`}
+            onClick={onSearch}
+          >
+            <Search />
           </Button>
-        )}
+          {failure && onEdit && (
+            <Button
+              variant="secondary"
+              size="micro"
+              onClick={() => attach(commandExcerpt(commandExcerptSource(block)), true)}
+            >
+              <T>Attach to chat</T>
+            </Button>
+          )}
+          {previous && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={gt`Review terminal excerpt`}
+              aria-label={gt`Review terminal excerpt`}
+              onClick={() => setRange(commandExcerptSource(block))}
+            >
+              <SlidersHorizontal />
+            </Button>
+          )}
+          {!block.running && (
+            <Button variant="ghost" size="micro" onClick={onRerun}>
+              <RotateCw />
+              <T>Rerun</T>
+            </Button>
+          )}
+        </div>
       </div>
       {!collapsed && block.output && <Output block={block} open={open} />}
       {range && <RangeDialog source={range} close={() => setRange(undefined)} apply={attach} />}

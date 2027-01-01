@@ -79,9 +79,13 @@ function redactTerminalText(text: string) {
       /(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*)[^\n]+/gi,
       "$1[REDACTED]",
     )
-    .replace(/(\b(?:bearer|basic)\s+)[^\s,;]+/gi, "$1[REDACTED]")
+    .replace(/(\b(?:bearer|basic)\s+)[^\s;]+/gi, "$1[REDACTED]")
     .replace(
-      /((?:^|[^\w])(?:--?)?[\w.-]{0,80}(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|credential|auth|pwd)["']?(?:[ \t]*[:=][ \t]*|[ \t]+))(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;&]+)/gi,
+      /((?:^|\s)(?:--(?:proxy-)?user(?:=|[ \t]+)|-[uU][ \t]*))(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|]+)/g,
+      "$1[REDACTED]",
+    )
+    .replace(
+      /((?:^|[^\w])(?:--?)?[\w.-]{0,80}(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|credential|auth|pwd)["']?(?:[ \t]*[:=][ \t]*|[ \t]+))(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|]+)/gi,
       "$1[REDACTED]",
     )
     .replace(/(:\/\/)[^/\s@]+@/g, "$1[REDACTED]@")
@@ -94,7 +98,12 @@ function redactTerminalText(text: string) {
 
 export function commandExcerptSource(block: CommandBlock) {
   // Redact the whole retained portion first: slicing a value off its key can hide its provenance.
-  const text = redactTerminalText(block.output.replace(/\n$/, ""));
+  const output = block.output.replace(/\n$/, "");
+  // A truncated key can start before the retained window. Hide the entire leading fragment.
+  const untrustedPrefix = block.partial
+    ? output.replace(/^[\s\S]*?-----END [\w ]*PRIVATE KEY-----/, "[REDACTED]")
+    : output;
+  const text = redactTerminalText(untrustedPrefix);
   const lines = text.length === 0 ? [] : text.split("\n");
   if (block.partial && lines.length) lines[0] = "[REDACTED]";
   const error = lines.findLastIndex((line) =>

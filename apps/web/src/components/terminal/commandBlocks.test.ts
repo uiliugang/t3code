@@ -29,7 +29,9 @@ describe("terminal command blocks", () => {
     const source = commandExcerptSource({
       ...block,
       cwd: "/tmp/secrets/DEMO_1/test",
-      command: block.command + " --password 'DEMO_2 spaces' --api-key=DEMO_3",
+      command:
+        block.command +
+        " --password 'DEMO_2 spaces' --api-key=DEMO_3 --user alice:DEMO_6 -u bob:DEMO_7 AUTH_TOKEN=pre,DEMO_8",
       output:
         block.output +
         "https://name:DEMO_4@example.org\n-----BEGIN PRIVATE KEY-----\nDEMO_5\n-----END PRIVATE KEY-----\n",
@@ -55,10 +57,15 @@ describe("terminal command blocks", () => {
     expect(commandExcerpt(line, 1, 1, 200)).toContain("characters 1–200 of 9000");
     expect(commandExcerpt(commandExcerptSource({ ...block, output: "" }))).toContain("No output");
     const partial = commandExcerpt(
-      commandExcerptSource({ ...block, output: "DEMO_67\nerror", partial: true }),
+      commandExcerptSource({
+        ...block,
+        output: "DEMO_67\nDEMO_68\n-----END PRIVATE KEY-----\nerror",
+        partial: true,
+      }),
     );
     expect(partial).toContain("total unknown");
-    expect(partial).not.toContain("DEMO_67");
+    expect(partial).not.toContain("DEMO_");
+    expect(partial).toContain("error");
   });
 
   it("uses only the command's own contiguous boundaries across attach, duplicate deltas and exit", () => {

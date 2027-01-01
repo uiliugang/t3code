@@ -107,12 +107,21 @@ export function commandNotifications(
           const { terminalId, lastLongCommand: result } = terminal;
           const key = JSON.stringify([terminal.threadId, terminalId]);
           next.set(key, result?.id);
-          if (!result || !previous?.has(key) || previous.get(key) === result.id) continue;
+          if (!result?.startedAt || !previous?.has(key) || previous.get(key) === result.id)
+            continue;
+          const since = getClientSettings().terminalCommandBlocksSince;
+          if (result.startedAt < since) continue;
           const ref = { environmentId, threadId: ThreadId.make(terminal.threadId) };
           if (foreground(ref, terminalId, active())) continue;
           void getMessages()
             .then((m) => {
-              if (!stop || !allowed() || foreground(ref, terminalId, active())) return;
+              if (
+                !stop ||
+                !allowed() ||
+                since !== getClientSettings().terminalCommandBlocksSince ||
+                foreground(ref, terminalId, active())
+              )
+                return;
               const number = terminalNumber(terminalId);
               const title = number ? m(msg`Terminal ${{ number }}`) : m(msg("Terminal"));
               const notification = new Notification(title, {
