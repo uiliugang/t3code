@@ -454,6 +454,37 @@ describe("thread outbox recovery rollback", () => {
     }),
   );
 
+  it.effect("restores per-root base refs with a rejected multi-repository worktree task", () =>
+    Effect.gen(function* () {
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({ messageId: "message-branches-restore", text: "multi repo task" }),
+        creation: {
+          projectId: ProjectId.make("project-1"),
+          workspaceMode: "worktree",
+          branch: "release",
+          worktreePath: null,
+          repositories: ["/api", "/docs"],
+          baseRefByRootId: { api: "main", docs: "release" },
+        },
+      };
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected by server")).toBe("restored");
+
+      expect(
+        composerDrafts.getComposerDraftSnapshot(`new-task:restored-${message.messageId}`)
+          .workspaceSelection,
+      ).toEqual({
+        mode: "worktree",
+        branch: "release",
+        worktreePath: null,
+        repositories: ["/api", "/docs"],
+        baseRefByRootId: { api: "main", docs: "release" },
+      });
+      expect(remainingMessages()).toEqual([]);
+    }),
+  );
+
   it.effect("rolls a failed recovery merge back so the retry cannot duplicate the text", () =>
     Effect.gen(function* () {
       const message = queuedMessage({ messageId: "message-restore", text: "queued text" });

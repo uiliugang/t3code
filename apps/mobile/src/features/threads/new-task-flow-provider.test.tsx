@@ -537,6 +537,90 @@ it("carries an explicit Bot supervision choice into the queued creation", async 
   expect(screen.current.buildPendingTaskMessage(metadata)?.creation?.botSupervision).toBe(true);
 });
 
+it("sends restored per-root base refs and drops them when the branch changes", async () => {
+  using screen = setup();
+  mocks.serverConfig.mockReturnValue({
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+      },
+    ],
+  });
+  const base = screen.projects[0]!;
+  const multiRoot: EnvironmentProject = {
+    ...base,
+    workspaceRoot: "/a",
+    workspaceConfig: {
+      version: 1,
+      roots: [
+        {
+          id: WorkspaceRootId.make("r1"),
+          alias: "api",
+          sourcePath: "/a/api",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+        {
+          id: WorkspaceRootId.make("r2"),
+          alias: "docs",
+          sourcePath: "/a/docs",
+          description: "",
+          defaultSelected: true,
+          accessIntent: "read_only",
+        },
+      ],
+    },
+  };
+  mocks.projects.mockReturnValue([multiRoot, ...screen.projects.slice(1)]);
+  const draftId = mocks.createDraft({
+    environmentId: multiRoot.environmentId,
+    projectId: multiRoot.id,
+  });
+  mocks.writeSettings(draftId, {
+    text: "Ship the multi-repository change",
+    modelSelection: { instanceId: "codex", model: "test-model" },
+    workspaceSelection: {
+      mode: "worktree",
+      branch: "release",
+      worktreePath: null,
+      repositories: ["/a/api", "/a/docs"],
+      baseRefByRootId: { r1: "main", r2: "release" },
+    },
+  });
+  await screen.render(true, undefined, draftId);
+  const metadata = {
+    commandId: "command-1",
+    messageId: "message-1",
+    threadId: "thread-1",
+    createdAt: "2026-10-26T00:00:00Z",
+  };
+
+  expect(screen.current.buildPendingTaskMessage(metadata)?.creation?.baseRefByRootId).toEqual({
+    r1: "main",
+    r2: "release",
+  });
+
+  act(() =>
+    screen.current.selectBranch({
+      name: "main",
+      current: true,
+      isDefault: true,
+      worktreePath: null,
+    }),
+  );
+  const next = screen.current.buildPendingTaskMessage(metadata);
+  expect(next?.creation?.branch).toBe("main");
+  expect(next?.creation?.baseRefByRootId).toBeUndefined();
+});
+
 it("owns a status stream only while the draft is active, retaining draft choices on reopen", async () => {
   using screen = setup();
   await screen.render(false);

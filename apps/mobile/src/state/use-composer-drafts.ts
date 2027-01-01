@@ -642,6 +642,8 @@ export interface ComposerDraftWorkspaceSelection {
    * server's default applies.
    */
   readonly repositories?: ReadonlyArray<string>;
+  /** Per-root base refs restored with a failed multi-repository task's selection. */
+  readonly baseRefByRootId?: Readonly<Record<string, string>>;
 }
 
 export type ComposerDraftSettingsUpdate = Pick<
@@ -664,6 +666,7 @@ const ComposerDraftWorkspaceSelectionSchema = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
   followsCurrentCheckout: Schema.optional(Schema.Boolean),
   repositories: Schema.optional(Schema.Array(Schema.String)),
+  baseRefByRootId: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
 const ComposerDraftProjectSchema = Schema.Struct({
@@ -2581,7 +2584,10 @@ export function retargetNewTaskDraft(
     const base = options?.keepWorktreeBase ? newWorktreeBase(workspaceSelection) : null;
     const keptWorkspaceSelection =
       options?.keepPullRequestWorkspace && workspaceSelection?.pullRequestReference !== undefined
-        ? { ...workspaceSelection, worktreePath: null }
+        ? (({ baseRefByRootId: _baseRefByRootId, ...rest }) => ({
+            ...rest,
+            worktreePath: null,
+          }))(workspaceSelection)
         : base !== null
           ? // Tracked repositories are paths on the old machine, so only the base goes along.
             {

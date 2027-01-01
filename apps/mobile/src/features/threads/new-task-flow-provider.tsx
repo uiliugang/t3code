@@ -190,6 +190,33 @@ export function branchBadgeLabel(
   return null;
 }
 
+/** Per-root base refs restored from a failed task, still matching the project's current roots. */
+function restoredPresetBaseRefs(
+  selection: ComposerDraftWorkspaceSelection,
+  roots: ReadonlyArray<{ readonly id: string; readonly defaultSelected?: boolean }> | undefined,
+): Readonly<Record<string, string>> | undefined {
+  const stored = selection.baseRefByRootId;
+  if (
+    stored === undefined ||
+    selection.mode !== "worktree" ||
+    selection.worktreePath !== null ||
+    !selection.branch?.trim() ||
+    !roots?.length
+  ) {
+    return undefined;
+  }
+  const selected = roots.filter((root) => root.defaultSelected !== false);
+  const candidates = selected.length > 0 ? selected : roots;
+  if (candidates.length < 2) return undefined;
+  const result: Record<string, string> = {};
+  for (const root of candidates) {
+    const branch = stored[root.id];
+    if (!branch?.trim()) return undefined;
+    result[root.id] = branch;
+  }
+  return result;
+}
+
 type NewTaskFlowContextValue = {
   readonly activeNewTask: { readonly pendingKey: string | null } | null;
   readonly projects: ReadonlyArray<EnvironmentProject>;
@@ -976,8 +1003,9 @@ export function NewTaskFlowProvider(
         newWorktreeBase(workspaceSelection) !== base
       )
         return;
+      const { baseRefByRootId: _baseRefByRootId, ...selection } = workspaceSelection;
       updateComposerDraftSettings(draftKey, {
-        workspaceSelection: { ...workspaceSelection, branch: null },
+        workspaceSelection: { ...selection, branch: null },
       });
     });
     return true;
@@ -1373,18 +1401,18 @@ export function NewTaskFlowProvider(
       currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
     });
     const presetBranches =
-      mode === "worktree" &&
-      !workspaceSelection.worktreePath &&
-      draft.preset?.workspace?.mode === "worktree" &&
-      draft.preset.workspace.branch === workspaceSelection?.branch
-        ? presetBaseRefByRootId(
-            {
-              workspace: "worktree",
-              branch: workspaceSelection?.branch ?? "",
-              branchesByRoot: draft.preset.branchesByRoot,
-            },
-            selectedProject.workspaceConfig?.roots,
-          )
+      mode === "worktree" && !workspaceSelection.worktreePath
+        ? draft.preset?.workspace?.mode === "worktree" &&
+          draft.preset.workspace.branch === workspaceSelection.branch
+          ? presetBaseRefByRootId(
+              {
+                workspace: "worktree",
+                branch: workspaceSelection.branch ?? "",
+                branchesByRoot: draft.preset.branchesByRoot,
+              },
+              selectedProject.workspaceConfig?.roots,
+            )
+          : restoredPresetBaseRefs(workspaceSelection, selectedProject.workspaceConfig?.roots)
         : undefined;
     return {
       environmentId: selectedProject.environmentId,

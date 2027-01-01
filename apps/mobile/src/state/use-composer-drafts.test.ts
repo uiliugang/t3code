@@ -1826,11 +1826,13 @@ describe("mobile composer drafts", () => {
       worktreePath: "/old-machine/worktrees/pr-42",
       startFromOrigin: false,
       pullRequestReference: "https://github.com/acme/repo/pull/42",
+      baseRefByRootId: { api: "main", docs: "release" },
     };
     updateComposerDraftSettings(key, { workspaceSelection: pullRequestSelection });
     retargetNewTaskDraft(key, from, { keepPullRequestWorkspace: true });
+    const { baseRefByRootId: _baseRefByRootId, ...pullRequestWorkspace } = pullRequestSelection;
     expect(getComposerDraftSnapshot(key).workspaceSelection).toEqual({
-      ...pullRequestSelection,
+      ...pullRequestWorkspace,
       worktreePath: null,
     });
     retargetNewTaskDraft(key, to);
@@ -1854,6 +1856,7 @@ describe("mobile composer drafts", () => {
         worktreePath: null,
         startFromOrigin: true,
         repositories: ["/old-machine/repo"],
+        baseRefByRootId: { api: "main", docs: "release" },
       },
     });
 
