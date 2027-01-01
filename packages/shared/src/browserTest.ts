@@ -132,7 +132,7 @@ export function appendBrowserTestReport(existing: string, report: string) {
   return existing ? `${existing}\n\n${report}` : report;
 }
 
-export function browserTestParameterDisplay(
+function browserTestParameterDisplay(
   test: BrowserTestDraft,
   input: Readonly<Record<string, string>>,
 ) {
@@ -157,7 +157,7 @@ const isSensitiveStep = (step: BrowserTestStep) =>
   step.value.includes("{{SECRET}}");
 
 /** Keeps secret inputs and sensitive evidence out of every report surface. */
-export function redactBrowserTestRun(run: BrowserTestRun): BrowserTestRun {
+function redactBrowserTestRun(run: BrowserTestRun): BrowserTestRun {
   const parameters = browserTestParameterDisplay(run.test, run.parameters);
   const runSensitive =
     run.test.parameters.some((parameter) => parameter.kind === "secret") ||
@@ -181,7 +181,7 @@ export function redactBrowserTestRun(run: BrowserTestRun): BrowserTestRun {
   };
 }
 
-export function browserTestStepState(
+function browserTestStepState(
   run: BrowserTestRun,
   index: number,
 ): "done" | "failed" | "pending" {

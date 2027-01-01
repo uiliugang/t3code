@@ -14,7 +14,7 @@ import {
 const parameterPattern = /\{\{([A-Za-z][A-Za-z0-9_]*)\}\}/g;
 const placeholderPattern = /\{\{[A-Za-z][A-Za-z0-9_]*\}\}/;
 
-export const stripTestPlaceholders = (value: string) => value.replace(parameterPattern, "param");
+const stripTestPlaceholders = (value: string) => value.replace(parameterPattern, "param");
 
 const placeholderNames = (value: string) =>
   Array.from(value.matchAll(/\{\{([A-Za-z][A-Za-z0-9_]*)\}\}/g), (match) => match[1] ?? "");
