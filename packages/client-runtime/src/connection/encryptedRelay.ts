@@ -237,6 +237,7 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
           socket: reply.socket,
           authSessionState: {
             authenticated: true,
+            ...(reply.sessionId ? { sessionId: reply.sessionId } : {}),
             auth: reply.auth,
             ...authScopeResponse(reply.scopes),
             expiresAt: reply.expiresAt,

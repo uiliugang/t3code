@@ -22,6 +22,7 @@ import { Switch } from "../ui/switch";
 import { RemoteBrowsingSettings } from "./RemoteBrowsingSettings";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
+import { PersonalPromptsRow } from "./PersonalPromptsRow";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -52,6 +53,7 @@ export function LabsSettingsPanel() {
         <RemoteBrowsingSettings />
         <ParallelEditWarningsRow />
         <MeituanIntegrationBetaRow />
+        <PersonalPromptsRow />
       </SettingsSection>
     </SettingsPageContainer>
   );

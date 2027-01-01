@@ -668,6 +668,7 @@ const clientSettingsBaseFields = {
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
   wordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   broadcastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  personalPromptsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 };
 
@@ -3479,6 +3480,7 @@ export const ClientSettingsPatch = Schema.Struct({
   language: Schema.optionalKey(Schema.String),
   wordWrap: Schema.optionalKey(Schema.Boolean),
   broadcastMode: Schema.optionalKey(Schema.Boolean),
+  personalPromptsEnabled: Schema.optionalKey(Schema.Boolean),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

@@ -14,6 +14,11 @@ import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferenc
 import type { ComposerAttachmentInsertion } from "../composerAttachmentInsertion";
 import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
 import { useOwnerWindow } from "../../lib/ownerWindow";
+import { getClientSettings } from "../../hooks/useSettings";
+import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { registerCommands } from "../../shortcuts/dispatcher";
+import { isComposerBehindModal } from "./composerFocusRedirect";
+import { isSideChatShortcutTarget } from "./useChatShortcuts";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 import {
   draftRuntimeModeLimitsInstance,
@@ -399,6 +404,7 @@ import {
   readEnvironmentScope,
   readPreparedConnection,
   useEnvironmentScope,
+  useEnvironmentSessionId,
 } from "../../state/session";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { useComposerRestingTransition } from "./useComposerRestingTransition";
@@ -712,6 +718,7 @@ const buildComposerSkillSessionKey = (
   composerSessionKey: string,
 ): string => `${environmentId}:${gitCwd ?? ""}:${composerSessionKey}`;
 
+const PersonalPromptDialog = lazy(() => import("./PersonalPromptDialog"));
 const LazyComposerAddProviderDialog = lazy(() =>
   import("./ComposerAddProviderDialog").then((module) => ({
     default: module.ComposerAddProviderDialog,
@@ -3758,6 +3765,96 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return { start: cursor, end: cursor };
   };
 
+  const historySession = useEnvironmentSessionId(
+    settings.personalPromptsEnabled ? environmentId : null,
+  );
+  const historyEnabled =
+    settings.personalPromptsEnabled &&
+    !hiddenThread &&
+    canOperateThread &&
+    canInsertComposerText &&
+    !isEditingQueuedMessage &&
+    pendingUserInputs.length === 0 &&
+    !!activeProjectId &&
+    !!historySession &&
+    config?.environment.capabilities.personalPrompts === true;
+  const [picker, setPicker] = useState<{
+    key: string;
+    sessionId: string;
+    projectId: ProjectId;
+    environmentId: EnvironmentId;
+    draft: string;
+    valid: () => boolean;
+    at: number;
+  } | null>(null);
+  if (
+    picker &&
+    (!historyEnabled ||
+      picker.sessionId !== historySession ||
+      picker.projectId !== activeProjectId ||
+      picker.environmentId !== environmentId ||
+      picker.key !== composerDraftTargetKey)
+  ) {
+    setPicker(null);
+  }
+  const openHistory = useStableCallback(() => {
+    if (
+      !historyEnabled ||
+      !activeProjectId ||
+      !historySession ||
+      picker ||
+      !getClientSettings().personalPromptsEnabled ||
+      isRevertingCheckpointRef.current
+    )
+      return;
+    const snapshot = getComposerDraft(composerDraftTarget);
+    const draft = promptRef.current;
+    const selection = readLiveComposerSelection();
+    closeStashMenu();
+    setPicker({
+      key: composerDraftTargetKey,
+      projectId: activeProjectId,
+      environmentId,
+      sessionId: historySession,
+      draft,
+      at: Math.max(selection.start, selection.end),
+      valid: () =>
+        composerMountedRef.current &&
+        composerDraftTargetKeyRef.current === composerDraftTargetKey &&
+        getClientSettings().personalPromptsEnabled &&
+        !isRevertingCheckpointRef.current &&
+        getComposerDraft(composerDraftTarget) === snapshot &&
+        promptRef.current === draft &&
+        composerEditorRef.current?.readSnapshot().value === draft,
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register only in the current composer's window while the experiment is available
+  useEffect(() => {
+    if (!historyEnabled || picker) return;
+    return registerCommands(
+      {
+        "composer.promptHistory": (event) => {
+          if (
+            event.repeat ||
+            event.isComposing ||
+            event.keyCode === 229 ||
+            isCommandPaletteOpen(view) ||
+            isComposerBehindModal(view.document, { embedded: backgroundThread })
+          )
+            return false;
+          event.preventDefault();
+          event.stopPropagation();
+          openHistory();
+        },
+      },
+      {
+        view,
+        capture: true,
+        when: (event) => isSideChatShortcutTarget(event.target) === backgroundThread,
+      },
+    );
+  }, [historyEnabled, picker, backgroundThread, view, openHistory]);
+
   const insertComposerText = (
     text: string,
     /** A number is an expanded prompt offset. */
@@ -5184,10 +5281,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       />
     ) : null;
   const composerAttachButton =
-    showComposerAttachAction && !speechInput.freezesEditor ? (
+    (showComposerAttachAction || historyEnabled) && !speechInput.freezesEditor ? (
       <ComposerAttachButton
-        onOpenPicker={() => composerAttachInputRef.current?.click()}
-        onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
+        onOpenPicker={
+          showComposerAttachAction ? () => composerAttachInputRef.current?.click() : undefined
+        }
+        onPromptHistory={historyEnabled ? openHistory : undefined}
+        onPickFolder={
+          showComposerAttachAction && canPickLocalFolder ? pickComposerFolderStable : undefined
+        }
         onAddSecret={
           canStorePastedSecrets && !requiresSelections ? () => openAddSecret() : undefined
         }
@@ -5840,6 +5942,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   return (
     <>
       {composerForm}
+      {picker && historyEnabled ? (
+        <Suspense fallback={null}>
+          <PersonalPromptDialog
+            target={picker}
+            onClose={() => {
+              setPicker(null);
+              view.requestAnimationFrame(() => {
+                if (picker.valid()) composerEditorRef.current?.focus();
+              });
+            }}
+            onInsert={(body) => {
+              if (!picker.valid() || !applyPromptReplacementStable(picker.at, picker.at, body))
+                return false;
+              setPicker(null);
+              return true;
+            }}
+          />
+        </Suspense>
+      ) : null}
       {addingSecret ? (
         <AddSecretDialog
           environmentId={environmentId}

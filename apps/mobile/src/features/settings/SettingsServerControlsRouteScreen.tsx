@@ -32,7 +32,8 @@ import {
 } from "../threads/thread-settings-options";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
-import { BranchNamingSettings } from "./components/BranchNamingSettings";
+import { BranchNamingSettings, WorktreeLocationSettings } from "./components/BranchNamingSettings";
+import { WorktreeCleanupSettings } from "./components/WorktreeCleanupSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -73,7 +74,6 @@ import {
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
 import { useUiTranslation } from "../../lib/useUiTranslation";
-import { mergedWorktreeCleanupState } from "@t3tools/shared/projectSettings";
 import { ManagedWorktreesSection } from "./ManagedWorktreesSection";
 import { SourceControlToolsSection } from "./components/SourceControlToolsSection";
 
@@ -123,7 +123,7 @@ const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
   maintenance: msg("Storage & maintenance"),
 };
 
-const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
+const BASE_PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
   threads: [
     "defaultModelSelection",
     "threadTitleInstructions",
@@ -442,17 +442,48 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const [pendingWrites, setPendingWrites] = useState(0);
   const writeInFlight = useRef(false);
   // Closing views can save after controls disable; queue those patches behind the pending write.
-  const queuedPatch = useRef<{ key: string; patch: ServerSettingsPatch } | null>(null);
-  const targetsKey = targets
-    .map((target) => `${target.environment.environmentId}:${target.projectId}`)
-    .join(",");
+  const queuedPatch = useRef<{
+    key: string;
+    patch: ServerSettingsPatch;
+    settle: (saved: boolean) => void;
+  } | null>(null);
+  const scopeKey = (entries: readonly ScopedMobileSettingsTarget[]) =>
+    JSON.stringify(
+      entries.map(({ environment, projectId }) => [environment.environmentId, projectId]),
+    );
+  const targetsKey = scopeKey(targets);
+  const discardNaming = useRef<(() => void) | null>(null);
+  const [clearingOverrides, setClearingOverrides] = useState(false);
   const [pendingTargets, setPendingTargets] = useState<
     readonly ScopedMobileSettingsTarget[] | null
   >(null);
   const canWriteSettings =
     targets.length > 0 &&
+    (props.page !== "worktrees" ||
+      !projectSelected ||
+      targets.every(
+        ({ environment }) =>
+          environment.serverConfig.environment.capabilities.projectSettingsOverrides === true,
+      )) &&
     targets.every((target) => writableEnvironments.has(target.environment.environmentId));
-  const displayTargets = pendingWrites > 0 && pendingTargets !== null ? pendingTargets : targets;
+  const savingSelection = pendingTargets !== null && scopeKey(pendingTargets) === targetsKey;
+  const displayTargets = pendingWrites > 0 && savingSelection ? pendingTargets : targets;
+  const PAGE_PROJECT_KEYS =
+    props.page === "worktrees" && projectSelected
+      ? {
+          ...BASE_PAGE_PROJECT_KEYS,
+          worktrees: BASE_PAGE_PROJECT_KEYS.worktrees.filter(
+            (key) =>
+              !managedSettingReason(targets, [key], m) &&
+              (key !== "worktreeCleanup" ||
+                targets.every(
+                  ({ environment }) =>
+                    environment.serverConfig.environment.capabilities.projectWorktreeCleanup ===
+                    true,
+                )),
+          ),
+        }
+      : BASE_PAGE_PROJECT_KEYS;
   const hasConnectedSelection = targets.length > 0;
   const resetKeys =
     props.page === "threads" && projectSelected
@@ -468,20 +499,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const reference = displayTargets[0] ?? null;
   const uniform = <K extends keyof ServerSettings>(key: K) =>
     uniformMobileSetting(displayTargets, key);
-  const mergedCleanup = reference === null ? null : mergedWorktreeCleanupState(reference.settings);
-  const mergedCleanupMixed =
-    mergedCleanup === null ||
-    mergedCleanup.mixed ||
-    displayTargets.some((target) => {
-      const state = mergedWorktreeCleanupState(target.settings);
-      return state.mixed || state.checked !== mergedCleanup.checked;
-    });
-  const mergedCleanupSupported = displayTargets.every(
-    ({ environment }) =>
-      environment.serverConfig.environment.capabilities.storageCleanup === true &&
-      (!projectSelected ||
-        environment.serverConfig.environment.capabilities.projectWorktreeCleanup === true),
-  );
+  const offersLocation =
+    props.page === "worktrees" &&
+    !projectSelected &&
+    targets.every(
+      ({ environment }) =>
+        environment.serverConfig.environment.capabilities.worktreesDirectory === true,
+    );
   // `uniform` folds a real null into "mixed"; nullable keys need the distinction.
   const isMixed = (key: keyof ServerSettings) =>
     reference === null ||
@@ -490,30 +514,53 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const refreshTools = useAtomCommand(sourceControlEnvironment.refreshTools, {
     reportFailure: false,
   });
-  const write = (patch: ServerSettingsPatch, onSaved?: () => void) => {
-    if (writeInFlight.current) {
-      const queued = queuedPatch.current;
-      queuedPatch.current = {
-        key: targetsKey,
-        patch: queued?.key === targetsKey ? { ...queued.patch, ...patch } : patch,
-      };
-      return;
-    }
+  const write = async (patch: ServerSettingsPatch, onSaved?: () => void): Promise<boolean> => {
     if (
-      !hasConnectedSelection ||
+      !canWriteSettings ||
       !targets.every((target) =>
         readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
-      )
+      ) ||
+      (patch.worktreesDirectory !== undefined && !offersLocation) ||
+      (props.page === "worktrees" &&
+        managedSettingReason(
+          targets,
+          Object.keys(patch).flatMap((key) =>
+            key === "storageCleanup"
+              ? [
+                  "worktreeCleanup",
+                  ...Object.keys(patch.storageCleanup ?? {}).map(
+                    (rule) => `storageCleanup.${rule}`,
+                  ),
+                ]
+              : [key],
+          ),
+          m,
+        ))
     )
-      return;
+      return false;
+    if (writeInFlight.current) {
+      const queued = queuedPatch.current;
+      if (queued && queued.key !== targetsKey) return false;
+      return new Promise((resolve) => {
+        queuedPatch.current = {
+          key: targetsKey,
+          patch: { ...queued?.patch, ...patch },
+          settle: (saved) => {
+            queued?.settle(saved);
+            resolve(saved);
+          },
+        };
+      });
+    }
     const writes = planServerSettingsWrites(targets, projectSelected, patch);
-    if (writes.length === 0) return;
+    if (writes.length === 0) return false;
     writeInFlight.current = true;
     setPendingTargets(targets);
     setPendingWrites((count) => count + 1);
-    void writeSettings(targets, writes)
-      .then(() => {
-        onSaved?.();
+    return writeSettings(targets, writes)
+      .then((saved) => {
+        if (saved) onSaved?.();
+        return saved;
       })
       .finally(() => {
         writeInFlight.current = false;
@@ -523,10 +570,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         queuedPatch.current = null;
         // These targets may not show this write yet, so send it again with the
         // queued patch; project overrides are replaced whole.
-        if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
+        if (queued?.key === targetsKey) {
+          void write({ ...patch, ...queued.patch }).then(queued.settle);
+        } else queued?.settle(false);
       });
   };
   const clearProjectOverrides = () => {
+    if (props.page === "worktrees" && !canWriteSettings) return;
     if (
       writeInFlight.current ||
       !canClearOverrides ||
@@ -537,12 +587,16 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       return;
     const writes = planMobileScopedSettingsClear(targets, resetKeys);
     if (writes.length === 0) return;
+    discardNaming.current?.();
+    setClearingOverrides(true);
     writeInFlight.current = true;
     setPendingTargets(targets);
     setPendingWrites((count) => count + 1);
     void writeSettings(targets, writes).finally(() => {
       writeInFlight.current = false;
       // Resending a draft over these pre-clear targets would undo the clear.
+      setClearingOverrides(false);
+      queuedPatch.current?.settle(false);
       queuedPatch.current = null;
       setPendingTargets(null);
       setPendingWrites((count) => count - 1);
@@ -550,6 +604,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   };
   const disabled = !canWriteSettings || pendingWrites > 0 || !hasConnectedSelection;
   const managed = (...keys: string[]) => managedSettingReason(targets, keys, m);
+  const textDisabledFor = (
+    key: "worktreesDirectory" | "branchNamePrefix" | "branchNameInstructions",
+  ) =>
+    !canWriteSettings ||
+    clearingOverrides ||
+    (pendingWrites > 0 && !savingSelection) ||
+    managed(key) !== undefined;
   // A locked row keeps its explanation and says who manages it.
   const managedSubtitle = (key: string, subtitle: string) => {
     const reason = managed(key);
@@ -904,6 +965,16 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
 
             {props.page === "worktrees" ? (
               <>
+                {offersLocation ? (
+                  <WorktreeLocationSettings
+                    key={`location:${targetsKey}`}
+                    directory={uniform("worktreesDirectory")}
+                    targets={targets}
+                    disabled={textDisabledFor("worktreesDirectory")}
+                    managed={managed("worktreesDirectory")}
+                    onChange={write}
+                  />
+                ) : null}
                 <SettingsSection
                   title={t("Branches")}
                   footer={t(
@@ -1024,30 +1095,26 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 </SettingsSection>
                 <BranchNamingSettings
                   key={targetsKey}
+                  discardRef={discardNaming}
+                  projectSelected={projectSelected}
                   mode={uniform("branchNamingMode")}
                   prefix={uniform("branchNamePrefix")}
                   instructions={uniform("branchNameInstructions")}
                   disabled={{
                     mode: disabledFor("branchNamingMode"),
-                    prefix: disabledFor("branchNamePrefix"),
-                    instructions: disabledFor("branchNameInstructions"),
+                    prefix: textDisabledFor("branchNamePrefix"),
+                    instructions: textDisabledFor("branchNameInstructions"),
                   }}
                   onChange={write}
                 />
-                <SettingsSection title={t("Cleanup")}>
-                  <SettingsSwitchRow
-                    icon="trash"
-                    label={t("Automatically delete merged branches and worktrees")}
-                    subtitle={t(
-                      mergedCleanupSupported
-                        ? "Automatically remove local branches and worktrees merged into main or master, and worktrees whose pull request is merged into the default branch. Keeps project checkouts, uncommitted changes, locked worktrees, active work, and remote branches."
-                        : "Update the selected environments to use storage cleanup, or choose a machine that supports it.",
-                    )}
-                    value={mergedCleanupMixed ? null : (mergedCleanup?.checked ?? false)}
-                    disabled={disabledFor("autoDeleteMergedBranches") || !mergedCleanupSupported}
-                    onValueChange={(value) => write({ autoDeleteMergedBranches: value })}
-                  />
-                </SettingsSection>
+                <WorktreeCleanupSettings
+                  key={`cleanup:${targetsKey}`}
+                  targets={displayTargets}
+                  projectSelected={projectSelected}
+                  disabled={disabled}
+                  managed={managed}
+                  write={write}
+                />
                 {selectedTargets.map((environment) => (
                   <ManagedWorktreesSection
                     key={`${environment.environmentId}:${selectedProjectKey}`}

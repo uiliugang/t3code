@@ -49,7 +49,7 @@ import {
   resolveGitCommonDir,
   trackDescendantProcessGroups,
   withBrowserTestLock,
-  withCheckLock,
+  makeCheckLock,
 } from "./check-changed-lock.ts";
 
 const GiB = 1024 ** 3;
@@ -923,6 +923,12 @@ export const checkChangedCommand = Command.make(
       ),
       Flag.optional,
     ),
+    lockTimeout: Flag.Int("lock-timeout").pipe(
+      Flag.withDescription(
+        "Seconds to wait for the repository lock before giving up, independent of --timeout. Also CHECK_CHANGED_LOCK_TIMEOUT. Defaults to 900.",
+      ),
+      Flag.optional,
+    ),
     compact: Flag.Boolean("compact").pipe(
       Flag.withDescription(
         "Print step output only for failing or timed-out steps, plus the summary and cache status.",
@@ -938,6 +944,15 @@ export const checkChangedCommand = Command.make(
   },
   (input) =>
     Effect.gen(function* () {
+      const waitTimeout = yield* override(
+        "lock-timeout",
+        input.lockTimeout,
+        "CHECK_CHANGED_LOCK_TIMEOUT",
+      );
+      const withCheckLock = makeCheckLock({
+        waitTimeoutSeconds: Option.getOrElse(waitTimeout, () => 900),
+        compact: input.compact,
+      });
       const path = yield* Path.Path;
       const root = yield* path.fromFileUrl(new URL("..", import.meta.url));
       const commonDir = yield* resolveGitCommonDir(root, "check:changed");
@@ -951,6 +966,7 @@ export const checkChangedCommand = Command.make(
         checkChanged({ ...input, commonDir, locked: true }),
       );
     }).pipe(
+      Effect.catchTags({ CheckLockTimeout: (error) => Effect.fail(error.message) }),
       Effect.catch((message) => Console.error(message).pipe(Effect.as(false))),
       // exitCode, not a failed exit: runMain calls process.exit() on failure, and
       // piped stdout is asynchronous on macOS, so it would cut off step output.

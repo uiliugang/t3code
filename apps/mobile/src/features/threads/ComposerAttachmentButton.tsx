@@ -13,6 +13,7 @@ export function ComposerAttachmentButton(props: {
   readonly onPickFiles?: () => Promise<void>;
   /** Present when the environment can keep a key out of chat. */
   readonly onAddSecret?: () => void;
+  readonly onPromptHistory?: (() => void) | undefined;
 }) {
   const { camera, takePhoto } = useComposerCamera();
 
@@ -27,6 +28,7 @@ export function ComposerAttachmentButton(props: {
         onPickMedia={props.onPickMedia}
         onPickFiles={props.onPickFiles}
         onAddSecret={props.onAddSecret}
+        onPromptHistory={props.onPromptHistory}
       >
         {props.children}
       </ComposerAttachmentTrigger>
