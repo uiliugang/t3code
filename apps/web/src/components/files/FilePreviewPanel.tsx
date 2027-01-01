@@ -206,6 +206,7 @@ interface FilePreviewPanelProps {
   /** Shown over the chat to read one file: the explorer starts closed. */
   dialog?: boolean;
   composerDraftTarget: ScopedThreadRef | DraftId;
+  panelOwner?: ScopedThreadRef | undefined;
   keybindings: ResolvedKeybindingsConfig;
   availableEditors: ReadonlyArray<EditorId>;
   openInShortcutEnabled: boolean;
@@ -1020,8 +1021,13 @@ function WorkspaceSourcePreview({
   return <SourceFilePreview {...props} name={name} text={text} cacheKey={cacheKey} />;
 }
 
-function useTraceFile(target: ScopedThreadRef | DraftId, cwd: string, path: string) {
-  const trace = useTraceCode(typeof target === "string" ? null : target);
+function useTraceFile(
+  target: ScopedThreadRef | DraftId,
+  cwd: string,
+  path: string,
+  panelOwner?: ScopedThreadRef,
+) {
+  const trace = useTraceCode(typeof target === "string" ? null : target, panelOwner);
   return trace
     ? ({ startLine, endLine, contents }: ReadOnlySourceQuoteSelection) =>
         void trace({
@@ -1041,6 +1047,7 @@ interface EditableFileSurfaceProps {
   cwd: string;
   relativePath: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
+  panelOwner?: ScopedThreadRef | undefined;
   contents: string;
   resolvedTheme: "light" | "dark";
   revealRequestId: number;
@@ -1061,6 +1068,7 @@ function EditableFileSurface({
   cwd,
   relativePath,
   composerDraftTarget,
+  panelOwner,
   contents,
   resolvedTheme,
   revealRequestId,
@@ -1202,7 +1210,7 @@ function EditableFileSurface({
     });
   };
 
-  const traceFile = useTraceFile(composerDraftTarget, cwd, relativePath);
+  const traceFile = useTraceFile(composerDraftTarget, cwd, relativePath, panelOwner);
   const currentContents = () =>
     editorRef.current?.getText() ?? editedContents ?? externalFile.contents;
 
@@ -1605,6 +1613,7 @@ function FilePreviewPanelContent({
   threadRef,
   dialog = false,
   composerDraftTarget,
+  panelOwner,
   keybindings,
   availableEditors,
   openInShortcutEnabled,
@@ -1648,7 +1657,7 @@ function FilePreviewPanelContent({
   const fileTreeLayout = useClientSettings((settings) => settings.fileTreeLayout);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
-  const traceFile = useTraceFile(composerDraftTarget, cwd, relativePath ?? "");
+  const traceFile = useTraceFile(composerDraftTarget, cwd, relativePath ?? "", panelOwner);
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
@@ -2423,6 +2432,7 @@ function FilePreviewPanelContent({
                   cwd={cwd}
                   relativePath={relativePath}
                   composerDraftTarget={composerDraftTarget}
+                  panelOwner={panelOwner}
                   contents={file.data.contents}
                   resolvedTheme={resolvedTheme}
                   revealRequestId={revealRequestId}

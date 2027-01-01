@@ -250,6 +250,7 @@ interface DiffPanelProps {
    * passes its own thread: the route names the main window's, and a thread pop-out is off it.
    */
   threadRef: ScopedThreadRef | null;
+  panelOwner?: ScopedThreadRef;
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
   /** Routes file opens into the host panel with the peer thread's workspace isolated. */
@@ -260,6 +261,7 @@ interface DiffPanelProps {
 export default function DiffPanel({
   mode = "inline",
   threadRef,
+  panelOwner,
   composerDraftTarget,
   workspaceMutationId,
   onOpenFile,
@@ -355,7 +357,7 @@ export default function DiffPanel({
     activeThread?.environmentId ?? null,
     serverConfig?.availableEditors ?? [],
   );
-  const traceCode = useTraceCode(threadRef);
+  const traceCode = useTraceCode(threadRef, panelOwner);
   const getDiffFileContents = useAtomCommand(reviewEnvironment.diffFileContents);
   const atomRegistry = useContext(RegistryContext);
   const gitStatusScopeKey =

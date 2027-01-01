@@ -188,6 +188,7 @@ export function RightPanelSurfaceContent(props: {
           key={scopedThreadKey(externalDiffSourceRef ?? threadRef)}
           mode="embedded"
           threadRef={diffThreadRef}
+          panelOwner={threadRef}
           composerDraftTarget={diffComposerDraftTarget}
           workspaceMutationId={diffWorkspaceRevision}
           onOpenFile={
@@ -517,6 +518,7 @@ export function RightPanelSurfaceContent(props: {
                 cwd={cwd ?? ""}
                 projectName={filePanelProjectName}
                 threadRef={fileThreadRef}
+                panelOwner={threadRef}
                 composerDraftTarget={externalFileSourceRef ?? props.composerDraftTarget}
                 keybindings={props.keybindings}
                 availableEditors={fileAvailableEditors}

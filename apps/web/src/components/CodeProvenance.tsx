@@ -19,7 +19,7 @@ import {
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
 import { useGT } from "gt-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -28,7 +28,9 @@ import {
   canReadSource,
   closeTrace,
   evidenceDigest,
-  matchesSource,
+  useVerifySource,
+  useCitationVersion,
+  useTraceCurrent,
   provenanceEnabled,
   setQuotes,
   updateTrace,
@@ -71,6 +73,8 @@ function sourceCitation(
   const { input, session, result } = trace;
   const revision = result!.revision;
   return {
+    ref: trace.ref,
+    repositoryPath: trace.repositoryPath ?? null,
     input,
     session,
     revision,
@@ -104,23 +108,31 @@ function Quote({
   text: string;
 }) {
   const gt = useGT();
-  const key = scopedThreadKey(trace.ref);
+  const key = scopedThreadKey(trace.owner);
+  const verify = useVerifySource();
   return (
     <Button
       type="button"
       size="sm"
       variant="ghost"
-      onClick={() => {
+      onClick={async () => {
+        const item = sourceCitation(trace, source, text);
+        if (!(await verify(item, trace.controller.signal))) {
+          if (!trace.controller.signal.aborted) closeTrace();
+          return;
+        }
         if (
           trace.controller.signal.aborted ||
-          !provenanceEnabled() ||
-          !canReadSource(trace.ref, "runId" in source) ||
-          !readEnvironmentScope(trace.ref.environmentId, AuthOrchestrationOperateScope)
+          !readEnvironmentScope(trace.owner.environmentId, AuthOrchestrationOperateScope)
         )
           return;
         const items = useProvenance.getState().quotes[key] ?? [];
-        const item = sourceCitation(trace, source, text);
-        if (!items.some((existing) => existing.text === item.text))
+        if (
+          !items.some(
+            (existing) =>
+              existing.text === item.text && existing.ref.environmentId === item.ref.environmentId,
+          )
+        )
           setQuotes(key, [...items, item]);
         updateTrace(trace, { minimized: true });
       }}
@@ -242,19 +254,15 @@ function TurnEvidence({
   ]);
   const summary = useProvenance((state) => state.summaries.get(summaryKey));
   const setSummary = (value: string) => rememberSummary(summaryKey, value);
-  const request = useAtomCommand(reviewEnvironment.codeProvenance, { reportFailure: false });
+  const verifySource = useVerifySource();
   const candidate = gt`Candidate · ${{ title: turn.title }} · Turn ${{ number: turn.ordinal }} · L${{ lines: turn.lines.join(", ") }}`;
   const source = scopeThreadRef(ref.environmentId, turn.threadId);
   const live = () => provenanceEnabled() && !controller.signal.aborted && canReadSource(ref, true);
   const verify = async () => {
     if (!live()) return false;
-    const result = await request(
-      { environmentId: ref.environmentId, input: trace.input },
-      { signal: controller.signal },
-    );
-    if (!live()) return false;
-    if (result._tag === "Success" && matchesSource(sourceCitation(trace, turn, ""), result.value))
-      return true;
+    if (await verifySource(sourceCitation(trace, turn, ""), controller.signal)) return true;
+    if (controller.signal.aborted) return false;
+    closeTrace();
     toastManager.add({
       type: "warning",
       title: gt`The original discussion could not be located. Select the code again.`,
@@ -343,7 +351,7 @@ function TurnEvidence({
         onClick={async () => {
           if (!(await verify())) return;
           useDiffPanelStore.getState().selectTurn(source, turn.runId, trace.input.path);
-          useRightPanelStore.getState().openThreadDiff(ref, source);
+          useRightPanelStore.getState().openThreadDiff(trace.owner, source);
           updateTrace(trace, { minimized: true });
         }}
       >{gt`Open turn diff`}</Button>
@@ -381,7 +389,9 @@ function TurnEvidence({
                 if (!(await verify())) return;
                 if (message.role === "user") {
                   updateTrace(trace, { minimized: true });
-                  useRightPanelStore.getState().openThread(ref, source.threadId);
+                  useRightPanelStore
+                    .getState()
+                    .openThread(trace.owner, source.threadId, source.environmentId);
                   openThreadFindOnQuery(
                     scopedThreadKey(source),
                     findForMessageMatch(
@@ -459,7 +469,7 @@ function Results({
 }) {
   const gt = useGT();
   const { ref, input, result } = trace;
-  const retry = useTraceCode(ref);
+  const retry = useTraceCode(ref, trace.owner);
   const side =
     input.side === "file" ? gt`Workspace` : input.side === "old" ? gt`Old side` : gt`New side`;
   const view = useOwnerWindow();
@@ -469,7 +479,7 @@ function Results({
         type="button"
         variant="outline"
         size="sm"
-        onClick={() => updateTrace(trace, { minimized: false })}
+        onClick={() => void retry?.(input, trace.repositoryPath)}
       >{gt`Change source`}</Button>
     );
   return createPortal(
@@ -499,9 +509,11 @@ function Results({
         {input.side === "old" && input.version.kind === "commit" ? (
           <div>{gt`Compared with ${{ sha: input.version.sha }} after the change.`}</div>
         ) : null}
-        <pre className="max-h-56 overflow-auto rounded bg-muted p-2" data-privacy="message">
-          {input.lines.join("\n")}
-        </pre>
+        {result && !result.stale ? (
+          <pre className="max-h-56 overflow-auto rounded bg-muted p-2" data-privacy="message">
+            {input.lines.join("\n")}
+          </pre>
+        ) : null}
         {trace.error || result?.stale ? (
           <div>
             {result?.stale
@@ -540,7 +552,7 @@ function Results({
                       useDiffPanelStore
                         .getState()
                         .selectCommit(ref, sha, { repositoryPath: trace.repositoryPath ?? null });
-                      useRightPanelStore.getState().openThreadDiff(ref, ref);
+                      useRightPanelStore.getState().openThreadDiff(trace.owner, ref);
                       updateTrace(trace, { minimized: true });
                     }}
                   >
@@ -573,6 +585,102 @@ function Results({
   );
 }
 
+function CurrentResults({ trace, editable }: { trace: Trace; editable: boolean }) {
+  const { environmentId } = trace.ref;
+  const session = useEnvironmentSessionId(environmentId);
+  const files = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const history = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+  const current = useTraceCurrent(trace);
+  const valid =
+    files &&
+    current &&
+    trace.session === session &&
+    (history || (trace.input.version.kind !== "turn" && !trace.result?.turns.length));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Retire in-flight source requests on shell removal, session replacement or revocation.
+  useEffect(() => {
+    if (!valid && useProvenance.getState().current === trace) closeTrace();
+  }, [trace, valid]);
+  return valid ? <Results trace={trace} history={history} editable={editable} /> : null;
+}
+
+function CitationPreview({ quote }: { quote: Citation }) {
+  const gt = useGT();
+  const verify = useVerifySource();
+  const [status, setStatus] = useState<"closed" | "checking" | "open" | "unavailable">("closed");
+  return (
+    <div className="min-w-0 flex-1 p-1">
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        aria-expanded={status === "open"}
+        disabled={status === "checking"}
+        onClick={async () => {
+          if (status === "open") return setStatus("closed");
+          setStatus("checking");
+          setStatus((await verify(quote)) ? "open" : "unavailable");
+        }}
+      >
+        <span className="truncate">
+          {quote.input.path} · L{quote.input.startLine}
+        </span>
+      </Button>
+      {status === "unavailable" ? <p role="status">{gt`Source unavailable`}</p> : null}
+      {status === "open" ? (
+        <pre
+          className="max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere"
+          data-privacy="message"
+        >
+          {quote.text.split("\n", 1)[0]}
+          {"\n"}
+          {quote.preview}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
+
+function DraftQuote({
+  thread,
+  quote,
+  remove,
+}: {
+  thread: ScopedThreadRef;
+  quote: Citation;
+  remove: () => void;
+}) {
+  const gt = useGT();
+  const { environmentId } = quote.ref;
+  const session = useEnvironmentSessionId(environmentId);
+  const files = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const history = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+  const version = useCitationVersion(quote);
+  const reopen = useTraceCode(quote.ref, thread);
+  const allowed =
+    reopen &&
+    files &&
+    session === quote.session &&
+    (history || (!("runId" in quote.source) && quote.input.version.kind !== "turn"));
+  return (
+    <div className="flex items-start gap-1 rounded border bg-background p-1 text-xs">
+      {allowed ? (
+        <>
+          <CitationPreview key={version} quote={quote} />
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => void reopen(quote.input, quote.repositoryPath)}
+          >{gt`View source`}</Button>
+        </>
+      ) : (
+        gt`Source unavailable`
+      )}
+      <Button type="button" size="sm" variant="ghost" onClick={remove}>{gt`Remove`}</Button>
+    </div>
+  );
+}
+
 export function ProvenanceDock({
   thread,
   editable,
@@ -580,79 +688,31 @@ export function ProvenanceDock({
   thread: ScopedThreadRef;
   editable: boolean;
 }) {
-  const gt = useGT();
   useProvenanceLifetime();
   const key = scopedThreadKey(thread);
-  const session = useEnvironmentSessionId(thread.environmentId);
   const [enabled] = useCodeProvenanceSetting();
-  const files = useEnvironmentScope(thread.environmentId, AuthFilesystemReadScope);
-  const history = useEnvironmentScope(thread.environmentId, AuthOrchestrationReadScope);
   const trace = useProvenance((state) =>
-    state.current && scopedThreadKey(state.current.ref) === key ? state.current : null,
+    state.current && scopedThreadKey(state.current.owner) === key ? state.current : null,
   );
   const quotes = useProvenance((state) => state.quotes[key]);
-  const reopen = useTraceCode(thread);
   return (
     <>
-      {enabled &&
-      files &&
-      trace &&
-      trace.session === session &&
-      (trace.input.version.kind !== "turn" || history) ? (
-        <Results
-          key={JSON.stringify(trace.input)}
-          trace={trace}
-          history={history}
-          editable={editable}
-        />
+      {enabled && trace ? (
+        <CurrentResults key={JSON.stringify(trace.input)} trace={trace} editable={editable} />
       ) : null}
-      {quotes?.map((quote) => {
-        const allowed =
-          files && session === quote.session && (!("runId" in quote.source) || history);
-        return (
-          <div
-            key={quote.digest + quote.text}
-            className="flex items-start gap-1 rounded border bg-background p-1 text-xs"
-          >
-            <details className="min-w-0 flex-1 p-1">
-              <summary className="cursor-pointer truncate">
-                {allowed
-                  ? quote.input.path + " · L" + quote.input.startLine
-                  : gt`Source unavailable`}
-              </summary>
-              {allowed ? (
-                <pre
-                  className="max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere"
-                  data-privacy="message"
-                >
-                  {quote.text.split("\n", 1)[0]}
-                  {"\n"}
-                  {quote.preview}
-                </pre>
-              ) : null}
-            </details>
-            {allowed && reopen ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => void reopen(quote.input)}
-              >{gt`View source`}</Button>
-            ) : null}
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() =>
-                setQuotes(
-                  key,
-                  quotes.filter((item) => item !== quote),
-                )
-              }
-            >{gt`Remove`}</Button>
-          </div>
-        );
-      })}
+      {quotes?.map((quote) => (
+        <DraftQuote
+          key={quote.ref.environmentId + quote.digest + quote.text}
+          thread={thread}
+          quote={quote}
+          remove={() =>
+            setQuotes(
+              key,
+              quotes.filter((item) => item !== quote),
+            )
+          }
+        />
+      ))}
     </>
   );
 }
