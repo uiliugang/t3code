@@ -130,6 +130,7 @@ export function createPersonalPromptBrowser(options: {
   let accessState: Atom.Type<typeof access> | undefined;
   let pending = new AbortController();
   let pages = new Map<EnvironmentId, number>();
+  let refreshAfterEdit = false;
   const update = (patch: Partial<State>) => {
     state = { ...state, ...patch };
     notify?.();
@@ -154,13 +155,10 @@ export function createPersonalPromptBrowser(options: {
     cancel();
     update({ ...initial, status: "expired" });
   };
-  const invalidate = () => update({ ...initial, status: "failed" });
+  const invalidate = () =>
+    update({ ...initial, query: state.query, scope: state.scope, status: "failed" });
 
-  const preview = async (index: number) => {
-    const row = state.rows[index];
-    if (!row || state.busy || state.editing || !live(pending.signal)) return;
-    const signal = cancel();
-    update({ selected: index, body: null, issue: null });
+  const loadPreview = async (row: Row, signal: AbortSignal) => {
     const { target, projectId, messageId, digest, revision } = row;
     const result = await runAtomCommand(
       registry,
@@ -178,14 +176,24 @@ export function createPersonalPromptBrowser(options: {
     if (result._tag === "Failure") {
       if (denied(squashAtomCommandFailure(result))) invalidate();
       else update({ issue: "preview" });
-    } else if (result.value.unavailable) invalidate();
-    else update({ body: result.value.body });
+    } else if (result.value.unavailable || (state.editing && result.value.body !== state.body)) {
+      invalidate();
+    } else if (!state.editing) update({ body: result.value.body });
+  };
+
+  const preview = async (index: number) => {
+    const row = state.rows[index];
+    if (!row || state.busy || state.editing || !live(pending.signal)) return;
+    const signal = cancel();
+    update({ selected: index, body: null, issue: null });
+    await loadPreview(row, signal);
   };
 
   const search = (query: string, scope: Scope, more = false) => {
     if (!accessState || !live(pending.signal)) return;
     const signal = cancel();
     if (!more) {
+      refreshAfterEdit = false;
       pages = new Map();
       update({ ...initial, query, scope });
     } else update({ busy: true });
@@ -290,6 +298,22 @@ export function createPersonalPromptBrowser(options: {
     ) {
       return expire();
     }
+    const row = state.rows[state.selected];
+    if (previous && state.editing && row) {
+      const source = next.targets.find((t) => t.environmentId === row.target.environmentId);
+      if (source?.writable && source.sessionId === row.target.sessionId) {
+        // A fresh search can omit a later page or pick another environment's copy of this digest.
+        refreshAfterEdit = true;
+        update({
+          rows: [row],
+          selected: 0,
+          more: false,
+          status: next.missing ? "partial" : state.status,
+        });
+        if (!state.busy) void loadPreview(row, cancel());
+        return;
+      }
+    }
     search(state.query, state.scope);
   };
   const retry = () => search(state.query, state.scope);
@@ -316,7 +340,7 @@ export function createPersonalPromptBrowser(options: {
     more: () => search(state.query, state.scope, true),
     edit: (editing: State["editing"]) => {
       if (!live(pending.signal) || state.busy) return;
-      if (!editing && state.conflict) return retry();
+      if (!editing && (state.conflict || refreshAfterEdit)) return retry();
       update({ editing, issue: null });
     },
     reloadFavorite: () => {

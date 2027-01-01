@@ -38,13 +38,14 @@ const envB = EnvironmentId.make("env-b");
 function promptBrowser(
   search: (id: EnvironmentId, offset: number) => PersonalPromptResult,
   save: (input: PersonalPromptWrite) => PersonalPromptResult,
+  preview = (): PersonalPromptResult => ({ ...emptyPrompts, body: "before" }),
 ) {
   const registry = AtomRegistry.make();
   const sessionId = AuthSessionId.make("session");
-  const session = Atom.make(
+  const session = (id: AuthSessionId) =>
     AsyncResult.success<AuthSessionState>({
       authenticated: true,
-      sessionId,
+      sessionId: id,
       scopes: ["orchestration:read", "orchestration:operate"],
       auth: {
         policy: "remote-reachable",
@@ -52,16 +53,22 @@ function promptBrowser(
         sessionMethods: [],
         sessionCookieName: "session",
       },
-    }),
-  );
+    });
+  const sessionStateAtom = Atom.family((_id: EnvironmentId) => Atom.make(session(sessionId)));
   const presentation = {
     entry: { enabled: true, target: { label: "test" } },
     connection: { phase: "connected" },
     serverConfig: { environment: { capabilities: { personalPrompts: true } } },
   } as unknown as EnvironmentPresentation;
-  const permission = Atom.make(true);
-  const allowed = { requiredScopes: () => [], permissionAtom: () => permission };
-  const shell = Atom.make(EMPTY_SHELL_STATE);
+  const presentationsAtom = Atom.make(
+    new Map([
+      [envA, presentation],
+      [envB, presentation],
+    ]),
+  );
+  const writable = Atom.family((_id: EnvironmentId | null) => Atom.make(true));
+  const readable = Atom.family((_id: EnvironmentId | null) => Atom.make(true));
+  const shell = Atom.family((_id: EnvironmentId) => Atom.make(EMPTY_SHELL_STATE));
   const browser = createPersonalPromptBrowser({
     registry,
     sessionId,
@@ -70,29 +77,24 @@ function promptBrowser(
     draft: "",
     enabled: () => true,
     subscribeSettings: () => () => undefined,
-    presentations: {
-      presentationsAtom: Atom.make(
-        new Map([
-          [envA, presentation],
-          [envB, presentation],
-        ]),
-      ),
-    },
-    sessions: { sessionStateAtom: () => session },
-    shell: () => shell,
+    presentations: { presentationsAtom },
+    sessions: { sessionStateAtom },
+    shell,
     commands: {
       readPersonalPrompts: {
-        ...allowed,
+        requiredScopes: () => [],
+        permissionAtom: readable,
         label: "read",
         run: (_registry, { environmentId, input }) =>
           Effect.succeed(
             input.request.type === "search"
               ? search(environmentId, input.request.offset)
-              : { ...emptyPrompts, body: "before" },
+              : preview(),
           ),
       },
       writePersonalPrompt: {
-        ...allowed,
+        requiredScopes: () => [],
+        permissionAtom: writable,
         label: "write",
         run: (_registry, { input }) => Effect.succeed(save(input)),
       },
@@ -101,6 +103,20 @@ function promptBrowser(
   const unsubscribe = browser.subscribe(() => undefined);
   return {
     ...browser,
+    disconnectB: () =>
+      registry.set(
+        presentationsAtom,
+        new Map([
+          [envA, presentation],
+          [envB, { ...presentation, connection: { phase: "offline", error: null, traceId: null } }],
+        ]),
+      ),
+    refresh: (id: EnvironmentId) =>
+      registry.update(shell(id), (state) => ({ ...state, generation: state.generation + 1 })),
+    revokeWrite: (id: EnvironmentId) => registry.set(writable(id), false),
+    revokeRead: (id: EnvironmentId) => registry.set(readable(id), false),
+    changeSession: (id: EnvironmentId) =>
+      registry.set(sessionStateAtom(id), session(AuthSessionId.make("replacement"))),
     [Symbol.dispose]() {
       unsubscribe();
       registry.dispose();
@@ -137,8 +153,8 @@ it("keeps a local favorite edit for a revision retry but clears it on lost acces
       ({ revision }) =>
         revision === "v1" ? { ...emptyPrompts, conflict } : { ...emptyPrompts, unavailable: true },
     );
-    browser.search("", "favorites");
-    await vi.advanceTimersByTimeAsync(0);
+    browser.search("first", "favorites");
+    await vi.runAllTimersAsync();
     browser.edit(mine);
     await browser.apply({ type: "edit", ...mine }, () => true);
     expect(browser.snapshot()).toMatchObject({ editing: mine, conflict, busy: false });
@@ -151,15 +167,88 @@ it("keeps a local favorite edit for a revision retry but clears it on lost acces
     browser.edit(mine);
     await browser.apply({ type: "edit", ...mine }, () => true);
     expect(browser.snapshot()).toMatchObject({
+      status: "failed",
       rows: [],
       editing: null,
       body: null,
       conflict: null,
     });
+    browser.retry();
+    expect(browser.snapshot()).toMatchObject({ query: "first", scope: "favorites" });
   } finally {
     vi.useRealTimers();
   }
 });
+
+it("keeps a favorite edit across unrelated changes until its source becomes unavailable", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let unavailable = false;
+    using browser = promptBrowser(
+      (id) => ({
+        ...emptyPrompts,
+        rows: [id === envA ? promptRow : { ...promptRow, digest: "other", time: "2027" }],
+      }),
+      () => emptyPrompts,
+      () => ({ ...emptyPrompts, body: unavailable ? null : "before", unavailable }),
+    );
+    browser.search("", "favorites");
+    await vi.advanceTimersByTimeAsync(0);
+    await browser.preview(1);
+    const mine = { name: "mine", body: "unsaved" };
+    browser.edit(mine);
+    browser.disconnectB();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.snapshot()).toMatchObject({
+      status: "partial",
+      rows: [{ target: { environmentId: envA } }],
+      selected: 0,
+      editing: mine,
+      body: "before",
+    });
+    browser.refresh(envA);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.snapshot().editing).toEqual(mine);
+    unavailable = true;
+    browser.refresh(envA);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.snapshot()).toMatchObject({
+      status: "failed",
+      rows: [],
+      editing: null,
+      body: null,
+      scope: "favorites",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["revokeWrite", "revokeRead", "changeSession"] as const)(
+  "clears a remote edit immediately on %s at the source",
+  async (change) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      using browser = promptBrowser(
+        (id) => (id === envB ? { ...emptyPrompts, rows: [promptRow] } : emptyPrompts),
+        () => emptyPrompts,
+      );
+      browser.search("", "favorites");
+      await vi.advanceTimersByTimeAsync(0);
+      browser.edit({ name: "mine", body: "unsaved" });
+      browser.refresh(envB);
+      browser[change](envB);
+      expect(browser.snapshot()).toMatchObject({ rows: [], editing: null, body: null });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(browser.snapshot().editing).toBeNull();
+      if (change !== "revokeWrite")
+        expect(browser.snapshot()).toMatchObject({ rows: [], body: null });
+      if (change === "changeSession") expect(browser.snapshot().status).toBe("expired");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("keeps personal prompt results partial through pagination until all sources answer", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
