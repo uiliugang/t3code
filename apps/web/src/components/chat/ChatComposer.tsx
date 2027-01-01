@@ -5443,15 +5443,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         // Zero height, so the composer and its banners keep their place under the floating meter.
         <div className="relative">{dictationPill}</div>
       )}
+      <div className="mb-1 flex max-h-40 flex-col items-start gap-1 overflow-y-auto empty:hidden">
+        {typeof composerDraftTarget !== "string" &&
+        scopedThreadKey(composerDraftTarget) === scopedThreadKey(routeThreadRef) ? (
+          <ProvenanceDock
+            thread={routeThreadRef}
+            editable={canOperateThread && !activePendingProgress && !speechInput.freezesEditor}
+          />
+        ) : null}
+      </div>
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
-          {typeof composerDraftTarget !== "string" &&
-          scopedThreadKey(composerDraftTarget) === scopedThreadKey(routeThreadRef) ? (
-            <ProvenanceDock
-              thread={routeThreadRef}
-              editable={canOperateThread && !activePendingProgress && !speechInput.freezesEditor}
-            />
-          ) : null}
           <ComposerBannerStack items={shelfItems} />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>

@@ -17,8 +17,8 @@ import * as Schema from "effect/Schema";
 
 import { fileContentRevision } from "./fileContentRevision.ts";
 
-export const CODE_PROVENANCE_CONTEXT_KIND = "code-provenance";
-export const CODE_PROVENANCE_CITATION_PROTOCOL = "t3-provenance";
+const CODE_PROVENANCE_CONTEXT_KIND = "code-provenance";
+const CODE_PROVENANCE_CITATION_PROTOCOL = "t3-provenance";
 const CITATION_HREF_PREFIX = `${CODE_PROVENANCE_CITATION_PROTOCOL}://v1/`;
 const CONTEXT_ID_PATTERN = /^[a-z0-9_-]{1,128}$/i;
 const MAX_PAYLOAD_CHARS = 64_000;
