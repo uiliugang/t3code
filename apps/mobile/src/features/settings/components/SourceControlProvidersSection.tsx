@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isSourceControlProviderOffered } from "@t3tools/client-runtime/operations/projects";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { hostAccountRows } from "@t3tools/client-runtime/source-control-accounts";
 import {
   readHostCredentialSettings,
   configuredSourceControlTokenHosts,
@@ -18,8 +18,12 @@ import {
   sourceControlTokenForHost,
   sourceControlTokenHost,
   type EnvironmentId,
+  type SourceControlProviderDiscoveryItem,
+  type SourceControlProviderKind,
+  type VcsDiscoveryItem,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
 import { useNavigation } from "@react-navigation/native";
 import { type M, msg, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -29,10 +33,12 @@ import { tryOpenExternalUrl } from "../../../lib/openExternalUrl";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { Eyebrow } from "../../../components/ui/Eyebrow";
+import { ListActionRow } from "../../../components/ui/ListActionRow";
+import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { SecretTextInput } from "../../../components/ui/SecretTextInput";
-import { useEnvironmentQuery } from "../../../state/query";
+import { appAtomRegistry } from "../../../state/atom-registry";
 import { serverEnvironment } from "../../../state/server";
-import { sourceControlEnvironment } from "../../../state/sourceControl";
+import { sourceControlDiscoveries } from "../../../state/sourceControl";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { ConnectionFormField } from "../../connection/ConnectionFormField";
 import { SourceControlIcon } from "../../projects/SourceControlIcon";
@@ -40,10 +46,69 @@ import type { SettingsTarget } from "../settings-environment-filter";
 import { SettingsProviderRow } from "./SettingsProviderRow";
 import { SettingsSection } from "./SettingsSection";
 
-const saveFailure = (result: Parameters<typeof squashAtomCommandFailure>[0], m: M) => {
-  const error = squashAtomCommandFailure(result);
-  return error instanceof Error ? error.message : m(msg("The settings could not be saved."));
-};
+export function GitStatusRow(props: { readonly git: VcsDiscoveryItem | undefined }) {
+  const gt = useGT();
+  const m = useMessages();
+  const { git } = props;
+  return (
+    <ListRowLayout
+      icon="arrow.triangle.branch"
+      label={git?.label ?? gt`Version control`}
+      description={
+        !git
+          ? m(msg("Git status is unavailable."))
+          : git.status === "available"
+            ? (Option.getOrNull(git.version) ?? gt`Installed`)
+            : gt`Not installed`
+      }
+    />
+  );
+}
+
+export function providerStatus(
+  item: SourceControlProviderDiscoveryItem,
+  environment: SettingsTarget,
+  m: M,
+) {
+  const { auth } = item;
+  if (item.status === "missing") return { ready: false, description: m(msg("Not installed")) };
+  if (auth.status === "unknown") return { ready: false, description: m(msg("Unknown")) };
+  const credentials = sourceControlClients.find(item.kind)?.credentials;
+  const host = Option.getOrNull(auth.host);
+  let account = auth.account;
+  if (credentials) {
+    const settings = readHostCredentialSettings(environment.serverConfig.settings, item.kind);
+    const row = hostAccountRows(item, credentials, settings).find(
+      (entry) => entry.group.host === host,
+    );
+    if (row?.unknown || (!row?.login && auth.status === "authenticated")) {
+      return { ready: false, description: m(msg("Unknown")) };
+    }
+    if (row?.login) account = Option.some(row.login);
+  }
+  if (auth.status === "unauthenticated") {
+    return { ready: false, description: m(msg("Not signed in")) };
+  }
+  return {
+    ready: sourceControlProviderReady(item),
+    description: [
+      host,
+      !credentials ? item.executable : null,
+      sourceControlProviderSummary(
+        { ...item, auth: { ...auth, account, detail: Option.none() } },
+        m,
+      ),
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  };
+}
+
+interface ProviderCell {
+  readonly environment: SettingsTarget;
+  readonly item: SourceControlProviderDiscoveryItem;
+  readonly label: string;
+}
 
 /**
  * Every hosting integration each selected environment knows: whether it works there, whether
@@ -54,110 +119,146 @@ export function SourceControlProvidersSection(props: {
   readonly canWrite: (environmentId: EnvironmentId) => boolean;
 }) {
   const gt = useGT();
+  const scans = useAtomValue(
+    sourceControlDiscoveries(props.environments.map((env) => env.environmentId)),
+  );
+  const providers = new Map<SourceControlProviderKind, ProviderCell[]>();
+  const multiple = props.environments.length > 1;
+  const statuses = [];
+  for (const environment of props.environments) {
+    const scan = scans.get(environment.environmentId);
+    if (!scan) continue;
+    const { query, result } = scan;
+    const data = AsyncResult.getOrElse(result, () => null);
+    const label = props.environments.some(
+      (other) =>
+        other.environmentId !== environment.environmentId && other.label === environment.label,
+    )
+      ? `${environment.label} · ${environment.environmentId}`
+      : environment.label;
+    const seen = new Set<SourceControlProviderKind>();
+    for (const item of data?.sourceControlProviders ?? []) {
+      if (seen.has(item.kind)) continue;
+      if (
+        item.kind === "meituan" &&
+        !isMeituanServiceEnabled(environment.serverConfig.settings, "sourceControl")
+      ) {
+        continue;
+      }
+      seen.add(item.kind);
+      const cells = providers.get(item.kind) ?? [];
+      cells.push({ environment, item, label: multiple ? label : item.label });
+      providers.set(item.kind, cells);
+    }
+    const needsGit =
+      environment.serverConfig.environment.capabilities.sourceControlToolMaintenance !== true;
+    if (data && !needsGit && result._tag !== "Failure") continue;
+    statuses.push(
+      <SettingsSection
+        key={environment.environmentId}
+        title={gt`Source control providers · ${{ environment: label }}`}
+        problem={result._tag === "Failure" ? gt`Could not scan the server environment` : undefined}
+      >
+        {data && needsGit ? (
+          <GitStatusRow git={data.versionControlSystems.find((vcs) => vcs.kind === "git")} />
+        ) : null}
+        <ListActionRow
+          icon="arrow.clockwise"
+          label={result.waiting ? gt`Checking…` : gt`Scan again`}
+          loading={result.waiting}
+          onPress={() => appAtomRegistry.refresh(query)}
+        />
+      </SettingsSection>,
+    );
+  }
+  const row = (cell: ProviderCell, index: number) => (
+    <EnvironmentProvider
+      key={`${cell.environment.environmentId}:${cell.item.kind}`}
+      {...cell}
+      separated={index > 0}
+      disabled={!props.canWrite(cell.environment.environmentId)}
+    />
+  );
   return (
     <>
-      {props.environments.map((environment) => (
-        <EnvironmentProviders
-          key={environment.environmentId}
-          environment={environment}
-          title={
-            props.environments.length > 1
-              ? gt`Source control providers · ${{ environment: environment.label }}`
-              : gt`Source control providers`
-          }
-          disabled={!props.canWrite(environment.environmentId)}
-        />
-      ))}
+      {statuses}
+      {multiple ? (
+        [...providers].map(([kind, cells]) => (
+          <SettingsSection key={kind} title={cells[0]!.item.label}>
+            {cells.map(row)}
+          </SettingsSection>
+        ))
+      ) : providers.size > 0 ? (
+        <SettingsSection title={gt`Source control providers`}>
+          {[...providers.values()].flat().map(row)}
+        </SettingsSection>
+      ) : null}
     </>
   );
 }
 
-function EnvironmentProviders(props: {
-  readonly environment: SettingsTarget;
-  readonly title: string;
-  readonly disabled: boolean;
-}) {
+function EnvironmentProvider(
+  props: ProviderCell & {
+    readonly separated: boolean;
+    readonly disabled: boolean;
+  },
+) {
   const gt = useGT();
   const messages = useMessages();
-  const { environment } = props;
+  const { environment, item } = props;
   const { environmentId } = environment;
-  const discovery = useEnvironmentQuery(
-    sourceControlEnvironment.discovery({ environmentId, input: {} }),
-  );
   const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "save source control providers",
   });
   const navigation = useNavigation();
-  const items = (discovery.data?.sourceControlProviders ?? []).filter(
-    (item) =>
-      item.kind !== "meituan" ||
-      isMeituanServiceEnabled(environment.serverConfig.settings, "sourceControl"),
-  );
   const offered = environment.serverConfig.settings.offeredSourceControlProviders;
   const disabled = props.disabled || !canUpdate;
-  if (items.length === 0) {
-    return discovery.error ? (
-      <SettingsSection title={props.title} footer={discovery.error}>
-        <View className="p-4">
-          <Button label={gt`Scan again`} tone="secondary" onPress={discovery.refresh} />
-        </View>
-      </SettingsSection>
-    ) : null;
-  }
+  const definition = sourceControlClients.find(item.kind);
   return (
-    <SettingsSection title={props.title}>
-      {items.map((item, index) => {
-        const definition = sourceControlClients.find(item.kind);
-        return (
-          <SettingsProviderRow
-            key={item.kind}
-            icon={
-              <SourceControlIcon
-                icon={definition?.icon ?? null}
-                size={Platform.OS === "android" ? 20 : 18}
-                colorClassName="accent-icon"
-              />
-            }
-            label={item.label}
-            detail={Option.getOrNull(item.version)}
-            description={sourceControlProviderSummary(item, messages)}
-            ready={sourceControlProviderReady(item)}
-            separated={index > 0}
-            {...(definition?.credentials || definition?.settings
-              ? {
-                  onPress: () =>
-                    navigation.navigate("SettingsSourceControlProvider", {
-                      environmentId,
-                      kind: item.kind,
-                    }),
-                }
-              : {})}
-            toggle={{
-              accessibilityLabel: gt`Offer ${{ provider: item.label }} when adding or publishing a project`,
-              value:
+    <SettingsProviderRow
+      icon={
+        <SourceControlIcon
+          icon={definition?.icon ?? null}
+          size={Platform.OS === "android" ? 20 : 18}
+          colorClassName="accent-icon"
+        />
+      }
+      label={props.label}
+      detail={Option.getOrNull(item.version)}
+      {...providerStatus(item, environment, messages)}
+      separated={props.separated}
+      {...(definition
+        ? {
+            onPress: () =>
+              navigation.navigate("SettingsSourceControlProvider", {
+                environmentId,
+                kind: item.kind,
+              }),
+          }
+        : {})}
+      toggle={{
+        accessibilityLabel: gt`Offer ${{ provider: item.label }} when adding or publishing a project`,
+        value:
+          item.kind === "meituan"
+            ? isMeituanServiceEnabled(environment.serverConfig.settings, "sourceControl")
+            : isSourceControlProviderOffered(offered, item.kind),
+        disabled:
+          disabled ||
+          (item.kind === "meituan" &&
+            environment.serverConfig.environment.capabilities.meituanIntegration !== true),
+        onValueChange: (value) =>
+          void updateSettings({
+            environmentId,
+            input: {
+              patch:
                 item.kind === "meituan"
-                  ? isMeituanServiceEnabled(environment.serverConfig.settings, "sourceControl")
-                  : isSourceControlProviderOffered(offered, item.kind),
-              disabled:
-                disabled ||
-                (item.kind === "meituan" &&
-                  environment.serverConfig.environment.capabilities.meituanIntegration !== true),
-              onValueChange: (value) =>
-                void updateSettings({
-                  environmentId,
-                  input: {
-                    patch:
-                      item.kind === "meituan"
-                        ? { meituanSourceControlEnabled: value }
-                        : { offeredSourceControlProviders: { [item.kind]: value } },
-                  },
-                }),
-            }}
-          />
-        );
-      })}
-    </SettingsSection>
+                  ? { meituanSourceControlEnabled: value }
+                  : { offeredSourceControlProviders: { [item.kind]: value } },
+            },
+          }),
+      }}
+    />
   );
 }
 
@@ -183,6 +284,7 @@ export function SourceControlTokenForm(props: {
   );
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: `save ${definition.label} token`,
+    reportFailure: false,
   });
   const defaultHost = definition.publicHost ?? "";
   const [host, setHost] = useState(defaultHost);
@@ -211,7 +313,7 @@ export function SourceControlTokenForm(props: {
     });
     setSaving(false);
     if (result._tag !== "Success") {
-      setFailure(saveFailure(result, m));
+      setFailure(m(msg("The settings could not be saved.")));
       return;
     }
     setDraft("");
@@ -309,6 +411,7 @@ export function SourceControlHostFieldsForm(props: {
     props.environment.serverConfig.settings.sourceControlHosts[definition.kind] ?? {};
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: `save ${definition.label} settings`,
+    reportFailure: false,
   });
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [saving, setSaving] = useState(false);
@@ -330,7 +433,7 @@ export function SourceControlHostFieldsForm(props: {
     });
     setSaving(false);
     if (result._tag !== "Success") {
-      setFailure(saveFailure(result, m));
+      setFailure(m(msg("The settings could not be saved.")));
       return;
     }
     setDrafts({});

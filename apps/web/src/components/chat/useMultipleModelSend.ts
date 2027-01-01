@@ -15,7 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
-import { newMessageId } from "~/lib/utils";
+import { newMessageId, randomUUID } from "~/lib/utils";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import {
   type ComposerThreadTarget,
@@ -100,6 +100,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     draftSendState(routeThreadKey);
 
   return async ({
+    composerSessionId,
     threadId,
     project,
     branch,
@@ -114,6 +115,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     isCurrentSend,
     draftChangedDuringPreparation,
   }: {
+    readonly composerSessionId: import("@t3tools/contracts").AuthSessionId | undefined;
     readonly threadId: ThreadId;
     readonly project: EnvironmentProject;
     readonly branch: string;
@@ -171,6 +173,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           clearedDraftSnapshot &&
         appAtomRegistry.get(fanoutSelectionsAtom) === submittedSelections;
       setThreadError(threadId, null);
+      const fanoutBatchId = randomUUID();
       const starts = Promise.all(
         targets.map(async (target) => {
           const started = await startFanoutThread({
@@ -210,6 +213,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
               const result = await startThreadTurn({
                 environmentId,
                 input: {
+                  composerSessionId,
                   threadId: targetThreadId,
                   message: {
                     messageId: newMessageId(),
@@ -226,6 +230,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   interactionMode: DEFAULT_INTERACTION_MODE,
                   bootstrap: {
                     createThread: {
+                      fanoutBatchId,
                       projectId: project.id,
                       title,
                       modelSelection: target.selection,

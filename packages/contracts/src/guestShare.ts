@@ -55,7 +55,10 @@ export type ThreadGuestShare = typeof ThreadGuestShare.Type;
 export const pendingGuestMessageCount = (share: ThreadGuestShare | null | undefined): number =>
   share?.messages.filter((message) => message.status === "pending").length ?? 0;
 
-export const GuestShareCreateInput = Schema.Struct({ threadId: ThreadId });
+export const GuestShareCreateInput = Schema.Struct({
+  threadId: ThreadId,
+  confirmedHttpsTunnel: Schema.optionalKey(TrimmedNonEmptyString),
+});
 export type GuestShareCreateInput = typeof GuestShareCreateInput.Type;
 
 export const GuestShareCreateResult = Schema.Struct({
@@ -91,6 +94,7 @@ export class GuestShareCreateError extends Schema.TaggedError<
   GuestShareCreateError,
   { readonly brand: unique symbol }
 >()("GuestShareCreateError", {
+  availableHttpsTunnel: Schema.optionalKey(TrimmedNonEmptyString),
   reason: Schema.Literals([
     "disabled",
     "connect_unavailable",

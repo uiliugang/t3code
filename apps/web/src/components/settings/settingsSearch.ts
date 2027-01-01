@@ -776,11 +776,24 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("remote browsing phone approval preview tunnel intranet")],
   },
   {
+    id: "parallel-edit-warnings",
+    title: msg("Parallel edit warnings"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: ["worktree diff overlap conflict 并行修改 冲突 差异 重叠"],
+  },
+  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: ["beta Meituan 美团 MIS MEP ONES MCM mtskills daxiang 大象 oidc cloud sandbox"],
+  },
+  {
+    id: "personal-prompts",
+    title: msg("Prompt history"),
+    to: "/settings/labs",
+    searchTerms: [msg("Labs"), msg("composer search favorites")],
   },
   {
     id: "bot-beta",
@@ -2436,7 +2449,12 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "remote-browsing", "meituan-integration-beta"],
+    rows: [
+      "thread-popout-windows",
+      "remote-browsing",
+      "parallel-edit-warnings",
+      "meituan-integration-beta",
+    ],
   },
   about: {
     title: msg("App"),

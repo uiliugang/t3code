@@ -8,6 +8,10 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({ diff: vi.fn() }));
+vi.mock("../../state/diff-preferences", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  return { diffIgnoreWhitespaceAtom: Atom.make(false) };
+});
 vi.mock("../../state/pull-requests", () => ({ composerPullRequests: { diff: mocks.diff } }));
 vi.mock("../../state/preferences", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");

@@ -903,7 +903,12 @@ function KeybindingKeyControl({
       {isDirty ? (
         <Button
           size="sm"
-          disabled={isSaving || keyDraft.trim().length === 0 || !isWhenDraftValid}
+          disabled={
+            isSaving ||
+            keyDraft.trim().length === 0 ||
+            !isWhenDraftValid ||
+            (row.command === "composer.promptHistory" && editor.conflictLabels.length > 0)
+          }
           onClick={save}
         >
           {isSaving ? t("Saving") : t("Save")}
@@ -1224,7 +1229,11 @@ function useNewKeybindingDraft({
     m,
   );
   const commandLabelText = commandDraft ? commandLabel(commandDraft, m) : null;
-  const canSave = Boolean(commandDraft) && keyDraft.trim().length > 0 && isWhenDraftValid;
+  const canSave =
+    Boolean(commandDraft) &&
+    keyDraft.trim().length > 0 &&
+    isWhenDraftValid &&
+    (commandDraft !== "composer.promptHistory" || conflictLabels.length === 0);
 
   const save = () => {
     if (!commandDraft) return;

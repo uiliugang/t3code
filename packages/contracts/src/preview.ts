@@ -398,6 +398,7 @@ export type DiscoveredLocalServer = typeof DiscoveredLocalServer.Type;
 export const PreviewStopLocalServerInput = Schema.Struct({
   pid: PositiveInt,
   port: LocalServerPort,
+  threadId: Schema.optionalKey(ThreadId),
 });
 export type PreviewStopLocalServerInput = typeof PreviewStopLocalServerInput.Type;
 

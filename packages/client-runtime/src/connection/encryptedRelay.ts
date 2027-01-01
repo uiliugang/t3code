@@ -8,6 +8,7 @@ import {
   encryptedConnectionRequiredError,
   environmentMismatchError,
   mapManagedRelayError,
+  sessionPendingError,
 } from "./errors.ts";
 import { RelayConnectionRegistration } from "./catalog.ts";
 import * as EnvironmentRegistry from "./registry.ts";
@@ -150,16 +151,11 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
       });
       const mint = Effect.fn("connectNoise.mint")(function* (environmentId: EnvironmentId) {
         const identity = yield* cloud.identity;
+        if (Option.isNone(identity)) return yield* sessionPendingError();
         const bootstrap = yield* relay
           .connectEnvironment({
-            ...(Option.isSome(identity)
-              ? {
-                  accountId: identity.value.accountId,
-                  resolveClerkToken: cloud.clerkToken,
-                }
-              : {
-                  clerkToken: yield* cloud.clerkToken,
-                }),
+            accountId: identity.value.accountId,
+            resolveClerkToken: cloud.clerkToken,
             scopes: [RelayEnvironmentConnectScope],
             environmentId,
           })
@@ -241,6 +237,7 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
           socket: reply.socket,
           authSessionState: {
             authenticated: true,
+            ...(reply.sessionId ? { sessionId: reply.sessionId } : {}),
             auth: reply.auth,
             ...authScopeResponse(reply.scopes),
             expiresAt: reply.expiresAt,

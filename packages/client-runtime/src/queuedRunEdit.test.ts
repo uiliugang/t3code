@@ -24,15 +24,22 @@ function setup(initialRuns: ReadonlyArray<QueuedRunStatus> | null = queued()) {
     store.begin(
       "env:thread",
       { runId: RUN, text: "draft" },
-      { runs, onRunLeftQueue: (threadKey, edit) => exits.push({ threadKey, text: edit.text }) },
+      {
+        runs,
+        onRunLeftQueue: (threadKey, edit) => {
+          exits.push({ threadKey, text: edit.text });
+          return "clean";
+        },
+      },
     );
   return { registry, runs, store, exits, begin };
 }
 
 describe("resolveQueuedEditExit", () => {
-  it("keeps a changed edit only when the thread draft is empty", () => {
-    expect(resolveQueuedEditExit({ editChanged: true, threadDraftEmpty: true })).toBe("kept");
-    expect(resolveQueuedEditExit({ editChanged: true, threadDraftEmpty: false })).toBe("discarded");
+  it("keeps a changed edit separate from an occupied thread draft", () => {
+    const edit = { editChanged: true, restorable: true };
+    expect(resolveQueuedEditExit({ ...edit, threadDraftEmpty: true })).toBe("kept");
+    expect(resolveQueuedEditExit({ ...edit, threadDraftEmpty: false })).toBe("detached");
   });
 });
 
@@ -70,6 +77,7 @@ describe("makeQueuedRunEditStore", () => {
     begin();
     const finishSave = store.startSave("env:thread");
     registry.set(runs, []);
+    expect(store.canSave("env:thread", store.get("env:thread")!)).toBe(false);
     expect(exits).toEqual([]);
     expect(finishSave?.(false)).toBe(false);
     expect(exits).toHaveLength(1);
@@ -126,7 +134,17 @@ describe("makeQueuedRunsAtom", () => {
       label: "test-queued-run-edits",
     });
     const exits: Array<string> = [];
-    store.begin("env:thread", { runId: RUN }, { runs, onRunLeftQueue: (key) => exits.push(key) });
+    store.begin(
+      "env:thread",
+      { runId: RUN },
+      {
+        runs,
+        onRunLeftQueue: (key) => {
+          exits.push(key);
+          return "clean";
+        },
+      },
+    );
     return {
       registry,
       snapshot,

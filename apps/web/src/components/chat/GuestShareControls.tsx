@@ -1,3 +1,7 @@
+import {
+  guestShareConfirmation,
+  guestShareCreateInput,
+} from "@t3tools/client-runtime/state/guest-share";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
@@ -70,6 +74,7 @@ export function GuestShareDialogHost() {
 
 type CreateState =
   | { readonly status: "idle" }
+  | { readonly status: "confirm"; readonly tunnel: string }
   | { readonly status: "creating" }
   | { readonly status: "created"; readonly url: string }
   | { readonly status: "failed"; readonly message: string };
@@ -81,6 +86,7 @@ function GuestShareDialog({
   readonly threadRef: ScopedThreadRef;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
   const t = useUiTranslation();
   const activeShare = useThreadGuestShare(threadRef);
   const canCreate = useAtomValue(
@@ -102,7 +108,7 @@ function GuestShareDialog({
     setState({ status: "creating" });
     const result = await createGuestShare({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
+      input: guestShareCreateInput(threadRef.threadId, state),
     });
     if (result._tag === "Success") {
       setState({ status: "created", url: result.value.url });
@@ -113,6 +119,11 @@ function GuestShareDialog({
       return;
     }
     const error = squashAtomCommandFailure(result);
+    const confirmation = guestShareConfirmation(error);
+    if (confirmation) {
+      setState(confirmation);
+      return;
+    }
     setState({
       status: "failed",
       message: error instanceof Error ? error.message : t("Could not create a guest link."),
@@ -157,6 +168,11 @@ function GuestShareDialog({
                 : t("The link works once and expires in 24 hours.")}
             </p>
           )}
+          {state.status === "confirm" ? (
+            <p role="alert" className="mt-2 text-sm wrap-anywhere">
+              {gt`Guests will connect through ${{ tunnel: state.tunnel }} over HTTPS without end-to-end encryption. The tunnel provider can read the shared conversation.`}
+            </p>
+          ) : null}
           {state.status === "failed" ? (
             <p role="alert" className="text-destructive text-xs">
               {state.message}
@@ -183,7 +199,11 @@ function GuestShareDialog({
                 onClick={() => void create()}
                 disabled={!canCreate || state.status === "creating"}
               >
-                {state.status === "creating" ? t("Creating...") : t("Create link")}
+                {state.status === "creating"
+                  ? t("Creating...")
+                  : state.status === "confirm"
+                    ? gt`Create HTTPS link`
+                    : t("Create link")}
               </Button>
             </>
           )}

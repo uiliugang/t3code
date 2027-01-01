@@ -53,6 +53,8 @@ const state = vi.hoisted(() => ({
   waitBeforeProgress: null as Promise<void> | null,
 }));
 
+vi.mock("../../diffs/useDiffColorOverrides", () => ({ useDiffColorOverrides: () => null }));
+vi.mock("./GitCommitPreview", () => ({ GitCommitPreview: () => null }));
 vi.mock("../../../lib/useUiTranslation", () => ({
   useUiTranslation: () => (text: string, values?: Parameters<typeof translateUi>[2]) =>
     translateUi("en", text, values),

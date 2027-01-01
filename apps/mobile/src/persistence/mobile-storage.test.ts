@@ -48,6 +48,8 @@ describe("mobile device identity", () => {
       );
 
       expect(deviceIds).toEqual(["generated-device-1", "generated-device-1"]);
+      expect(yield* storage.loadOrCreateAgentAwarenessDeviceId).toBe(deviceIds[0]);
+      expect(getItemAsync).toHaveBeenCalledTimes(1);
       expect(yield* storage.loadAgentAwarenessDeviceId).toBe(deviceIds[0]);
       expect(values.get(deviceIdKey)).toBe(deviceIds[0]);
       expect(uuidv4).toHaveBeenCalledTimes(1);
@@ -61,6 +63,10 @@ describe("mobile device identity", () => {
       values.set(deviceIdKey, "existing-device");
       const storage = yield* makeStorage;
 
+      getItemAsync.mockRejectedValueOnce(new Error("keychain locked"));
+      expect(yield* Effect.flip(storage.loadOrCreateAgentAwarenessDeviceId)).toMatchObject({
+        _tag: "MobileSecureStorageError",
+      });
       expect(yield* storage.loadOrCreateAgentAwarenessDeviceId).toBe("existing-device");
       expect(uuidv4).not.toHaveBeenCalled();
       expect(setItemAsync).not.toHaveBeenCalled();

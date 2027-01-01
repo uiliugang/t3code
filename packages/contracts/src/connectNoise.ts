@@ -1,7 +1,7 @@
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import { EnvironmentId } from "./baseSchemas.ts";
+import { AuthSessionId, EnvironmentId } from "./baseSchemas.ts";
 import * as Schema from "effect/Schema";
 import { AuthGrantScopes, ServerAuthDescriptor } from "./auth.ts";
 
@@ -49,6 +49,7 @@ export const ConnectNoiseResult = Schema.Union([
   Schema.Struct({ status: Schema.Literal("approved") }),
   Schema.Struct({
     status: Schema.Literal("connected"),
+    sessionId: Schema.optionalKey(AuthSessionId),
     scopes: AuthGrantScopes,
     auth: ServerAuthDescriptor,
     expiresAt: Schema.DateTimeUtcFromString,

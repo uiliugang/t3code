@@ -65,6 +65,7 @@ const approvalClients = Effect.fn("TestApproval.clients")(function* (
       } as ClientConfig),
       subscribeServerConfig: () => Stream.die("Unexpected config subscription"),
       ready: Effect.void,
+      socketOpened: Effect.void,
       probe: Effect.void,
       inboundFrames: Effect.succeed(0),
       awaitingReply: Effect.succeed(false),

@@ -274,6 +274,7 @@ export const make = Effect.gen(function* () {
   const pullRequestRoutingPermissions = yield* PullRequestRoutingPermissions;
   const connectivity = yield* Connectivity.Connectivity;
   const driver = yield* ConnectionDriver.ConnectionDriver;
+  const routeOrder = yield* ConnectionDriver.ConnectionRouteOrder;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
   const cloudSession = Option.getOrNull(
@@ -340,12 +341,16 @@ export const make = Effect.gen(function* () {
       entries: loadedEntries,
       persistedIds: new Set(persistedRoutesByEnvironment.keys()),
       pinnedIds: loadedPinnedEnvironmentIds,
+      lastConnectedRoutes: yield* storage.listLastConnectedRoutes,
     };
   });
 
   // A locked OS keyring or transient storage failure must not fail layer construction and block
   // platform environments (such as the local desktop backend) from starting.
   const initialLoad = yield* Effect.exit(loadPersistedCatalog());
+  const lastConnectedRoutes = new Map(
+    Exit.isSuccess(initialLoad) ? initialLoad.value.lastConnectedRoutes : [],
+  );
   let initialEntries = new Map<EnvironmentId, ConnectionCatalogEntry>();
   let initialPersistedIds = new Set<EnvironmentId>();
   let initialPinnedEnvironmentIds = new Set<EnvironmentId>();
@@ -491,16 +496,66 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  const retainConnectedRoute = (
+    environmentId: EnvironmentId,
+    routes: ReadonlyArray<ConnectionRoute>,
+  ) => {
+    const remembered = lastConnectedRoutes.get(environmentId);
+    if (
+      remembered !== undefined &&
+      !routes.some((route) => connectionRouteId(route.target) === remembered)
+    ) {
+      lastConnectedRoutes.delete(environmentId);
+    }
+  };
+
+  const rememberConnectedRoute = Effect.fn("EnvironmentRegistry.rememberConnectedRoute")(function* (
+    environmentId: EnvironmentId,
+    routeId: string,
+  ) {
+    if (lastConnectedRoutes.get(environmentId) === routeId) return;
+    const current = (yield* SubscriptionRef.get(entries)).get(environmentId);
+    if (
+      current === undefined ||
+      !connectionRoutes(current).some((route) => connectionRouteId(route.target) === routeId)
+    ) {
+      return;
+    }
+    const saved = yield* registrations
+      .setLastConnectedRoute(environmentId, routeId)
+      .pipe(Effect.result);
+    if (saved._tag === "Failure") {
+      return yield* Effect.logWarning("Could not save the last connected route.", {
+        environmentId,
+        error: saved.failure,
+      });
+    }
+    lastConnectedRoutes.set(environmentId, routeId);
+  });
+
   const createServiceScope = Effect.fn("EnvironmentRegistry.createServiceScope")(
     (entry: ConnectionCatalogEntry) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const environmentId = entry.target.environmentId;
           const scope = yield* Scope.fork(registryScope);
+          const useRouteMemory =
+            routeOrder === "responsive" &&
+            !(yield* Ref.get(platformEnvironmentIds)).has(environmentId);
           const supervisor = yield* EnvironmentSupervisor.make(entry, {
             // Seed the intent to avoid publishing a false switched-off state
             // before an enabled, compatible environment starts connecting.
             initiallyDesired: entry.enabled && entry.unsupportedReason === undefined,
+            ...(useRouteMemory
+              ? {
+                  initialPreferredRouteId: Option.fromUndefinedOr(
+                    lastConnectedRoutes.get(environmentId),
+                  ),
+                  // A route change closes the old scope under this lock, canceling pending saves.
+                  rememberConnectedRoute: (routeId: string) =>
+                    withLeaseLock(environmentId, rememberConnectedRoute(environmentId, routeId)),
+                }
+              : {}),
             learnRoutes: (input) => learnRoutes({ environmentId, ...input }),
             followLabel: (label) => followServerLabel(environmentId, label),
             bridgeHostStatus,
@@ -696,6 +751,8 @@ export const make = Effect.gen(function* () {
             yield* Ref.update(persistedEnvironmentIds, (current) =>
               new Set(current).add(environmentId),
             );
+            const remembered = loaded.lastConnectedRoutes.get(environmentId);
+            if (remembered !== undefined) lastConnectedRoutes.set(environmentId, remembered);
             if (yield* Ref.get(started)) {
               yield* installEntryLocked(loadedEntry, { retainEquivalentRuntime: true });
             } else {
@@ -842,6 +899,8 @@ export const make = Effect.gen(function* () {
     if (pinned) {
       yield* Ref.update(pinnedEnvironmentIds, (current) => new Set(current).add(environmentId));
     }
+    const remembered = (yield* storage.listLastConnectedRoutes).get(environmentId);
+    if (remembered !== undefined) lastConnectedRoutes.set(environmentId, remembered);
     yield* installEntryLocked(entry);
     return true;
   });
@@ -923,6 +982,7 @@ export const make = Effect.gen(function* () {
           yield* Ref.update(persistedEnvironmentIds, (current) =>
             new Set(current).add(environmentId),
           );
+          lastConnectedRoutes.delete(environmentId);
           yield* installEntryLocked(entry);
           return true;
         }),
@@ -936,13 +996,15 @@ export const make = Effect.gen(function* () {
   const replaceRoutesLocked = Effect.fn("EnvironmentRegistry.replaceRoutesLocked")(function* (
     previous: ConnectionCatalogEntry,
     routes: ReadonlyArray<ConnectionRoute>,
+    options?: { readonly resetLastConnectedRoute?: boolean },
   ) {
     const environmentId = previous.target.environmentId;
     const next = withRoutes(previous, routes);
     if (next.addressesChanged) {
       yield* forgetRoutingTrust(environmentId, "set-connection-routes");
     }
-    yield* registrations.setRoutes(environmentId, persistedRoutes(next.entry));
+    yield* registrations.setRoutes(environmentId, persistedRoutes(next.entry), options);
+    retainConnectedRoute(environmentId, options?.resetLastConnectedRoute ? [] : routes);
     yield* installEntryLocked(next.entry);
   });
 
@@ -1019,6 +1081,7 @@ export const make = Effect.gen(function* () {
           }
 
           if (persisted) {
+            lastConnectedRoutes.delete(target.environmentId);
             const removed = yield* registrations
               .remove(target.environmentId, { preservePin: true })
               .pipe(
@@ -1204,6 +1267,7 @@ export const make = Effect.gen(function* () {
   const uninstallLocked = Effect.fn("EnvironmentRegistry.uninstallLocked")(function* (
     environmentId: EnvironmentId,
   ) {
+    lastConnectedRoutes.delete(environmentId);
     yield* Ref.update(persistedEnvironmentIds, (current) => {
       const next = new Set(current);
       next.delete(environmentId);
@@ -1319,6 +1383,7 @@ export const make = Effect.gen(function* () {
           yield* profiles.put(profile);
         }
         yield* registrations.setRoutes(input.environmentId, persistedRoutes(next));
+        retainConnectedRoute(input.environmentId, routes);
         const lease = (yield* SubscriptionRef.get(serviceScopes)).get(input.environmentId);
         if (lease !== undefined) {
           yield* lease.supervisor.updateEntry?.(next) ?? Effect.void;
@@ -1380,6 +1445,7 @@ export const make = Effect.gen(function* () {
       yield* forgetRoutingTrust(environmentId, "set-connection-routes");
     }
     if (next === null) return yield* uninstallLocked(environmentId);
+    retainConnectedRoute(environmentId, kept);
     yield* installEntryLocked(next.entry);
   });
 
@@ -1421,7 +1487,7 @@ export const make = Effect.gen(function* () {
           });
         }
         if (reordered.every((route, index) => route === routes[index])) return;
-        yield* replaceRoutesLocked(entry, reordered);
+        yield* replaceRoutesLocked(entry, reordered, { resetLastConnectedRoute: true });
       }),
     );
   });

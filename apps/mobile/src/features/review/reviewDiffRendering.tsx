@@ -1,8 +1,10 @@
 import { Text as NativeText, View } from "react-native";
 
 import { cn } from "../../lib/cn";
+import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { MOBILE_CODE_SURFACE } from "../../lib/typography";
 
+import type { useDiffColorOverrides } from "../diffs/useDiffColorOverrides";
 import type { ReviewRenderableLineRow } from "./reviewModel";
 import type { ReviewHighlightedToken } from "./reviewHighlightedToken.types";
 
@@ -25,13 +27,18 @@ function changeBarTone(change: ReviewRenderableLineRow["change"]): string {
   return "bg-border/50";
 }
 
-function diffHighlightColor(change: ReviewRenderableLineRow["change"]): string | undefined {
+function diffHighlightColor(
+  change: ReviewRenderableLineRow["change"],
+  colors: ReturnType<typeof useDiffColorOverrides>,
+): string | undefined {
+  if (colors && change !== "context") return themeColorWithAlpha(colors[`${change}Bar`], 0.24);
   if (change === "add") return "rgba(16, 185, 129, 0.24)";
   if (change === "delete") return "rgba(244, 63, 94, 0.24)";
   return undefined;
 }
 
 export function ReviewChangeBar(props: {
+  readonly colors: ReturnType<typeof useDiffColorOverrides>;
   readonly change: ReviewRenderableLineRow["change"];
   readonly height?: number;
 }) {
@@ -42,7 +49,10 @@ export function ReviewChangeBar(props: {
         <View>
           {Array.from({ length: Math.ceil(height / 2) }, (_, index) => (
             <View key={index}>
-              <View className="h-px w-[5px] bg-rose-400" />
+              <View
+                className="h-px w-[5px] bg-rose-400"
+                style={props.colors && { backgroundColor: props.colors.deleteBar }}
+              />
               <View className="h-px" />
             </View>
           ))}
@@ -53,12 +63,20 @@ export function ReviewChangeBar(props: {
 
   return (
     <View className="w-[5px] overflow-hidden" style={{ height }}>
-      <View className={cn("h-full w-[5px] flex-1", changeBarTone(props.change))} />
+      <View
+        className={cn("h-full w-[5px] flex-1", changeBarTone(props.change))}
+        style={
+          props.colors && props.change === "add"
+            ? { backgroundColor: props.colors.addBar }
+            : undefined
+        }
+      />
     </View>
   );
 }
 
 export function DiffTokenText(props: {
+  readonly colors: ReturnType<typeof useDiffColorOverrides>;
   readonly tokens: ReadonlyArray<ReviewHighlightedToken> | null;
   readonly fallback: string;
   readonly change?: ReviewRenderableLineRow["change"];
@@ -119,7 +137,7 @@ export function DiffTokenText(props: {
                 fontStyle,
                 backgroundColor:
                   token.diffHighlight && props.change
-                    ? diffHighlightColor(props.change)
+                    ? diffHighlightColor(props.change, props.colors)
                     : undefined,
                 borderRadius: token.diffHighlight ? 4 : undefined,
               }}

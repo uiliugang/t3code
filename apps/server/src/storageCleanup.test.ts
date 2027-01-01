@@ -421,6 +421,7 @@ const cleanupFixture = (
       storageCleanup,
       ...settingsOverrides,
     };
+    const settingsChanges = yield* Queue.unbounded<Stream.Stream<typeof settings>>();
     let threads = [shell({ branch: "feature", worktreePath: worktree })];
     let deletedThreads: OrchestrationV2ThreadShell[] = [];
     let storedWorktreePaths: string[] = [worktree];
@@ -639,7 +640,7 @@ const cleanupFixture = (
       }),
       Effect.provideService(Settings.ServerSettingsService, {
         getSettings: Effect.sync(() => settings),
-        subscribeChanges: Effect.succeed(Stream.empty),
+        subscribeChanges: Effect.succeed(Stream.flatten(Stream.fromQueue(settingsChanges))),
       } as unknown as Settings.ServerSettingsService["Service"]),
       Effect.provideService(ProjectStore.ProjectStoreV2, {
         list: () => Effect.sync(() => projectRoots.map((workspaceRoot) => ({ workspaceRoot }))),
@@ -942,6 +943,15 @@ const cleanupFixture = (
       setSettings: (next: Partial<typeof settings>) => {
         settings = { ...settings, ...next };
       },
+      saveSettings: Effect.fn("test.saveSettings")(function* (next: Partial<typeof settings>) {
+        settings = { ...settings, ...next };
+        const delivered = yield* Deferred.make<void>();
+        yield* Queue.offer(
+          settingsChanges,
+          Stream.make(settings).pipe(Stream.onEnd(Deferred.succeed(delivered, undefined))),
+        );
+        yield* Deferred.await(delivered);
+      }),
       setPolicy: (worktreeKeepWhen: WorktreeKeepWhen) => {
         settings = {
           ...settings,
@@ -9948,12 +9958,16 @@ describe("storage cleanup reports and local file policies", () => {
         }),
       ),
   );
-  it.live("aggregates expired artifacts and rotated logs while retaining current logs", () =>
+  it.effect("cleans expired artifacts and rotated logs when only file retention changes", () =>
     runCleanupTest(
       Effect.gen(function* () {
-        const { service, fs, config, enableFiles, disable } = yield* cleanupFixture();
-        disable();
-        enableFiles();
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, config, activate, saveSettings } = yield* cleanupFixture(
+          disabledCleanup,
+          {},
+          undefined,
+          Duration.hours(1),
+        );
         yield* fs.makeDirectory(config.browserArtifactsDir, { recursive: true });
         yield* fs.makeDirectory(config.logsDir, { recursive: true });
         const screenshot = `${config.browserArtifactsDir}/one.png`;
@@ -9972,8 +9986,14 @@ describe("storage cleanup reports and local file policies", () => {
         const artifactBytes =
           (yield* allocatedBytes(fs, screenshot)) + (yield* allocatedBytes(fs, video));
         const logBytes = yield* allocatedBytes(fs, rotatedLog);
-        const report = yield* service.runNow;
-        expect(report.entries.filter((entry) => entry.kind !== "worktree")).toMatchObject([
+        yield* activate(Stream.empty);
+        yield* saveSettings({
+          storageCleanup: { ...disabledCleanup, browserArtifactsAfterDays: 8, logsAfterDays: 8 },
+        });
+        yield* service.drain;
+        const report = yield* service.latestReport;
+        expect(report?.trigger).toBe("automatic");
+        expect(report?.entries.filter((entry) => entry.kind !== "worktree")).toMatchObject([
           {
             kind: "browser-artifacts",
             outcome: "removed",
@@ -9989,7 +10009,7 @@ describe("storage cleanup reports and local file policies", () => {
             files: 2,
           },
         ]);
-        expect(report.bytesFreed).toBe(artifactBytes + logBytes);
+        expect(report?.bytesFreed).toBe(artifactBytes + logBytes);
         expect(yield* fs.readDirectory(config.browserArtifactsDir)).toEqual([]);
         expect(yield* fs.readFileString(currentLog)).toBe("current");
         expect(yield* fs.exists(rotatedLog)).toBe(false);
@@ -10367,7 +10387,36 @@ it.effect("keeps saved usage data when removing a settled checkout", () =>
 );
 
 it.effect(
-  "gates periodic sweeps on BackgroundPolicy host constraints while allowing manual runNow",
+  "defers saved project worktree rules until an explicit cleanup even when file retention changes",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(disabledCleanup, {}, undefined, Duration.hours(1));
+        yield* fixture.activate(Stream.empty);
+        yield* fixture.saveSettings({
+          projectSettingsOverrides: {
+            [ProjectId.make("project-1")]: {
+              worktreeCleanup: {
+                mode: "custom",
+                rules: { ...disabledCleanup, worktreeAfterDays: 1 },
+              },
+            },
+          },
+          storageCleanup: { ...disabledCleanup, logsAfterDays: 8 },
+        });
+        yield* fixture.service.drain;
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        expect(yield* fixture.service.latestReport).toBeNull();
+
+        expect((yield* fixture.service.runNow).counts.removed).toBe(1);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
+);
+
+it.effect(
+  "defers saved machine worktree rules until BackgroundPolicy allows a periodic sweep",
   () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -10379,15 +10428,14 @@ it.effect(
         const fixture = yield* cleanupFixture().pipe(
           Effect.provideService(BackgroundPolicy.BackgroundPolicy, hostPolicy),
         );
-        fixture.setSettings({
-          storageCleanup: { ...disabledCleanup, worktreeSettledAfterDays: 0 },
-        });
         fixture.setThreads([
           shell({ branch: "feature", worktreePath: fixture.worktree, settledAt: at(0) }),
         ]);
         expect(Duration.toMillis(StorageCleanup.PERIODIC_SWEEP_INTERVAL)).toBe(30 * 60_000);
         yield* fixture.activate(Stream.empty);
-        yield* Effect.yieldNow;
+        yield* fixture.saveSettings({
+          storageCleanup: { ...disabledCleanup, worktreeSettledAfterDays: 0 },
+        });
         yield* TestClock.adjust("35 minutes");
         yield* fixture.service.drain;
         expect(yield* fixture.service.latestReport).toBeNull();
@@ -11044,7 +11092,7 @@ it.effect(
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeUnchanged: true });
+        const fixture = yield* cleanupFixture(disabledCleanup, {}, undefined, Duration.hours(1));
         const { second, workspace } = workspaceOnFixture(fixture);
         yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
         fixture.setThreads([
@@ -11071,6 +11119,10 @@ it.effect(
             updatedAt: DateTime.formatIso(at(0)),
           },
         ]);
+        yield* fixture.activate(Stream.empty);
+        yield* fixture.saveSettings({
+          storageCleanup: { ...disabledCleanup, worktreeUnchanged: true },
+        });
         const first = yield* fixture.service.runNow;
         expect(fixture.workspaceListCalls()).toBe(0);
         expect(first.entries).toContainEqual(
@@ -14559,6 +14611,92 @@ it.effect(
 );
 
 it.effect(
+  "batches unmerged worktree branch tips in one ref scan and still resolves detached commits by merge-base",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeUnchanged: true,
+          worktreeOnMerge: true,
+          worktreeSettledAfterDays: null,
+        });
+        const { repo, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+
+        // Detached at an intermediate commit of a merged branch: an ancestor of base that is not
+        // a branch tip, so it must fall back to `merge-base --is-ancestor`.
+        const merged = `${fixture.config.worktreesDir}/merged`;
+        yield* command(repo, ["worktree", "add", "-b", "merged", merged]);
+        yield* fs.writeFileString(`${merged}/merged-a.txt`, "a\n");
+        yield* command(merged, ["add", "."]);
+        yield* command(merged, ["commit", "-m", "merged a"]);
+        const detachedSha = (yield* command(merged, ["rev-parse", "HEAD"])).stdout.trim();
+        yield* fs.writeFileString(`${merged}/merged-b.txt`, "b\n");
+        yield* command(merged, ["add", "."]);
+        yield* command(merged, ["commit", "-m", "merged b"]);
+        yield* command(repo, ["merge", "--no-ff", "merged", "-m", "merge merged"]);
+        yield* command(repo, ["push", "-u", "origin", "main"]);
+        yield* command(repo, ["remote", "set-head", "origin", "main"]);
+        const detached = `${fixture.config.worktreesDir}/detached`;
+        yield* command(repo, ["worktree", "add", "--detach", detached, detachedSha]);
+
+        const unmergedPaths = [1, 2, 3].map(
+          (index) => `${fixture.config.worktreesDir}/unmerged-${index}`,
+        );
+        for (const [index, worktreePath] of unmergedPaths.entries()) {
+          yield* command(repo, ["worktree", "add", "-b", `unmerged-${index + 1}`, worktreePath]);
+          yield* fs.writeFileString(`${worktreePath}/unmerged-${index + 1}.txt`, "work\n");
+          yield* command(worktreePath, ["add", "."]);
+          yield* command(worktreePath, ["commit", "-m", `unmerged ${index + 1}`]);
+        }
+
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-detached"),
+            branch: "detached",
+            worktreePath: detached,
+            status: "completed",
+            settledAt: at(-2 * DAY_MS),
+          }),
+          ...unmergedPaths.map((worktreePath, index) =>
+            shell({
+              id: ThreadId.make(`thread-unmerged-${index + 1}`),
+              branch: `unmerged-${index + 1}`,
+              worktreePath,
+              status: "completed",
+              settledAt: at(-2 * DAY_MS),
+            }),
+          ),
+        ]);
+
+        let unmergedWorktreeCommitsCalls = 0;
+        let integratedBranchCalls = 0;
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.unmergedWorktreeCommits") {
+              unmergedWorktreeCommitsCalls += 1;
+            }
+            if (input.operation === "StorageCleanup.integratedBranch") {
+              integratedBranchCalls += 1;
+            }
+          }),
+        );
+
+        const report = yield* fixture.service.runNow;
+        expect(report.counts.failed).toBe(0);
+        expect(unmergedWorktreeCommitsCalls).toBe(1);
+        expect(integratedBranchCalls).toBe(1);
+        expect(yield* fs.exists(detached)).toBe(false);
+        for (const worktreePath of unmergedPaths) expect(yield* fs.exists(worktreePath)).toBe(true);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
   "reuses remoteDefaultBranchCache across automatic sweeps until TTL expiry or manual runNow",
   () =>
     runCleanupTest(
@@ -15182,6 +15320,182 @@ it.effect(
         yield* fixture.service.runNow;
         expect(branchChecks).toBe(2);
         expect(patchChecks).toBe(2);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "reuses an unintegrated patch witness across automatic base advances and falls back after cherry-pick integration",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnMerge: true,
+          worktreeUnchanged: true,
+          worktreeSettledAfterDays: null,
+        });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "-u", "origin", "main"]);
+        yield* fs.writeFileString(`${worktree}/feature.txt`, "wip\n");
+        yield* command(worktree, ["add", "."]);
+        yield* command(worktree, ["commit", "-m", "wip"]);
+        const featureSha = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: worktree,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+          }),
+        ]);
+
+        let fullPatchCalls = 0;
+        let deltaPatchCalls = 0;
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.integratedPatches") fullPatchCalls += 1;
+            if (input.operation === "StorageCleanup.integratedPatchesDelta") deltaPatchCalls += 1;
+          }),
+        );
+        const runNextAutomaticSweep = Effect.gen(function* () {
+          const nextReport = yield* fixture.service.reports.pipe(
+            Stream.filter((report) => report !== null),
+            Stream.drop(1),
+            Stream.take(1),
+            Stream.runHead,
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust(StorageCleanup.PERIODIC_SWEEP_INTERVAL);
+          yield* Fiber.join(nextReport);
+          yield* fixture.service.drain;
+        });
+
+        yield* fixture.activate(Stream.empty);
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(fullPatchCalls).toBe(1);
+        expect(deltaPatchCalls).toBe(0);
+        expect(yield* fs.exists(worktree)).toBe(true);
+
+        // An unrelated commit on main keeps the witness valid through the incremental check.
+        yield* fs.writeFileString(`${repo}/main-unrelated.txt`, "unrelated\n");
+        yield* command(repo, ["add", "."]);
+        yield* command(repo, ["commit", "-m", "unrelated main commit"]);
+        yield* command(repo, ["push", "origin", "main"]);
+        yield* runNextAutomaticSweep;
+        expect(fullPatchCalls).toBe(1);
+        expect(deltaPatchCalls).toBe(1);
+        expect(yield* fs.exists(worktree)).toBe(true);
+
+        // Once the branch commit is cherry-picked onto main the witness fails and the full check runs.
+        yield* command(repo, ["cherry-pick", featureSha]);
+        yield* command(repo, ["push", "origin", "main"]);
+        yield* runNextAutomaticSweep;
+        expect(fullPatchCalls).toBe(2);
+        expect(deltaPatchCalls).toBe(2);
+        expect(yield* fs.exists(worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "falls back to the full patch check when main is force-rewritten or a manual sweep runs",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnMerge: true,
+          worktreeUnchanged: true,
+          worktreeSettledAfterDays: null,
+        });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "-u", "origin", "main"]);
+        const baseSha = (yield* command(repo, ["rev-parse", "main"])).stdout.trim();
+        yield* fs.writeFileString(`${worktree}/feature.txt`, "wip\n");
+        yield* command(worktree, ["add", "."]);
+        yield* command(worktree, ["commit", "-m", "wip"]);
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: worktree,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+          }),
+        ]);
+
+        let fullPatchCalls = 0;
+        let deltaPatchCalls = 0;
+        let baseAdvanceCalls = 0;
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.integratedPatches") fullPatchCalls += 1;
+            if (input.operation === "StorageCleanup.integratedPatchesDelta") deltaPatchCalls += 1;
+            if (input.operation === "StorageCleanup.baseAdvance") baseAdvanceCalls += 1;
+          }),
+        );
+        const runNextAutomaticSweep = Effect.gen(function* () {
+          const nextReport = yield* fixture.service.reports.pipe(
+            Stream.filter((report) => report !== null),
+            Stream.drop(1),
+            Stream.take(1),
+            Stream.runHead,
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust(StorageCleanup.PERIODIC_SWEEP_INTERVAL);
+          yield* Fiber.join(nextReport);
+          yield* fixture.service.drain;
+        });
+
+        yield* fixture.activate(Stream.empty);
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(fullPatchCalls).toBe(1);
+        expect(deltaPatchCalls).toBe(0);
+
+        yield* fs.writeFileString(`${repo}/main-advance.txt`, "advance\n");
+        yield* command(repo, ["add", "."]);
+        yield* command(repo, ["commit", "-m", "advance main"]);
+        yield* command(repo, ["push", "origin", "main"]);
+        yield* runNextAutomaticSweep;
+        expect(fullPatchCalls).toBe(1);
+        expect(deltaPatchCalls).toBe(1);
+        expect(baseAdvanceCalls).toBe(1);
+
+        // Force-rewriting main onto a sibling of the witnessed base fails the ancestor proof.
+        yield* command(repo, ["reset", "--hard", baseSha]);
+        yield* fs.writeFileString(`${repo}/rewritten.txt`, "rewritten\n");
+        yield* command(repo, ["add", "."]);
+        yield* command(repo, ["commit", "-m", "rewritten main"]);
+        yield* command(repo, ["push", "--force", "origin", "main"]);
+        yield* runNextAutomaticSweep;
+        expect(fullPatchCalls).toBe(2);
+        expect(deltaPatchCalls).toBe(1);
+        expect(baseAdvanceCalls).toBe(2);
+        expect(yield* fs.exists(worktree)).toBe(true);
+
+        // Manual runNow clears the witness and bypasses both patch caches.
+        yield* fixture.service.runNow;
+        expect(fullPatchCalls).toBe(3);
+        expect(deltaPatchCalls).toBe(1);
+        expect(yield* fs.exists(worktree)).toBe(true);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );

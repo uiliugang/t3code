@@ -1,9 +1,31 @@
 import { isVerificationThread } from "./managedExecutionThread.ts";
-import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  type OrchestrationV2LimitRecovery,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+
+export function explicitLimitResume(recovery: OrchestrationV2LimitRecovery) {
+  if (recovery.explicitResume !== undefined) return recovery.explicitResume;
+  // Before the flag, a scheduler arm and its replacements used server-owned command IDs.
+  const id = recovery.requestId;
+  if (id === undefined) return false;
+  return ![
+    "limit-arm:",
+    "limit-resume:",
+    "command:fixture:usage-limit-recovery:retry-arm:",
+    "command:runtime-reconcile:",
+  ].some((prefix) => id.startsWith(prefix));
+}
+
+export function limitResumeIdentity(threadId: string, recovery: OrchestrationV2LimitRecovery) {
+  return `limit-resume:${threadId}:${recovery.runId}:${Date.parse(recovery.resetAt)}:${recovery.requestId ?? "legacy"}`;
+}
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
@@ -31,9 +53,10 @@ export function limitRecoveryCommand(
     return null;
   const identity = `${thread.id}:${thread.latestRunId}:${resetMs}`;
   const recovery = thread.limitRecovery;
+  const automatic = autoResume && !thread.lineage?.workflowStep;
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
     if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
-    if (!autoResume && (!snooze || resetMs <= nowMs)) return null;
+    if (!automatic && (!snooze || resetMs <= nowMs)) return null;
     return {
       type: "thread.metadata.update",
       commandId: CommandId.make(`limit-arm:${identity}`),
@@ -41,9 +64,17 @@ export function limitRecoveryCommand(
       limitRecovery: {
         runId: thread.latestRunId,
         resetAt: thread.usageLimitResetAt,
-        autoResume,
+        autoResume: automatic,
         snooze: snooze && resetMs > nowMs,
       },
+    };
+  }
+  if (recovery.autoResume && !automatic && !explicitLimitResume(recovery)) {
+    return {
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`limit-disarm:${identity}:${recovery.requestId ?? "legacy"}`),
+      threadId: thread.id,
+      limitRecovery: { runId: recovery.runId, resetAt: recovery.resetAt, autoResume: false },
     };
   }
   if (
@@ -52,11 +83,11 @@ export function limitRecoveryCommand(
     (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
   )
     return null;
-  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;
+  const deliveryIdentity = limitResumeIdentity(thread.id, recovery);
   return {
     type: "message.dispatch",
-    commandId: CommandId.make(`limit-resume:${deliveryIdentity}`),
-    messageId: MessageId.make(`limit-resume:${deliveryIdentity}`),
+    commandId: CommandId.make(deliveryIdentity),
+    messageId: MessageId.make(deliveryIdentity),
     threadId: thread.id,
     usageLimitContinuationOfRunId: thread.latestRunId,
     ...(recovery.requestId === undefined

@@ -321,17 +321,22 @@ const make = Effect.gen(function* () {
   const connectHostname = managedEndpoint.inspectConnector.pipe(
     Effect.map((facts) => facts?.hostname ?? null),
   );
-  const guestDestination = Effect.gen(function* () {
+  const guestDestination = (hostname: string | null) => {
     if (!guestApp) return null;
-    const hostname = guestRelay ? null : yield* connectHostname;
     const relay = guestRelay ?? (hostname && URL.parse("https://" + hostname)?.origin);
     return relay && relay !== guestApp
       ? { app: guestApp, relay, marker: `noise:${guestApp}|${relay}` }
       : null;
-  });
+  };
+  const usesTunnelRelay = guestApp !== null && guestRelay === null;
+  const noiseNeedsTunnel =
+    usesTunnelRelay || (!strictNoise && !directGuestOrigin && !guestDestination(null));
   const liveHost = (host: string) =>
     host.startsWith("noise:")
-      ? Effect.map(guestDestination, (destination) => destination?.marker ?? null)
+      ? Effect.map(
+          usesTunnelRelay ? connectHostname : Effect.succeed(null),
+          (hostname) => guestDestination(hostname)?.marker ?? null,
+        )
       : host.startsWith("https://")
         ? Effect.succeed(strictNoise ? null : directGuestOrigin)
         : connectHostname;
@@ -389,17 +394,34 @@ const make = Effect.gen(function* () {
     return { thread, share };
   });
 
-  const create = Effect.fn("GuestShareService.create")(function* (input: GuestShareCreateInput) {
+  const openShare = Effect.fnUntraced(function* (
+    input: GuestShareCreateInput,
+    encrypted: boolean,
+    needsTunnel: boolean,
+  ) {
     if (!(yield* sharingEnabled)) {
       return yield* new GuestShareCreateError({ reason: "disabled" });
     }
-    const encrypted = yield* NoiseTrust.NoiseCaller;
-    const destination = strictNoise || encrypted ? yield* guestDestination : null;
-    if (!destination && (strictNoise || (encrypted && directGuestOrigin === null)))
+    const tunnel = needsTunnel ? yield* managedEndpoint.inspectConnector : null;
+    const destination =
+      strictNoise || encrypted ? guestDestination(tunnel?.hostname ?? null) : null;
+    if (!destination && strictNoise)
       return yield* new GuestShareCreateError({ reason: "direct_unavailable" });
-    const host = destination?.marker ?? (encrypted ? directGuestOrigin : yield* connectHostname);
-    if (host === null) {
-      return yield* new GuestShareCreateError({ reason: "connect_unavailable" });
+    const direct = encrypted ? directGuestOrigin : null;
+    const host = destination?.marker ?? direct ?? tunnel?.hostname;
+    if (!host) return yield* new GuestShareCreateError({ reason: "connect_unavailable" });
+    if (!destination && !direct) {
+      if (tunnel?.readyConnections === 0)
+        return yield* new GuestShareCreateError({ reason: "connect_unavailable" });
+      if (
+        (encrypted || input.confirmedHttpsTunnel !== undefined) &&
+        input.confirmedHttpsTunnel !== host
+      ) {
+        return yield* new GuestShareCreateError({
+          reason: "direct_unavailable",
+          availableHttpsTunnel: host,
+        });
+      }
     }
     const identity = destination
       ? yield* noiseHostIdentity.pipe(
@@ -441,9 +463,17 @@ const make = Effect.gen(function* () {
         }).toString()
       : credential;
     return {
-      url: `${destination?.app ?? (encrypted ? host : `https://${host}`)}/guest#${fragment}`,
+      url: `${destination?.app ?? direct ?? `https://${host}`}/guest#${fragment}`,
       share: thread.guestShare,
     };
+  });
+
+  const create = Effect.fn("GuestShareService.create")(function* (input: GuestShareCreateInput) {
+    const encrypted = yield* NoiseTrust.NoiseCaller;
+    const needsTunnel = !(strictNoise || encrypted) || noiseNeedsTunnel;
+    const open = openShare(input, encrypted, needsTunnel);
+    // A switching relay can report a hostname before it passes verification and commits.
+    return yield* needsTunnel ? managedEndpoint.withLinkStateLock(open) : open;
   });
 
   const redeem = Effect.fn("GuestShareService.redeem")(function* (request: GuestRedeemRequest) {

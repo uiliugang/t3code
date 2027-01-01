@@ -182,6 +182,9 @@ export interface Preferences {
   readonly markdownFontSize?: number;
   readonly codeFontSize?: number | null;
   readonly codeWordBreak?: boolean;
+  readonly diffIgnoreWhitespace?: boolean;
+  readonly diffFilesCollapsed?: boolean;
+  readonly diffColorScheme?: "red-green" | "blue-orange";
   readonly usageLimitsShowUsed?: boolean;
   readonly mathRenderingEnabled?: boolean;
   readonly apkAutoUpdateEnabled?: boolean;
@@ -199,6 +202,7 @@ export interface Preferences {
   readonly showPredictedMessages?: boolean;
   /** Whether the user has ever accepted a predicted composer message via double-tap. */
   readonly predictionDoubleTapAccepted?: boolean;
+  readonly personalPromptsEnabled?: boolean;
   /** Unset means off: haptic ticks stay silent until opted in. */
   readonly streamingHapticsEnabled?: boolean;
   /** Unset means on: attached images scale down to 2000px on the longest edge unless turned off. */
@@ -326,6 +330,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     markdownFontSize?: number;
     codeFontSize?: number | null;
     codeWordBreak?: boolean;
+    diffIgnoreWhitespace?: boolean;
+    diffFilesCollapsed?: boolean;
+    diffColorScheme?: NonNullable<Preferences["diffColorScheme"]>;
     usageLimitsShowUsed?: boolean;
     mathRenderingEnabled?: boolean;
     apkAutoUpdateEnabled?: boolean;
@@ -340,6 +347,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     reviewDefaultSection?: ReviewDefaultSection;
     showPredictedMessages?: boolean;
     predictionDoubleTapAccepted?: boolean;
+    personalPromptsEnabled?: boolean;
     streamingHapticsEnabled?: boolean;
     resizeImageAttachments?: boolean;
     language?: string;
@@ -488,6 +496,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.codeFontSize = parsed.codeFontSize;
   }
   if (typeof parsed.codeWordBreak === "boolean") preferences.codeWordBreak = parsed.codeWordBreak;
+  if (typeof parsed.diffIgnoreWhitespace === "boolean")
+    preferences.diffIgnoreWhitespace = parsed.diffIgnoreWhitespace;
+  if (typeof parsed.diffFilesCollapsed === "boolean")
+    preferences.diffFilesCollapsed = parsed.diffFilesCollapsed;
+  if (parsed.diffColorScheme === "red-green" || parsed.diffColorScheme === "blue-orange")
+    preferences.diffColorScheme = parsed.diffColorScheme;
   if (typeof parsed.usageLimitsShowUsed === "boolean")
     preferences.usageLimitsShowUsed = parsed.usageLimitsShowUsed;
   if (typeof parsed.mathRenderingEnabled === "boolean")
@@ -532,6 +546,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.showPredictedMessages === "boolean") {
     preferences.showPredictedMessages = parsed.showPredictedMessages;
+  }
+  if (typeof parsed.personalPromptsEnabled === "boolean") {
+    preferences.personalPromptsEnabled = parsed.personalPromptsEnabled;
   }
   if (typeof parsed.predictionDoubleTapAccepted === "boolean") {
     preferences.predictionDoubleTapAccepted = parsed.predictionDoubleTapAccepted;

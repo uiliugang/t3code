@@ -19,6 +19,7 @@ export const SETTINGS_PAGE_TARGETS = [
   "SettingsRequirements",
   "SettingsEnvironmentSourceControl",
   "SettingsWorktrees",
+  "SettingsDiffs",
   "SettingsEnvironmentMaintenance",
   "SettingsBot",
   "SettingsProviderAccounts",

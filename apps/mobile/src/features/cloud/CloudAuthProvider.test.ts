@@ -25,6 +25,7 @@ import {
   cloudAccountService,
   deactivateCloudRelayAccount,
   startMobileAccount,
+  startMobileAccountOnce,
   switchMobileRelay,
 } from "./cloudAccountService";
 import * as MobileRelay from "./mobileRelay";
@@ -218,7 +219,8 @@ describe("CloudAuthProvider relay account isolation", () => {
 describe("cloudAccountService", () => {
   it("activates the signed-in account once its drafts are restored", async () => {
     const { clerk, emit } = fakeClerk();
-    using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
+    startMobileAccountOnce(clerk);
+    using _detach = { [Symbol.dispose]: () => cloudAccountService.attach(clerk)() };
 
     emit("account-1");
     expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
@@ -226,6 +228,9 @@ describe("cloudAccountService", () => {
     await vi.waitFor(() =>
       expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
     );
+    const session = appAtomRegistry.get(managedRelaySessionAtom);
+    startMobileAccountOnce(clerk);
+    expect(appAtomRegistry.get(managedRelaySessionAtom)).toBe(session);
     expect(await getComposerCloudAccountId()).toBe("account-1");
     // Clerk already had this account on its first emission, so this is not a fresh sign-in.
     expect(vi.mocked(requestConnectOnboarding)).not.toHaveBeenCalled();

@@ -30,9 +30,16 @@ import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import { SecretTextInput } from "../../components/ui/SecretTextInput";
 import { Sheet } from "../../components/ui/Sheet";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  composerContextImportsAtom,
+  getComposerDraftSnapshot,
+  isNewTaskDraftKey,
+  setComposerContextImporting,
+} from "../../state/use-composer-drafts";
 
 const EXAMPLE_KEY_NAME = "API_KEY";
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
@@ -40,6 +47,7 @@ const EMPTY_SECRET_PROVIDERS: ServerSettings["secretProviders"] = {};
 
 /** Saves a key out of chat and hands back the reference the message carries instead. */
 export function ComposerAddSecretSheet(props: {
+  readonly draftKey: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly takenNames: readonly string[];
@@ -94,11 +102,21 @@ export function ComposerAddSecretSheet(props: {
       setError(source.invalidReferenceMessage);
       return;
     }
+    const holdsDraft = isNewTaskDraftKey(props.draftKey);
+    if (
+      holdsDraft &&
+      (appAtomRegistry.get(composerContextImportsAtom)[props.draftKey] ||
+        getComposerDraftSnapshot(props.draftKey).project?.environmentId !== props.environmentId)
+    ) {
+      setError(gt`Could not save the secret. Try again.`);
+      return;
+    }
     inFlight.current = true;
     setSaving(true);
     setError(null);
     // iOS offers to save a masked field that leaves the screen with text in it as a password.
     if (parsed === undefined) setValue("");
+    if (holdsDraft) setComposerContextImporting(props.draftKey, true);
     const result = await storeKey({
       environmentId: props.environmentId,
       input:
@@ -106,12 +124,19 @@ export function ComposerAddSecretSheet(props: {
           ? // A pasted `NAME=value` line saves only the key.
             { threadId: props.threadId, value: detectPastedSecret(trimmed)?.value ?? trimmed }
           : { threadId: props.threadId, reference: parsed },
-    }).finally(() => {
-      inFlight.current = false;
-      setSaving(false);
-    });
+    })
+      .then((stored) => {
+        if (stored._tag === "Success") {
+          props.onAdded(pastedSecretReference(trimmedName, stored.value.file));
+        }
+        return stored;
+      })
+      .finally(() => {
+        if (holdsDraft) setComposerContextImporting(props.draftKey, false);
+        inFlight.current = false;
+        setSaving(false);
+      });
     if (result._tag === "Success") {
-      props.onAdded(pastedSecretReference(trimmedName, result.value.file));
       props.onClose();
       return;
     }

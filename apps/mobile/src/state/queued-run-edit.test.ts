@@ -13,9 +13,12 @@ import { appAtomRegistry } from "./atom-registry";
 import { startComposerDraftOperation } from "./composerDraftOperations";
 import {
   beginQueuedRunEdit,
+  endQueuedRunEdit,
   getQueuedRunEdit,
   queuedEditDraftKey,
+  removeQueuedRunEditAttachment,
   resolveQueuedEditPayload,
+  startQueuedRunEditSave,
   type QueuedRunEdit,
 } from "./queued-run-edit";
 import { threadComposerErrorsAtom } from "./thread-composer-error";
@@ -119,6 +122,32 @@ describe("resolveQueuedEditPayload", () => {
 });
 
 describe("beginQueuedRunEdit", () => {
+  it("switches clean edits but keeps an attachment removal until explicitly cancelled", () => {
+    const threadKey = "env-exit:thread-switch";
+    const first = edit([image("removed")]);
+    const second = {
+      ...edit([]),
+      runId: RunId.make("run-2"),
+      messageId: MessageId.make("message-2"),
+      originalText: "second",
+    };
+    const runs = Atom.make([first, second].map(({ runId }) => ({ id: runId, status: "queued" })));
+    beginQueuedRunEdit(threadKey, second, runs);
+    beginQueuedRunEdit(threadKey, first, runs);
+    expect(getQueuedRunEdit(threadKey)?.runId).toBe(first.runId);
+    removeQueuedRunEditAttachment(threadKey, "removed");
+    beginQueuedRunEdit(threadKey, second, runs);
+    expect(getQueuedRunEdit(threadKey)).toMatchObject({
+      runId: first.runId,
+      existingAttachments: [],
+    });
+    endQueuedRunEdit(threadKey);
+    beginQueuedRunEdit(threadKey, second, runs);
+    expect(getComposerDraftSnapshot(queuedEditDraftKey(threadKey, second.runId)).text).toBe(
+      "second",
+    );
+  });
+
   it("restores the trailing space for a bare leading /skill", () => {
     const threadKey = "env-exit:thread-leading-slash-skill";
     const runId = RunId.make("run-1");
@@ -195,7 +224,7 @@ describe("beginQueuedRunEdit", () => {
     paste.finish();
   });
 
-  it("ends a changed edit when its run starts, without the thread's composer mounted", () => {
+  it("keeps a started edit available for copying without making either draft sendable as the edit", () => {
     const threadKey = "env-exit:thread-exit";
     const runId = RunId.make("run-1");
     const runs = Atom.make<ReadonlyArray<{ readonly id: RunId; readonly status: string }> | null>([
@@ -207,10 +236,10 @@ describe("beginQueuedRunEdit", () => {
 
     appAtomRegistry.set(runs, [{ id: runId, status: "running" }]);
 
-    expect(getQueuedRunEdit(threadKey)).toBeNull();
+    expect(getQueuedRunEdit(threadKey)?.detached).toBe(true);
+    expect(getComposerDraftSnapshot(queuedEditDraftKey(threadKey, runId)).text).toBe("changed");
+    expect(startQueuedRunEditSave(threadKey)).toBeNull();
+    endQueuedRunEdit(threadKey);
     expect(getComposerDraftSnapshot(threadKey).text).toBe("other work");
-    expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]?.message).toBe(
-      "That message already started, so the edit was discarded.",
-    );
   });
 });

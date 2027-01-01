@@ -182,6 +182,7 @@ const CacheEntry = Schema.fromJsonString(
 );
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const collectBytes = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
   Stream.runCollect(stream).pipe(Effect.map((chunks) => Buffer.concat(chunks)));
@@ -365,6 +366,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly commonDir: string;
   readonly compact: boolean;
   readonly format: boolean;
+  readonly locked: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -391,17 +393,51 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const { ref, base } = yield* comparisonBase(root, input.ref);
   // --no-renames lists a rename as its old and new path, as CI does.
   const changedFiles = gitPaths(root, "diff", ["--name-only", "--no-renames", base, "--"]);
-  const untrackedFiles = gitPaths(root, "ls-files", ["--others", "--exclude-standard"]);
-  const listChangedFiles = Effect.gen(function* () {
-    return [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
+  // A worktree edit can cancel a staged edit in `git diff <base>`. Checks only read
+  // the worktree, so they cannot certify a different version in the index.
+  const readUntrackedAndVerifyIndex = Effect.gen(function* () {
+    const untracked = yield* gitPaths(root, "ls-files", ["--others", "--exclude-standard"]);
+    const staged = yield* gitPaths(root, "diff", [
+      "--cached",
+      "--name-only",
+      "--no-renames",
+      "HEAD",
+      "--",
+    ]);
+    if (staged.length === 0) return untracked;
+    // Recreating a staged deletion leaves an untracked file.
+    const unstaged = new Set([
+      ...untracked,
+      ...(yield* gitPaths(root, "diff", ["--name-only", "--no-renames", "--"])),
+    ]);
+    const mismatch = staged.find((file) => unstaged.has(file));
+    if (mismatch !== undefined) {
+      return yield* Effect.fail(
+        `check:changed: staged and working tree versions differ for ${yield* encodeJson(mismatch)}. ` +
+          "Resolve the difference or unstage the file, then rerun check:changed.",
+      );
+    }
+    return untracked;
   });
-  let files = yield* listChangedFiles;
-
-  if (files.length === 0) {
+  const rerun = "check:changed: inputs changed during the run. Rerun check:changed.";
+  const confirmScope = Effect.fn("checkChanged.confirmScope")(function* (
+    files: ReadonlyArray<string>,
+  ) {
+    const current = yield* comparisonBase(root, input.ref);
+    const paths = new Set([...(yield* changedFiles), ...(yield* readUntrackedAndVerifyIndex)]);
+    if (
+      current.base !== base ||
+      paths.size !== files.length ||
+      files.some((file) => !paths.has(file))
+    ) {
+      return yield* Effect.fail(rerun);
+    }
+  });
+  const noChanges = Effect.gen(function* () {
+    yield* confirmScope([]);
     yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
     return true;
-  }
-  yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
+  });
 
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Hash each category separately so a post-run mismatch names which kind of input changed.
@@ -415,8 +451,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     for (const file of fileList) {
       hash.update(`\0${file}\0`);
       // Untracked nested repositories are listed as directories.
-      const info = yield* Effect.option(fs.stat(inRoot(file)));
-      if (Option.isSome(info) && info.value.type === "File") {
+      const info = yield* fs.stat(inRoot(file)).pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.undefined,
+        ),
+      );
+      hash.update(`${info?.type ?? "missing"}\0`);
+      if (info?.type === "File") {
         hash.update(yield* fs.readFile(inRoot(file)));
       }
     }
@@ -440,12 +482,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       records.length % 2 !== 0 ||
       modes.includes(undefined) ||
       paths.some((file) => file.includes("\uFFFD"));
-    const tracked = needsPatch
-      ? yield* hashFiles(yield* changedFiles, yield* git(root, ["diff", "--binary", ...flags]))
-      : yield* hashFiles(paths, Buffer.from(modes.join("\0")));
+    // Plan from the same paths we hash: a separate listing could miss a newly added source.
+    const trackedPaths = needsPatch ? yield* changedFiles : paths;
+    const untracked = yield* readUntrackedAndVerifyIndex;
+    const files = [...new Set([...trackedPaths, ...untracked])].sort();
+    if (files.length === 0) return undefined;
+    const tracked = yield* hashFiles(
+      trackedPaths,
+      needsPatch ? yield* git(root, ["diff", "--binary", ...flags]) : Buffer.from(modes.join("\0")),
+    );
     const ignored = yield* ignoredCheckInputs(root);
     const byCategory = {
-      untracked: [...(yield* untrackedFiles)],
+      untracked: [...untracked],
       generated: [] as Array<string>,
       declarations: [] as Array<string>,
       env: [] as Array<string>,
@@ -463,19 +511,25 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     };
     const keyHash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
-    keyHash.update(`${process.version}\0${base}\0${ci}\0`);
+    keyHash.update(`${process.version}\0${base}\0${ci}\0${yield* encodeJson(files)}\0`);
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
     }
-    return { key: keyHash.digest("hex"), categories };
+    return { files, key: keyHash.digest("hex"), categories };
   });
   let snapshot = yield* inputSnapshot;
+  if (!snapshot) return yield* noChanges;
+  const reportScope = (count: number) =>
+    Console.log(`check:changed: ${count} files since ${base.slice(0, 12)} (${ref})`);
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
   const cached = yield* fs
     .readFileString(cachePath)
     .pipe(Effect.flatMap(decodeCacheEntry), Effect.option);
   if (Option.isSome(cached) && cached.value.key === snapshot.key) {
+    if ((yield* inputSnapshot)?.key !== snapshot.key) return yield* Effect.fail(rerun);
+    yield* confirmScope(snapshot.files);
+    yield* reportScope(snapshot.files.length);
     yield* Console.log("Nothing changed since the last passing run.\n");
     for (const line of cached.value.summary) yield* Console.log(line);
     yield* Console.log("  cache: hit");
@@ -514,7 +568,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     readonly time: string;
   }> = [];
   if (input.format) {
-    const initialPresent = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
+    yield* reportScope(snapshot.files.length);
+    const initialPresent = yield* Effect.filter(snapshot.files, (file) => fs.exists(inRoot(file)));
     if (initialPresent.length > 0) {
       const formatted = yield* runSteps(
         [command("format", ["fmt", "--no-error-on-unmatched-pattern", ...initialPresent])],
@@ -522,17 +577,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       );
       if (formatted.every((result) => result.outcome === "pass")) {
         snapshot = yield* inputSnapshot;
-        files = yield* listChangedFiles;
-        if (files.length === 0) {
-          yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
-          return true;
-        }
+        if (!snapshot) return yield* noChanges;
       } else {
         preResults = [...formatted];
       }
     }
   }
 
+  const { files } = snapshot;
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
   const packages = readWorkspace();
@@ -675,11 +727,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ];
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
+  const formatCheck = command("format", [
+    "fmt",
+    "--check",
+    "--no-error-on-unmatched-pattern",
+    ...present,
+  ]);
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
-    ...(preResults.length === 0 && present.length > 0
-      ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
-      : []),
+    ...(preResults.length === 0 && present.length > 0 ? [formatCheck] : []),
     ...(code.length > 0 || affected.length > 0
       ? [
           {
@@ -785,6 +841,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       : []),
   ];
 
+  // Only the read-only format step can run unlocked. New steps default to protected.
+  if (!input.locked && steps.some((step) => step !== formatCheck)) return "needs-lock" as const;
+  if (!input.format) yield* reportScope(files.length);
   const results = [
     ...preResults,
     ...(yield* runSteps(steps, { concurrency, timeoutSeconds, compact: input.compact })),
@@ -815,9 +874,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (results.some((result) => result.outcome !== "pass")) return false;
   // Recompute after a passing run so edits made during it are never cached as passing.
   const after = yield* inputSnapshot;
+  yield* confirmScope(files);
+  if (!after) return yield* Effect.fail(rerun);
   if (after.key !== snapshot.key) {
     const changed = changedInputCategories(snapshot.categories, after.categories);
     yield* Console.log(`  pass not cached: ${changed.join(", ")} changed during the run`);
+    if (
+      !input.locked ||
+      after.categories.tracked !== snapshot.categories.tracked ||
+      after.categories.untracked !== snapshot.categories.untracked
+    ) {
+      return yield* Effect.fail(rerun);
+    }
     return true;
   }
   // Write then rename, so a concurrent run never reads half a file.
@@ -873,9 +941,14 @@ export const checkChangedCommand = Command.make(
       const path = yield* Path.Path;
       const root = yield* path.fromFileUrl(new URL("..", import.meta.url));
       const commonDir = yield* resolveGitCommonDir(root, "check:changed");
+      if (!input.format) {
+        const result = yield* checkChanged({ ...input, commonDir, locked: false });
+        if (result !== "needs-lock") return result;
+      }
+      // The base, files and cache may all have changed while we waited.
       return yield* withCheckLock(
         path.join(commonDir, "t3-check-changed.sqlite"),
-        checkChanged({ ...input, commonDir }),
+        checkChanged({ ...input, commonDir, locked: true }),
       );
     }).pipe(
       Effect.catch((message) => Console.error(message).pipe(Effect.as(false))),

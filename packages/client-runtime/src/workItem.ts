@@ -3,12 +3,14 @@ import {
   DEFAULT_VERIFICATION_BUDGET,
   DEFAULT_VERIFICATION_PROTECTED_PATHS,
   VerificationSpec,
+  type VerificationInspectProjectResult,
   type VerificationRepoTarget,
   type VerificationRun,
   type VerificationRunStatus,
   type VerificationReasonCode,
   type VerificationCheckResult,
   type VerificationBudget,
+  type VerificationSuggestedDraft,
   type WorkItemVerificationSummary,
   type VerificationRunActionInput,
 } from "@t3tools/contracts";
@@ -602,6 +604,22 @@ export function supportsVerifiedRuns(capabilities?: { readonly verifiedRuns?: bo
   return capabilities?.verifiedRuns === true;
 }
 
+export function matchingApprovedVerificationSpecs(inspection: VerificationInspectProjectResult) {
+  const { repository, approvedSpecs } = inspection;
+  if (!inspection.eligible || !repository || !approvedSpecs) return [];
+  return approvedSpecs
+    .filter(({ spec }) => {
+      const [target] = spec.repositories;
+      return (
+        spec.repositories.length === 1 &&
+        target?.repoKey === repository.repoKey &&
+        target.repoIdentity.kind === repository.repoIdentity.kind &&
+        target.repoIdentity.canonicalId === repository.repoIdentity.canonicalId
+      );
+    })
+    .sort((a, b) => Date.parse(b.approvedAt) - Date.parse(a.approvedAt));
+}
+
 const verificationStatus = {
   queued: msg("Queued"),
   preparing: msg("Preparing worktree"),
@@ -798,7 +816,9 @@ export function verificationDefaults(name: string) {
   };
 }
 
-export function verificationDraftFromSpec(spec: VerificationSpec): VerificationDraft {
+export function verificationDraftFromSpec(
+  spec: VerificationSpec | VerificationSuggestedDraft,
+): VerificationDraft {
   return {
     checks: spec.checks.map((check) => ({
       id: check.id,
@@ -810,7 +830,9 @@ export function verificationDraftFromSpec(spec: VerificationSpec): VerificationD
       mustContain: (check.outputGuards?.mustContain ?? []).join("\n"),
       mustNotContain: (check.outputGuards?.mustNotContain ?? []).join("\n"),
     })),
-    protectedPaths: spec.protectedPaths.map((entry) => entry.pattern).join("\n"),
+    protectedPaths: spec.protectedPaths
+      .map((entry) => (typeof entry === "string" ? entry : entry.pattern))
+      .join("\n"),
     protectBaselineTests: spec.protectBaselineTests,
     requireChanges: spec.requireChanges,
     budget: { ...spec.budget },

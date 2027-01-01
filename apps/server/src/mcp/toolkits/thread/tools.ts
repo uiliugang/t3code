@@ -38,6 +38,7 @@ import {
   OrchestrationV2DispatchCommandResult,
   OrchestrationV2ShellThreadStatus,
   ThreadId,
+  RunAttemptId,
   RunId,
   NonNegativeInt,
   PositiveInt,
@@ -113,6 +114,7 @@ const commandTool = {
 };
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
+  messageVersion: NonNegativeInt,
   text: Schema.String,
   truncated: Schema.Boolean,
 });
@@ -139,7 +141,12 @@ const QueueTool = Tool.make("t3_queue", {
     limit: Schema.optional(clampedPositiveInt(100)),
   }),
   success: Schema.Union([
-    Schema.Struct({ items: Schema.Array(queueEntry), nextCursor: Schema.NullOr(NonNegativeInt) }),
+    Schema.Struct({
+      items: Schema.Array(queueEntry),
+      nextCursor: Schema.NullOr(NonNegativeInt),
+      targetRunId: Schema.optional(RunId),
+      activeAttemptId: Schema.optional(RunAttemptId),
+    }),
     queueEntry,
     OrchestrationV2DispatchCommandResult,
     Schema.Struct({ delivery: Schema.Literal("steered") }),

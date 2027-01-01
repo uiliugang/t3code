@@ -1,9 +1,19 @@
+import { virtualModelReference } from "@t3tools/shared/virtualModels";
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+  WorkspaceRootId,
   type EnvironmentId,
+  type ExecutionEnvironmentCapabilities,
   type ProjectId,
+  type ServerConfig,
   type ServerSettings,
 } from "@t3tools/contracts";
+import {
+  mergedWorktreeCleanupState,
+  resolveWorktreeCleanup,
+} from "@t3tools/shared/projectSettings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { SettingsTarget } from "./settings-environment-filter";
@@ -14,6 +24,7 @@ import {
   resolveMobileSettingsTargets,
   uniformMobileSetting,
 } from "./settings-scoped-server";
+import { threadDefaultCatalog } from "./thread-default-models";
 
 const firstId = "first" as EnvironmentId;
 const secondId = "second" as EnvironmentId;
@@ -56,17 +67,103 @@ describe("mobile usage-limit settings across environments", () => {
   );
 });
 
-function environment(environmentId: EnvironmentId, settings: ServerSettings): SettingsTarget {
+function environment(
+  environmentId: EnvironmentId,
+  settings: ServerSettings,
+  capabilities: Partial<ExecutionEnvironmentCapabilities> = {},
+): SettingsTarget {
   return {
     environmentId,
     serverConfig: {
       settings,
-      environment: { capabilities: { projectSettingsOverrides: true } },
+      environment: { capabilities: { projectSettingsOverrides: true, ...capabilities } },
     },
   } as SettingsTarget;
 }
 
+it("keeps automatic cleanup off when changing which local files protect a worktree", () => {
+  const settings: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    autoDeleteMergedBranches: true,
+    worktreeCleanup: { mode: "off" },
+    storageCleanup: {
+      ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+      worktreeKeepWhen: "tracked-changes",
+    },
+  };
+  const targets = resolveMobileSettingsTargets(
+    [environment(firstId, settings, { storageCleanup: true, storageCleanupRun: true })],
+    null,
+  );
+  const writes = planMobileScopedSettingsPatch(targets, false, {
+    storageCleanup: { worktreeKeepWhen: "any-local-files" },
+  });
+  expect(writes).toHaveLength(1);
+  const saved = applyServerSettingsPatch(settings, writes[0]!.patch);
+  expect(saved.worktreeCleanup).toEqual({ mode: "off" });
+  expect(saved.autoDeleteMergedBranches).toBe(true);
+  expect(mergedWorktreeCleanupState(saved)).toEqual({ checked: false, mixed: false });
+  expect(resolveWorktreeCleanup(saved, null)).toEqual({
+    ...resolveWorktreeCleanup(settings, null),
+    worktreeKeepWhen: "any-local-files",
+  });
+});
+
 describe("mobile project settings scope", () => {
+  it("checks physical and virtual defaults against the roots selected on each checkout", () => {
+    const selection = { instanceId: ProviderInstanceId.make("codex"), model: "single" };
+    const alias = virtualModelReference("agent");
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: alias,
+      virtualModels: { agent: { binding: selection } },
+    };
+    const config = {
+      settings,
+      providers: [
+        {
+          instanceId: selection.instanceId,
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          supportsMultipleRoots: false,
+          models: [{ slug: selection.model, name: "Single", isCustom: false, capabilities: null }],
+        },
+      ],
+    } as unknown as ServerConfig;
+    const workspaceConfig = (both: boolean) => ({
+      version: 1,
+      roots: ["app", "lib"].map((alias, index) => ({
+        id: WorkspaceRootId.make(alias),
+        alias,
+        sourcePath: `/work/${alias}`,
+        description: "",
+        defaultSelected: index === 0 || both,
+        accessIntent: "write" as const,
+      })),
+    });
+    const targets = resolveMobileSettingsTargets(
+      [environment(firstId, settings), environment(secondId, settings)],
+      [
+        { environmentId: firstId, id: firstProject, workspaceConfig: workspaceConfig(false) },
+        { environmentId: secondId, id: secondProject, workspaceConfig: workspaceConfig(true) },
+      ],
+    );
+    const catalogs = targets.map((target) => threadDefaultCatalog(target, config));
+    expect(catalogs.map((catalog) => catalog.unavailable)).toEqual([false, true]);
+    expect(catalogs.map((catalog) => catalog.options().length)).toEqual([1, 0]);
+    for (const pick of [selection, alias]) {
+      expect(catalogs.map((catalog) => catalog.supportsRoots(pick))).toEqual([true, false]);
+      expect(catalogs.map((catalog) => !!catalog.providerForPick(pick))).toEqual([true, false]);
+    }
+    const automatic = threadDefaultCatalog(
+      { ...targets[1]!, settings: { ...settings, defaultModelSelection: null } },
+      config,
+    );
+    expect(automatic.model.effective).toBeNull();
+  });
+
   it("edits each checkout's own override without changing either environment default", () => {
     const firstSettings: ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,

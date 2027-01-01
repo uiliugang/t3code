@@ -14,6 +14,7 @@ import { useResolveClassNames } from "uniwind";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
+import { useDiffColorOverrides } from "../diffs/useDiffColorOverrides";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { Button } from "../../components/ui/Button";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
@@ -119,15 +120,22 @@ export function PullRequestDiffStats(props: {
   readonly compact?: boolean;
 }) {
   const textSize = props.compact ? "text-2xs" : "text-xs";
+  const colors = useDiffColorOverrides();
   return (
     <View className="shrink-0 flex-row items-center gap-2">
       {!props.compact || props.additions > 0 ? (
-        <Text className={cn(textSize, "font-t3-medium tabular-nums text-adaptive-emerald-600-400")}>
+        <Text
+          className={cn(textSize, "font-t3-medium tabular-nums text-adaptive-emerald-600-400")}
+          style={colors && { color: colors.addText }}
+        >
           +{props.additions.toLocaleString()}
         </Text>
       ) : null}
       {!props.compact || props.deletions > 0 ? (
-        <Text className={cn(textSize, "font-t3-medium tabular-nums text-danger-foreground")}>
+        <Text
+          className={cn(textSize, "font-t3-medium tabular-nums text-danger-foreground")}
+          style={colors && { color: colors.deleteText }}
+        >
           −{props.deletions.toLocaleString()}
         </Text>
       ) : null}

@@ -72,6 +72,12 @@ export const WORKBENCH_PINNABLE_SETTINGS = [
     requiresServer: true,
   },
   {
+    target: "SettingsDiffs",
+    icon: "file.diff",
+    label: msg("Diffs"),
+    requiresServer: false,
+  },
+  {
     target: "SettingsTools",
     icon: "wrench.and.screwdriver",
     label: msg("MCP servers"),

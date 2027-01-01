@@ -49,6 +49,8 @@ Shortcuts while a turn is running:
 
 - **Edit most recently queued message**: `Option+Up` (macOS) or `Alt+Up` (Windows/Linux) at the start of the composer (`thread.editQueuedMessage`).
 
+If the first queued message invokes a skill that needs its own turn, **Send now** asks before stopping the current turn. Cancel to leave the queue unchanged. Confirm to run the skill next, followed by the remaining messages in order. If someone edits the message while you decide, review the updated message and choose **Send now** again.
+
 Slash commands (such as `/compact` or `/context`) wait for the current turn to finish rather than steering into it. [Goal](#goals) commands are the exception.
 
 ## Queue messages offline on mobile
@@ -83,6 +85,14 @@ Quoted text and comments count toward the message length limit and are preserved
 ## Recall a sent prompt
 
 On web and desktop, press `ArrowUp` in an empty composer to recall earlier prompts in the thread. Older prompts load as you reach them. Press `ArrowDown` to move forward. Recall restores prompt text along with thread and machine mentions. Editing a recalled prompt turns it into a normal draft.
+
+### Search across threads
+
+Turn on **Prompt history** in **Settings → Labs** (on mobile, under **Chat → Labs**). Open it from the composer's attachment menu, or assign a shortcut on web or desktop. Search starts in the current project. Switch to **All projects** for connected environments or **Favorites** for saved copies.
+
+**Insert** adds only the text at the caret or after the selection. It never sends. Reattach old files and references separately. On web and desktop, editing a favorite changes only your copy.
+
+History includes only delivered prompts that the server can attribute to you and that you can still read. Ordinary pairings have separate histories. Turning the experiment off hides the picker without deleting your favorites.
 
 ## Suggested next prompt
 

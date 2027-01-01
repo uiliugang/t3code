@@ -3,7 +3,11 @@ import * as NodeChildProcess from "node:child_process";
 
 import { it as effectIt } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ThreadId, type DiscoveredLocalServer } from "@t3tools/contracts";
+import {
+  PreviewStopLocalServerInput,
+  ThreadId,
+  type DiscoveredLocalServer,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Deferred from "effect/Deferred";
@@ -13,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -572,6 +577,7 @@ effectIt.effect.each([
 
 effectIt.effect("rechecks the socket owner before stopping a Linux server without lsof", () => {
   let holder = "4242";
+  let threadId = "thread-agent";
   const missing = FileSystem.makeNoop({});
   const layer = layerProbeFailure(
     (input) =>
@@ -587,7 +593,7 @@ effectIt.effect("rechecks the socket owner before stopping a Linux server withou
         if (/^\/proc\/(4242|5000)\/comm$/.test(path)) return Effect.succeed("node\n");
         if (/^\/proc\/(4242|5000)\/environ$/.test(path)) {
           return Effect.succeed(
-            `T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
+            `T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=${threadId}\0`,
           );
         }
         return missing.readFileString(path);
@@ -607,7 +613,16 @@ effectIt.effect("rechecks the socket owner before stopping a Linux server withou
   const signal = makeMissingSignal();
   return Effect.gen(function* () {
     const scanner = yield* PortScanner.PortDiscovery;
-    expect(yield* scanner.scan()).toMatchObject([{ pid: 4242, port: 8765 }]);
+    expect(yield* scanner.scan()).toMatchObject([{ pid: 4242, port: 8765, agent: { threadId } }]);
+
+    const decodeStop = Schema.decodeUnknownEffect(PreviewStopLocalServerInput);
+    const stale = yield* decodeStop({ pid: 4242, port: 8765, threadId });
+    // A different thread now owns the same pid and port the menu displayed.
+    threadId = "thread-replacement";
+    const rejected = yield* Effect.flip(scanner.stopServer(stale));
+    expect(rejected.reason).toBe("not-found");
+    expect(signal).not.toHaveBeenCalled();
+    expect(yield* scanner.scan()).toMatchObject([{ pid: 4242, port: 8765, agent: { threadId } }]);
 
     // The socket outlives its original holder. Its old pid now belongs to another agent job.
     holder = "5000";
@@ -617,7 +632,7 @@ effectIt.effect("rechecks the socket owner before stopping a Linux server withou
     expect(signal).not.toHaveBeenCalled();
     expect(result).toBe("not-found");
     expect(yield* scanner.scan()).toMatchObject([{ pid: 5000, port: 8765 }]);
-    yield* scanner.stopServer({ pid: 5000, port: 8765 });
+    yield* scanner.stopServer(yield* decodeStop({ pid: 5000, port: 8765, threadId }));
     expect(signal).toHaveBeenCalledExactlyOnceWith(5300, "SIGTERM");
   }).pipe(Effect.provide(layer), Effect.provideService(PortScanner.ProcessGroupSignaler, signal));
 });

@@ -14,6 +14,8 @@ import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../../components/ui/AppText";
 import { cn } from "../../../lib/cn";
+import { useDiffColorOverrides } from "../../diffs/useDiffColorOverrides";
+import { GitCommitPreview } from "./GitCommitPreview";
 import { useEnvironmentQuery } from "../../../state/query";
 import {
   gitRepositoryTargetFromRoute,
@@ -49,6 +51,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
   const t = useUiTranslation();
   const repository = gitRepositoryTargetFromRoute(props.route.params);
   const gt = useGT();
+  const colors = useDiffColorOverrides();
   const navigation = useNavigation();
   const { selectedThread } = useThreadSelection();
   const liveRepository = useThreadRepository();
@@ -343,10 +346,16 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
                   ) : null}
                 </View>
                 <View className="flex-row gap-2">
-                  <Text className="text-xs text-adaptive-emerald-700-300">
+                  <Text
+                    className="text-xs text-adaptive-emerald-700-300"
+                    style={colors && { color: colors.addText }}
+                  >
                     +{formatDiffCount(file.insertions)}
                   </Text>
-                  <Text className="text-xs text-adaptive-rose-700-300">
+                  <Text
+                    className="text-xs text-adaptive-rose-700-300"
+                    style={colors && { color: colors.deleteText }}
+                  >
                     −{formatDiffCount(file.deletions)}
                   </Text>
                 </View>
@@ -355,6 +364,16 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
           })
         )}
       </View>
+      {selectedThread && selectedThreadCwd && !noneSelected && commitStatus ? (
+        <GitCommitPreview
+          key={JSON.stringify([selectionKey, selectionBranch])}
+          environmentId={selectedThread.environmentId}
+          cwd={selectedThreadCwd}
+          repositoryTarget={repository ? undefined : threadWorktree.repositoryTarget}
+          status={commitStatus}
+          excluded={excludedFiles}
+        />
+      ) : null}
       <View className="gap-2">
         <Button
           label={t("Commit changes")}

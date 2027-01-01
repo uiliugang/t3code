@@ -4,6 +4,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { ProjectScriptIcon } from "./project.ts";
 import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.ts";
+import { T3VerificationPreset } from "./verification.ts";
 
 export const T3_PROJECT_FILE_NAME = "t3.json";
 
@@ -76,7 +77,22 @@ export const T3ProjectFileScript = Schema.Struct({
 });
 export type T3ProjectFileScript = typeof T3ProjectFileScript.Type;
 
+export const T3ProjectVerification = Schema.Struct({
+  presets: Schema.optionalKey(
+    Schema.Array(T3VerificationPreset).check(
+      Schema.isMaxLength(16),
+      Schema.makeFilter(
+        (entries) => new Set(entries.map((entry) => entry.id)).size === entries.length,
+        { expected: "unique verification preset IDs" },
+      ),
+    ),
+  ),
+}).annotate({
+  description: "Editable verified run templates. Commands require explicit human approval.",
+});
+
 export const T3ProjectFile = Schema.Struct({
+  verification: Schema.optionalKey(T3ProjectVerification),
   $schema: Schema.optionalKey(
     Schema.String.annotate({
       description: `URL of the JSON Schema for this file, typically "${T3_PROJECT_FILE_SCHEMA_URL}".`,

@@ -356,7 +356,11 @@ it.effect("mints a T3 Connect credential under the host's device approval settin
             }).pipe(Effect.provide(NodePlatformCrypto.layerSignature));
             yield* mintCredential({ proof });
             assert.deepEqual(connectCredentialRequests, [
-              { proofKeyThumbprint: "client-jkt", requireApproval: expectedRequireApproval },
+              {
+                connectAccount: '["https://relay.test","cloud-user-1"]',
+                proofKeyThumbprint: "client-jkt",
+                requireApproval: expectedRequireApproval,
+              },
             ]);
             const markers = (yield* listSecretNames())
               .filter((name) => !before.has(name))

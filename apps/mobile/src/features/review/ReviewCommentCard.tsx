@@ -16,6 +16,7 @@ import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useAppearanceCodeSurface } from "../settings/appearance/useAppearanceCodeSurface";
 import { resolveNativeReviewDiffView } from "../diffs/nativeReviewDiffSurface";
+import { useDiffColorOverrides } from "../diffs/useDiffColorOverrides";
 import {
   buildNativeReviewDiffData,
   buildNativeReviewSnippetRows,
@@ -120,9 +121,10 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
       ),
     [addedRows, deletedRows, addedTokens, deletedTokens],
   );
+  const diffColors = useDiffColorOverrides();
   const nativeReviewDiffTheme = useMemo(
-    () => createNativeReviewDiffTheme(appearanceScheme, themeId, appTheme),
-    [appearanceScheme, appTheme, themeId],
+    () => ({ ...createNativeReviewDiffTheme(appearanceScheme, themeId, appTheme), ...diffColors }),
+    [appearanceScheme, appTheme, diffColors, themeId],
   );
   const nativeRowsJson = useMemo(() => JSON.stringify(compactNativeRows), [compactNativeRows]);
   const nativeThemeJson = useMemo(

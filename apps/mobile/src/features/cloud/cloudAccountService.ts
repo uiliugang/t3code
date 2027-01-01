@@ -27,6 +27,7 @@ import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   composerCloudDraftsAtom,
+  ensureComposerDraftsLoaded,
   getComposerCloudAccountId,
   restoreCloudComposerDrafts,
 } from "../../state/use-composer-drafts";
@@ -151,6 +152,16 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
 let detachClerk: (() => void) | undefined;
 let switching: boolean | "retryReload" = false;
 let activatingPersonal: Promise<void> | undefined;
+
+// Early catalog hydration and the provider can both start the app. A second attach would
+// briefly clear the first session, and a second personal restore could replay its outbox.
+let started = false;
+export function startMobileAccountOnce(clerk: ClerkInstance | null): void {
+  if (started) return;
+  started = true;
+  if (clerk) ensureComposerDraftsLoaded();
+  void startMobileAccount(clerk);
+}
 
 export function startMobileAccount(clerk: ClerkInstance | null) {
   const personal = personalRelaySession();

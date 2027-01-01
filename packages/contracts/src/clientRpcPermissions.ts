@@ -21,6 +21,9 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.subscribeParallelEdits]: AuthOrchestrationReadScope,
+  [WS_METHODS.setParallelEditIgnored]: AuthOrchestrationReadScope,
+  [WS_METHODS.resolveParallelEdit]: AuthOrchestrationReadScope,
   [WS_METHODS.usageLimitLogin]: AuthProvidersManageScope,
   [WS_METHODS.serverGetAgentActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.assetsReadWorkspaceChunk]: AuthFilesystemReadScope,
@@ -167,6 +170,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.botMemoryUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.botMemoryMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.verificationInspectProject]: AuthOrchestrationReadScope,
+  [WS_METHODS.verificationSuggestSpec]: AuthOrchestrationReadScope,
   [WS_METHODS.verificationApproveSpec]: AuthTerminalOperateScope,
   [WS_METHODS.verificationRevokeSpec]: AuthTerminalOperateScope,
   [WS_METHODS.verificationStart]: AuthOrchestrationOperateScope,
@@ -197,6 +201,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
   // Force stop kills agent processes, as Stop on a terminal does.
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.readPersonalPrompts]: AuthOrchestrationReadScope,
+  [ORCHESTRATION_V2_WS_METHODS.writePersonalPrompt]: AuthOrchestrationOperateScope,
   // A guest link hands thread access to someone outside, like a pairing link.
   [WS_METHODS.guestShareCreate]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,
@@ -229,6 +235,12 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.subscribeParallelEdits ||
+    method === WS_METHODS.setParallelEditIgnored ||
+    method === WS_METHODS.resolveParallelEdit
+  )
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
   if (
     method === WS_METHODS.verificationStart ||
     method === WS_METHODS.verificationReverify ||

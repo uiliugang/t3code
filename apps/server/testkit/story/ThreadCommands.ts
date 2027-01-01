@@ -17,6 +17,7 @@ import {
   ProviderDriverKind,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
+  type RunAttemptId,
   type RunId,
   type ScheduledTaskId,
   type RuntimeMode,
@@ -350,7 +351,11 @@ export const Thread = {
   promoteQueued: (
     threadId: ThreadId,
     indexOrRunId: number | RunId = 0,
-    options: { readonly unattended?: boolean } = {},
+    options: {
+      readonly unattended?: boolean;
+      readonly restartForSkill?: "current" | RunAttemptId;
+      readonly expectedMessageVersion?: number;
+    } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `queued-message.promote-to-steer (${String(indexOrRunId)})`,
@@ -365,13 +370,32 @@ export const Thread = {
         queuedRunId(projection, indexOrRunId),
         `Thread.promoteQueued: no queued run ${String(indexOrRunId)} on ${tid}`,
       );
-      return {
-        type: "queued-message.promote-to-steer" as const,
+      const restartForSkillAttemptId =
+        options.restartForSkill === "current"
+          ? yield* orFail(
+              projection.runs.find((run) => run.id === targetRunId)?.activeAttemptId ?? undefined,
+              `Thread.promoteQueued: ${tid} has no active attempt`,
+            )
+          : options.restartForSkill;
+      const common = {
         commandId: ctx.nextCommandId("promote-queued"),
         threadId: tid,
         queuedRunId: queued,
         targetRunId,
         ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
+      };
+      if (restartForSkillAttemptId !== undefined && options.expectedMessageVersion !== undefined) {
+        return {
+          ...common,
+          type: "queued-message.restart-for-skill" as const,
+          restartForSkillAttemptId,
+          expectedMessageVersion: options.expectedMessageVersion,
+        };
+      }
+      return {
+        ...common,
+        type: "queued-message.promote-to-steer" as const,
+        ...(restartForSkillAttemptId === undefined ? {} : { restartForSkillAttemptId }),
       };
     }),
   }),

@@ -668,6 +668,7 @@ const clientSettingsBaseFields = {
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
   wordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   broadcastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  personalPromptsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 };
 
@@ -2055,6 +2056,7 @@ export const ServerSettings = Schema.Struct({
   deviceHosts: SshDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  parallelEditWarnings: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   apksimEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   apksimBinaryPath: TrimmedString.check(
     Schema.isMaxLength(4_096),
@@ -3043,6 +3045,7 @@ export const ServerSettingsPatch = Schema.Struct({
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
+  parallelEditWarnings: Schema.optionalKey(Schema.Boolean),
   apksimEnabled: Schema.optionalKey(Schema.Boolean),
   apksimBinaryPath: Schema.optionalKey(
     TrimmedString.check(Schema.isMaxLength(4_096), Schema.isPattern(/^[^\0\r\n]*$/)),
@@ -3477,6 +3480,7 @@ export const ClientSettingsPatch = Schema.Struct({
   language: Schema.optionalKey(Schema.String),
   wordWrap: Schema.optionalKey(Schema.Boolean),
   broadcastMode: Schema.optionalKey(Schema.Boolean),
+  personalPromptsEnabled: Schema.optionalKey(Schema.Boolean),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

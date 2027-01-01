@@ -1,9 +1,24 @@
 import type {
+  OrchestrationV2LimitRecovery,
   OrchestrationV2ProviderFailure,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+
+export const USAGE_LIMIT_RESUME_CRASH_LIMIT = 3;
+
+export function usageLimitResumeStopped(
+  recovery: OrchestrationV2LimitRecovery | null | undefined,
+  runId: string | null | undefined,
+) {
+  return (
+    recovery != null &&
+    recovery.runId === runId &&
+    !recovery.autoResume &&
+    (recovery.crashedResumes ?? 0) >= USAGE_LIMIT_RESUME_CRASH_LIMIT
+  );
+}
 
 type ErrorTurnItem = Extract<OrchestrationV2TurnItem, { type: "error" }>;
 /** Only error items are read, so callers may pass items stripped of other fields. */

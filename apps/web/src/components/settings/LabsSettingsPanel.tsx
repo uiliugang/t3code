@@ -22,6 +22,7 @@ import { Switch } from "../ui/switch";
 import { RemoteBrowsingSettings } from "./RemoteBrowsingSettings";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
+import { PersonalPromptsRow } from "./PersonalPromptsRow";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -50,9 +51,40 @@ export function LabsSettingsPanel() {
       <SettingsSection {...subsection("beta")}>
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <RemoteBrowsingSettings />
+        <ParallelEditWarningsRow />
         <MeituanIntegrationBetaRow />
+        <PersonalPromptsRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function ParallelEditWarningsRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  const scope = useOptionalSettingsScope();
+  const supported =
+    scope?.connectedEnvironments.every(
+      (target) => target.serverConfig?.environment.capabilities.parallelEditWarnings === true,
+    ) ?? true;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("parallel-edit-warnings")}
+      settingKeys={["parallelEditWarnings"]}
+      description={gt`Flag files edited in other worktrees and warn when edits overlap.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["parallelEditWarnings"]}
+          checked={settings.parallelEditWarnings}
+          disabled={!supported}
+          onCheckedChange={(parallelEditWarnings) => updateSettings({ parallelEditWarnings })}
+          aria-label={gt`Parallel edit warnings`}
+        />
+      }
+    />
   );
 }
 

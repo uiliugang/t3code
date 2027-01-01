@@ -223,6 +223,7 @@ export function NewTaskEnvironmentPickerRouteScreen() {
   const pinnedEnvironments = flow.environments.filter((environment) => environment.isPinned);
   const otherEnvironments = flow.environments.filter((environment) => !environment.isPinned);
   const otherConnectedEnvironments = flow.otherConnectedEnvironments;
+  const environmentLocked = flow.hasSecuredKeys || flow.isImportingContext;
   const renderRows = (environments: typeof flow.environments) => (
     <PickerSurface>
       {environments.map((environment, index) => (
@@ -231,9 +232,9 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           environmentId={environment.environmentId}
           pinned={environment.isPinned}
           isLast={index === environments.length - 1}
-          disabled={flow.switchingToEnvironmentId !== null || flow.hasSecuredKeys}
+          disabled={flow.switchingToEnvironmentId !== null || environmentLocked}
           onPress={() => {
-            if (flow.hasSecuredKeys) return;
+            if (environmentLocked) return;
             void Haptics.selectionAsync();
             void flow.switchEnvironment(environment.environmentId).then((switched) => {
               if (switched && navigation.isFocused()) navigation.goBack();

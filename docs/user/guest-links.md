@@ -8,6 +8,12 @@ Guest links are a beta. Turn on **Settings → Labs → Guest links** for the ma
 thread. A regular guest link uses the machine's T3 Connect address. The machine must stay online
 while the guest uses it.
 
+When you connect over Noise without a configured guest page or direct guest address, you can
+choose **Create HTTPS link** to use the host's built-in page through the active T3 Connect or
+personal relay tunnel. Check the hostname before confirming. Your own connection stays encrypted
+end to end, but the tunnel provider can read the guest's conversation. If the active hostname
+changes, create a new link. Hosts that require Noise do not offer this option.
+
 For encrypted links, serve the fork's web client from an HTTPS origin you control and set
 `T3CODE_NOISE_GUEST_APP_ORIGIN` on the host to that origin. Restart the host. The guest opens
 the fork's `/guest` page, which connects to the host through its active T3 Connect tunnel. To

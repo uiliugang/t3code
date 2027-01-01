@@ -24,13 +24,16 @@ export function useSettingsWriter() {
       readonly patch: ServerSettingsPatch;
     }[],
   ) => {
+    let saved = true;
     const outcomes = await Promise.all(
       writes.map(async (entry) => {
         const result = await updateSettings({
           environmentId: entry.environmentId,
           input: { patch: entry.patch },
         });
-        if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return null;
+        if (result._tag !== "Failure") return null;
+        saved = false;
+        if (isAtomCommandInterrupted(result)) return null;
         const label =
           targets.find((target) => target.environment.environmentId === entry.environmentId)
             ?.environment.label ?? entry.environmentId;
@@ -42,5 +45,6 @@ export function useSettingsWriter() {
     if (failures.length > 0) {
       Dialog.alert(gt`Could not save settings`, failures.join("\n\n"));
     }
+    return saved;
   };
 }
