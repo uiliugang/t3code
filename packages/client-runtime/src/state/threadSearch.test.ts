@@ -184,19 +184,25 @@ it("keeps a favorite edit across unrelated changes until its source becomes unav
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     let unavailable = false;
+    const conflict = { name: "latest", body: "remote", revision: "v2" };
+    let changed = false;
     using browser = promptBrowser(
       (id) => ({
         ...emptyPrompts,
         rows: [id === envA ? promptRow : { ...promptRow, digest: "other", time: "2027" }],
       }),
       () => emptyPrompts,
-      () => ({ ...emptyPrompts, body: unavailable ? null : "before", unavailable }),
+      () =>
+        changed && !unavailable
+          ? { ...emptyPrompts, conflict }
+          : { ...emptyPrompts, body: unavailable ? null : "before", unavailable },
     );
     browser.search("", "favorites");
     await vi.advanceTimersByTimeAsync(0);
     await browser.preview(1);
     const mine = { name: "mine", body: "unsaved" };
     browser.edit(mine);
+    changed = true;
     browser.disconnectB();
     await vi.advanceTimersByTimeAsync(0);
     expect(browser.snapshot()).toMatchObject({
@@ -204,7 +210,8 @@ it("keeps a favorite edit across unrelated changes until its source becomes unav
       rows: [{ target: { environmentId: envA } }],
       selected: 0,
       editing: mine,
-      body: "before",
+      conflict,
+      body: "remote",
     });
     browser.refresh(envA);
     await vi.advanceTimersByTimeAsync(0);

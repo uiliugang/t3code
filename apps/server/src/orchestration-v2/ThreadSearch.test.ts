@@ -248,6 +248,11 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         revision: "v2",
       });
       assert.isFalse(stale.unavailable);
+      const preview = yield* prompts.access(session, {
+        sessionId,
+        request: { type: "preview", projectId, messageId, digest: "digest", revision: "v1" },
+      });
+      assert.deepStrictEqual(preview.conflict, stale.conflict);
       yield* sql`UPDATE projection_projects SET deleted_at = '2026-12-31T00:00:00Z' WHERE project_id = ${projectId}`;
       const revoked = yield* prompts.access(session, edit);
       assert.isTrue(revoked.unavailable);

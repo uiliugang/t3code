@@ -281,7 +281,10 @@ const make = Effect.gen(function* () {
       AND p.message_id = ${messageId} AND p.digest = ${digest} AND threads.project_id = ${request.projectId}`;
       if (!source) return unavailable;
       if (source.revision !== revision) {
-        if (request.type !== "write" || request.change.type !== "edit" || source.revision === null)
+        if (
+          (request.type === "write" && request.change.type !== "edit") ||
+          source.revision === null
+        )
           return unavailable;
         return {
           ...empty,

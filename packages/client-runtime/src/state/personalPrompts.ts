@@ -158,6 +158,24 @@ export function createPersonalPromptBrowser(options: {
   const invalidate = () =>
     update({ ...initial, query: state.query, scope: state.scope, status: "failed" });
 
+  const showConflict = (row: Row, latest: NonNullable<State["conflict"]>) => {
+    update({
+      rows: state.rows.map((item) =>
+        item === row
+          ? {
+              ...item,
+              name: latest.name,
+              revision: latest.revision,
+              snippet: latest.body.slice(0, 180),
+            }
+          : item,
+      ),
+      body: latest.body,
+      conflict: latest,
+      busy: false,
+    });
+  };
+
   const loadPreview = async (row: Row, signal: AbortSignal) => {
     const { target, projectId, messageId, digest, revision } = row;
     const result = await runAtomCommand(
@@ -176,6 +194,9 @@ export function createPersonalPromptBrowser(options: {
     if (result._tag === "Failure") {
       if (denied(squashAtomCommandFailure(result))) invalidate();
       else update({ issue: "preview" });
+    } else if (result.value.conflict) {
+      if (state.editing) showConflict(row, result.value.conflict);
+      else invalidate();
     } else if (result.value.unavailable || (state.editing && result.value.body !== state.body)) {
       invalidate();
     } else if (!state.editing) update({ body: result.value.body });
@@ -387,22 +408,7 @@ export function createPersonalPromptBrowser(options: {
       } else if (result.value.unavailable) {
         invalidate();
       } else if (result.value.conflict) {
-        const latest = result.value.conflict;
-        update({
-          rows: state.rows.map((item) =>
-            item === row
-              ? {
-                  ...item,
-                  name: latest.name,
-                  revision: latest.revision,
-                  snippet: latest.body.slice(0, 180),
-                }
-              : item,
-          ),
-          body: latest.body,
-          conflict: latest,
-          busy: false,
-        });
+        showConflict(row, result.value.conflict);
       } else if (change.type === "insert") {
         if (result.value.body !== state.body || !draftValid() || !insert?.(state.body)) {
           update({ busy: false, issue: "draft" });
