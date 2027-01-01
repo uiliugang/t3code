@@ -248,6 +248,7 @@ import Migration0228 from "./Migrations/228_SharedSessionSubagentIndexes.ts";
 import Migration0229 from "./Migrations/229_LaunchNotices.ts";
 import Migration0230 from "./Migrations/230_VerificationRuns.ts";
 import Migration0231 from "./Migrations/231_ScheduledTaskSilentWhenNoOp.ts";
+import Migration0232 from "./Migrations/232_PersonalPrompts.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -484,6 +485,7 @@ const migrationEntries = [
   [229, "LaunchNotices", Migration0229],
   [230, "VerificationRuns", Migration0230],
   [231, "ScheduledTaskSilentWhenNoOp", Migration0231],
+  [232, "PersonalPrompts", Migration0232],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -538,14 +540,21 @@ export function checkMigrationHistory(
   const outboxConflict =
     throughId >= outboxId &&
     previewHistory.some((row) => row.id === outboxId && row.name === "WorkflowOpenedRunReceipts");
-  const history = outboxConflict
+  const normalized = outboxConflict
     ? previewHistory.map((row) =>
         row.id === outboxId && row.name === "WorkflowOpenedRunReceipts"
           ? { id: outboxId, name: outboxName }
           : row,
       )
     : previewHistory;
-  const latest = history.at(-1)?.id ?? 0;
+  // Only the original prompt-history preview ended at this exact id/name pair.
+  // Keep the old head below 232 so read-only preflight still requires an owner upgrade.
+  const head = normalized.at(-1);
+  const promptConflict = throughId >= 232 && head?.id === 231 && head.name === "PersonalPrompts";
+  const history = promptConflict
+    ? [...normalized.slice(0, -1), { id: 231, name: "ScheduledTaskSilentWhenNoOp" }]
+    : normalized;
+  const latest = head?.id ?? 0;
   const names = new Map(history.map(({ id, name }) => [id, name]));
   for (const [id, name] of migrationManifest) {
     if (id < FIRST_V2_MIGRATION_ID || id > latest || id > throughId) continue;
@@ -556,7 +565,7 @@ export function checkMigrationHistory(
       };
     }
   }
-  return { history, latest, preview: previewHistory !== recorded, outboxConflict };
+  return { history, latest, preview: previewHistory !== recorded, outboxConflict, promptConflict };
 }
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
@@ -564,7 +573,8 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false, outboxConflict: false };
+  if (tables.length === 0)
+    return { latest: 0, preview: false, outboxConflict: false, promptConflict: false };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
@@ -585,7 +595,29 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
     latest: result.latest,
     preview: result.preview,
     outboxConflict: result.outboxConflict,
+    promptConflict: result.promptConflict,
   };
+});
+
+const reconcilePromptConflict = Effect.fn("reconcilePromptConflict")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const moved = yield* sql`
+        UPDATE effect_sql_migrations SET migration_id = 232
+        WHERE migration_id = 231 AND name = 'PersonalPrompts' RETURNING migration_id
+      `;
+      if (moved.length === 0) return [];
+      // Reject a mismatched preview layout before claiming its schema is installed.
+      yield* sql`SELECT connect_account FROM auth_sessions LIMIT 0`;
+      yield* sql`SELECT connect_account FROM auth_pairing_links LIMIT 0`;
+      yield* sql`SELECT message_id, owner, digest, delivered_at FROM personal_prompts LIMIT 0`;
+      yield* sql`SELECT source_id, owner, digest, revision FROM personal_prompt_favorites LIMIT 0`;
+      yield* Migration0231;
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (231, 'ScheduledTaskSilentWhenNoOp')`;
+      return [[231, "ScheduledTaskSilentWhenNoOp"]] as const;
+    }),
+  );
 });
 
 const reconcileV2OutboxConflict = Effect.fn("reconcileV2OutboxConflict")(function* () {
@@ -642,6 +674,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     latest: latestRecordedId,
     preview,
     outboxConflict,
+    promptConflict,
   } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   if (
@@ -653,15 +686,18 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   }
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
   const reconciled = outboxConflict ? yield* reconcileV2OutboxConflict() : [];
+  const promptMigrations = promptConflict ? yield* reconcilePromptConflict() : [];
+  const installedThrough = promptConflict ? 232 : latestRecordedId;
   const pending = migrationEntries.filter(
     ([id]) =>
-      id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
+      id > installedThrough && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
   );
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [
     ...previewMigrations,
     ...reconciled,
+    ...promptMigrations,
   ];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {

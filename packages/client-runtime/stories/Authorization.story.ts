@@ -483,6 +483,55 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
     },
   );
 
+  it.effect(
+    "keeps LAN access after a tunnel returns HTML but never replays a refused ticket credential",
+    () =>
+      learnedLan("learned-lan-tunnel-response-vs-refusal")(
+        ...connectRelay(),
+        Auth.setRelay(lanBox, { connectFault: { kind: "offline" } }),
+        Auth.saveRelayToken(lanBox, "before-proxy-error"),
+        Story.Host.configure(lanBox, "tunnel returns an HTML page instead of a ticket", (host) => {
+          host.setHttpHandler("/api/auth/websocket-ticket/rpc", () =>
+            Effect.succeed(
+              new Response("<html>Service unavailable</html>", {
+                status: 200,
+                headers: { "content-type": "text/html" },
+              }),
+            ),
+          );
+        }),
+        Auth.rememberCounts(lanBox),
+        Auth.authorize(lanBox, { mode: "dpop", expectFailure: {} }),
+        Auth.expectCounts(lanBox, { wsTicketFetchesDelta: 1 }),
+        Auth.expectDpopCache(lanBox, { relaySameAs: "before-proxy-error" }),
+        Story.Host.configure(lanBox, "restore host ticket responses", (host) => {
+          host.setHttpHandler("/api/auth/websocket-ticket/rpc", undefined);
+        }),
+        Auth.rememberCounts(lanBox, { origin: lanEndpoint.httpBaseUrl }),
+        Auth.authorize(lanBox, {
+          mode: "dpop",
+          directEndpoint: lanEndpoint,
+          expectHttpBaseUrl: lanEndpoint.httpBaseUrl,
+        }),
+        Auth.expectCounts(lanBox, {
+          origin: lanEndpoint.httpBaseUrl,
+          wsTicketFetchesDelta: 1,
+          relayConnectsDelta: 0,
+        }),
+
+        Auth.setHostFault(lanBox, {
+          wsTicket: { status: 401, credentialFailureReason: "session_expired", once: true },
+        }),
+        Auth.rememberCounts(lanBox),
+        Auth.authorize(lanBox, { mode: "dpop", expectFailure: {} }),
+        Auth.expectCounts(lanBox, { wsTicketFetchesDelta: 1 }),
+        Auth.expectDpopCache(lanBox, { relayAbsent: true }),
+        Auth.rememberCounts(lanBox, { origin: lanEndpoint.httpBaseUrl }),
+        Auth.authorize(lanBox, { mode: "dpop", directEndpoint: lanEndpoint, expectFailure: {} }),
+        Auth.expectCounts(lanBox, { origin: lanEndpoint.httpBaseUrl, wsTicketFetchesDelta: 0 }),
+      ),
+  );
+
   it.effect("mints a learned LAN connection token at the LAN address after cloud bootstrap", () =>
     learnedLan("learned-lan-mint")(
       ...uncachedRelay(),
@@ -1018,6 +1067,27 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
         Auth.authorize(box, {
           mode: "dpop-http",
           expectHttpBaseUrl: "https://new-public.example.test",
+        }),
+
+        // Another tab refreshes the credential while a ticket on the same tunnel hangs.
+        Auth.setRelay(box, { connectFault: { kind: "offline" } }),
+        Story.Connection.setEndpoint(box, {
+          origin: "https://new-public.example.test",
+          httpSilent: true,
+        }),
+        Auth.rememberCounts(box),
+        Auth.startAttempt(box, { as: "old-tunnel", kind: "dpop" }),
+        Story.settle(),
+        Auth.expectCounts(box, { wsTicketFetchesDelta: 1 }),
+        Auth.setRelayDpop(box, { accessToken: "refreshed-in-another-tab" }),
+        Auth.saveRelayToken(box, "other-tab"),
+        Story.advance("3 seconds"),
+        Auth.expectAttempt("old-tunnel", { failed: {} }),
+        Auth.expectDpopCache(box, { relaySameAs: "other-tab" }),
+        Auth.authorize(box, {
+          mode: "dpop",
+          directEndpoint: lanEndpoint,
+          expectHttpBaseUrl: lanEndpoint.httpBaseUrl,
         }),
       );
     },

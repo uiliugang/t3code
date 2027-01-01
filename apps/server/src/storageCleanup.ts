@@ -9641,15 +9641,25 @@ const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Stream.runForEach(changes, (settings) => {
+        const previous = lastSettings;
+        lastSettings = settings;
+        const { logsAfterDays, browserArtifactsAfterDays } = settings.storageCleanup;
         if (
-          Equal.equals(settings.storageCleanup, lastSettings.storageCleanup) &&
-          Equal.equals(settings.worktreeCleanup, lastSettings.worktreeCleanup) &&
-          settings.autoDeleteMergedBranches === lastSettings.autoDeleteMergedBranches &&
-          sameProjectWorktreePolicies(settings, lastSettings)
+          logsAfterDays === previous.storageCleanup.logsAfterDays &&
+          browserArtifactsAfterDays === previous.storageCleanup.browserArtifactsAfterDays
         )
           return Effect.void;
-        lastSettings = settings;
-        return requestSweep;
+        // File retention can trigger a full sweep, but never when the same save changes worktree rules.
+        return Equal.equals(settings.storageCleanup, {
+          ...previous.storageCleanup,
+          logsAfterDays,
+          browserArtifactsAfterDays,
+        }) &&
+          Equal.equals(settings.worktreeCleanup, previous.worktreeCleanup) &&
+          settings.autoDeleteMergedBranches === previous.autoDeleteMergedBranches &&
+          sameProjectWorktreePolicies(settings, previous)
+          ? requestSweep
+          : Effect.void;
       }),
     );
     yield* forkParked(Stream.runForEach(merges, (merge) => worker.enqueue({ merge })));

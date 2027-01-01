@@ -71,6 +71,18 @@ export function ChatPreferencesSections() {
   return (
     <>
       <PromptSuggestionSettingsSections />
+      <SettingsSection title={gt`Labs`}>
+        <SettingsSwitchRow
+          label={gt`Prompt history`}
+          subtitle={gt`Search your sent prompts and reuse favorites in a draft.`}
+          value={
+            AsyncResult.isSuccess(preferencesResult) &&
+            preferencesResult.value.personalPromptsEnabled === true
+          }
+          disabled={!preferencesReady}
+          onValueChange={(value) => void savePreferences({ personalPromptsEnabled: value })}
+        />
+      </SettingsSection>
       <View className="gap-3">
         <SettingsSection title={gt`While the agent is running`}>
           {FOLLOW_UP_OPTIONS.map((option, index) => (

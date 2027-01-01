@@ -282,6 +282,7 @@ export const make = Effect.gen(function* () {
       providerConnectionProfiles: true,
       threadSnooze: true,
       threadForceStop: true,
+      personalPrompts: true,
       hostPressure: true,
       environmentThemes: true,
       usageLimitSources: true,
