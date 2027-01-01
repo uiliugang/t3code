@@ -10,8 +10,9 @@ import {
   peekPairingTokenFromUrl,
   stripPairingTokenFromUrl,
   submitServerAuthCredential,
+  takePairingTokenFromUrl,
 } from "../../environments/primary";
-import { readHostedPairingRequest } from "../../hostedPairing";
+import { hasHostedPairingRequest, readHostedPairingRequest } from "../../hostedPairing";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -42,11 +43,9 @@ export function PairingRouteSurface({
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const [autoPairToken] = useState(peekPairingTokenFromUrl);
-  const [credential, setCredential] = useState(autoPairToken ?? "");
+  const [credential, setCredential] = useState(() => peekPairingTokenFromUrl() ?? "");
   const [errorMessage, setErrorMessage] = useState(initialErrorMessage ?? "");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const autoSubmitAttemptedRef = useRef(false);
   const submittingRef = useRef(false);
 
   const submitCredential = async (nextCredential: string) => {
@@ -78,20 +77,27 @@ export function PairingRouteSurface({
     await submitCredential(credential);
   };
 
-  const autoSubmit = useEffectEvent((token: string) => {
-    void submitCredential(token);
-  });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- strips the pairing token from the URL and submits it once when the route carries one
-  useEffect(() => {
-    if (!autoPairToken || autoSubmitAttemptedRef.current) {
+  const autoSubmit = useEffectEvent(() => {
+    if (submittingRef.current || hasHostedPairingRequest()) {
       return;
     }
+    const token = takePairingTokenFromUrl();
+    if (token) {
+      setCredential(token);
+      void submitCredential(token);
+    }
+  });
 
-    autoSubmitAttemptedRef.current = true;
-    stripPairingTokenFromUrl();
-    autoSubmit(autoPairToken);
-  }, [autoPairToken]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new link can change only the fragment, even while the previous token is being checked
+  useEffect(() => {
+    if (isSubmitting || submittingRef.current) {
+      return;
+    }
+    const onHashChange = () => autoSubmit();
+    window.addEventListener("hashchange", onHashChange);
+    autoSubmit();
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [isSubmitting]);
 
   return (
     <StandalonePage>
@@ -149,6 +155,17 @@ export function PairingRouteSurface({
 }
 
 export function HostedPairingRouteSurface() {
+  const [revision, setRevision] = useState(0);
+
+  return (
+    <HostedPairingConfirmation
+      key={revision}
+      onReplacement={() => setRevision((value) => value + 1)}
+    />
+  );
+}
+
+function HostedPairingConfirmation({ onReplacement }: { onReplacement: () => void }) {
   const m = useMessages();
   const connectPairingEnvironment = useAtomCommand(connectPairing, {
     reportFailure: false,
@@ -181,6 +198,19 @@ export function HostedPairingRouteSurface() {
   // The token stays in the URL until then: the root route picks this page from it.
   const tokenSubmittedRef = useRef(false);
 
+  const checkForReplacement = useEffectEvent(() => {
+    if (status !== "pairing" && hasHostedPairingRequest()) {
+      onReplacement();
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- changing only the fragment must start a fresh confirmation
+  useEffect(() => {
+    const onHashChange = () => checkForReplacement();
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
   const submitHostedPairingRequest = async () => {
     if (!request) {
       setStatus("error");
@@ -208,6 +238,11 @@ export function HostedPairingRouteSurface() {
       host: request.host,
       pairingCode: request.token,
     });
+    // The submitted token was stripped. A new link must wait for this registration to finish.
+    if (hasHostedPairingRequest()) {
+      onReplacement();
+      return;
+    }
     if (result._tag === "Success") {
       setStatus("paired");
       setMessage(
