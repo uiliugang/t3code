@@ -652,6 +652,47 @@ const make = Effect.gen(function* () {
   const sweepRemoteHeads = new Map<string, string>();
   const nextPrBranch = new Map<string, string>();
   const sweepMergedCommitsByBase = new Map<string, ReadonlySet<string>>();
+  // Successful pre-lease local-changes checks shared by branch and worktree cleanup within one sweep.
+  const sweepLocalChanges = new Map<string, string | null>();
+  const lookupSweepLocalChanges = (
+    worktreePathKey: string,
+    keepWhen: WorktreeCleanupRules["worktreeKeepWhen"],
+  ): Option.Option<string | null> => {
+    const exactKey = `${worktreePathKey}\0${keepWhen}`;
+    if (sweepLocalChanges.has(exactKey)) {
+      return Option.some(sweepLocalChanges.get(exactKey)!);
+    }
+    if (keepWhen === "any-local-files") {
+      const uncommitted = sweepLocalChanges.get(`${worktreePathKey}\0uncommitted-changes`);
+      if (uncommitted !== undefined && uncommitted !== null) {
+        return Option.some(uncommitted);
+      }
+    } else if (keepWhen === "uncommitted-changes") {
+      if (sweepLocalChanges.get(`${worktreePathKey}\0any-local-files`) === null) {
+        return Option.some(null);
+      }
+    } else if (keepWhen === "tracked-changes") {
+      if (
+        sweepLocalChanges.get(`${worktreePathKey}\0uncommitted-changes`) === null ||
+        sweepLocalChanges.get(`${worktreePathKey}\0any-local-files`) === null
+      ) {
+        return Option.some(null);
+      }
+    }
+    return Option.none();
+  };
+  const recordSweepLocalChanges = (
+    worktreePathKey: string,
+    keepWhen: WorktreeCleanupRules["worktreeKeepWhen"],
+    reason: string | null,
+  ) => {
+    sweepLocalChanges.set(`${worktreePathKey}\0${keepWhen}`, reason);
+  };
+  const invalidateSweepLocalChanges = (worktreePathKey: string) => {
+    sweepLocalChanges.delete(`${worktreePathKey}\0tracked-changes`);
+    sweepLocalChanges.delete(`${worktreePathKey}\0uncommitted-changes`);
+    sweepLocalChanges.delete(`${worktreePathKey}\0any-local-files`);
+  };
   // Unmerged (repo, branch, sha) PR proofs reused across automatic sweeps until TTL, merge, or manual run.
   const unmergedBranchPrCache = new Map<
     string,
@@ -3505,24 +3546,39 @@ const make = Effect.gen(function* () {
       string,
       {
         readonly resourcePath: string;
+        readonly canonicalPathKey: string;
         readonly rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">;
       }
     >();
     const workspaceLocalChangesCache = yield* Cache.makeWith(
       (key: string) => {
         const input = workspaceLocalChangesInputs.get(key)!;
-        return localChangesReason(input.resourcePath, input.rules);
+        const cached = lookupSweepLocalChanges(
+          input.canonicalPathKey,
+          input.rules.worktreeKeepWhen,
+        );
+        if (Option.isSome(cached)) return Effect.succeed(cached.value);
+        return localChangesReason(input.resourcePath, input.rules).pipe(
+          Effect.tap((reason) =>
+            Effect.sync(() => {
+              recordSweepLocalChanges(input.canonicalPathKey, input.rules.worktreeKeepWhen, reason);
+            }),
+          ),
+        );
       },
       { capacity: 512, timeToLive: successOnlyTtl },
     );
     const checkWorkspaceLocalChanges = (
       resourcePath: string,
       rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">,
-    ) => {
-      const key = `${resourcePath}\0${rules.worktreeKeepWhen}`;
-      workspaceLocalChangesInputs.set(key, { resourcePath, rules });
-      return Cache.get(workspaceLocalChangesCache, key);
-    };
+    ) =>
+      canonical(resourcePath).pipe(
+        Effect.flatMap((canonicalPathKey) => {
+          const key = `${canonicalPathKey}\0${rules.worktreeKeepWhen}`;
+          workspaceLocalChangesInputs.set(key, { resourcePath, canonicalPathKey, rules });
+          return Cache.get(workspaceLocalChangesCache, key);
+        }),
+      );
     type WorkspaceGroupMemberCheck = {
       readonly member: CleanupThreadShell;
       readonly rules: WorktreeCleanupRules;
@@ -4251,6 +4307,9 @@ const make = Effect.gen(function* () {
               recordWait(terminalWaitTargets, thread.projectId, waitPaths);
               return "open terminal";
             }
+            for (const resource of workspaceGroup.resources) {
+              invalidateSweepLocalChanges(yield* canonical(resource.path));
+            }
             const [removed] = yield* managedWorktrees.remove(
               {
                 targets: [workspaceGroup],
@@ -4371,6 +4430,9 @@ const make = Effect.gen(function* () {
               });
             }
           }
+        }
+        for (const resource of workspace.resources) {
+          invalidateSweepLocalChanges(yield* canonical(resource.checkoutRoot));
         }
         const result = yield* workspaceCleanup
           .remove({
@@ -4858,6 +4920,7 @@ const make = Effect.gen(function* () {
                 const whole = yield* Effect.filter(folders, (folder) =>
                   Effect.map(holdsCutDelete(folder), (cut) => !cut),
                 );
+                invalidateSweepLocalChanges(pathKey(root));
                 yield* removeWorktreeRebuildableFolders(root, folders).pipe(
                   // Once it starts deleting, a delete that fails still took the install.
                   Effect.tapError(() =>
@@ -5114,14 +5177,25 @@ const make = Effect.gen(function* () {
         if (
           stoppedAdminDir !== null &&
           (yield* fs.exists(path.join(stoppedAdminDir, REMOVAL_MARK)))
-        )
+        ) {
+          invalidateSweepLocalChanges(worktreeKey);
           yield* withWorkspaceLease(
             worktreePath,
             undoStoppedRemoval(worktreePath, stoppedAdminDir),
           );
+        }
         // A full status walks the whole checkout, so only a removable worktree pays for it.
         if (!forceDeletedWorktree) {
-          const changes = yield* localChangesReason(worktreePath, retention);
+          const cachedChanges = lookupSweepLocalChanges(worktreeKey, retention.worktreeKeepWhen);
+          const changes = Option.isSome(cachedChanges)
+            ? cachedChanges.value
+            : yield* localChangesReason(worktreePath, retention).pipe(
+                Effect.tap((reason) =>
+                  Effect.sync(() => {
+                    recordSweepLocalChanges(worktreeKey, retention.worktreeKeepWhen, reason);
+                  }),
+                ),
+              );
           if (changes !== null) {
             yield* keepAndFree(worktreePath, changes, head.commitSha, thread.branch, mergedHead);
             return yield* noteFreedInThread;
@@ -5180,6 +5254,7 @@ const make = Effect.gen(function* () {
               ? yield* readCheckedOutBranch(worktreePath)
               : null;
             const adminDir = yield* worktreeAdminDir(worktreePath);
+            invalidateSweepLocalChanges(worktreeKey);
             const removal = removeLinkedWorktree({
               stopWorktreeIndexRefresh: git.stopWorktreeIndexRefresh,
               operation: "StorageCleanup.cleanupGit",
@@ -6103,6 +6178,7 @@ const make = Effect.gen(function* () {
                     ...resolveWorktreeCleanup(branchSettings, project.id),
                     worktreeKeepWhen: "uncommitted-changes",
                   });
+                  recordSweepLocalChanges(pathKey(real), "uncommitted-changes", changes);
                   if (changes !== null)
                     return {
                       reason: changes,
@@ -7002,6 +7078,10 @@ const make = Effect.gen(function* () {
                     .exists(branch.worktreePath)
                     .pipe(Effect.orElseSucceed(() => false));
                   if (worktreeExists) {
+                    const worktreeRealPath = yield* fs
+                      .realPath(branch.worktreePath)
+                      .pipe(Effect.orElseSucceed(() => path.resolve(branch.worktreePath!)));
+                    invalidateSweepLocalChanges(pathKey(worktreeRealPath));
                     yield* git.removeWorktree({ cwd, path: branch.worktreePath, force: false });
                     changed = true;
                     repoEntries.push({
@@ -8669,6 +8749,7 @@ const make = Effect.gen(function* () {
     sweepFailedRemotes.clear();
     sweepRemoteHeads.clear();
     sweepMergedCommitsByBase.clear();
+    sweepLocalChanges.clear();
     if (trigger === "manual") {
       unmergedBranchPrCache.clear();
       unmergedCommitPrCache.clear();
