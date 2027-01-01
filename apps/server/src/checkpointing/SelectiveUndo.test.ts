@@ -239,6 +239,18 @@ function fixture(options: { manual?: boolean; commitDuring?: boolean } = {}) {
     const recordTheme = projection.apply(
       turnItemUpdatedEvent("theme", { ...items[1]!, ordinal: 2 }),
     );
+    const recordPatch = (ordinal: number, diffStr: string) =>
+      projection.apply(
+        turnItemUpdatedEvent("patch-" + ordinal, {
+          ...makeDynamicToolItem(threadId, TurnItemId.make("patch-" + ordinal), now, {
+            runId,
+            ordinal,
+          }),
+          type: "file_change",
+          fileName: file,
+          diffStr,
+        }),
+      );
     const sessions = yield* SessionStore.SessionStore.pipe(Effect.provide(context));
     const session = (yield* sessions.issue({ subject: "undo-test" })).sessionId;
     const revoke = sessions.revoke(session);
@@ -259,6 +271,7 @@ function fixture(options: { manual?: boolean; commitDuring?: boolean } = {}) {
       state,
       revoke,
       recordTheme,
+      recordPatch,
       recordLater,
       turnText,
       cwd,
@@ -299,6 +312,64 @@ it.live("undo and restore only recorded edits around pre-turn and same-turn manu
     assert.equal(yield* read(), current.replace("note=mine", "note=later"));
     assert.equal(yield* git("rev-parse", "HEAD"), head);
     assert.equal(yield* git("diff", "--cached"), "");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("does not attribute a manually retyped value to a tool that already reverted it", () =>
+  Effect.gen(function* () {
+    const { read, execute, confirm, recordPatch, write } = yield* fixture();
+    yield* recordPatch(5, createPatch(file, edited, edited.replace("guard=on", "guard=off")));
+    const preview = yield* execute({
+      type: "preview",
+      files: [{ path: file, hunk: [{ start: 9, count: 1 }] }],
+    });
+    assert.equal(preview.files[0]?.blocks[0]?.status, "unattributed");
+    assert.equal(preview.token, undefined);
+    assert.equal(yield* read(), edited);
+    const whole = yield* execute({ type: "preview", files: [{ path: file }] });
+    assert.deepEqual(
+      whole.files[0]?.blocks.map((block) => block.status),
+      ["retained", "ready"],
+    );
+    yield* confirm(whole.token!);
+    assert.equal(yield* read(), edited.replace("style=red", "style=blue"));
+    yield* write(edited);
+    yield* recordPatch(6, "[truncated]");
+    const uncertain = yield* execute({ type: "preview", files: [{ path: file }] });
+    assert.equal(uncertain.token, undefined);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("keeps only the staged block in the receipt after a partial restore", () =>
+  Effect.gen(function* () {
+    const { git, write, read, execute, confirm } = yield* fixture();
+    const undo = yield* execute({ type: "preview", files: [{ path: file }] });
+    const done = yield* confirm(undo.token!);
+    assert.equal(yield* read(), initial);
+    yield* write(initial.replace("style=blue", "style=mine"));
+    yield* git("add", file);
+    const staged = yield* git("diff", "--cached");
+    yield* write("prefix\n" + initial);
+    const restore = yield* execute({ type: "restore", receipt: done.receipt! });
+    const partial = yield* confirm(restore.token!);
+    assert.deepEqual(
+      partial.files[0]?.blocks.map((block) => block.status),
+      ["applied", "staged"],
+    );
+    assert.equal(yield* read(), "prefix\n" + initial.replace("guard=off", "guard=on"));
+    assert.equal(yield* git("diff", "--cached"), staged);
+    assert.deepEqual(partial.restorePaths, [file]);
+    assert.notEqual(partial.receipt, done.receipt);
+    yield* git("reset", "HEAD", "--", file);
+    yield* write(initial);
+    const retry = yield* execute({ type: "restore", receipt: partial.receipt! });
+    assert.deepEqual(
+      retry.files[0]?.blocks.map((block) => block.line),
+      [40],
+    );
+    const complete = yield* confirm(retry.token!);
+    assert.equal(complete.receipt, undefined);
+    assert.equal(yield* read(), initial.replace("style=blue", "style=red"));
   }).pipe(Effect.provide(layer)),
 );
 
@@ -465,6 +536,46 @@ it.live("fails closed on absent proof and stale batches, then restores only publ
   }).pipe(Effect.provide(layer)),
 );
 
+it("applies undo and restore in relocated order when the user swaps two blocks", () => {
+  const first = "a1\na2\na3\nold\na4\na5\na6\n";
+  const second = "b1\nb2\nb3\nb4\nb5\nb6\nb7\nb8\nb9\nb10\n";
+  const changed = first.replace("old", "new");
+  const expanded = second.replace("b4", "added\nb4");
+  const before = first + second;
+  const after = changed + expanded;
+  const writes = [
+    { start: 3, before: "old\n", after: "new\n" },
+    { start: 10, before: "", after: "added\n" },
+  ];
+  const head = { initialHead: before, index: second + first, during: [], later: [second + first] };
+  const current = expanded + changed;
+  const { blocks: undo } = planBlocks(
+    { before, after, writes },
+    { ...head, current },
+    undefined,
+    false,
+  );
+  assert.deepEqual(
+    undo.map((block) => block.line),
+    [15, 4],
+  );
+  assert.equal(applyBlocks(current, undo, false), second + first);
+  const { blocks: restore } = planBlocks(
+    { before: after, after: before, writes: [] },
+    { ...head, current: second + first },
+    undefined,
+    true,
+  );
+  assert.equal(applyBlocks(second + first, restore, false), current);
+});
+
+it("refuses overlapping relocated edits and duplicate insertion points", () => {
+  const block = { line: 2, current: "b\nc\n", proposed: "other\n", status: "ready" } as const;
+  const insertion = { ...block, line: 3, current: "" };
+  assert.equal(applyBlocks("a\nb\nc\n", [insertion, block], false), undefined);
+  assert.equal(applyBlocks("a\nb\nc\n", [insertion, insertion], false), undefined);
+});
+
 it("relocates insertion and deletion anchors, preserving CRLF and refusing duplicates and occupied gaps", () => {
   const before = initial.replaceAll("\n", "\r\n");
   const after = before.replace("row90\r\n", "").replace("row120\r\n", "row120\r\nadded  \r\n");
@@ -482,7 +593,7 @@ it("relocates insertion and deletion anchors, preserving CRLF and refusing dupli
       { initialHead: before, index: before, current, during: [], later: [] },
       undefined,
       false,
-    );
+    ).blocks;
   assert.equal(applyBlocks(after, plan(after), false), before);
   assert.equal(plan(after.replace("row91", "mine\r\nrow91"))[0]?.status, "conflict");
   assert.equal(plan(after + after)[0]?.status, "ambiguous");

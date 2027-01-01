@@ -44,8 +44,7 @@ import {
 
 type FileResult = SelectiveUndoResult["files"][number];
 type PreviewRequest = Extract<SelectiveUndoInput["request"], { type: "preview" | "restore" }>;
-interface ReceiptFile {
-  path: string;
+interface ReceiptFile extends SelectiveUndoSelection {
   source: UndoSource;
   mode: number;
 }
@@ -64,6 +63,7 @@ interface Plan {
     next: string | null;
     mode: number;
     index: string;
+    pending: NonNullable<SelectiveUndoSelection["hunk"]>;
   };
 }
 
@@ -357,7 +357,7 @@ const make = Effect.gen(function* () {
         : Effect.fail(new SelectiveUndoError({ reason: "unavailable" })),
     );
     const staged = yield* blob(index.split(" ")[1] ?? "");
-    const blocks = planBlocks(
+    const { blocks, pending } = planBlocks(
       source,
       { initialHead, during, later, checkpoints, index: staged, current: disk.text },
       hunk,
@@ -367,9 +367,10 @@ const make = Effect.gen(function* () {
     const file = { path, action, blocks } satisfies FileResult;
     if (!blocks.some((block) => block.status === "ready")) return { file };
     const next = applyBlocks(disk.text, blocks, action === "remove");
+    if (next === undefined) return refused(path, "ambiguous");
     return {
       file,
-      change: { disk, next, mode: disk.text === null ? before.mode : disk.mode, index },
+      change: { disk, next, mode: disk.text === null ? before.mode : disk.mode, index, pending },
     };
   });
 
@@ -464,7 +465,8 @@ const make = Effect.gen(function* () {
       return { ...result(files, restoring), token: id };
     }
     if (!permitted || preview.fingerprint !== digest) return result(files, restoring, true);
-    const applied: ReceiptFile[] = [];
+    const remaining = new Map((restoring ? last!.files : []).map((file) => [file.path, file]));
+    let applied = false;
     const completed: FileResult[] = [];
     let stop = false;
     for (const { file, change } of plans) {
@@ -496,11 +498,18 @@ const make = Effect.gen(function* () {
             .withWriteLock(paths.join(root, path), publish)
             .pipe(Effect.orElseSucceed(() => "failed" as const));
       if (outcome === "applied") {
-        applied.push({
-          path,
-          mode: change.mode,
-          source: { before: change.disk.text, after: change.next, writes: [] },
-        });
+        applied = true;
+        if (!restoring) {
+          remaining.set(path, {
+            path,
+            mode: change.mode,
+            source: { before: change.disk.text, after: change.next, writes: [] },
+          });
+        } else if (change.pending.length) {
+          remaining.set(path, { ...remaining.get(path)!, hunk: change.pending });
+        } else {
+          remaining.delete(path);
+        }
       } else {
         stop = true;
       }
@@ -511,11 +520,8 @@ const make = Effect.gen(function* () {
         ),
       });
     }
-    if (applied.length > 0) {
-      const remaining = restoring
-        ? last!.files.filter((file) => !applied.some((done) => done.path === file.path))
-        : applied;
-      if (!remaining.length) receipts.delete(owner);
+    if (applied) {
+      if (!remaining.size) receipts.delete(owner);
       else
         remember(
           receipts,
@@ -526,7 +532,7 @@ const make = Effect.gen(function* () {
             head: restoring ? last!.head : ref.head,
             branch: ref.branch,
             lastOrdinal: restoring ? last!.lastOrdinal : target.lastOrdinal,
-            files: remaining,
+            files: [...remaining.values()],
           },
           24,
         );

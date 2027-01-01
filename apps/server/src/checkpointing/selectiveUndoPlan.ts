@@ -45,21 +45,26 @@ export function recordedEdits(
   const target = paths.resolve(cwd, path);
   const post = lines(turnText);
   const edits: Edit[] = [];
-  for (const item of items) {
-    if (item.type !== "file_change" || item.status !== "completed" || item.operation === "move")
-      continue;
+  // Only the most recent write to a range can prove authorship. If a newer patch
+  // cannot be located, earlier writes to this file can no longer be trusted.
+  const covered = new Uint8Array(post.length + 1);
+  for (const item of items.toSorted((a, b) => b.ordinal - a.ordinal)) {
+    if (item.type !== "file_change" || item.status !== "completed") continue;
+    if (item.changes?.some((file) => file.oldPath && paths.resolve(cwd, file.oldPath) === target))
+      break;
     const changes = item.changes ?? [{ path: item.fileName, operation: item.operation }];
     const index = changes.findIndex((file) => paths.resolve(cwd, file.path) === target);
-    if (index < 0 || item.changes?.[index]?.oldPath) continue;
+    if (index < 0) continue;
+    if (item.operation === "move" || item.changes?.[index]?.oldPath) break;
     const patch = item.diffStr;
-    if (!patch || patch.includes("[truncated]") || patch.includes("\0")) continue;
+    if (!patch || patch.includes("[truncated]") || patch.includes("\0")) break;
     const sections = patch.split(/^(?=diff --git )/m);
-    if (sections.length !== changes.length) continue;
+    if (sections.length !== changes.length) break;
     const section = sections[index]!;
-    if (/^(rename |copy |GIT binary patch|Binary files )/m.test(section)) continue;
+    if (/^(rename |copy |GIT binary patch|Binary files )/m.test(section)) break;
     try {
       const parsed = parsePatch(section);
-      if (parsed.length !== 1) continue;
+      if (parsed.length !== 1 || !parsed[0]!.hunks.length) break;
       for (const hunk of parsed[0]!.hunks) {
         const rows = hunk.lines.flatMap((line, i) =>
           /^[+ -]/.test(line)
@@ -71,19 +76,23 @@ export function recordedEdits(
               ]
             : [],
         );
+        const oldRows = rows.filter((row) => row.kind !== "+").map((row) => row.text);
         const newRows = rows.filter((row) => row.kind !== "-").map((row) => row.text);
-        if (
-          newRows.length !== hunk.newLines ||
-          rows.filter((row) => row.kind !== "+").length !== hunk.oldLines
-        )
-          continue;
+        if (newRows.length !== hunk.newLines || oldRows.length !== hunk.oldLines) return edits;
+        if (!newRows.length && post.length) return edits;
         let offset = Math.max(0, hunk.newStart - 1);
         if (!matches(post, offset, newRows)) {
-          if (newRows.length > 128) continue;
+          if (oldRows.length && matches(post, offset, oldRows)) {
+            // The input reappeared after the tool replaced it. Protect that copy.
+            covered.fill(1, offset, offset + oldRows.length + 1);
+            continue;
+          }
+          if (newRows.length > 128) return edits;
           const candidates = positions(post, newRows);
-          if (candidates.length !== 1 || newRows.length === 0) continue;
+          if (candidates.length !== 1 || newRows.length === 0) return edits;
           offset = candidates[0]!;
         }
+        const writes: Edit[] = [];
         let edit: Edit | undefined;
         for (const row of rows) {
           if (row.kind === " ") {
@@ -91,17 +100,21 @@ export function recordedEdits(
           } else {
             if (!edit) {
               edit = { start: offset, before: "", after: "" };
-              edits.push(edit);
+              writes.push(edit);
             }
             if (row.kind === "+") edit.after += row.text;
             else edit.before += row.text;
           }
           if (row.kind !== "-") offset++;
         }
+        for (const write of writes) {
+          const end = write.start + Math.max(1, lines(write.after).length);
+          if (!covered.subarray(write.start, end).includes(1)) edits.push(write);
+          covered.fill(1, write.start, end);
+        }
       }
     } catch {
-      // A malformed or compacted tool result supplies no evidence.
-      continue;
+      break;
     }
   }
   return edits;
@@ -169,7 +182,7 @@ export function planBlocks(
   snapshot: UndoSnapshot,
   hunk: SelectiveUndoSelection["hunk"],
   restoring: boolean,
-): SelectiveUndoBlock[] {
+): { blocks: SelectiveUndoBlock[]; pending: NonNullable<SelectiveUndoSelection["hunk"]> } {
   const base = lines(source.after);
   const edits = changedRanges(source.before, source.after).filter(
     (edit) =>
@@ -177,7 +190,7 @@ export function planBlocks(
       hunk.some((range) => edit.start === range.start && lines(edit.after).length === range.count),
   );
   if (!edits.length || edits.length > 128 || (hunk && edits.length !== hunk.length))
-    return [blocked("incomplete")];
+    return { blocks: [blocked("incomplete")], pending: [] };
   const whole = source.before === null || source.after === null;
   const head = snapshot.during.length ? snapshot.during.at(-1)! : snapshot.initialHead;
   const blocks = edits.map((edit): SelectiveUndoBlock => {
@@ -186,9 +199,6 @@ export function planBlocks(
     const original = (current.start ?? edit.start) + 1;
     const committed = at(head);
     if (committed.status) return blocked(committed.status, original);
-    const writes = source.writes.filter(
-      (write) => write.start === edit.start && write.after === edit.after,
-    );
     const wasCommitted = snapshot.during.some((version) => {
       const previous = at(snapshot.initialHead);
       const next = at(version);
@@ -207,7 +217,13 @@ export function planBlocks(
     ) {
       return blocked(restoring ? "conflict" : "committed", original);
     }
-    if (!restoring && !writes.some((write) => write.before === target)) {
+    if (
+      !restoring &&
+      !source.writes.some(
+        (write) =>
+          write.start === edit.start && write.after === edit.after && write.before === target,
+      )
+    ) {
       return blocked("unattributed", original);
     }
     if (whole && (source.before === null) !== (head === null) && !restoring)
@@ -245,21 +261,35 @@ export function planBlocks(
   });
   // Independent edits without a provider record stay out of a whole-file undo. A mixed
   // hunk is indivisible, as is a file with no verified edits at all.
-  if (!hunk && !whole && blocks.some((block) => block.status === "ready")) {
-    return blocks.map((block, i) =>
+  if (!restoring && !hunk && !whole && blocks.some((block) => block.status === "ready")) {
+    const retained = blocks.map((block, i): SelectiveUndoBlock =>
       block.status === "unattributed" &&
       edits.every((other, j) => i === j || Math.abs(other.start - edits[i]!.start) > 6)
         ? { ...block, status: "retained" }
         : block,
     );
+    return { blocks: retained, pending: [] };
   }
-  return blocks;
+  // A retry is anchored to the original receipt, not the current (possibly moved) lines.
+  const pending = edits.flatMap((edit, i) =>
+    restoring && blocks[i]!.status === "staged"
+      ? [{ start: edit.start, count: lines(edit.after).length }]
+      : [],
+  );
+  return { blocks, pending };
 }
 
 export function applyBlocks(current: Text, blocks: readonly SelectiveUndoBlock[], remove: boolean) {
   const result = lines(current);
-  for (const block of blocks.filter((block) => block.status === "ready").toReversed()) {
-    result.splice(block.line - 1, lines(block.current).length, ...lines(block.proposed));
+  const ready = blocks.filter((block) => block.status === "ready").sort((a, b) => b.line - a.line);
+  let boundary = result.length + 1;
+  for (const block of ready) {
+    const start = block.line - 1;
+    const before = lines(block.current);
+    if (start === boundary || start + before.length > boundary || !matches(result, start, before))
+      return undefined;
+    result.splice(start, before.length, ...lines(block.proposed));
+    boundary = start;
   }
   return remove ? null : result.join("");
 }
