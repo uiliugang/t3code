@@ -73,6 +73,8 @@ import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as DeliveryAutomation from "./DeliveryAutomationService.ts";
 import * as Issues from "../sourceControl/IssueService.ts";
+import * as DeliverySync from "./DeliverySyncReactor.ts";
+import * as Mcm from "./McmReleaseService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -5190,10 +5192,73 @@ it.effect(
   },
 );
 
+it.effect("serializes issue closure with verification on just the closing card", () =>
+  Effect.gen(function* () {
+    const closing = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
+    let closed = false;
+    const detail = () => ({
+      id: "1",
+      url: "https://github.com/acme/app/issues/1",
+      title: "Ship it",
+      state: closed ? "completed" : "open",
+      stateCategory: closed ? ("done" as const) : ("todo" as const),
+      type: "issue",
+      assignees: [],
+      priority: "",
+      updatedAt: now,
+      body: "",
+      bodyFormat: "markdown" as const,
+      transitions: [],
+    });
+    const unexpected = () => Effect.die("Unexpected external request");
+    const layer = DeliverySync.layer.pipe(
+      Layer.provide(Layer.succeed(Mcm.McmReleaseService, { read: unexpected })),
+      Layer.provide(
+        Layer.succeed(Issues.IssueService, {
+          trackerSources: unexpected(),
+          sources: unexpected,
+          list: unexpected,
+          metadata: unexpected,
+          people: unexpected,
+          create: unexpected,
+          read: () => Effect.sync(detail),
+          setState: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(closing, undefined);
+              yield* Deferred.await(finish);
+              closed = true;
+              return detail();
+            }),
+        }),
+      ),
+      Layer.provideMerge(setup().layer),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      const { item } = yield* createGithubDelivery(service, "closing");
+      const { item: other } = yield* create(service, "unrelated");
+      const refresh = yield* sync.refresh(item.id).pipe(Effect.forkChild);
+      yield* Deferred.await(closing);
+      const start = yield* service
+        .beginVerification(verificationInput(item, "same-card"))
+        .pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
+      yield* service.beginVerification(verificationInput(other, "another-card"));
+      assert.isUndefined((yield* service.get(item.id)).verification);
+      yield* Deferred.succeed(finish, undefined);
+      assert.equal((yield* Fiber.join(refresh)).item.status, "done");
+      const denied = yield* Fiber.join(start);
+      assert.equal(denied._tag, "Failure");
+      if (denied._tag === "Failure") assert.equal(denied.failure.code, "invalid_state");
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
+);
+
 it.live.each(["github", "meituan"] as const)(
   "rechecks the actual Git tree before accepting a %s delivery despite concurrent sync",
   (provider) => {
-    const { layer } = setup();
+    const { layer } = meituanAutomationSetup();
     return Effect.gen(function* () {
       const service = yield* WorkItems.WorkItemService;
       const store = yield* VerificationStore.VerificationStore;
@@ -5290,6 +5355,31 @@ it.live.each(["github", "meituan"] as const)(
         });
       const passed = yield* finish(run, true);
       assert.deepEqual(yield* finish(run, true), passed);
+      if (provider === "github") {
+        const { item: rejected } = yield* service.mutate({
+          type: "review",
+          commandId: command("reject-merged"),
+          id: item.id,
+          decision: "changes",
+          note: "",
+          expectedVersion: (yield* service.get(item.id)).version,
+        });
+        const refreshed = yield* service.recordDelivery(item.id, rejected.version, {
+          ...rejected.delivery!,
+          syncError: null,
+        });
+        assert.equal(refreshed.status, "in_progress");
+        assert.isNull(refreshed.submission);
+        assert.isUndefined(
+          (yield* service.list({ id: item.id })).items[0]?.hasVerificationEvidence,
+        );
+        const next = yield* service.beginVerification({
+          ...start,
+          id: VerificationRunId.make("after-rejection"),
+          requestKey: "after-rejection",
+        });
+        yield* finish(next, true);
+      }
       const submitted = yield* service.get(item.id);
       const review = yield* service.recordDelivery(item.id, submitted.version, {
         ...submitted.delivery!,
@@ -5298,7 +5388,8 @@ it.live.each(["github", "meituan"] as const)(
       assert.equal(review.status, "in_review");
       assert.deepEqual(review.submission, submitted.submission);
       assert.equal(review.specRevision, item.specRevision);
-      assert.equal(review.submission?.verificationEvidence?.runId, run.id);
+      const parentRunId = review.submission!.verificationEvidence!.runId;
+      assert.equal(parentRunId, provider === "github" ? "after-rejection" : run.id);
       yield* checkVerificationExclusion(service, review);
       const accept = {
         type: "review",
@@ -5318,7 +5409,7 @@ it.live.each(["github", "meituan"] as const)(
           id: VerificationRunId.make(key),
           requestKey: key,
           mode: "verify_only",
-          parentRunId: run.id,
+          parentRunId,
         });
       const retry = yield* recheck("retry");
       assert.equal(
@@ -5357,6 +5448,44 @@ it.live.each(["github", "meituan"] as const)(
         done.item.submission?.verificationEvidence?.acceptedVerifiedAt,
         done.item.acceptedAt,
       );
+      if (provider === "meituan") {
+        const automation = yield* DeliveryAutomation.DeliveryAutomationService;
+        const scopeRevision = done.item.delivery!.scope.revision;
+        assert.isEmpty(done.item.executions);
+        const forged = yield* Effect.flip(
+          service.mutate({
+            type: "start",
+            commandId: command("untrusted-delivery-start"),
+            id: item.id,
+            deliveryRevision: scopeRevision,
+            specRevision: done.item.specRevision,
+            participants: [participant],
+          }),
+        );
+        assert.equal(forged.code, "invalid_state");
+        const draft = yield* automation.createMcmPlan({ id: item.id });
+        assert.equal(draft.item.status, "done");
+        assert.deepEqual(draft.item.submission, done.item.submission);
+        assert.equal(draft.item.acceptedAt, done.item.acceptedAt);
+        assert.equal(draft.item.executions[0]?.deliveryRevision, scopeRevision);
+        const bound = yield* service.mutate({
+          type: "release_plans",
+          commandId: command("bind-after-accept"),
+          id: item.id,
+          expectedVersion: draft.item.version,
+          planIds: ["123"],
+        });
+        const skipped = yield* service.mutate({
+          type: "skip_release",
+          commandId: command("skip-after-accept"),
+          id: item.id,
+          expectedVersion: bound.item.version,
+          scopeRevision,
+        });
+        assert.equal(skipped.item.delivery?.releaseSkippedRevision, scopeRevision);
+        assert.equal(skipped.item.status, "done");
+        assert.deepEqual(skipped.item.submission, done.item.submission);
+      }
     }).pipe(Effect.provide(layer), Effect.scoped);
   },
 );

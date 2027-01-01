@@ -43,6 +43,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { routineSpan } from "@t3tools/shared/observability";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -84,6 +85,7 @@ import {
 import { workItemExecutionScope, WORK_ITEM_UNRELATED_WORK } from "./executionScope.ts";
 import { workItemCodeEvidence } from "./codeEvidence.ts";
 import {
+  canManageAcceptedRelease,
   decideDelivery,
   isDeliverySynced,
   isReleaseSkipped,
@@ -101,6 +103,10 @@ import { deriveDeliveryAttention } from "../assistant/botDeliveryDerivation.ts";
 export class WorkItemService extends Context.Service<
   WorkItemService,
   {
+    readonly withDeliveryCompletionLock: KeyedLock.KeyedLock<WorkItemId>["withLock"];
+    readonly startMcmPlan: (
+      input: Extract<WorkItemCommandInput, { type: "start" }>,
+    ) => Effect.Effect<WorkItemMutationResult, WorkItemError>;
     readonly beginVerification: (
       input: VerificationStore.NewRun,
     ) => Effect.Effect<VerificationStore.StoredRun, WorkItemError>;
@@ -334,6 +340,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const documents = yield* DocumentText.DocumentText;
   const scope = yield* Effect.scope;
+  const deliveryCompletionLocks = yield* KeyedLock.make<WorkItemId>();
   const writes = yield* Semaphore.make(1);
   const effects = yield* Semaphore.make(1);
   const changed = yield* PubSub.sliding<void>(1);
@@ -432,6 +439,7 @@ const make = Effect.gen(function* () {
         updatedAt: item.updatedAt,
         ...(item.verification ? { verification: item.verification } : {}),
         ...(item.submission?.verificationEvidence ? { hasVerificationEvidence: true } : {}),
+        ...(item.deliveryAcceptanceRequired ? { deliveryAcceptanceRequired: true } : {}),
         executionCount: item.executions.length,
         activeExecutionCount: item.executions.filter(executionIsActive).length,
         ...(item.images?.length ? { imageCount: item.images.length } : {}),
@@ -1431,59 +1439,63 @@ const make = Effect.gen(function* () {
 
   const beginVerification: WorkItemService["Service"]["beginVerification"] = Effect.fn(
     "WorkItemService.beginVerification",
-  )(function* (input) {
-    const item = yield* readItem(input.workItemId);
-    if (yield* verificationStore.getRunByRequestKey(input.requestKey))
-      return yield* verificationStore.createRun(input);
-    if (item.projectId !== input.projectId || item.specRevision !== input.specRevision)
-      return yield* verificationConflict();
-    if (item.archived || item.status === "done")
-      return yield* new WorkItemError({
-        code: "invalid_state",
-        message: "Verification requires an open task.",
-      });
-    if (
-      item.executions.some(executionIsActive) ||
-      (yield* verificationStore.getActiveRunForWorkItem(item.id))
-    )
-      return yield* new WorkItemError({
-        code: "invalid_state",
-        message: "Another execution or verification is active.",
-      });
-    const evidence = item.submission?.verificationEvidence;
-    if (input.mode === "verify_only") {
+  )(
+    function* (input) {
+      const item = yield* readItem(input.workItemId);
+      if (yield* verificationStore.getRunByRequestKey(input.requestKey))
+        return yield* verificationStore.createRun(input);
+      if (item.projectId !== input.projectId || item.specRevision !== input.specRevision)
+        return yield* verificationConflict();
+      if (item.archived || item.status === "done")
+        return yield* new WorkItemError({
+          code: "invalid_state",
+          message: "Verification requires an open task.",
+        });
       if (
-        item.status !== "in_review" ||
-        item.submission?.specRevision !== item.specRevision ||
-        !evidence ||
-        evidence.runId !== input.parentRunId
+        item.executions.some(executionIsActive) ||
+        (yield* verificationStore.getActiveRunForWorkItem(item.id))
       )
         return yield* new WorkItemError({
           code: "invalid_state",
-          message: "Reverify the current verified submission.",
+          message: "Another execution or verification is active.",
         });
-    } else {
-      if (item.status === "in_review" && evidence)
-        return yield* new WorkItemError({
-          code: "invalid_state",
-          message: "Request changes on the verified submission first.",
-        });
-      yield* save(
-        {
-          ...item,
-          status: "in_progress",
-          submission: null,
-          version: item.version + 1,
-          updatedAt: yield* nowIso,
-        },
-        "verification.started",
-      );
-    }
-    const run = yield* verificationStore.createRun(input);
-    if (input.mode === "verify_only" && run.specHash !== evidence?.specHash)
-      return yield* verificationConflict();
-    return run;
-  }, verificationTransaction);
+      const evidence = item.submission?.verificationEvidence;
+      if (input.mode === "verify_only") {
+        if (
+          item.status !== "in_review" ||
+          item.submission?.specRevision !== item.specRevision ||
+          !evidence ||
+          evidence.runId !== input.parentRunId
+        )
+          return yield* new WorkItemError({
+            code: "invalid_state",
+            message: "Reverify the current verified submission.",
+          });
+      } else {
+        if (item.status === "in_review" && evidence)
+          return yield* new WorkItemError({
+            code: "invalid_state",
+            message: "Request changes on the verified submission first.",
+          });
+        yield* save(
+          {
+            ...item,
+            status: "in_progress",
+            submission: null,
+            version: item.version + 1,
+            updatedAt: yield* nowIso,
+          },
+          "verification.started",
+        );
+      }
+      const run = yield* verificationStore.createRun(input);
+      if (input.mode === "verify_only" && run.specHash !== evidence?.specHash)
+        return yield* verificationConflict();
+      return run;
+    },
+    verificationTransaction,
+    (operation, input) => deliveryCompletionLocks.withLock(input.workItemId, operation),
+  );
 
   const finishVerification: WorkItemService["Service"]["finishVerification"] = Effect.fn(
     "WorkItemService.finishVerification",
@@ -1705,6 +1717,7 @@ const make = Effect.gen(function* () {
     input: WorkItemCommandInput,
     callerThreadId?: ThreadId,
     callerLimits?: typeof SavedCallerLimits.Type,
+    source?: "mcm",
   ) {
     const proof =
       input.type === "review" && input.decision === "accept" && callerThreadId === undefined
@@ -1926,6 +1939,12 @@ const make = Effect.gen(function* () {
                     now,
                     executions: frozenExecutions,
                     verificationActive: !!activeRun,
+                    authorizedAcceptedRelease:
+                      (input.type === "skip_release" ||
+                        (source === "mcm" &&
+                          input.type === "start" &&
+                          input.deliveryRevision !== undefined)) &&
+                      canManageAcceptedRelease(item),
                     verifiedBundleSha: proof?.bundleSha,
                   }),
                 catch: persistenceError,
@@ -2438,6 +2457,10 @@ const make = Effect.gen(function* () {
               cause,
             }),
       ),
+    ),
+    withDeliveryCompletionLock: deliveryCompletionLocks.withLock,
+    startMcmPlan: Effect.fn("WorkItemService.startMcmPlan")((input) =>
+      mutate(input, undefined, undefined, "mcm"),
     ),
     beginVerification,
     finishVerification,

@@ -1,5 +1,5 @@
 import type { WorkItemSummary } from "@t3tools/contracts";
-import { workItemBlockedByVerification } from "./workItem.ts";
+import { workItemNeedsDeliveryAcceptance } from "./workItem.ts";
 
 /**
  * Ledger rows older than this many days are history: the board keeps them behind an explicit
@@ -39,7 +39,7 @@ function isDeliveryClosed(item: WorkItemSummary): boolean {
     summary.progress === "delivery_complete" &&
     summary.synced &&
     summary.error === null &&
-    !workItemBlockedByVerification(item)
+    !workItemNeedsDeliveryAcceptance(item)
   );
 }
 

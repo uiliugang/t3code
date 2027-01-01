@@ -207,12 +207,14 @@ export function deliveryStages(
 
 export function canManageMeituanRelease(
   provider: IssueProvider,
-  summary?: Pick<DeliverySummary, "progress" | "releaseSkipped">,
+  summary?: Pick<DeliverySummary, "progress" | "releaseSkipped"> &
+    Partial<Pick<DeliverySummary, "synced">>,
 ): boolean {
   return (
     provider === "meituan" &&
     summary !== undefined &&
     summary.releaseSkipped !== true &&
+    summary.synced !== true &&
     (summary.progress === "awaiting_plan" ||
       summary.progress === "awaiting_release" ||
       summary.progress === "partially_released")
@@ -404,7 +406,7 @@ export function mergeRequirementEntries(
             createdAt: issue.createdAt,
             updatedAt: issue.updatedAt,
             group:
-              item && workItemBlockedByVerification(item)
+              item && workItemNeedsDeliveryAcceptance(item)
                 ? "active"
                 : requirementGroup(issue.stateCategory, summary),
             summary,
@@ -419,7 +421,7 @@ export function mergeRequirementEntries(
   const query = options.query?.trim().toLowerCase() ?? "";
   for (const item of items) {
     const group =
-      item.deliverySummary && workItemBlockedByVerification(item)
+      item.deliverySummary && workItemNeedsDeliveryAcceptance(item)
         ? "active"
         : requirementGroup(item.status, item.deliverySummary);
     if (
@@ -707,6 +709,10 @@ export function workItemBlockedByVerification(item: {
     verificationActive(item.verification?.status) ||
     (item.status === "in_review" && verifiedSubmission)
   );
+}
+
+export function workItemNeedsDeliveryAcceptance(item: WorkItem | WorkItemSummary) {
+  return item.deliveryAcceptanceRequired === true || workItemBlockedByVerification(item);
 }
 
 export function verificationReview(item: WorkItem) {

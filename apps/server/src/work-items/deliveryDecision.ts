@@ -91,11 +91,42 @@ export function isDeliveryCompleteAndSynced(delivery: WorkItemDelivery): boolean
   return deliveryCompletion(delivery).completeAndSynced;
 }
 
+export function canManageAcceptedRelease(item: WorkItem): boolean {
+  const delivery = item.delivery;
+  if (
+    item.status !== "done" ||
+    item.acceptedAt === null ||
+    delivery?.issue.provider !== "meituan" ||
+    delivery.syncedRevision === delivery.scope.revision
+  )
+    return false;
+  const { decision } = deliveryCompletion(delivery);
+  return (
+    decision.progress === "awaiting_plan" ||
+    decision.progress === "awaiting_release" ||
+    decision.progress === "partially_released"
+  );
+}
+
+export function deliveryNeedsAcceptance(
+  item: Pick<WorkItem, "status" | "submission" | "verification" | "deliveryAcceptanceRequired">,
+) {
+  return item.deliveryAcceptanceRequired === true || verificationBlocksCompletion(item);
+}
+
 export function resolveDeliveryWorkItemStatus(
-  item: Pick<WorkItem, "status" | "archived" | "acceptedAt" | "submission" | "verification">,
+  item: Pick<
+    WorkItem,
+    | "status"
+    | "archived"
+    | "acceptedAt"
+    | "submission"
+    | "verification"
+    | "deliveryAcceptanceRequired"
+  >,
   delivery: WorkItemDelivery,
 ): WorkItem["status"] {
-  if (item.archived || verificationBlocksCompletion(item)) return item.status;
+  if (item.archived || deliveryNeedsAcceptance(item)) return item.status;
   const { decision, synced, completeAndSynced } = deliveryCompletion(delivery);
   if (completeAndSynced) return "done";
   if (

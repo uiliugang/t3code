@@ -137,6 +137,9 @@ it("skips the release stage when release was skipped and gates ONES release acti
   expect(
     canManageMeituanRelease("meituan", { progress: "awaiting_plan", releaseSkipped: true }),
   ).toBe(false);
+  expect(canManageMeituanRelease("meituan", { progress: "awaiting_plan", synced: true })).toBe(
+    false,
+  );
   expect(canManageMeituanRelease("meituan", { progress: "needs_confirmation" })).toBe(false);
   expect(canManageMeituanRelease("meituan", { progress: "awaiting_merge" })).toBe(false);
   expect(canManageMeituanRelease("meituan", { progress: "delivery_complete" })).toBe(false);
@@ -720,6 +723,14 @@ it("merges issue sources and local tasks without duplicating tracked issues", ()
       synced: true,
     },
   };
+  const rejected = {
+    ...pendingReview,
+    status: "in_progress" as const,
+    hasVerificationEvidence: false,
+    deliveryAcceptanceRequired: true,
+  };
+  expect(workItemBlockedByVerification(rejected)).toBe(false);
+  expect(mergeRequirementEntries([], [rejected], new Map())[0]?.group).toBe("active");
   const byIssue = new Map([[issue.url, pendingReview]]);
   expect(mergeRequirementEntries([result], [pendingReview], byIssue)[0]?.group).toBe("active");
   expect(mergeRequirementEntries([], [pendingReview], byIssue)[0]?.group).toBe("active");
