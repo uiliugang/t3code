@@ -131,35 +131,79 @@ it.live(
     }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+const verificationWorktrees = Effect.fn("test.verificationWorktrees")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+  return yield* Effect.forEach(["api", "web"], (repoKey) =>
+    Effect.gen(function* () {
+      const source = root + "/" + repoKey;
+      yield* verificationGit(root, ["init", repoKey]);
+      yield* verificationGit(source, [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+      ]);
+      const cwd = source + "-worktree";
+      yield* verificationGit(source, ["worktree", "add", "--detach", cwd, "HEAD"]);
+      const identity = yield* resolver.inspect(cwd);
+      return {
+        repoKey,
+        cwd,
+        identity,
+        repoIdentity: { kind: "local" as const, canonicalId: identity.commonDir },
+      };
+    }),
+  );
+});
+
+it.live("preserves every checkout when the second repository drifts before rollback", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const repositories = yield* verificationWorktrees();
+    const runId = VerificationRunId.make("rollback");
+    const baseline = yield* checkpoints.captureVerificationManifest({
+      repositories,
+      runId,
+      sequence: 0,
+    });
+    for (const repo of repositories) yield* fs.writeFileString(repo.cwd + "/score", "candidate");
+    const candidate = yield* checkpoints.captureVerificationManifest({
+      repositories,
+      runId,
+      sequence: 1,
+      baseline,
+    });
+    const restore = checkpoints.restoreVerificationManifest({
+      repositories,
+      runId,
+      sequence: 1,
+      candidate,
+      manifest: baseline,
+    });
+    const userFile = repositories[1]!.cwd + "/notes";
+    yield* fs.writeFileString(userFile, "draft");
+    expect((yield* Effect.flip(restore)).reasonCode).toBe("workspace_changed");
+    expect(yield* fs.readFileString(userFile)).toBe("draft");
+    for (const repo of repositories)
+      expect(yield* fs.readFileString(repo.cwd + "/score")).toBe("candidate");
+    yield* fs.remove(userFile);
+    yield* restore;
+    for (const repo of repositories) expect(yield* fs.exists(repo.cwd + "/score")).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.live("rolls back the first verification ref when the second checkout contains a gitlink", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
     const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
-    const repositories = yield* Effect.forEach(["api", "web"], (repoKey) =>
-      Effect.gen(function* () {
-        const cwd = root + "/" + repoKey;
-        yield* verificationGit(root, ["init", repoKey]);
-        yield* verificationGit(cwd, [
-          "-c",
-          "user.name=test",
-          "-c",
-          "user.email=test@example.com",
-          "commit",
-          "--allow-empty",
-          "-m",
-          "base",
-        ]);
-        const identity = yield* resolver.inspect(cwd);
-        return {
-          repoKey,
-          cwd,
-          identity,
-          repoIdentity: { kind: "local" as const, canonicalId: identity.commonDir },
-        };
-      }),
-    );
+    const repositories = yield* verificationWorktrees();
     const web = repositories[1]!.cwd;
     const commit = (yield* verificationGit(web, ["rev-parse", "HEAD"])).trim();
     yield* verificationGit(web, [
