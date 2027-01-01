@@ -194,6 +194,10 @@ vi.mock("../state/peerLinks", () => ({
   usePeerModelCatalog: () => ({ environments: [], isPending: false, refresh: vi.fn() }),
 }));
 vi.mock("../features/threads/useOpenThreadLink", () => ({ useOpenThreadLink: () => vi.fn() }));
+vi.mock("../features/threads/MessageBookmarks", () => ({
+  BookmarkActions: () => null,
+  MobileBookmarkSource: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("../features/threads/HandoffRequestCard", () => ({ HandoffRequestCard: () => null }));
 vi.mock("../state/use-thread-selection", () => ({
   useThreadSelection: () => ({ selectedThread: null }),

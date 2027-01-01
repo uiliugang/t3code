@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -210,18 +211,19 @@ const make = Effect.gen(function* () {
       if (!Number.isSafeInteger(pid) || pid <= 1 || !/^[0-9a-f-]{36}$/.test(row.id))
         return yield* invalid;
       // A stale PID alone cannot identify a service after a reboot or process reuse.
-      yield* Effect.callback<void, VerificationError>((resume) => {
+      const reused = yield* Effect.callback<boolean, VerificationError>((resume) => {
         NodeChildProcess.execFile(
           "/bin/ps",
-          ["-ww", "-p", target, "-o", "pgid=,command="],
+          ["-ww", "-p", target, "-o", "pgid=,stat=,command="],
           { timeout: 3000 },
           (error, stdout) => {
             if (error && error.code !== 1) return resume(Effect.fail(failure(error)));
             const command = stdout.trim();
-            if (
-              command.startsWith(target + " ") &&
-              command.includes(" t3-verify-" + row.id + " ")
-            ) {
+            const [group, state] = command.split(/\s+/, 2);
+            // Zombies lose their command line before the group has been reaped.
+            if (group === target && state && !state.startsWith("Z")) {
+              if (!command.includes(" t3-verify-" + row.id + " "))
+                return resume(Effect.succeed(true));
               try {
                 process.kill(-pid, "SIGKILL");
               } catch (cause) {
@@ -229,10 +231,32 @@ const make = Effect.gen(function* () {
                   return resume(Effect.fail(failure(cause)));
               }
             }
-            resume(Effect.void);
+            resume(Effect.succeed(false));
           },
         );
       });
+      // The supervisor can exit before the OS reaps its group. Only ESRCH confirms
+      // disappearance; even EPERM can be transient while macOS tears down the group.
+      const present =
+        !reused &&
+        (yield* Effect.suspend(() => {
+          try {
+            process.kill(-pid, 0);
+            return Effect.succeed(true);
+          } catch (cause) {
+            const code = (cause as NodeJS.ErrnoException).code;
+            if (code === "ESRCH") return Effect.succeed(false);
+            if (code === "EPERM") return Effect.succeed(true);
+            return Effect.fail(failure(cause));
+          }
+        }).pipe(
+          Effect.repeat({
+            while: (exists) => exists,
+            schedule: Schedule.spaced("25 millis"),
+            times: 120,
+          }),
+        ));
+      if (present) return yield* failure(new Error("Verification service group still exists."));
     } else if (row.kind === "git_ref") {
       if (!row.ref_name?.startsWith("refs/t3/verification/" + row.run_id + "/"))
         return yield* invalid;

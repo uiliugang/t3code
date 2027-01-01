@@ -462,6 +462,9 @@ const make = Effect.gen(function* () {
           ? {}
           : {
               issue: item.delivery.issue,
+              ...(item.status === "done" && item.delivery.issue.provider === "meituan"
+                ? { canManageAcceptedRelease: canManageAcceptedRelease(item) }
+                : {}),
               ...(item.sources.length === 0 &&
               item.executions.length === 0 &&
               item.delivery.scope.requiredPullRequests.length === 0 &&

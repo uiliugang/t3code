@@ -172,6 +172,7 @@ export const WorkItemSummary = Schema.Struct({
   hasVerificationEvidence: Schema.optionalKey(Schema.Boolean),
   deliveryAcceptanceRequired: WorkItem.fields.deliveryAcceptanceRequired,
   canDeferDelivery: Schema.optionalKey(Schema.Boolean),
+  canManageAcceptedRelease: Schema.optionalKey(Schema.Boolean),
 });
 export type WorkItemSummary = typeof WorkItemSummary.Type;
 export const WorkItemListResult = Schema.Struct({

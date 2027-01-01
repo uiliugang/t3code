@@ -639,6 +639,8 @@ function DeliveryRow({
       summary.progress === "partially_released");
   const manage =
     p.meituanEnabled &&
+    (item.status !== "done" ||
+      (item.canManageAcceptedRelease ?? item.hasVerificationEvidence) === true) &&
     !workItemNeedsDeliveryAcceptance(item) &&
     canManageMeituanRelease(track, summary);
   const active = summary.activeMcmThreadId !== undefined;

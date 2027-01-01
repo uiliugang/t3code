@@ -5451,7 +5451,9 @@ it.live.each(["github", "meituan"] as const)(
       });
       assert.equal(done.item.status, "done");
       assert.deepEqual(done.item.delivery, review.delivery);
-      const summary = (yield* service.list({ id: item.id })).items[0]!.deliverySummary;
+      const listed = (yield* service.list({ id: item.id })).items[0]!;
+      assert.equal(listed.canManageAcceptedRelease, provider === "meituan" ? true : undefined);
+      const summary = listed.deliverySummary;
       assert.equal(
         summary?.progress,
         provider === "github" ? "delivery_complete" : "awaiting_plan",

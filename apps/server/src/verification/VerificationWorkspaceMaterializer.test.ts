@@ -107,18 +107,21 @@ it.live(
           target_path: string;
         }>`SELECT target_path FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind='service_group'`;
         expect(row).toBeDefined();
+        const probeGroup = () => process.kill(-Number(row!.target_path), 0);
+        expect(probeGroup()).toBe(true);
         if (recover) {
           yield* Effect.gen(function* () {
             yield* (yield* Materializer.VerificationWorkspaceMaterializer).reclaimPendingCleanups();
           }).pipe(Effect.provide(Layer.fresh(Materializer.layer)));
-          expect(
-            yield* sql`SELECT * FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
-          ).toEqual([]);
-          expect((yield* Effect.flip(Fiber.join(worker))).reasonCode).toBe("environment_blocked");
         } else {
           yield* Fiber.interrupt(worker);
         }
-        expect(() => process.kill(-Number(row!.target_path), 0)).toThrow();
+        expect(probeGroup).toThrow(expect.objectContaining({ code: "ESRCH" }));
+        expect(
+          yield* sql`SELECT * FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+        ).toEqual([]);
+        if (recover)
+          expect((yield* Effect.flip(Fiber.join(worker))).reasonCode).toBe("environment_blocked");
       }
       for (const command of ["exit 2", "exec sleep 30"]) {
         expect(
