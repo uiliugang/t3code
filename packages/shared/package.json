@@ -7,6 +7,7 @@
       "types": "./src/bookmarkBlocks.ts",
       "default": "./src/bookmarkBlocks.ts"
     },
+    "./browserTest": "./src/browserTest.ts",
     "./repositoryProjects": {
       "types": "./src/repositoryProjects.ts",
       "default": "./src/repositoryProjects.ts"

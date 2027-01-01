@@ -3,6 +3,7 @@ import {
   MessageBookmarkResult,
   MessageBookmarkError,
 } from "./messageBookmarks.ts";
+import { BrowserTestCommand, BrowserTestError, BrowserTestResult } from "./browserTest.ts";
 import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
 import * as Verification from "./verification.ts";
 import {
@@ -917,6 +918,7 @@ export const WS_METHODS = {
   terminalClear: "terminal.clear",
   terminalClose: "terminal.close",
 
+  previewTests: "preview.tests",
   previewOpen: "preview.open",
   previewResize: "preview.resize",
   previewAdjust: "preview.adjust",
@@ -3392,6 +3394,12 @@ const WsTerminalCloseRpc = Rpc.make(WS_METHODS.terminalClose, {
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
 });
 
+const WsPreviewTestsRpc = Rpc.make(WS_METHODS.previewTests, {
+  payload: BrowserTestCommand,
+  success: BrowserTestResult,
+  error: Schema.Union([BrowserTestError, EnvironmentAuthorizationError]),
+});
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -4436,6 +4444,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalClearRpc,
   WsTerminalCloseRpc,
   WsSubscribeTerminalMetadataRpc,
+  WsPreviewTestsRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,

@@ -14,6 +14,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { Button as BrowserTestButton } from "../../components/ui/Button";
+import { browserTestReport } from "@t3tools/shared/browserTest";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
@@ -520,6 +522,42 @@ function ThreadDetailBody(
       environmentId: props.environmentId,
       threadId: props.selectedThread.id,
     });
+  };
+  const canReadTests = useAtomValue(previewEnvironment.tests.permissionAtom(props.environmentId));
+  const readTests = useAtomCommand(previewEnvironment.tests);
+  const showTests = async () => {
+    const result = await readTests({
+      environmentId: props.environmentId,
+      input: { projectId: props.selectedThread.projectId, action: { kind: "list" } },
+    });
+    if (result._tag === "Failure") return;
+    const runs = result.value.runs ?? [];
+    if (!runs.length) {
+      Dialog.alert(gt`No browser test runs yet`);
+      return;
+    }
+    Dialog.choose(
+      gt`Browser test results`,
+      runs.map((run) => ({
+        text: [run.test.name, run.source, run.status, run.build].join(" · "),
+        onPress: () => {
+          const report = browserTestReport(run, props.environmentId);
+          if (!props.canOperateThread || props.composerDraftKey === null)
+            return Dialog.alert(run.test.name, report);
+          const key = props.composerDraftKey;
+          Dialog.confirm({
+            title: run.test.name,
+            message: report,
+            confirmText: gt`Add to current draft`,
+            onConfirm: () => {
+              props.onChangeDraftMessage(
+                [getComposerDraftSnapshot(key).text, report].filter(Boolean).join("\n\n"),
+              );
+            },
+          });
+        },
+      })),
+    );
   };
   const serverBrowserEnabled =
     !props.draftMode && props.serverConfig?.environment.capabilities.serverBrowser === true;
@@ -2026,6 +2064,15 @@ function ThreadDetailBody(
                     >
                       <ThreadHandoffCard thread={props.selectedThread} />
                     </View>
+                    {!props.draftMode &&
+                    canReadTests &&
+                    props.serverConfig?.settings.browserTestsEnabled ? (
+                      <BrowserTestButton
+                        label={gt`Browser test results`}
+                        size="inline"
+                        onPress={() => void showTests()}
+                      />
+                    ) : null}
                     <UsageLimitRecoveryCard
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}

@@ -825,6 +825,13 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("remote browsing phone approval preview tunnel intranet")],
   },
   {
+    id: "browser-tests",
+    title: msg("Browser regression tests"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: ["Playwright 浏览器回归测试 录制 回放"],
+  },
+  {
     id: "selective-undo",
     title: msg("Undo turn changes by file or hunk"),
     to: "/settings/labs",
@@ -2503,6 +2510,7 @@ const SETTINGS_SUBSECTIONS = {
       "development-presets",
       "remote-browsing",
       "selective-undo",
+      "browser-tests",
       "meituan-integration-beta",
     ],
   },

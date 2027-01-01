@@ -1775,6 +1775,9 @@
   "222febaf80bd2401": "Out of date",
   "2241e48a05295b69": [["changeRequest"], " #", ["number"], " already closed"],
   "2269639b96d04225": "Could not start task",
+  "1fba25c791a74280": "No browser test runs yet",
+  "f406c176bd7f6ecb": "Browser test results",
+  "8e64b352a582807d": "Add to current draft",
   "228a4d50a9bcd113": ["Remove from favorites: ", ["provider"], ", ", ["model"]],
   "228db7a2da45aef5": [
     ["target"],

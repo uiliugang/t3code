@@ -1256,6 +1256,7 @@ function decodeSettingsFile(
           idleCompaction: "off",
           autoResumeLimitedThreads: false,
           promptSuggestionsEnabled: false,
+          browserTestsEnabled: false,
           selectiveUndoEnabled: false,
           workflowsEnabled: false,
           botEnabled: false,

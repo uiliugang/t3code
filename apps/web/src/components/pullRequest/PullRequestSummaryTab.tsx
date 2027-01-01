@@ -1,3 +1,4 @@
+import { PullRequestBrowserTests } from "../preview/BrowserTests";
 import { Toggle } from "../ui/toggle";
 import { pullRequestCommentPreview } from "./pullRequestMarkdown.logic";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
@@ -1288,6 +1289,16 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
         />
       </section>
 
+      {detail.headSha ? (
+        <PullRequestBrowserTests
+          key={detail.headSha}
+          environmentId={environmentId}
+          projectId={reference.projectId}
+          number={reference.number}
+          repository={`${reference.host ?? URL.parse(detail.url)?.host}/${reference.repository}`}
+          sha={detail.headSha}
+        />
+      ) : null}
       <PullRequestSection
         key={`description:${detail.url}`}
         openKey={`${viewKey}:description`}
