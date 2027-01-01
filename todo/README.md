@@ -2,7 +2,7 @@
 
 截至 2027 年 1 月 1 日，**18 项尚无对应 PR**，包括 11 项实验功能和 7 项 Verified Runs 后续需求。另有 `check:changed` 只提交了 P0，P1 仍待开发，P2 根据实测决定。
 
-SheepHuan 已提交 19 个 PR，其中 2 个已合并，13 个待修订，4 个待 Android 验收。点击进度可查看对应 PR 和审查意见。已合并仅表示进入主干，发布情况以产品为准。
+SheepHuan 已提交 19 个 PR，其中 6 个已合并，13 个待修订。点击进度可查看对应 PR 和审查意见。已合并仅表示进入主干，发布情况以产品为准。
 
 ## 实验功能
 
@@ -40,37 +40,37 @@ SheepHuan 已提交 19 个 PR，其中 2 个已合并，13 个待修订，4 个�
 
 [需求与验收标准](./261231-verified-runs-followup.md)
 
-| 编号 | 需求                                                  | 进度                                                                 |
-| ---- | ----------------------------------------------------- | -------------------------------------------------------------------- |
-| V1   | 用 `t3.json` 声明验证预设，由 AI 草拟、人工审批       | [待修订 #897](https://github.com/uiliugang/t3code/pull/897)          |
-| V2   | 手机复用已审批的单仓规格启动验证                      | [待 Android 验收 #894](https://github.com/uiliugang/t3code/pull/894) |
-| V3   | 独立模型在只读环境中盲审候选改动                      | 待开发                                                               |
-| V4   | 支持关联 GitHub Issue 或 MEP ONES 的交付卡片          | 待开发                                                               |
-| M1   | 单 Agent 跨多仓组合验证，覆盖分仓测试、跨仓契约与联调 | 待开发                                                               |
-| F1   | 多 Agent 分仓并行，宿主组装与联调（依赖 M1 合并）     | 待开发                                                               |
-| F2   | 按量化指标保留改进，退化时回滚                        | 待开发                                                               |
-| F3   | 在相同基线和验证规格下并行尝试多个方案并择优          | 待开发                                                               |
-| F4   | 远端机器执行验证，按环境独立审批                      | 待开发                                                               |
+| 编号 | 需求                                                  | 进度                                                        |
+| ---- | ----------------------------------------------------- | ----------------------------------------------------------- |
+| V1   | 用 `t3.json` 声明验证预设，由 AI 草拟、人工审批       | [待修订 #897](https://github.com/uiliugang/t3code/pull/897) |
+| V2   | 手机复用已审批的单仓规格启动验证                      | [已合并 #894](https://github.com/uiliugang/t3code/pull/894) |
+| V3   | 独立模型在只读环境中盲审候选改动                      | 待开发                                                      |
+| V4   | 支持关联 GitHub Issue 或 MEP ONES 的交付卡片          | 待开发                                                      |
+| M1   | 单 Agent 跨多仓组合验证，覆盖分仓测试、跨仓契约与联调 | 待开发                                                      |
+| F1   | 多 Agent 分仓并行，宿主组装与联调（依赖 M1 合并）     | 待开发                                                      |
+| F2   | 按量化指标保留改进，退化时回滚                        | 待开发                                                      |
+| F3   | 在相同基线和验证规格下并行尝试多个方案并择优          | 待开发                                                      |
+| F4   | 远端机器执行验证，按环境独立审批                      | 待开发                                                      |
 
 ## 上游特性
 
 [需求与验收标准](./261231-upstream-features.md)
 
-| 编号 | 需求                                       | 进度                                                                 |
-| ---- | ------------------------------------------ | -------------------------------------------------------------------- |
-| A1   | 草稿保存失败时提醒用户复制内容             | [待 Android 验收 #880](https://github.com/uiliugang/t3code/pull/880) |
-| A2   | 阻止含本机密钥的草稿切换环境               | [待修订 #888](https://github.com/uiliugang/t3code/pull/888)          |
-| A3   | 限制额度恢复重试，解除父任务等待           | [待修订 #885](https://github.com/uiliugang/t3code/pull/885)          |
-| A4   | 外网中断时保留已配对设备的局域网连接       | [待修订 #884](https://github.com/uiliugang/t3code/pull/884)          |
-| A5   | 重启后保持当前 Provider，避免重复发送      | [待修订 #890](https://github.com/uiliugang/t3code/pull/890)          |
-| B1   | 确认停止当前轮次后立即运行队首技能         | [待修订 #898](https://github.com/uiliugang/t3code/pull/898)          |
-| B2   | 切换排队消息时保护未保存的编辑             | [待 Android 验收 #889](https://github.com/uiliugang/t3code/pull/889) |
-| B3   | 从手机终端菜单停止当前线程的开发服务       | [待修订 #883](https://github.com/uiliugang/t3code/pull/883)          |
-| B4   | 从命令面板复制高亮会话链接                 | [已合并 #879](https://github.com/uiliugang/t3code/pull/879)          |
-| C1   | 手机设置新会话默认模型、标题指令和基础目录 | [待修订 #886](https://github.com/uiliugang/t3code/pull/886)          |
-| C2   | 手机配置工作树位置、分支命名与清理规则     | [待修订 #891](https://github.com/uiliugang/t3code/pull/891)          |
-| C3   | 统一手机差异阅读偏好                       | [待 Android 验收 #887](https://github.com/uiliugang/t3code/pull/887) |
-| C4   | 手机按托管主机选择账号并查看 Git 状态      | [待修订 #893](https://github.com/uiliugang/t3code/pull/893)          |
+| 编号 | 需求                                       | 进度                                                        |
+| ---- | ------------------------------------------ | ----------------------------------------------------------- |
+| A1   | 草稿保存失败时提醒用户复制内容             | [已合并 #880](https://github.com/uiliugang/t3code/pull/880) |
+| A2   | 阻止含本机密钥的草稿切换环境               | [待修订 #888](https://github.com/uiliugang/t3code/pull/888) |
+| A3   | 限制额度恢复重试，解除父任务等待           | [待修订 #885](https://github.com/uiliugang/t3code/pull/885) |
+| A4   | 外网中断时保留已配对设备的局域网连接       | [待修订 #884](https://github.com/uiliugang/t3code/pull/884) |
+| A5   | 重启后保持当前 Provider，避免重复发送      | [待修订 #890](https://github.com/uiliugang/t3code/pull/890) |
+| B1   | 确认停止当前轮次后立即运行队首技能         | [待修订 #898](https://github.com/uiliugang/t3code/pull/898) |
+| B2   | 切换排队消息时保护未保存的编辑             | [已合并 #889](https://github.com/uiliugang/t3code/pull/889) |
+| B3   | 从手机终端菜单停止当前线程的开发服务       | [待修订 #883](https://github.com/uiliugang/t3code/pull/883) |
+| B4   | 从命令面板复制高亮会话链接                 | [已合并 #879](https://github.com/uiliugang/t3code/pull/879) |
+| C1   | 手机设置新会话默认模型、标题指令和基础目录 | [待修订 #886](https://github.com/uiliugang/t3code/pull/886) |
+| C2   | 手机配置工作树位置、分支命名与清理规则     | [待修订 #891](https://github.com/uiliugang/t3code/pull/891) |
+| C3   | 统一手机差异阅读偏好                       | [已合并 #887](https://github.com/uiliugang/t3code/pull/887) |
+| C4   | 手机按托管主机选择账号并查看 Git 状态      | [待修订 #893](https://github.com/uiliugang/t3code/pull/893) |
 
 ## 多工作区并行检查
 
