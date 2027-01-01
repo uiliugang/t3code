@@ -17,6 +17,8 @@ import {
   type VerificationReverifyInput,
   type VerificationRunActionInput,
   type VerificationStartInput,
+  type VerificationSuggestSpecInput,
+  type VerificationSuggestSpecResult,
   type WorkItemError,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -26,6 +28,7 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -36,6 +39,7 @@ import {
   isVerificationError,
 } from "./VerificationCommandApprovals.ts";
 import * as Executor from "./VerificationExecutor.ts";
+import * as Drafts from "./VerificationDrafts.ts";
 import * as Store from "./VerificationStore.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 import { decideVerificationAttempt } from "./decide.ts";
@@ -56,6 +60,9 @@ export class VerificationService extends Context.Service<
     readonly inspectProject: (
       input: VerificationInspectProjectInput,
     ) => Query<VerificationInspectProjectResult>;
+    readonly suggestSpec: (
+      input: VerificationSuggestSpecInput,
+    ) => Query<VerificationSuggestSpecResult>;
     readonly getRun: (input: VerificationGetRunInput) => Query;
     readonly listAttempts: (
       input: VerificationGetRunInput,
@@ -90,6 +97,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const checks = yield* Checks.make;
   const executor = yield* Executor.make;
+  const drafts = yield* Drafts.make;
   const fibers = yield* FiberMap.make<VerificationRunId, void, never>();
   const runLocks = yield* KeyedLock.make<VerificationRunId>();
   const updates = yield* PubSub.unbounded<VerificationRunId>();
@@ -264,6 +272,7 @@ const make = Effect.gen(function* () {
             expectedStatus: run.status,
             patch: {
               status: "cancelled",
+              pauseMessage: null,
               latestReasonCode: reason,
               ...(run.mode === "verify_only" && run.staleReason !== "spec_changed"
                 ? { staleReason: "workspace_changed" as const }
@@ -808,6 +817,7 @@ const make = Effect.gen(function* () {
                     violatedPaths: [],
                     reasonCode: null,
                     decision: null,
+                    decisionMessage: null,
                     passed: null,
                     checks: [],
                     finishedAt: null,
@@ -846,26 +856,18 @@ const make = Effect.gen(function* () {
         ),
       );
     }),
+    suggestSpec: drafts.suggestSpec,
     inspectProject: Effect.fn("VerificationService.inspectProject")(function* ({ projectId }) {
       const approvedSpecs = yield* approvals
         .listApprovedForProject(projectId)
         .pipe(Effect.orElseSucceed(() => []));
-      return yield* executor.inspectProject(projectId).pipe(
-        Effect.match({
-          onSuccess: ({ repository }) => ({
-            eligible: true,
-            reason: null,
-            repository,
-            ...(approvedSpecs.length > 0 ? { approvedSpecs } : {}),
-          }),
-          onFailure: ({ message }) => ({
-            eligible: false,
-            reason: message,
-            repository: null,
-            ...(approvedSpecs.length > 0 ? { approvedSpecs } : {}),
-          }),
-        }),
-      );
+      const saved = approvedSpecs.length > 0 ? { approvedSpecs } : {};
+      const inspected = yield* executor.inspectProject(projectId).pipe(Effect.result);
+      if (Result.isFailure(inspected))
+        return { eligible: false, reason: inspected.failure.message, repository: null, ...saved };
+      const { repository, identity } = inspected.success;
+      const templates = yield* drafts.inspectPresets(identity.checkoutRoot, repository.repoKey);
+      return { eligible: true, reason: null, repository, ...saved, ...templates };
     }),
     getRun,
     listAttempts: Effect.fn("VerificationService.listAttempts")(function* (input) {

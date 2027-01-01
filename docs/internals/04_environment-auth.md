@@ -44,6 +44,18 @@ model.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
   alongside exact `permissions` so older clients and servers stay compatible.
 
+## Personal data
+
+A user role is not an author. Ordinary pairing establishes a session, not an account. Only a
+verified Connect mint identifies an account across sessions: bind its issuer and subject to the
+grant before exchange, including Noise. A direct route can inherit that identity only when the
+authenticated Connect session requests pairing bound to its own proof key. Never infer the account
+from the currently linked host, a device label, or a key seen on an unrelated login.
+
+Record authorship only on the first commit of a matching interactive command. A replayed receipt
+does not transfer authorship, and a committed prompt is not delivery. Private copies still depend
+on a live readable source, including when the copy has been edited.
+
 ## Non-standard principals
 
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)

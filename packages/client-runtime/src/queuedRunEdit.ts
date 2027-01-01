@@ -50,18 +50,25 @@ function runLeftQueue(runs: ReadonlyArray<QueuedRunStatus> | null, runId: RunId)
 }
 
 /**
- * What happens to an open edit when its run leaves the queue: an unchanged
- * edit just closes; a changed one moves into the thread's own draft when that
- * draft is empty, and is dropped otherwise so it never overwrites the user's
- * other work.
+ * A detached edit stays in its own composer for copying, without a save
+ * watch. It must not replace a separate thread draft.
  */
 export function resolveQueuedEditExit(input: {
   readonly editChanged: boolean;
   readonly threadDraftEmpty: boolean;
-}): "kept" | "discarded" | "clean" {
+  readonly restorable: boolean;
+}): "kept" | "discarded" | "detached" | "clean" {
   if (!input.editChanged) return "clean";
-  return input.threadDraftEmpty ? "kept" : "discarded";
+  if (!input.restorable) return "discarded";
+  return input.threadDraftEmpty ? "kept" : "detached";
 }
+
+export const detachedQueuedEditMessage = msg(
+  "This message is no longer queued. Copy your changes before discarding the edit.",
+);
+export const finishQueuedEditMessage = msg(
+  "Save or cancel the current edit to edit another message",
+);
 
 /**
  * Why a queued message can't be opened in the composer now, or null when it
@@ -71,12 +78,15 @@ export function resolveQueuedEditExit(input: {
 export function queuedRunEditBlockedReason(
   input: {
     readonly openQuestionCount: number;
+    readonly otherEditChanged?: boolean;
+    readonly detached?: boolean;
   },
   resolve: M = mSource,
 ): string | null {
-  return input.openQuestionCount > 0
-    ? resolve(msg("Answer the question to edit queued messages"))
-    : null;
+  if (input.openQuestionCount > 0)
+    return resolve(msg("Answer the question to edit queued messages"));
+  if (input.detached) return resolve(detachedQueuedEditMessage);
+  return input.otherEditChanged ? resolve(finishQueuedEditMessage) : null;
 }
 
 /** The records a save sends, where an annotation no longer names a screenshot the edit removed. */
@@ -101,7 +111,7 @@ export function withoutRemovedScreenshots(
 interface ExitWatch<E> {
   readonly runs: QueuedRunsAtom;
   readonly runId: RunId;
-  readonly onRunLeftQueue: (threadKey: string, edit: E) => void;
+  readonly onRunLeftQueue: (threadKey: string, edit: E) => ReturnType<typeof resolveQueuedEditExit>;
   cancel: (() => void) | null;
 }
 
@@ -112,10 +122,9 @@ interface ExitWatch<E> {
  */
 export type FinishQueuedRunEditSave = (succeeded: boolean) => boolean;
 
-export function makeQueuedRunEditStore<E extends { readonly runId: RunId }>(options: {
-  readonly registry: AtomRegistry.AtomRegistry;
-  readonly label: string;
-}) {
+export function makeQueuedRunEditStore<
+  E extends { readonly runId: RunId; readonly detached?: true },
+>(options: { readonly registry: AtomRegistry.AtomRegistry; readonly label: string }) {
   const { registry } = options;
   const atom = Atom.make<Readonly<Record<string, E>>>({}).pipe(
     Atom.keepAlive,
@@ -165,8 +174,9 @@ export function makeQueuedRunEditStore<E extends { readonly runId: RunId }>(opti
       watches.delete(threadKey);
       const edit = get(threadKey);
       if (edit === null || edit.runId !== watch.runId) return;
-      write(threadKey, null);
-      watch.onRunLeftQueue(threadKey, edit);
+      const exit = watch.onRunLeftQueue(threadKey, edit);
+      if (get(threadKey) === edit)
+        write(threadKey, exit === "detached" ? { ...edit, detached: true } : null);
     };
     watch.cancel = registry.subscribe(watch.runs, check);
     check(registry.get(watch.runs));
@@ -184,19 +194,22 @@ export function makeQueuedRunEditStore<E extends { readonly runId: RunId }>(opti
     /** Thread keys whose edit has a save in flight. */
     savingAtom,
     get,
+    /** Check live state before clearing either draft, including repeated clicks on the same row. */
+    canSwitch(threadKey: string, next: RunId, changed: (edit: E) => boolean) {
+      const current = get(threadKey);
+      return (
+        current === null ||
+        (current.runId !== next &&
+          !current.detached &&
+          !registry.get(savingAtom)[threadKey] &&
+          !changed(current))
+      );
+    },
     /**
      * Starts an edit, replacing any edit already open on the thread. When the
-     * run leaves the queue the edit is removed and `onRunLeftQueue` receives
-     * it; if the run already left, that happens immediately.
+     * run leaves the queue, `onRunLeftQueue` can keep the draft detached.
      */
-    begin(
-      threadKey: string,
-      edit: E,
-      watch: {
-        readonly runs: QueuedRunsAtom;
-        readonly onRunLeftQueue: (threadKey: string, edit: E) => void;
-      },
-    ) {
+    begin(threadKey: string, edit: E, watch: Pick<ExitWatch<E>, "runs" | "onRunLeftQueue">) {
       stopWatch(threadKey);
       write(threadKey, edit);
       const next: ExitWatch<E> = { ...watch, runId: edit.runId, cancel: null };
@@ -210,6 +223,15 @@ export function makeQueuedRunEditStore<E extends { readonly runId: RunId }>(opti
     end(threadKey: string) {
       stopWatch(threadKey);
       write(threadKey, null);
+    },
+    /** The exit watcher is paused during upload, but the run may already have started. */
+    canSave(threadKey: string, edit: E) {
+      const watch = watches.get(threadKey);
+      return (
+        watch !== undefined &&
+        get(threadKey) === edit &&
+        !runLeftQueue(registry.get(watch.runs), edit.runId)
+      );
     },
     /**
      * Claims the open edit for a save, or returns null when there is no edit

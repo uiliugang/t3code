@@ -5,12 +5,21 @@ import {
   OutlinedButton,
   Icon,
   FlowRow,
+  Row,
   Column,
   OutlinedTextField,
   Text,
   useNativeState,
 } from "@expo/ui/jetpack-compose";
-import { verticalScroll } from "@expo/ui/jetpack-compose/modifiers";
+import {
+  background,
+  clip,
+  fillMaxWidth,
+  padding,
+  Shapes,
+  verticalScroll,
+  weight,
+} from "@expo/ui/jetpack-compose/modifiers";
 
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
@@ -19,11 +28,18 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useSyncExternalStore } from "react";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
 import type { Alert, AlertButton } from "react-native";
-import type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
+import type {
+  CodeVerificationRequest,
+  ConfirmDialogRequest,
+  TextInputDialogRequest,
+} from "./Dialog.types";
 
 export type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
 
+const codeShape = Shapes.RoundedCorner(14);
+
 type AlertRequest = {
+  readonly code?: string;
   readonly choiceList?: boolean;
   readonly title: Parameters<typeof Alert.alert>[0];
   readonly message: Parameters<typeof Alert.alert>[1];
@@ -69,7 +85,7 @@ function dismiss(id: number) {
   return true;
 }
 
-function subscribe(listener: () => void) {
+export function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -80,12 +96,34 @@ function getPresented() {
   return presented;
 }
 
+export function isPresenting() {
+  return presented !== null;
+}
+
 export function alert(...[title, message, buttons, options]: Parameters<typeof Alert.alert>): void {
   const actions = buttons?.length ? buttons.slice(0, 3) : [{}];
   submitRequest({
     kind: "alert",
     request: { title, message, buttons: actions, options },
   });
+}
+
+export function verifyCode({
+  title,
+  code,
+  message,
+  later,
+  reject,
+  approve,
+  onDismiss,
+}: CodeVerificationRequest): boolean {
+  // Another dialog can open between the coordinator's render and its effect.
+  if (presented !== null) return false;
+  submitRequest({
+    kind: "alert",
+    request: { title, code, message, buttons: [later, reject, approve], options: { onDismiss } },
+  });
+  return true;
 }
 
 export function choose(title: string, choices: readonly AlertButton[]): void {
@@ -143,13 +181,13 @@ export function Host() {
           message: presented.request.message ?? undefined,
           confirmText: "",
         }}
+        code={presented.request.code}
         alertActions={presented.request.buttons ?? [{}]}
         choiceList={presented.request.choiceList === true}
         closesOnBack={options?.cancelable ?? cancelAction !== undefined}
         closesOnOutsideTap={options?.cancelable ?? false}
         onAlertAction={(action) => {
-          dismiss(presented.id);
-          action.onPress?.();
+          if (dismiss(presented.id)) action.onPress?.();
         }}
         onCancel={() => {
           if (!dismiss(presented.id)) return;
@@ -178,6 +216,7 @@ export function Host() {
 function DialogPresentation(props: DialogPresentationProps) {
   const t = useUiTranslation();
   const { themeVariables: colors } = useAppearancePreferences();
+  const codeTypography = useScaledTextRole("display");
   const titleTypography = useScaledTextRole("title");
   const bodyTypography = useScaledTextRole("footnote");
   const inputTypography = useScaledTextRole("body");
@@ -203,20 +242,24 @@ function DialogPresentation(props: DialogPresentationProps) {
   const destructiveFill = themeColorWithContrast(colors["--color-danger-foreground"], "#ffffff");
   const renderAction = (action: AlertButton, index: number) => {
     const isDestructive = action.style === "destructive";
-    const isPrimary = isDestructive || index === actions.length - 1;
+    const isPrimary = (isDestructive && !props.code) || index === actions.length - 1;
     const Component = isPrimary ? Button : OutlinedButton;
     return (
       <Component
         key={index}
+        modifiers={props.code ? [isPrimary ? fillMaxWidth() : weight(1)] : undefined}
         onClick={() => (props.alertActions ? props.onAlertAction?.(action) : action.onPress?.())}
         colors={{
-          containerColor: isDestructive
-            ? destructiveFill
-            : isPrimary
-              ? colors["--color-prominent-action"]
-              : "#00000000",
+          containerColor:
+            isDestructive && !props.code
+              ? destructiveFill
+              : isPrimary
+                ? colors["--color-prominent-action"]
+                : "#00000000",
           contentColor: isDestructive
-            ? "#ffffff"
+            ? props.code
+              ? colors["--color-danger-foreground"]
+              : "#ffffff"
             : isPrimary
               ? colors["--color-prominent-action-foreground"]
               : colors["--color-foreground"],
@@ -247,7 +290,7 @@ function DialogPresentation(props: DialogPresentationProps) {
       >
         <AlertDialog.Title>
           <Column verticalArrangement={{ spacedBy: 16 }}>
-            {destructive ? (
+            {destructive && !props.code ? (
               <Icon
                 source={require("../../../assets/icons/delete.xml")}
                 tint={colors["--color-danger-foreground"]}
@@ -292,6 +335,30 @@ function DialogPresentation(props: DialogPresentationProps) {
               </OutlinedTextField>
             </Column>
           </AlertDialog.Text>
+        ) : props.code ? (
+          <AlertDialog.Text>
+            <Column modifiers={[verticalScroll()]} verticalArrangement={{ spacedBy: 16 }}>
+              <Text
+                modifiers={[
+                  fillMaxWidth(),
+                  clip(codeShape),
+                  background(colors["--color-secondary"]),
+                  padding(0, 12, 0, 12),
+                ]}
+                color={colors["--color-foreground"]}
+                style={{
+                  ...codeTypography,
+                  textAlign: "center",
+                  fontFamily: "monospace",
+                  fontWeight: "600",
+                  letterSpacing: 4,
+                }}
+              >
+                {props.code}
+              </Text>
+              <Text style={bodyTypography}>{props.request.message}</Text>
+            </Column>
+          </AlertDialog.Text>
         ) : props.choiceList ? (
           <AlertDialog.Text>
             <Column modifiers={[verticalScroll()]}>{actions.slice(0, -1).map(renderAction)}</Column>
@@ -303,14 +370,24 @@ function DialogPresentation(props: DialogPresentationProps) {
             </Text>
           </AlertDialog.Text>
         ) : null}
-        {!props.choiceList && actions.length > 1 ? (
+        {!props.code && !props.choiceList && actions.length > 1 ? (
           <AlertDialog.DismissButton>
             <FlowRow>{actions.slice(0, -1).map(renderAction)}</FlowRow>
           </AlertDialog.DismissButton>
         ) : null}
         {actions.length > 0 ? (
           <AlertDialog.ConfirmButton>
-            {renderAction(actions[actions.length - 1]!, actions.length - 1)}
+            {props.code ? (
+              <Column modifiers={[fillMaxWidth()]} verticalArrangement={{ spacedBy: 6 }}>
+                {renderAction(actions[2]!, 2)}
+                <Row modifiers={[fillMaxWidth()]} horizontalArrangement={{ spacedBy: 12 }}>
+                  {renderAction(actions[0]!, 0)}
+                  {renderAction(actions[1]!, 1)}
+                </Row>
+              </Column>
+            ) : (
+              renderAction(actions[actions.length - 1]!, actions.length - 1)
+            )}
           </AlertDialog.ConfirmButton>
         ) : null}
       </AlertDialog>
@@ -319,6 +396,7 @@ function DialogPresentation(props: DialogPresentationProps) {
 }
 
 interface DialogPresentationProps {
+  readonly code?: string;
   readonly choiceList?: boolean;
   readonly alertActions?: readonly AlertButton[];
   readonly onAlertAction?: (action: AlertButton) => void;

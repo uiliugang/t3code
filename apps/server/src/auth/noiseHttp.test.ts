@@ -250,18 +250,16 @@ it.effect(
         const { ended, tracer } = makeSpanCollector();
         let allowUpgrade = true;
         const router = yield* HttpRouter.make;
-        yield* router.add(
-          "GET",
-          "/api/preview-stream/ws",
-          Effect.gen(function* () {
-            if (!allowUpgrade) return HttpServerResponse.empty({ status: 503 });
-            const request = yield* HttpServerRequest.HttpServerRequest;
-            const ws = yield* request.upgrade;
-            const reader = yield* ws.reader;
-            yield* reader.pull.pipe(Effect.ignore);
-            return HttpServerResponse.empty();
-          }).pipe(Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500 }))),
-        );
+        const upgrade = Effect.gen(function* () {
+          if (!allowUpgrade) return HttpServerResponse.empty({ status: 503 });
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const ws = yield* request.upgrade;
+          const reader = yield* ws.reader;
+          yield* reader.pull.pipe(Effect.ignore);
+          return HttpServerResponse.empty();
+        }).pipe(Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500 })));
+        yield* router.add("GET", "/api/preview-stream/ws", upgrade);
+        yield* router.add("GET", "/api/preview/browse", upgrade);
         yield* router.add("GET", "/api/assets/demo/file.txt", HttpServerResponse.text("hello"));
 
         const session = {
@@ -335,28 +333,30 @@ it.effect(
             }
           });
 
-        const wsUpgradeRequest = new TextEncoder().encode(
-          [
-            "GET /api/preview-stream/ws HTTP/1.1",
-            "Host: localhost",
-            "Connection: Upgrade",
-            "Upgrade: websocket",
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
-            "Sec-WebSocket-Version: 13",
-            "",
-            "",
-          ].join("\r\n"),
-        );
+        const wsUpgradeRequest = (path: string) =>
+          new TextEncoder().encode(
+            [
+              `GET ${path} HTTP/1.1`,
+              "Host: localhost",
+              "Connection: Upgrade",
+              "Upgrade: websocket",
+              "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+              "Sec-WebSocket-Version: 13",
+              "",
+              "",
+            ].join("\r\n"),
+          );
         const httpAssetRequest = new TextEncoder().encode(
           ["GET /api/assets/demo/file.txt HTTP/1.1", "Host: localhost", "", ""].join("\r\n"),
         );
 
         // 1. Native Noise WebSocket upgrade succeeds -> t3.trace.long_lived = true.
         allowUpgrade = true;
-        yield* runServe([wsUpgradeRequest], "101 Switching Protocols");
+        yield* runServe([wsUpgradeRequest("/api/preview-stream/ws")], "101 Switching Protocols");
+        yield* runServe([wsUpgradeRequest("/api/preview/browse")], "101 Switching Protocols");
         // 2. Native Noise WebSocket upgrade rejected (503) -> unannotated.
         allowUpgrade = false;
-        yield* runServe([wsUpgradeRequest], "503 Service Unavailable");
+        yield* runServe([wsUpgradeRequest("/api/preview-stream/ws")], "503 Service Unavailable");
         // 3. Native Noise ordinary HTTP asset GET -> unannotated.
         yield* runServe([httpAssetRequest], "hello");
         // 4. Browser Noise WebSocket upgrade succeeds -> t3.trace.long_lived = true.
@@ -368,6 +368,7 @@ it.effect(
 
         const serveSpans = ended.filter((span) => span.name === "connectNoise.serveMedia");
         expect(serveSpans.map((span) => span.attributes.get("t3.trace.long_lived"))).toEqual([
+          true,
           true,
           undefined,
           undefined,

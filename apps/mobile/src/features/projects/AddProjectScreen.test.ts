@@ -206,6 +206,7 @@ vi.mock("../../state/projects", () => ({
 }));
 
 vi.mock("../../state/use-composer-drafts", () => ({
+  useDraftEnvironmentLock: () => ({ lockedEnvironmentId: null }),
   waitForComposerDraftsLoaded: async () => {},
   createNewTaskDraft: () => "prompt-draft",
   setComposerDraftText: () => {},

@@ -5,13 +5,28 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 
-import { T3_PROJECT_FILE_NAME, type T3ProjectFile } from "@t3tools/contracts";
+import {
+  T3_PROJECT_FILE_NAME,
+  T3ProjectVerification,
+  type T3ProjectFile,
+  type T3VerificationPreset,
+} from "@t3tools/contracts";
+import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { T3ProjectFileFromJson } from "@t3tools/shared/t3ProjectFile";
 
+import { openMediaFile, readMediaFileBytes } from "../assets/MediaFile.ts";
 import { projectFileProbe } from "../workspace/WorkspacePaths.ts";
 
 const decodeT3ProjectFileJson = Schema.decodeEffect(T3ProjectFileFromJson);
+const decodeSection = Schema.decodeEffect(
+  fromLenientJson(Schema.Struct({ verification: Schema.optionalKey(Schema.Unknown) })),
+);
+const decodeVerification = Schema.decodeUnknownEffect(T3ProjectVerification, {
+  onExcessProperty: "error",
+});
+const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1();
 
 export class T3ProjectFileLoadError extends Schema.TaggedError<
   T3ProjectFileLoadError,
@@ -37,6 +52,10 @@ export class T3ProjectFileLoader extends Context.Service<
     readonly load: (
       workspaceRoot: string,
     ) => Effect.Effect<Option.Option<T3ProjectFile>, T3ProjectFileLoadError>;
+    readonly loadVerificationPresets: (workspaceRoot: string) => Effect.Effect<{
+      readonly presets?: ReadonlyArray<T3VerificationPreset>;
+      readonly presetError?: string;
+    }>;
   }
 >()("t3/project/T3ProjectFileLoader") {}
 
@@ -95,7 +114,38 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  return T3ProjectFileLoader.of({ load });
+  const loadVerificationPresets: T3ProjectFileLoader["Service"]["loadVerificationPresets"] =
+    Effect.fn("T3ProjectFileLoader.loadVerificationPresets")(
+      function* (workspaceRoot) {
+        const filePath = path.join(workspaceRoot, T3_PROJECT_FILE_NAME);
+        if (!(yield* fileSystem.exists(filePath))) return {};
+        const file = yield* openMediaFile(filePath);
+        if (!file || file.info.size > 8n * 1024n * 1024n) {
+          return { presetError: "Expected a regular t3.json file no larger than 8 MiB." };
+        }
+        const bytes = yield* readMediaFileBytes(filePath, file, 0, Number(file.info.size));
+        const section = yield* decodeSection(new TextDecoder().decode(bytes)).pipe(Effect.option);
+        if (Option.isNone(section)) return { presetError: "Invalid JSON object in t3.json." };
+        if (section.value.verification === undefined) return {};
+        return yield* decodeVerification(section.value.verification).pipe(
+          Effect.catchTags({
+            SchemaError: (error) => {
+              const field = formatIssue(error.issue).issues[0]?.path?.join(".");
+              const location = field ? `verification.${field}` : "verification";
+              return Effect.succeed({
+                presetError:
+                  `Invalid t3.json ${location}. Check preset IDs, fields and limits.`.slice(0, 500),
+              });
+            },
+          }),
+        );
+      },
+      Effect.scoped,
+      projectFileProbe,
+      Effect.orElseSucceed(() => ({ presetError: "Could not read t3.json verification presets." })),
+    );
+
+  return T3ProjectFileLoader.of({ load, loadVerificationPresets });
 });
 
 export const layer = Layer.effect(T3ProjectFileLoader, make);

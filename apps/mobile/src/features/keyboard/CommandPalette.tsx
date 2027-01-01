@@ -367,6 +367,18 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsAppearance"),
       },
       {
+        key: "diffPreferences",
+        kind: "action",
+        title: gt`Diffs`,
+        searchTerms: [
+          "diff",
+          gt`Diff colors`,
+          gt`Ignore whitespace`,
+          gt`Collapse files by default`,
+        ],
+        run: () => openSettings(navigation, "SettingsDiffs"),
+      },
+      {
         key: "threadRows",
         kind: "action",
         title: gt`Thread rows`,

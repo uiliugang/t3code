@@ -334,7 +334,10 @@ const makeNativeFork = Effect.fnUntraced(function* (
 function unsettledStoppedProviderTurn(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns">,
   run: Pick<OrchestrationV2Run, "ordinal">,
-  providerThread: Pick<OrchestrationV2ProviderThread, "id" | "nativeThreadRef">,
+  providerThread: Pick<
+    OrchestrationV2ProviderThread,
+    "id" | "providerInstanceId" | "nativeThreadRef"
+  >,
 ) {
   const previousRuns = projection.runs
     .filter(
@@ -345,6 +348,8 @@ function unsettledStoppedProviderTurn(
     )
     .toSorted((left, right) => right.ordinal - left.ordinal);
   for (const previous of previousRuns) {
+    // Account overlays can reuse a provider thread, but not the previous instance's recovery.
+    if (previous.providerInstanceId !== providerThread.providerInstanceId) return undefined;
     const turn =
       previous.activeAttemptId === null
         ? undefined
@@ -1023,7 +1028,14 @@ export const layer: Layer.Layer<
             occurredAt: now,
           });
       }
-      if (events.length > 0) yield* eventSink.write({ events });
+      if (events.length > 0) {
+        yield* eventSink.write({ events });
+        for (const event of events) {
+          if (event.type === "message.updated") {
+            yield* eventSink.recordPromptDelivery(threadId, event.payload.id);
+          }
+        }
+      }
     });
 
     const applyPreparedCompaction = Effect.fn(
@@ -2059,20 +2071,41 @@ export const layer: Layer.Layer<
         const droppedCutTurns: Array<NonNullable<typeof cutTurn>> = [];
         for (
           let candidate = cutTurn;
-          candidate !== undefined &&
-          session.nativeTurnKept !== undefined &&
-          !(yield* (
-            session
-              .nativeTurnKept({ providerThread, nativeTurnId: candidate.nativeTurnId })
-              // As when the turn ends: an unknown answer resends the request rather than losing it.
-              .pipe(Effect.orElseSucceed(() => false))
-          ));
+          candidate !== undefined && session.nativeTurnKept !== undefined;
           candidate = unsettledStoppedProviderTurn(
             { runs: projection.runs, providerTurns },
             candidate.run,
             providerThread,
           )
         ) {
+          const kept = yield* session
+            .nativeTurnKept({ providerThread, nativeTurnId: candidate.nativeTurnId })
+            .pipe(Effect.orElseSucceed(() => false));
+          if (kept === "unknown" && run.restartContinuationOfRunId !== undefined) {
+            // Even a normal resume can fall back to sending the entire history to a fresh session.
+            yield* writeBeforeStart({
+              run,
+              rootNode,
+              attempt,
+              turnItems: projection.turnItems,
+              signal: "provider-turn-recovery-failure",
+              status: "failed",
+              now: yield* DateTime.now,
+              providerInstanceId: run.providerInstanceId,
+              itemProviderThreadId: providerThread.id,
+              item: {
+                type: "error",
+                title: "Could not verify the interrupted message",
+                failure: makeProviderFailure({
+                  class: "validation_error",
+                  message:
+                    "Automatic recovery stopped because the provider's session history could not confirm whether the message was saved. Check the conversation before retrying.",
+                }),
+              },
+            });
+            return;
+          }
+          if (kept !== false) break;
           droppedCutTurns.push(candidate);
         }
         const earliestCutTurn = droppedCutTurns.at(-1);

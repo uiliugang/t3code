@@ -11,6 +11,7 @@ import {
   isProviderNativeSubagentThread,
   latestProviderTurnForAttempt,
   ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+  SKILL_REQUIRES_NEW_TURN_CODE,
   OrchestrationV2DispatchCommandError,
   PROVIDER_DISPLAY_NAMES,
   type ModelSelection,
@@ -1279,6 +1280,40 @@ export function notificationChildThreadId(
 }
 
 const isDispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
+
+export function queuedSkillRestart(
+  error: unknown,
+  activeRun: ThreadStructure["runs"][number] | null | undefined,
+  message: ThreadStructure["messages"][number] | undefined,
+  resolve: M,
+) {
+  // Older servers can bind consent to an attempt but not to an edit of the queued message.
+  if (
+    !isDispatchCommandError(error) ||
+    error.commandType !== "queued-message.promote-to-steer" ||
+    error.code !== SKILL_REQUIRES_NEW_TURN_CODE ||
+    message === undefined ||
+    activeRun?.status !== "running" ||
+    !activeRun.activeAttemptId
+  ) {
+    return null;
+  }
+  return {
+    input: {
+      targetRunId: activeRun.id,
+      restartForSkill: {
+        attemptId: activeRun.activeAttemptId,
+        messageVersion: message.queuedEditVersion ?? 0,
+      },
+    },
+    title: resolve(msg("Stop the current turn and run this skill now?")),
+    message: resolve(
+      msg(
+        "This skill needs its own turn. Cancel to keep the current turn running and the skill queued.",
+      ),
+    ),
+  };
+}
 
 /** Whether the server rejected a command until the thread's background work is stopped. */
 export function isBackgroundWorkRefusal(error: unknown): boolean {

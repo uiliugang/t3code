@@ -532,6 +532,10 @@
       "types": "./src/state/models.ts",
       "default": "./src/state/models.ts"
     },
+    "./state/personal-prompts": {
+      "types": "./src/state/personalPrompts.ts",
+      "default": "./src/state/personalPrompts.ts"
+    },
     "./state/orchestration": {
       "types": "./src/state/orchestration.ts",
       "default": "./src/state/orchestration.ts"
@@ -808,6 +812,10 @@
       "types": "./src/state/composerDispatch.ts",
       "default": "./src/state/composerDispatch.ts"
     },
+    "./state/draft-save": {
+      "types": "./src/state/draftSave.ts",
+      "default": "./src/state/draftSave.ts"
+    },
     "./state/context-window": {
       "types": "./src/state/contextWindow.ts",
       "default": "./src/state/contextWindow.ts"
@@ -963,6 +971,10 @@
     "./state/mcp-apps": {
       "types": "./src/state/mcpApps.ts",
       "default": "./src/state/mcpApps.ts"
+    },
+    "./source-control-accounts": {
+      "types": "./src/sourceControlAccounts.ts",
+      "default": "./src/sourceControlAccounts.ts"
     },
     "./source-control-clients": {
       "types": "./src/sourceControlClients.ts",

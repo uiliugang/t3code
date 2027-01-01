@@ -46,6 +46,7 @@ import {
 } from "../preview/GuestProtocol.ts";
 import { trackHostComposition } from "../preview/GuestInput.ts";
 import * as PreviewManager from "../preview/Manager.ts";
+import * as RemoteBrowsing from "../preview/RemoteBrowsing.ts";
 import * as PreviewPasskeys from "../preview/Passkeys.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
@@ -703,7 +704,8 @@ export const make = Effect.gen(function* () {
     window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
       if (
         typeof params.partition !== "string" ||
-        !previewManager.isBrowserPartition(params.partition)
+        (!previewManager.isBrowserPartition(params.partition) &&
+          !RemoteBrowsing.ownsPartition(window.webContents, params.partition))
       ) {
         event.preventDefault();
         return;
@@ -718,7 +720,19 @@ export const make = Effect.gen(function* () {
       // Default mode keys zoom by host across the partition and resets it to app zoom on every
       // cross-document commit; isolated keeps each tab's zoom on its own frame across navigations.
       webPreferences.zoomMode = "isolated";
-      if (previewPasskeys.bridgeEnabled) {
+      if (RemoteBrowsing.ownsPartition(window.webContents, params.partition)) {
+        webPreferences.nodeIntegrationInWorker = false;
+        webPreferences.webviewTag = false;
+        webPreferences.webSecurity = true;
+        webPreferences.allowRunningInsecureContent = false;
+        webPreferences.spellcheck = false;
+        webPreferences.disableBlinkFeatures = "WebTransport,WebRTC,DirectSockets";
+        webPreferences.additionalArguments = [
+          "--t3-remote-browsing",
+          "--dns-prefetch-disable",
+          "--disable-quic",
+        ];
+      } else if (previewPasskeys.bridgeEnabled) {
         webPreferences.additionalArguments = [
           ...(webPreferences.additionalArguments ?? []),
           PASSKEY_BRIDGE_ARGUMENT,
@@ -856,6 +870,12 @@ export const make = Effect.gen(function* () {
     };
     installContextMenu(window, window.webContents);
     window.webContents.on("did-attach-webview", (_event, contents) => {
+      // Remote guests stay outside preview history, agent capture and the context menu's
+      // image fetcher, which uses the default network session.
+      if (RemoteBrowsing.isRemoteSession(contents.session)) {
+        RemoteBrowsing.hardenGuest(contents);
+        return;
+      }
       installContextMenu(window, contents, true);
       void runPromise(previewManager.prepareWebview(contents));
     });

@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import {
   type ManagedPolicySummary,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   TextGeneratorConfig,
@@ -51,6 +52,52 @@ const request = {
   outputSchema: Schema.Struct({ title: Schema.String }),
   modelSelection: { instanceId: ID, model: "some/model" },
 } as const;
+
+it.effect("only a prompt-only runner may send verification metadata, without tools or paths", () =>
+  Effect.gen(function* () {
+    const generators = yield* TextGenerators.TextGenerators;
+    const runner = yield* generators.runner(ID);
+    const input = {
+      projectId: ProjectId.make("private-project"),
+      cwd: "/private/draft-directory",
+      context: '{"detected":[{"source":"package.json","scripts":["test:unit"]}]}',
+      modelSelection: request.modelSelection,
+    };
+    const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(Object.keys(body).sort()).toEqual(["max_tokens", "messages", "model"]);
+      expect(body.messages).toEqual([
+        { role: "user", content: expect.stringContaining(input.context) },
+      ]);
+      expect(body.messages[0].content).not.toContain(input.cwd);
+      expect(body.messages[0].content).not.toContain(input.projectId);
+      const content = JSON.stringify({
+        checks: [
+          {
+            name: "Tests",
+            command: "npm run test:unit",
+            cwd: "",
+            timeoutSeconds: 180,
+            outputGuards: { mustContain: [], mustNotContain: [] },
+          },
+        ],
+        rationale: "Run the unit tests.",
+      });
+      return Response.json({ choices: [{ message: { content } }] });
+    });
+    const agent = TextGenerationOperations.fromRunner("Agent", runner!);
+    const denied = yield* Effect.flip(agent.generateVerificationDraft(input)).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, upstream),
+    );
+    expect(denied.detail).toContain("text-only model API");
+    expect(upstream).not.toHaveBeenCalled();
+    const api = TextGenerationOperations.fromRunner("API", runner!, { promptOnly: true });
+    yield* api
+      .generateVerificationDraft(input)
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(upstream).toHaveBeenCalledTimes(1);
+  }).pipe(Effect.provide(layer({}))),
+);
 
 it.effect("uses a configured model without discovery or an API key", () =>
   Effect.gen(function* () {

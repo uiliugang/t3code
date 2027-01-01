@@ -15,6 +15,7 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { ParallelEditNotice } from "../review/ParallelEditsScreen";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
@@ -43,7 +44,10 @@ import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connect
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import { cutOffRun } from "@t3tools/client-runtime/state/thread-history-merge";
-import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
+import {
+  detachedQueuedEditMessage,
+  queuedRunEditBlockedReason,
+} from "@t3tools/client-runtime/queued-run-edit";
 import {
   childThreadInputsTitle,
   type CodexFeedbackSubmission,
@@ -1123,6 +1127,7 @@ function ThreadDetailBody(
     threadHandoffClosesComposer(props.selectedThread.handoff);
   const pendingMessageEditBlocked =
     composerSlotHidden ||
+    props.queuedRunEdit !== null ||
     queuedRunEditBlockedReason(
       { openQuestionCount: activeUserInputRequestId === null ? 0 : 1 },
       messages,
@@ -1527,7 +1532,7 @@ function ThreadDetailBody(
   };
 
   const handleEditPendingMessage = async (message: QueuedThreadMessage) => {
-    if (pendingMessageEditBlocked) return;
+    if (pendingMessageEditBlocked || getQueuedRunEdit(selectedThreadKey) !== null) return;
     const scope = threadScope.current.signal;
     const edited = await settlePromise(() => editPendingThreadMessage(message));
     if (AsyncResult.isFailure(edited)) {
@@ -1990,6 +1995,7 @@ function ThreadDetailBody(
                       >
                         <ComposerQueuedEditBanner
                           saving={props.isSavingQueuedEdit}
+                          detached={props.queuedRunEdit.detached === true}
                           onCancel={() => {
                             voiceInputSession.cancel(props.composerDraftKey);
                             props.onCancelQueuedRunEdit();
@@ -2016,6 +2022,14 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
                     />
+                    {!props.draftMode && props.serverConfig?.settings.parallelEditWarnings ? (
+                      <ParallelEditNotice
+                        thread={{
+                          environmentId: props.environmentId,
+                          threadId: props.selectedThread.id,
+                        }}
+                      />
+                    ) : null}
                     {props.botTab ? null : (
                       <ThreadGuestShareBar
                         threadRef={props.selectedThreadDetailRef}
@@ -2277,12 +2291,14 @@ function ThreadDetailBody(
                         sendBlockedReason={
                           props.draftMode
                             ? props.draftMode.sendBlockedReason
-                            : props.missingWorkspace && props.queuedRunEdit === null
-                              ? gt`Workspace folder missing`
-                              : props.creationState?.kind === "preparing" &&
-                                  !props.creationState.serverOwned
-                                ? gt`Starting the task…`
-                                : null
+                            : props.queuedRunEdit?.detached
+                              ? messages(detachedQueuedEditMessage)
+                              : props.missingWorkspace && props.queuedRunEdit === null
+                                ? gt`Workspace folder missing`
+                                : props.creationState?.kind === "preparing" &&
+                                    !props.creationState.serverOwned
+                                  ? gt`Starting the task…`
+                                  : null
                         }
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}

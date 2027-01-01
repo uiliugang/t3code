@@ -67,6 +67,8 @@ export const RPC_REQUIRED_SCOPES = {
   [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.searchThreads]: AuthOrchestrationReadScope,
+  [ORCHESTRATION_V2_WS_METHODS.readPersonalPrompts]: AuthOrchestrationReadScope,
+  [ORCHESTRATION_V2_WS_METHODS.writePersonalPrompt]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.searchThread]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.searchThreadStream]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: AuthOrchestrationReadScope,
@@ -504,10 +506,23 @@ export const layer = (
   options?: {
     readonly onAuthorized?: (method: string, payload: unknown) => Effect.Effect<void>;
     readonly noiseSession?: boolean;
+    readonly browsingTransport?: boolean;
   },
 ) =>
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     const onAuthorized = options?.onAuthorized;
+    if (
+      rpc._tag === WS_METHODS.previewRemoteBrowsing &&
+      !options?.noiseSession &&
+      !options?.browsingTransport
+    ) {
+      return Effect.fail(
+        new EnvironmentAuthorizationError({
+          message: "Remote browsing requires a secure connection to the host.",
+          ...authScopeRequiredResponse(AuthPreviewOperateScope),
+        }),
+      );
+    }
     if (!options?.noiseSession && rpcMethodsRequiringNoise.has(rpc._tag)) {
       return Effect.fail(
         new EnvironmentAuthorizationError({

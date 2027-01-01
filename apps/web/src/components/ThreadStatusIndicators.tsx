@@ -22,6 +22,7 @@ import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,
   type ProjectId,
+  type PullRequestChecksState,
   type PullRequestSummary,
   type ScopedThreadRef,
   type ThreadLinkedPullRequest,
@@ -88,7 +89,10 @@ import {
   PullRequestGlyph,
   type PullRequestGlyphIcon,
 } from "./pullRequest/pullRequestIcons";
-import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
+import {
+  pullRequestChecksStatePresentation,
+  resolvePullRequestState,
+} from "./pullRequest/pullRequestPresentation";
 import { ThreadDetailsIssueRows } from "./chat/ThreadDetailsIssueRows";
 import { IssueGlyph, issueStatePresentation } from "./issue/issuePresentation";
 import { useSidebarLinkedIssueState } from "../state/issues";
@@ -114,6 +118,7 @@ export type ThreadPr = VcsStatusResult["pr"];
 
 export interface LinkedThreadPullRequestStatus {
   readonly pr: NonNullable<ThreadPr>;
+  readonly checksState?: PullRequestChecksState | null | undefined;
   readonly sourceControlProvider: NonNullable<VcsStatusResult["sourceControlProvider"]>;
 }
 
@@ -165,6 +170,7 @@ export function useLinkedThreadPullRequest(
 function summaryStatus(detail: PullRequestSummary): LinkedThreadPullRequestStatus {
   return {
     pr: pullRequestDetailToVcsStatus(detail),
+    checksState: detail.checksState,
     sourceControlProvider: {
       kind: detail.provider,
       name: sourceControlClients.get(detail.provider).label,
@@ -258,6 +264,7 @@ function linkedPullRequestSnapshotStatus(
       baseRef: snapshot.baseBranch,
       ...(snapshot.updatedAt === null ? {} : { updatedAt: snapshot.updatedAt }),
     },
+    checksState: snapshot.checksState,
     sourceControlProvider: { kind, name: kind, baseUrl: "" },
   };
 }
@@ -541,6 +548,7 @@ function resolveThreadPullRequestBadgePresentation(
 export function ThreadPullRequestBadgeControl({
   render,
   badge,
+  checksState,
   environmentId,
   projectId,
   pullRequests,
@@ -553,6 +561,7 @@ export function ThreadPullRequestBadgeControl({
 }: {
   render: ReactElement<{ render?: useRender.RenderProp }>;
   badge: ThreadPullRequestBadge | null;
+  checksState?: PullRequestChecksState | null | undefined;
   environmentId: EnvironmentId;
   projectId: ProjectId | null;
   pullRequests: ReadonlyArray<ThreadPullRequestLink>;
@@ -570,6 +579,7 @@ export function ThreadPullRequestBadgeControl({
     <PullRequestBadge
       render={render}
       presentation={presentation}
+      checks={checksState ? pullRequestChecksStatePresentation(checksState, m) : null}
       opensList={badge !== null && (badge.kind === "stack" || badge.others > 0)}
       url={url}
       number={number}
@@ -587,6 +597,7 @@ export function ThreadPullRequestBadgeControl({
 function PullRequestBadge({
   render,
   presentation,
+  checks,
   opensList,
   url,
   number,
@@ -600,6 +611,7 @@ function PullRequestBadge({
 }: {
   render: ReactElement<{ render?: useRender.RenderProp }>;
   presentation: NonNullable<ReturnType<typeof resolveThreadPullRequestBadgePresentation>>;
+  checks: ReturnType<typeof pullRequestChecksStatePresentation> | null;
   opensList: boolean;
   url: string | undefined;
   number: number | undefined;
@@ -629,6 +641,7 @@ function PullRequestBadge({
     props: {
       render: element,
       "aria-label": presentation.label,
+      "aria-description": checks?.label,
       onPointerEnter: preloadTarget,
       onFocus: preloadTarget,
       onPointerDown: (event: MouseEvent<HTMLElement>) => event.stopPropagation(),
@@ -642,6 +655,11 @@ function PullRequestBadge({
       Icon={presentation.Icon}
       toneClassName={presentation.toneClassName}
       text={presentation.text}
+      trailing={
+        checks ? (
+          <checks.Icon aria-hidden className={cn("size-3.5 shrink-0", checks.toneClassName)} />
+        ) : null
+      }
       privacySensitiveText={!opensList}
       side={side}
     >
@@ -659,6 +677,7 @@ function PullRequestBadge({
             number={number}
             url={url}
             title={status?.tooltipTitle ?? presentation.label}
+            checks={checks}
             presentation={presentation}
             onOpenPullRequest={onOpenPullRequest}
           />
@@ -675,6 +694,7 @@ function ThreadLinkBadge({
   Icon,
   toneClassName,
   text,
+  trailing,
   privacySensitiveText = false,
   capText = true,
   side = "top",
@@ -684,6 +704,7 @@ function ThreadLinkBadge({
   Icon: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
   toneClassName: string;
   text: string | number;
+  trailing?: ReactNode;
   /** Blurs specific PR numbers and issue keys under privacy mode; counts stay visible. */
   privacySensitiveText?: boolean | undefined;
   /** Issue keys show in full; they are what tells neighbouring issues apart. */
@@ -715,6 +736,7 @@ function ThreadLinkBadge({
         >
           {text}
         </span>
+        {trailing}
       </span>
     </SharedTooltipTrigger>
   );
@@ -944,12 +966,18 @@ function LinkedPullRequestMiniListItem({
   onOpenPullRequest: ((event: MouseEvent<HTMLAnchorElement>, url: string) => void) | undefined;
 }) {
   const m = useMessages();
-  const pr = useLinkedPullRequestStatus(environmentId, projectId, line.link)?.pr ?? null;
+  const status = useLinkedPullRequestStatus(environmentId, projectId, line.link);
+  const pr = status?.pr ?? null;
   return (
     <ThreadPullRequestMiniListItem
       number={line.link.number}
       url={line.link.url}
       title={pr?.title ?? line.link.repository}
+      checks={
+        pr?.state === "open" && status?.checksState
+          ? pullRequestChecksStatePresentation(status.checksState, m)
+          : null
+      }
       presentation={
         pr === null
           ? null
@@ -964,12 +992,14 @@ function ThreadPullRequestMiniListItem({
   number,
   url,
   title,
+  checks,
   presentation,
   onOpenPullRequest,
 }: {
   number: number;
   url: string;
   title: string;
+  checks: ReturnType<typeof pullRequestChecksStatePresentation> | null;
   presentation: Pick<ThreadPullRequestBadgePresentation, "Icon" | "toneClassName"> | null;
   onOpenPullRequest?: ((event: MouseEvent<HTMLAnchorElement>, url: string) => void) | undefined;
 }) {
@@ -990,6 +1020,13 @@ function ThreadPullRequestMiniListItem({
       >
         {title}
       </span>
+      {checks ? (
+        <checks.Icon
+          role="img"
+          aria-label={checks.label}
+          className={cn("ml-auto size-3.5 shrink-0", checks.toneClassName)}
+        />
+      ) : null}
     </>
   );
   return (

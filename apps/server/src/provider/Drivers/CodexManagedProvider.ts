@@ -418,6 +418,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       ),
     );
   const textGeneration: ProviderInstance["textGeneration"] = {
+    generateVerificationDraft: (value) =>
+      protect("generateVerificationDraft", nativeGeneration.generateVerificationDraft(value)),
     generateWorkItemDraft: (value) =>
       protect("generateWorkItemDraft", nativeGeneration.generateWorkItemDraft(value)),
     generateCommitMessage: (value) =>

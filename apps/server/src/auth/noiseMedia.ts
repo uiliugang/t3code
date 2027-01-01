@@ -74,7 +74,9 @@ function isNoiseMediaRoute(method: string, path: string, upgrade: boolean) {
   if (upgrade)
     return (
       method === "GET" &&
-      (url.pathname === "/api/preview/tunnel" || url.pathname === "/api/preview-stream/ws")
+      (url.pathname === "/api/preview/tunnel" ||
+        url.pathname === "/api/preview/browse" ||
+        url.pathname === "/api/preview-stream/ws")
     );
   if (method === "POST") return url.pathname === "/api/preview-stream/upload";
   return (

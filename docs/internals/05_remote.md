@@ -67,6 +67,21 @@ through `/api/preview/tunnel` on the environment's own origin:
   listeners serve only connections the system attributes to the current OS user (`/proc/net/tcp`
   on Linux, `lsof` on macOS), and a connection whose owner cannot be read is refused.
 
+## Phone-approved remote browsing
+
+An opt-in browsing group has its own temporary desktop partition and fixed proxy. Only this
+partition gets the proxy address. Chromium shares its network process across partitions, so
+the listener checks the process and requires a matching in-flight destination in that
+partition. The main process binds the partition to its owner. Never register the guests as ordinary shared or agent-controlled previews.
+
+The server ties each approval to the lifetime of the requesting RPC socket. A login can
+outlive that socket, and each Noise media stream has a separate login. The original socket
+alone can mint a single-use ticket for each data stream. With Noise, check the device key on
+the media stream. With a media WebSocket ticket, check the login ID. Neither identity alone
+carries an approval. Scope teardown must interrupt established streams and in-flight dials.
+The owner's status polls detect silent disconnects independently of user activity. Keep
+the ordinary port-only tunnel independent of this authorization.
+
 ## Access and process ownership are separate
 
 - Tailscale supplies an endpoint for normal pairing; auth remains the environment's responsibility.

@@ -5351,27 +5351,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         environmentMachinesById={environmentMachineById}
         saving={tagMutationPending}
         onOpenChange={(open) => setEditingTagState((current) => ({ ...current, open }))}
-        onSave={({ name, color, icon, draftScopeDefault }) => {
+        onSave={(input) => {
           const targetTag = editingTagState.tag;
           if (!targetTag) return;
           setTagMutationPending(true);
-          void updateTag({ id: targetTag.id, name, color, icon, draftScopeDefault }).then(
-            (result) => {
-              setTagMutationPending(false);
-              if (result._tag === "Success") {
-                setEditingTagState({ open: false, tag: null });
-              } else if (!isAtomCommandInterrupted(result)) {
-                toastManager.add(
-                  stackedThreadToast({
-                    type: "error",
-                    title: gt`Failed to update tag`,
-                    description:
-                      thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
-                  }),
-                );
-              }
-            },
-          );
+          void updateTag({ id: targetTag.id, ...input }).then((result) => {
+            setTagMutationPending(false);
+            if (result._tag === "Success") {
+              setEditingTagState({ open: false, tag: null });
+            } else if (!isAtomCommandInterrupted(result)) {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to update tag`,
+                  description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+                }),
+              );
+            }
+          });
         }}
       />
     </SidebarFolderDrop>

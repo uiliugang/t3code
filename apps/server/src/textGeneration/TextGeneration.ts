@@ -52,6 +52,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
 ) {}
 
 type TextGenerationOp =
+  | "generateVerificationDraft"
   | "generateWorkItemDraft"
   | "generatePredictedMessage"
   | "generateCommitMessage"
@@ -224,10 +225,18 @@ export const make = Effect.gen(function* () {
       });
     }
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
+    // Even read-only agent tools can read arbitrary host files. Check every candidate
+    // before registry lookup, automatic fallback or starting a provider runtime.
+    if (operation === "generateVerificationDraft" && textGenerator === undefined) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: TextGenerationOperations.verificationDraftNeedsTextApi,
+      });
+    }
     const rejectedId = selection.instanceId;
     if (textGenerator !== undefined && operation !== "generateReviewGuide") {
       return yield* invoke(
-        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
+        TextGenerationOperations.fromRunner("TextGenerator", textGenerator, { promptOnly: true }),
         selection,
       );
     }
@@ -377,7 +386,8 @@ export const make = Effect.gen(function* () {
           });
         }
         primary = target.selection;
-        virtualModelId = target.virtualModelId;
+        // Rejecting an agent for a draft says nothing about its availability for other operations.
+        virtualModelId = operation === "generateVerificationDraft" ? null : target.virtualModelId;
         fallbackBinding = target.fallbackBinding;
         cooldownSeconds = target.errorCooldownSeconds;
       }
@@ -434,7 +444,7 @@ export const make = Effect.gen(function* () {
           instanceId: candidate.instanceId,
           model: candidate.model,
           nextFallback: nextFallback ? `${nextFallback.instanceId}/${nextFallback.model}` : null,
-          detail: result.failure.detail,
+          ...(operation === "generateVerificationDraft" ? {} : { detail: result.failure.detail }),
         });
       }
       return yield* (
@@ -499,12 +509,26 @@ export const make = Effect.gen(function* () {
       model: primary.model,
       cooldownSeconds,
       nextFallback: `${fallbacks[0]!.instanceId}/${fallbacks[0]!.model}`,
-      detail: primaryResult.failure.detail,
+      ...(operation === "generateVerificationDraft"
+        ? {}
+        : { detail: primaryResult.failure.detail }),
     });
     return yield* runFallbacks(primaryResult.failure);
   });
 
   return TextGeneration.of({
+    generateVerificationDraft: Effect.fn("TextGeneration.generateVerificationDraft")(
+      function (input) {
+        return generate(
+          "generateVerificationDraft",
+          input.modelSelection,
+          input.projectId,
+          undefined,
+          (service, modelSelection) =>
+            service.generateVerificationDraft({ ...input, modelSelection }),
+        );
+      },
+    ),
     generateWorkItemDraft: Effect.fn("TextGeneration.generateWorkItemDraft")(function (input) {
       return generate(
         "generateWorkItemDraft",

@@ -23,6 +23,7 @@ import {
   ConnectionCatalogDocument,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   catalogRoutes,
+  lastConnectedRoutesFromCatalog,
   setRoutesInCatalog,
   putRemoteDpopTokenInCatalog,
   removeRemoteDpopTokenFromCatalog,
@@ -30,6 +31,7 @@ import {
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
   setConnectionPinnedInCatalog,
+  setLastConnectedRouteInCatalog,
 } from "./storageDocument.ts";
 
 const decodeConnectionCatalogDocument = Schema.decodeUnknownEffect(ConnectionCatalogDocument);
@@ -326,6 +328,7 @@ describe("ConnectionCatalogDocument", () => {
 
     expect(decoded.disabledEnvironmentIds).toEqual([]);
     expect(decoded.pinnedEnvironmentIds).toEqual([]);
+    expect(lastConnectedRoutesFromCatalog(decoded).size).toBe(0);
   });
 
   it("pins saved and platform environments without touching records, and clears pin on removal", () => {
@@ -419,14 +422,39 @@ describe("ConnectionCatalogDocument", () => {
     expect(catalogRoutes(withRelay, ENVIRONMENT_ID)).toEqual([BEARER_TARGET, RELAY_TARGET]);
     expect(withRelay.credentials).toHaveLength(1);
 
-    const relayOnly = setRoutesInCatalog(withRelay, ENVIRONMENT_ID, [RELAY_TARGET]);
+    const remembered = decodeCatalogDocument(
+      setLastConnectedRouteInCatalog(withRelay, ENVIRONMENT_ID, "relay"),
+    );
+    expect(lastConnectedRoutesFromCatalog(remembered).get(ENVIRONMENT_ID)).toBe("relay");
+    expect(setLastConnectedRouteInCatalog(remembered, ENVIRONMENT_ID, "relay")).toBe(remembered);
+
+    const relayOnly = setRoutesInCatalog(remembered, ENVIRONMENT_ID, [RELAY_TARGET]);
     expect(relayOnly.targets).toEqual([RELAY_TARGET]);
+    expect(lastConnectedRoutesFromCatalog(relayOnly).get(ENVIRONMENT_ID)).toBe("relay");
     expect(relayOnly.profiles).toEqual([]);
     expect(relayOnly.credentials).toEqual([]);
     expect(relayOnly.remoteDpopTokens).toEqual([REMOTE_TOKEN]);
 
-    const bearerOnly = setRoutesInCatalog(withRelay, ENVIRONMENT_ID, [BEARER_TARGET]);
+    const bearerOnly = setRoutesInCatalog(remembered, ENVIRONMENT_ID, [BEARER_TARGET]);
     expect(bearerOnly.credentials).toHaveLength(1);
     expect(bearerOnly.remoteDpopTokens).toEqual([]);
+    expect(lastConnectedRoutesFromCatalog(bearerOnly).has(ENVIRONMENT_ID)).toBe(false);
+    expect(setLastConnectedRouteInCatalog(bearerOnly, ENVIRONMENT_ID, "relay")).toBe(bearerOnly);
+
+    const reordered = setRoutesInCatalog(
+      remembered,
+      ENVIRONMENT_ID,
+      [RELAY_TARGET, BEARER_TARGET],
+      {
+        resetLastConnectedRoute: true,
+      },
+    );
+    expect(lastConnectedRoutesFromCatalog(reordered).has(ENVIRONMENT_ID)).toBe(false);
+    const paired = registerConnectionInCatalog(
+      remembered,
+      new RelayConnectionRegistration({ target: RELAY_TARGET }),
+      [BEARER_TARGET, RELAY_TARGET],
+    );
+    expect(lastConnectedRoutesFromCatalog(paired).has(ENVIRONMENT_ID)).toBe(false);
   });
 });

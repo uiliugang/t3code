@@ -2809,6 +2809,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:verification:inspect-project",
       tag: WS_METHODS.verificationInspectProject,
     }),
+    verificationSuggestSpec: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:verification:suggest-spec",
+      tag: WS_METHODS.verificationSuggestSpec,
+    }),
     verificationApproveSpec: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:verification:approve-spec",
       tag: WS_METHODS.verificationApproveSpec,

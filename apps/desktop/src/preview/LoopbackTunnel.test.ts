@@ -11,12 +11,14 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -24,6 +26,7 @@ import * as Tracer from "effect/Tracer";
 
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as LoopbackTunnel from "./LoopbackTunnel.ts";
+import * as RemoteBrowsingTunnel from "./RemoteBrowsingTunnel.ts";
 
 const addressPort = (server: NodeNet.Server | NodeWS.WebSocketServer) =>
   (server.address() as NodeNet.AddressInfo).port;
@@ -133,7 +136,7 @@ const makeTunnel = (
         Effect.gen(function* () {
           const resolved = typeof tunnelUrl === "function" ? tunnelUrl() : tunnelUrl;
           const url = Effect.isEffect(resolved) ? yield* resolved : resolved;
-          yield* tunnel.resolveAccess({ requestId, url });
+          yield* tunnel.resolveAccess({ requestId, url, browsingTicket: "approved" });
         }),
       ),
       Effect.forever,
@@ -907,5 +910,85 @@ it.effect("closes connections beyond a forward's limit without tunnelling them",
     );
     expect(closed).toBe(true);
     expect(endpoint.requests.length).toBe(tunnelled);
+  }),
+);
+
+it("only upgrades exact tunnel routes over WSS or a recognized encrypted local bridge", () => {
+  const convert = (url: string) => RemoteBrowsingTunnel.browseUrl(url, () => false)?.href;
+  expect(convert("wss://remote.test/b/api/preview/tunnel?wsTicket=a%2Bb&t3BridgeTicket=c")).toBe(
+    "wss://remote.test/b/api/preview/browse?wsTicket=a%2Bb&t3BridgeTicket=c",
+  );
+  expect(convert("wss://remote.test/api/preview/tunnel/other")).toBeUndefined();
+  expect(convert("ws://127.0.0.1:8000/api/preview/tunnel")).toBeUndefined();
+  expect(
+    RemoteBrowsingTunnel.browseUrl("ws://remote.test/api/preview/tunnel", () => true),
+  ).toBeNull();
+});
+
+it.effect("only the network service can browse, after a binary ack, until its scope closes", () =>
+  Effect.gen(function* () {
+    const { server, requests } = yield* listenEndpoint;
+    const port = addressPort(server);
+    let access = 0;
+    // On Linux, pid + 1 can be a thread of this process sharing the client's socket.
+    let pid = process.ppid;
+    const tunnel = yield* makeTunnel(
+      () => `ws://127.0.0.1:${port}/prefix/api/preview/tunnel?wsTicket=${++access}`,
+    );
+    const scope = yield* Scope.fork(yield* Effect.scope);
+    const partition = RemoteBrowsingTunnel.partitionRequests();
+    const proxyPort = yield* RemoteBrowsingTunnel.listen({
+      requests: partition,
+      environmentId: "remote",
+      sessionId: "group",
+      networkServicePid: () => pid,
+      trustedLocal: (url) => Number(url.port) === port,
+      tunnel,
+    }).pipe(Scope.provide(scope));
+    const connect = socksConnect(proxyPort, "internal.test", 8443);
+    const denied = yield* connect;
+    expect(denied.reply[1]).toBe(0xff);
+    expect(access).toBe(0);
+    pid = process.pid;
+    partition.begin({ id: 1, url: "https://internal.test/path" });
+    partition.begin({ id: 2, url: "wss://internal.test:8443/chat" });
+    partition.finish({ id: 2 });
+    expect((yield* connect).reply[1]).toBe(2);
+    expect(access).toBe(0);
+    partition.begin({ id: 3, url: "https://internal.test:8443/path" });
+    const refused = yield* connect;
+    expect(refused.reply[1]).toBe(1);
+    server.removeAllListeners("connection");
+    const messages: Array<{ binary: boolean; data: string }> = [];
+    server.on("connection", (ws: NodeWS.WebSocket, request: { url?: string }) => {
+      requests.push(request.url ?? "");
+      ws.once("message", (hello: Buffer, binary: boolean) => {
+        messages.push({ binary, data: hello.toString() });
+        ws.send(Uint8Array.of(1));
+        ws.on("message", (bytes: Buffer, isBinary: boolean) => {
+          if (isBinary) ws.send(bytes);
+        });
+      });
+    });
+    const { socket, reply } = yield* connect;
+    expect(reply[1]).toBe(0);
+    expect(messages).toEqual([
+      { binary: false, data: '{"token":"approved","host":"internal.test","port":8443}' },
+    ]);
+    expect(requests).toEqual([
+      "/prefix/api/preview/browse?wsTicket=1",
+      "/prefix/api/preview/browse?wsTicket=2",
+    ]);
+    const echoed = yield* Effect.promise(
+      () =>
+        new Promise<Buffer>((resolve) => {
+          socket.once("data", resolve);
+          socket.write(Uint8Array.of(0, 255, 42));
+        }),
+    );
+    expect([...echoed]).toEqual([0, 255, 42]);
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    yield* Scope.close(scope, Exit.void);
+    yield* Effect.promise(() => closed);
   }),
 );

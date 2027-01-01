@@ -773,7 +773,7 @@ function restoreSharedPullRequestDetail(
   reference: PullRequestRef,
   observationReference: PullRequestRef,
   identity: RepositoryIdentity | null | undefined,
-): PullRequestSummary | null {
+): PullRequestDetail | null {
   const storage = snapshotStorage();
   let detail = readPullRequestDetailSnapshot(storage, environmentId, reference);
   if (!identity?.provider || observationReference.host === undefined) return detail;
@@ -836,7 +836,10 @@ const sharedPullRequestSummaries = Atom.family((key: string) => {
     const cached = restoreDetail
       ? restoreSharedPullRequestDetail(environmentId, reference, observationReference, identity)
       : null;
-    const remembered = newestPullRequestSummary(saved, cached);
+    const remembered = newestPullRequestSummary(
+      saved,
+      cached === null ? null : { ...cached, checksState: pullRequestChecksState(cached.checks) },
+    );
     const summary = newestPullRequestSummary(remembered, observed);
     const withDraft =
       summary !== null && summary.isDraft === undefined && remembered?.isDraft !== undefined
@@ -985,14 +988,25 @@ const threadPullRequestBadges = Atom.family((key: string) => {
     ProjectId,
     ReadonlyArray<ThreadPullRequestLink>,
   ];
-  return Atom.make((get) =>
-    resolveThreadPullRequestBadge(
-      links,
-      (link) =>
-        get(linkedThreadPullRequestSummaryAtom(environmentId, projectId, link)) ?? link.snapshot,
-    ),
-  ).pipe(Atom.withEquality((previous, next) => JSON.stringify(previous) === JSON.stringify(next)));
+  return Atom.make((get) => {
+    const checks: Array<PullRequestChecksState | null> = [];
+    const badge = resolveThreadPullRequestBadge(links, (link) => {
+      const summary =
+        get(linkedThreadPullRequestSummaryAtom(environmentId, projectId, link)) ?? link.snapshot;
+      if (summary === null || summary.state === "open") checks.push(summary?.checksState ?? null);
+      return summary;
+    });
+    return badge === null ? null : { ...badge, checksState: threadChecksState(checks) };
+  }).pipe(Atom.withEquality((previous, next) => JSON.stringify(previous) === JSON.stringify(next)));
 });
+
+function threadChecksState(
+  checks: ReadonlyArray<PullRequestChecksState | null>,
+): PullRequestChecksState | null {
+  if (checks.includes("failing")) return "failing";
+  if (checks.includes("pending")) return "pending";
+  return checks.length > 0 && checks.every((state) => state === "passing") ? "passing" : null;
+}
 
 export function useSharedThreadPullRequestBadge(
   environmentId: EnvironmentId,

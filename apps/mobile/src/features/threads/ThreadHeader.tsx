@@ -65,6 +65,7 @@ import {
   useThreadGitMenuDefinition,
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
+import { useThreadServersMenu } from "./useThreadServersMenu";
 
 export function ThreadHeader(props: {
   readonly title: string;
@@ -90,6 +91,15 @@ export function ThreadHeader(props: {
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = useThreadTerminalMenu(props.gitControls);
   const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
+  const serversMenu = useThreadServersMenu(
+    environmentId,
+    terminalMenu &&
+      !props.draft &&
+      props.thread?.environmentId === environmentId &&
+      props.thread.id === props.gitControls.threadId
+      ? props.thread.id
+      : null,
+  );
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -315,7 +325,12 @@ export function ThreadHeader(props: {
       : (primaryGitMenu ?? props.activityMenu ?? null);
   const threadMenu =
     rawThreadMenu !== null ? { ...rawThreadMenu, separateBackground: false } : null;
-  const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  const menus = [
+    threadMenu,
+    terminalMenu && serversMenu
+      ? { ...terminalMenu, items: [...terminalMenu.items, serversMenu] }
+      : terminalMenu,
+  ].filter((menu): menu is AppBarMenu => menu !== null);
   const androidTitleMenuKey = titleMenu
     .flatMap((item) =>
       "items" in item ? [item.id, ...item.items.map((choice) => choice.id)] : item.id,

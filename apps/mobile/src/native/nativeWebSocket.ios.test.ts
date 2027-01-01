@@ -32,6 +32,23 @@ function setup() {
 }
 
 describe("NativeWebSocket", () => {
+  it("passes upgrade credentials separately and refuses to drop them on older builds", () => {
+    const { native, sockets } = setup();
+    const url = "wss://host/ws";
+    const headers = { authorization: "DPoP token", dpop: "proof" };
+    expect(() => new NativeWebSocket.Connection(sockets, url, "t3", headers)).toThrow(
+      /headers are not supported/,
+    );
+    expect(native.connect).toHaveBeenCalledTimes(1);
+    const connectWithHeaders = vi.fn(() => 8);
+    const modern = new NativeWebSocket.Sockets({ ...native, connectWithHeaders });
+    const socket = new NativeWebSocket.Connection(modern, url, "t3", headers);
+    expect(connectWithHeaders).toHaveBeenCalledWith(url, ["t3"], headers);
+    expect(socket.url).toBe(url);
+    modern.dispose();
+    sockets.dispose();
+  });
+
   it("opens, then delivers text and binary frames as string and ArrayBuffer", () => {
     const { native, emit, socket, events, id } = setup();
     expect(native.connect).toHaveBeenCalledWith("ws://host/ws", ["t3"]);

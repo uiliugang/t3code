@@ -3079,9 +3079,9 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect(
-  "keeps a historical percent-encoded remote follow-up task addressable and replayable",
-  () =>
+it.effect.each(["percent-encoded", "hex-digest"] as const)(
+  "keeps a historical %s remote follow-up task addressable and replayable",
+  (format) =>
     Effect.scoped(
       Effect.gen(function* () {
         const { thread, a } = yield* setupDelegation({ startRemote: false });
@@ -3097,13 +3097,16 @@ it.effect(
         const legacyMessageId = MessageId.make(
           "message:mcp:remote-task%3Athread%3Alaptop-parent:send-thread:legacy-key",
         );
+        // The digest is the persisted command ID for this tuple in nightly.20261230.616.
         const legacyCommandId = CommandId.make(
-          `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(box.environmentId)}:${encodeURIComponent(legacyMessageId)}`,
+          format === "hex-digest"
+            ? "command:remote-followup:7d2807d4f21ab7c925b5fda03fe90238"
+            : `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(box.environmentId)}:${encodeURIComponent(legacyMessageId)}`,
         );
         const legacyTaskId = IdAllocator.derive.delegatedTaskNode({
           commandId: legacyCommandId,
         });
-        expect(legacyTaskId).toContain("%25253A");
+        if (format === "percent-encoded") expect(legacyTaskId).toContain("%25253A");
 
         yield* a.orchestrator.dispatch({
           type: "delegated_task.remote.request",

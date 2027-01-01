@@ -1,3 +1,7 @@
+import {
+  guestShareConfirmation,
+  guestShareCreateInput,
+} from "@t3tools/client-runtime/state/guest-share";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -34,6 +38,7 @@ const PENDING_MESSAGES_NOTICE = msg(
 
 type CreateState =
   | { readonly status: "idle" }
+  | { readonly status: "confirm"; readonly tunnel: string }
   | { readonly status: "creating" }
   | { readonly status: "created"; readonly url: string; readonly share: ThreadGuestShare }
   | { readonly status: "failed"; readonly message: string };
@@ -87,7 +92,10 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
       return;
     }
     setState({ status: "creating" });
-    const result = await createGuestShare({ environmentId, input: { threadId } });
+    const result = await createGuestShare({
+      environmentId,
+      input: guestShareCreateInput(threadId, state),
+    });
     if (result._tag === "Success") {
       setState({ status: "created", url: result.value.url, share: result.value.share });
       return;
@@ -97,6 +105,11 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
       return;
     }
     const error = squashAtomCommandFailure(result);
+    const confirmation = guestShareConfirmation(error);
+    if (confirmation) {
+      setState(confirmation);
+      return;
+    }
     setState({
       status: "failed",
       message: error instanceof Error ? error.message : gt`Could not create a guest link.`,
@@ -211,6 +224,14 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
             {hasPendingMessages ? (
               <Text className="text-sm text-foreground-muted">{m(PENDING_MESSAGES_NOTICE)}</Text>
             ) : null}
+            {state.status === "confirm" ? (
+              <Text
+                accessibilityRole="alert"
+                className="text-sm leading-normal text-foreground-secondary"
+              >
+                {gt`Guests will connect through ${{ tunnel: state.tunnel }} over HTTPS without end-to-end encryption. The tunnel provider can read the shared conversation.`}
+              </Text>
+            ) : null}
             {state.status === "failed" ? (
               <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
                 {state.message}
@@ -221,11 +242,13 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
             label={
               creating
                 ? gt`Creating link…`
-                : state.status === "failed"
-                  ? gt`Try again`
-                  : activeShare !== null
-                    ? gt`Create new link`
-                    : gt`Create link`
+                : state.status === "confirm"
+                  ? gt`Create HTTPS link`
+                  : state.status === "failed"
+                    ? gt`Try again`
+                    : activeShare !== null
+                      ? gt`Create new link`
+                      : gt`Create link`
             }
             tone="primary"
             fullWidth

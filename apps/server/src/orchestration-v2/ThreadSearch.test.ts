@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import {
+  AuthSessionId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -33,11 +34,13 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as PersonalPrompts from "./PersonalPrompts.ts";
 import * as ThreadSearch from "./ThreadSearch.ts";
 import { plainSearchText, rebuildMessageSearch } from "./messageSearchIndex.ts";
 import { resolveSearchThreadInput } from "../ws.ts";
 
 const layerTest = Layer.mergeAll(
+  PersonalPrompts.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
   ThreadSearch.layer,
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
   ProjectStore.layer,
@@ -195,6 +198,72 @@ const message = (
 });
 
 it.layer(layerTest)("ThreadSearch", (it) => {
+  it.effect("returns a concurrent favorite edit only while its source remains readable", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const prompts = yield* PersonalPrompts.PersonalPrompts;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sessionId = AuthSessionId.make("prompt-session");
+      const session = {
+        sessionId,
+        subject: "one-time-token",
+        method: "browser-session-cookie",
+        scopes: ["orchestration:read", "orchestration:operate"],
+      } as const;
+      const projectId = ProjectId.make("personal-project");
+      const threadId = ThreadId.make("personal-thread");
+      const messageId = MessageId.make("personal-message");
+      const runId = RunId.make("personal-run");
+      yield* createProject(projectId);
+      yield* store.apply(thread(threadId, projectId));
+      yield* store.apply(message(threadId, messageId, "user", "original", { runId }));
+      yield* sql`INSERT INTO auth_sessions (session_id,subject,scopes,method,issued_at,expires_at)
+        VALUES (${sessionId},${session.subject},${JSON.stringify(session.scopes)},${session.method},'2026','9999')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+        VALUES (${runId},${threadId},1,'codex','completed','0','{"activeAttemptId":"attempt"}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,payload_json)
+        VALUES ('turn',${threadId},'provider-thread','node','attempt',1,'completed','{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+        VALUES ('item',${threadId},${runId},1,'user_message','completed','0',json_object('messageId',${messageId}))`;
+      const owner = `session:${sessionId}`;
+      yield* sql`INSERT INTO personal_prompts (message_id,thread_id,item_id,owner,digest,body,omitted,delivered_at)
+        VALUES (${messageId},${threadId},'item',${owner},'digest','original',0,'0')`;
+      yield* sql`INSERT INTO personal_prompt_favorites (owner,digest,source_id,name,body,revision,used_at)
+        VALUES (${owner},'digest',${messageId},'latest','remote edit','v2','0')`;
+      const edit = {
+        sessionId,
+        projectId,
+        messageId,
+        digest: "digest",
+        revision: "v1",
+        change: { type: "edit", name: "mine", body: "local edit" },
+      } as const;
+      const stale = yield* prompts.access(session, edit);
+      assert.deepStrictEqual(stale.conflict, {
+        name: "latest",
+        body: "remote edit",
+        revision: "v2",
+      });
+      assert.isFalse(stale.unavailable);
+      const preview = yield* prompts.access(session, {
+        sessionId,
+        request: { type: "preview", projectId, messageId, digest: "digest", revision: "v1" },
+      });
+      assert.deepStrictEqual(preview.conflict, stale.conflict);
+      yield* sql`UPDATE projection_projects SET deleted_at = '2026-12-31T00:00:00Z' WHERE project_id = ${projectId}`;
+      const revoked = yield* prompts.access(session, edit);
+      assert.isTrue(revoked.unavailable);
+      assert.isUndefined(revoked.conflict);
+      assert.deepStrictEqual(
+        yield* sql`SELECT body FROM personal_prompt_favorites WHERE owner = ${owner}`,
+        [{ body: "remote edit" }],
+      );
+    }),
+  );
+
   it.effect("reads the newest hits without sorting all of them", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

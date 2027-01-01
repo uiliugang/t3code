@@ -138,7 +138,8 @@ describe("V2 preview upgrade", () => {
           [229, "LaunchNotices"],
           [230, "VerificationRuns"],
           [231, "ScheduledTaskSilentWhenNoOp"],
-          [232, "CoordinationBoards"],
+          [232, "PersonalPrompts"],
+          [233, "CoordinationBoards"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -248,6 +249,7 @@ describe("V2 preview upgrade", () => {
             { name: "LaunchNotices" },
             { name: "VerificationRuns" },
             { name: "ScheduledTaskSilentWhenNoOp" },
+            { name: "PersonalPrompts" },
             { name: "CoordinationBoards" },
           ],
         );
@@ -374,7 +376,8 @@ describe("V2 preview upgrade", () => {
                 [229, "LaunchNotices"],
                 [230, "VerificationRuns"],
                 [231, "ScheduledTaskSilentWhenNoOp"],
-                [232, "CoordinationBoards"],
+                [232, "PersonalPrompts"],
+                [233, "CoordinationBoards"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -468,7 +471,8 @@ describe("V2 preview upgrade", () => {
                 [229, "LaunchNotices"],
                 [230, "VerificationRuns"],
                 [231, "ScheduledTaskSilentWhenNoOp"],
-                [232, "CoordinationBoards"],
+                [232, "PersonalPrompts"],
+                [233, "CoordinationBoards"],
               ],
         );
         assert.deepStrictEqual(
@@ -566,6 +570,7 @@ describe("V2 preview upgrade", () => {
             { name: "LaunchNotices" },
             { name: "VerificationRuns" },
             { name: "ScheduledTaskSilentWhenNoOp" },
+            { name: "PersonalPrompts" },
             { name: "CoordinationBoards" },
           ],
         );
@@ -765,7 +770,8 @@ describe("V2 preview upgrade", () => {
         [229, "LaunchNotices"],
         [230, "VerificationRuns"],
         [231, "ScheduledTaskSilentWhenNoOp"],
-        [232, "CoordinationBoards"],
+        [232, "PersonalPrompts"],
+        [233, "CoordinationBoards"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1025,7 +1031,8 @@ describe("V2 preview upgrade", () => {
         [229, "LaunchNotices"],
         [230, "VerificationRuns"],
         [231, "ScheduledTaskSilentWhenNoOp"],
-        [232, "CoordinationBoards"],
+        [232, "PersonalPrompts"],
+        [233, "CoordinationBoards"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -1,6 +1,12 @@
-import { SourceControlProviderKind, sourceControlTokenForHost } from "@t3tools/contracts";
+import {
+  SourceControlProviderKind,
+  sourceControlTokenForHost,
+  type SourceControlProviderDiscoveryItem,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
+import { hostAccountRows } from "./sourceControlAccounts.ts";
 import {
   appSignInTargetForRemote,
   configuredSourceControlTokenHosts,
@@ -22,6 +28,70 @@ it("replaces or clears a GitHub credential across its HTTPS aliases only", () =>
   });
   const removed = sourceControlHostTokenPatch("github", tokens, "code.example", "");
   expect(removed).toEqual({ "code.example": "", "code.example:443": "" });
+});
+
+it("only attributes a GitHub login to the host and credential the probe verified", () => {
+  const kind = SourceControlProviderKind.make("github");
+  const credentials = sourceControlClients.find(kind)!.credentials!;
+  const enterprise = "code.example.test";
+  const item: SourceControlProviderDiscoveryItem = {
+    kind,
+    label: "GitHub",
+    status: "available",
+    version: Option.none(),
+    installHint: "Install gh",
+    detail: Option.none(),
+    auth: {
+      status: "authenticated",
+      host: Option.some(enterprise),
+      account: Option.some("cli-user"),
+      detail: Option.none(),
+      accounts: [{ host: enterprise, account: "cli-user", active: true, authenticated: true }],
+    },
+  };
+  const settings = {
+    hosts: {},
+    signIns: {},
+    tokens: { [enterprise]: "redacted", "github.com": "redacted" },
+  };
+  expect(hostAccountRows(item, credentials, settings)).toMatchObject([
+    { group: { host: enterprise }, source: "saved", login: null, unknown: true },
+    { group: { host: "github.com" }, source: "saved", login: null, unknown: true },
+  ]);
+  const signedOut = {
+    ...item,
+    auth: {
+      ...item.auth,
+      status: "unauthenticated" as const,
+      account: Option.none<string>(),
+      accounts: [],
+    },
+  };
+  expect(hostAccountRows(signedOut, credentials, settings)[0]).toMatchObject({
+    source: "saved",
+    login: null,
+    unknown: true,
+  });
+
+  const viewer = {
+    ...item,
+    auth: {
+      ...item.auth,
+      host: Option.some("github.com"),
+      account: Option.some("api-user"),
+      detail: Option.some(
+        "Using the token saved in Settings; it overrides GH_TOKEN and the gh login.",
+      ),
+    },
+  };
+  expect(hostAccountRows(viewer, credentials, settings)).toMatchObject([
+    { group: { host: enterprise }, source: "saved", login: null, unknown: true },
+    { group: { host: "github.com" }, source: "saved", login: "api-user", unknown: false },
+  ]);
+  expect(hostAccountRows(viewer, credentials, { ...settings, tokens: {} })).toMatchObject([
+    { group: { host: enterprise }, source: "cli", login: "cli-user" },
+    { group: { host: "github.com" }, source: "cli", login: null, unknown: true },
+  ]);
 });
 
 const parse = (url: string) => {

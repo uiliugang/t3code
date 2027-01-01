@@ -44,6 +44,8 @@ export interface RecordedDpopProof {
 export interface FakeDpopSigner {
   readonly thumbprint: string;
   readonly proofs: Array<RecordedDpopProof>;
+  socketProofDelay: Duration.Input;
+  ticketProofDelay: Duration.Input;
   readonly layer: Layer.Layer<ManagedRelay.ManagedRelayDpopSigner>;
 }
 
@@ -52,23 +54,29 @@ export const makeFakeDpopSigner = (thumbprint = "thumbprint-1"): FakeDpopSigner 
   let counter = 0;
   const service = ManagedRelay.ManagedRelayDpopSigner.of({
     thumbprint: Effect.succeed(thumbprint),
-    createProof: (input) =>
-      Effect.sync(() => {
-        const proof = `dpop-proof-${++counter}:${input.method}:${new URL(input.url).pathname}`;
-        proofs.push({
-          proof,
-          method: input.method,
-          url: input.url,
-          accessToken: input.accessToken,
-        });
-        return proof;
-      }),
+    createProof: Effect.fnUntraced(function* (input) {
+      const { pathname } = new URL(input.url);
+      if (pathname === "/ws") yield* Effect.sleep(signer.socketProofDelay);
+      if (pathname === "/api/auth/websocket-ticket/rpc" && signer.ticketProofDelay !== 0)
+        yield* Effect.sleep(signer.ticketProofDelay);
+      const proof = `dpop-proof-${++counter}:${input.method}:${pathname}`;
+      proofs.push({
+        proof,
+        method: input.method,
+        url: input.url,
+        accessToken: input.accessToken,
+      });
+      return proof;
+    }),
   });
-  return {
+  const signer: FakeDpopSigner = {
     thumbprint,
     proofs,
+    socketProofDelay: 0,
+    ticketProofDelay: 0,
     layer: Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, service),
   };
+  return signer;
 };
 
 export interface LinkedRelayEnvironment {

@@ -1,3 +1,4 @@
+import { useStableCallback } from "../hooks/useStableCallback";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -184,6 +185,7 @@ export function RepositoryScopePicker({
   const { updateTag } = useTagActions();
   const contextTagRegistry = useMergedTagRegistry();
   const tagRegistry = tagRegistryProp ?? contextTagRegistry;
+  const readTagRegistry = useStableCallback(() => tagRegistry);
 
   const projects =
     projectsProp ?? filterNonBotProjects(contextProjects, contextThreads, contextServerConfigs);
@@ -586,6 +588,7 @@ export function RepositoryScopePicker({
         remember,
         selection.projectRef.environmentId,
         selectedEntries.map((entry) => entry.repositoryKey),
+        readTagRegistry(),
       );
       if (update) {
         void updateTag(update).then((result) => {

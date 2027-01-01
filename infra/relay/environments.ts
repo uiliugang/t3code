@@ -173,6 +173,11 @@ async function linkEnvironment(env: Env, input: Record<string, unknown>) {
       if (old?.tunnel_origin && (!old.credential_hash || !managed)) await deleteTunnel(env, id);
       managedEndpoint = managed ? await provision(env, id, origin) : null;
     } catch {
+      // A new allocation has no visible link to unlink on failure. Keep existing managed
+      // bindings (including a released hostname) intact if a renewal fails.
+      if (managed && !(old?.credential_hash && old.tunnel_origin)) {
+        await deleteTunnel(env, id).catch(() => undefined);
+      }
       failure(503, "environment_link_unavailable", "managed_endpoint_provisioning_failed");
     }
     const result = managedEndpoint ?? { endpoint: manual, endpointRuntime: null };

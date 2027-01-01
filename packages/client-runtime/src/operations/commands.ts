@@ -3,6 +3,7 @@ import { mSource, msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import {
+  type AuthSessionId,
   type ThreadLinkedPullRequest,
   CommandId,
   CheckpointId,
@@ -25,6 +26,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
+  type RunAttemptId,
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
@@ -189,6 +191,7 @@ export interface SetThreadToolOverridesInput extends ThreadCommandInput {
 
 interface StartThreadBootstrap {
   readonly createThread?: {
+    readonly fanoutBatchId?: string;
     readonly projectId: ProjectId;
     readonly title: string;
     readonly modelSelection: ModelSelection;
@@ -220,6 +223,7 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly composerSessionId?: AuthSessionId | undefined;
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -328,6 +332,10 @@ export interface ResumeThreadQueueInput extends ThreadCommandInput {
 export interface PromoteQueuedRunInput extends ThreadCommandInput {
   readonly queuedRunId: RunId;
   readonly targetRunId: RunId;
+  readonly restartForSkill?: {
+    readonly attemptId: RunAttemptId;
+    readonly messageVersion: number;
+  };
 }
 
 export interface CancelQueuedRunInput extends ThreadCommandInput {
@@ -344,6 +352,7 @@ export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
 }
 
 export interface EditQueuedRunInput extends ThreadCommandInput {
+  readonly composerSessionId?: AuthSessionId | undefined;
   readonly modelSelection?: ModelSelection;
   readonly runId: RunId;
   readonly text: string;
@@ -1014,7 +1023,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
                 : { branch: bootstrap.branch }),
             };
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      ...(input.composerSessionId ? { composerSessionId: input.composerSessionId } : {}),
       commandId,
+      ...(bootstrap?.fanoutBatchId ? { fanoutBatchId: bootstrap.fanoutBatchId } : {}),
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
       ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
@@ -1040,6 +1051,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     return yield* dispatchMessage(
       {
         type: "message.dispatch",
+        ...(input.composerSessionId ? { composerSessionId: input.composerSessionId } : {}),
         commandId,
         createdBy: "user",
         creationSource: input.creationSource ?? "web",
@@ -1079,6 +1091,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   return yield* dispatchMessage(
     {
       type: "message.dispatch",
+      ...(input.composerSessionId ? { composerSessionId: input.composerSessionId } : {}),
       commandId,
       createdBy: "user",
       creationSource: input.creationSource ?? "web",
@@ -1425,11 +1438,17 @@ export const promoteQueuedRun = Effect.fn("EnvironmentCommands.promoteQueuedRun"
 ) {
   return yield* resendAfterSocketLoss(
     dispatch({
-      type: "queued-message.promote-to-steer",
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       queuedRunId: input.queuedRunId,
       targetRunId: input.targetRunId,
+      ...(input.restartForSkill === undefined
+        ? { type: "queued-message.promote-to-steer" as const }
+        : {
+            type: "queued-message.restart-for-skill" as const,
+            restartForSkillAttemptId: input.restartForSkill.attemptId,
+            expectedMessageVersion: input.restartForSkill.messageVersion,
+          }),
     }),
   );
 });
@@ -1477,6 +1496,7 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
       : yield* persistAttachments(input.threadId, input.edit.messageId, input.edit.attachments);
   return yield* dispatch({
     type: "queued-run.edit",
+    ...(input.composerSessionId ? { composerSessionId: input.composerSessionId } : {}),
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     runId: input.runId,

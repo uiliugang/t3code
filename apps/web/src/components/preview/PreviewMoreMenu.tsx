@@ -57,6 +57,7 @@ interface Props {
   nativePictureInPicture: boolean;
   profileName: string | undefined;
   findShortcutLabel?: string | null;
+  remoteBrowsing?: { label: string; open: () => void } | undefined;
   move?: {
     readonly label: string;
     readonly onMove: () => void;
@@ -94,6 +95,7 @@ export function PreviewMoreMenu({
   nativePictureInPicture,
   profileName,
   findShortcutLabel,
+  remoteBrowsing,
   move,
 }: Props) {
   const t = useUiTranslation();
@@ -126,6 +128,9 @@ export function PreviewMoreMenu({
                 : "Open separate preview window",
             )}
           </MenuItem>
+        ) : null}
+        {remoteBrowsing ? (
+          <MenuItem onClick={remoteBrowsing.open}>{remoteBrowsing.label}</MenuItem>
         ) : null}
         {move ? (
           <MenuItem onClick={move.onMove} disabled={move.disabled}>

@@ -112,6 +112,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.botRouterSubscribeRefreshes
   | typeof WS_METHODS.subscribeVcsStatus
   | typeof WS_METHODS.subscribeVcsBranch
+  | typeof WS_METHODS.subscribeParallelEdits
   | typeof WS_METHODS.subscribeWorktreeSetup
   | typeof WS_METHODS.subscribeProjectClones
   | typeof WS_METHODS.subscribeProjectImports

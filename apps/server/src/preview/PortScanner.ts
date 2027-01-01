@@ -94,7 +94,6 @@ export class PortDiscovery extends Context.Service<
     /** Stops a listed server's process group, never this server, an agent CLI, or a shell. */
     readonly stopServer: (
       input: PreviewStopLocalServerInput & {
-        readonly threadId?: ThreadId;
         readonly shouldStop?: Effect.Effect<boolean>;
       },
     ) => Effect.Effect<void, PreviewStopLocalServerError>;
@@ -1684,7 +1683,6 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
 
   const signalUntilStopped = Effect.fn("PortDiscovery.signalUntilStopped")(function* (
     input: PreviewStopLocalServerInput & {
-      readonly threadId?: ThreadId;
       readonly shouldStop?: Effect.Effect<boolean>;
       readonly ignoreNotFound?: boolean;
     },
@@ -1773,7 +1771,6 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
 
   const stopServerInternal = Effect.fn("PortDiscovery.stopServerInternal")(function* (
     input: PreviewStopLocalServerInput & {
-      readonly threadId?: ThreadId;
       readonly shouldStop?: Effect.Effect<boolean>;
       readonly ignoreNotFound?: boolean;
     },

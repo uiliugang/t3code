@@ -1092,10 +1092,12 @@ export const DesktopPreviewConfigInputSchema = Schema.Struct({
 export interface DesktopPreviewTunnelAccessRequest {
   readonly requestId: string;
   readonly environmentId: EnvironmentId;
+  readonly browsingSessionId?: string;
 }
 
 export const DesktopPreviewTunnelAccessResolutionInputSchema = Schema.Struct({
   requestId: Schema.String,
+  browsingTicket: Schema.optionalKey(Schema.String),
   /** The environment's tunnel WebSocket URL with its ticket, or null when it cannot be reached. */
   url: Schema.NullOr(Schema.String),
 });
@@ -1521,6 +1523,11 @@ export const DesktopPreviewPickElementInputSchema = Schema.Struct({
 });
 
 export interface DesktopPreviewBridge {
+  prepareRemoteBrowsing: (input: {
+    readonly environmentId: string;
+    readonly sessionId: string;
+  }) => Promise<{ readonly partition: string }>;
+  endRemoteBrowsing: (sessionId: string) => Promise<void>;
   setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => Promise<void>;
   createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => Promise<void>;
   closeTab: (tabId: string) => Promise<void>;
@@ -1561,7 +1568,11 @@ export interface DesktopPreviewBridge {
   onTunnelAccessRequest: (
     listener: (request: DesktopPreviewTunnelAccessRequest) => void,
   ) => () => void;
-  resolveTunnelAccess: (requestId: string, url: string | null) => Promise<void>;
+  resolveTunnelAccess: (
+    requestId: string,
+    url: string | null,
+    browsingTicket?: string,
+  ) => Promise<void>;
   /** Forwards an environment's loopback port to this machine until stopped or the app quits. */
   forwardPort: (environmentId: EnvironmentId, remotePort: number) => Promise<DesktopPortForward>;
   stopPortForward: (environmentId: EnvironmentId, remotePort: number) => Promise<void>;

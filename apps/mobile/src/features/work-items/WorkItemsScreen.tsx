@@ -1,4 +1,5 @@
 import { VerifiedRun } from "./VerifiedRun";
+import { StartVerifiedRun } from "./StartVerifiedRun";
 import { DraftFillButton } from "../requirements/DraftFillButton";
 import { ProjectTag, Disclosure } from "../requirements/RequirementPrimitives";
 import {
@@ -365,6 +366,7 @@ export function TaskDetail(props: {
   readonly disabled: boolean;
   readonly busy: boolean;
   readonly run: RunCommand;
+  readonly refresh: () => void;
   readonly onBack: () => void;
 }) {
   const t = useUiTranslation();
@@ -503,7 +505,9 @@ export function TaskDetail(props: {
           />
         ) : null}
       </Section>
-      {supportsVerifiedRuns(config?.environment.capabilities) && !item.delivery ? (
+      {supportsVerifiedRuns(config?.environment.capabilities) &&
+      !item.delivery &&
+      (item.verification || review.canStart) ? (
         <Section title={gt`Verified Runs`}>
           {item.verification ? (
             <VerifiedRun
@@ -514,7 +518,16 @@ export function TaskDetail(props: {
               openThread={openThread}
             />
           ) : null}
-          <Text className="text-foreground-muted">{gt`Configure and approve new verification specifications on desktop or web.`}</Text>
+          {review.canStart ? (
+            <StartVerifiedRun
+              key={`${item.projectId}/${item.verification?.runId ?? ""}`}
+              environmentId={environmentId}
+              item={item}
+              cwd={project?.workspaceRoot}
+              disabled={props.disabled}
+              refresh={props.refresh}
+            />
+          ) : null}
         </Section>
       ) : null}
       <Section title={t("Agents")}>

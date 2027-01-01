@@ -54,7 +54,8 @@ export async function createNoiseMediaListener(origin: string): Promise<LocalNoi
       const [method, path] = [match[1]!, match[2]!];
       const role = (Object.keys(routes) as (keyof typeof routes)[]).find((key) =>
         key === "tunnel"
-          ? path.startsWith(prefixes.tunnel + routes.tunnel + "?")
+          ? path.startsWith(prefixes.tunnel + routes.tunnel + "?") ||
+            path.split("?", 1)[0] === prefixes.tunnel + "/api/preview/browse"
           : path.startsWith(prefixes[key] + routes[key]),
       );
       if (!role) throw new Error("Unknown local media capability");

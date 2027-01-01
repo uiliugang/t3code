@@ -87,37 +87,39 @@ it.live(
       }
 
       yield* Effect.promise(async () => {
-        const url = bridge.origins.tunnel.replace(/^http/, "ws") + "/api/preview/tunnel?port=5173";
-        const socket = new NodeWS.WebSocket(url);
-        try {
-          const opened = new Promise<void>((resolve, reject) => {
-            socket.once("open", resolve);
-            socket.once("error", reject);
-          });
-          const media = await bridge.accept();
-          const request = new TextDecoder().decode(await bridge.read(media));
-          expect(request).toContain("GET /api/preview/tunnel?port=5173 HTTP/1.1");
-          const key = /^sec-websocket-key: ([^\r\n]+)$/im.exec(
-            request.replaceAll("\r\n", "\n"),
-          )![1]!;
-          const token = Buffer.from(
-            await crypto.subtle.digest(
-              "SHA-1",
-              new TextEncoder().encode(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"),
-            ),
-          ).toString("base64");
-          await bridge.write(
-            media,
-            Buffer.from(
-              `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${token}\r\n\r\n`,
-            ),
-          );
-          await opened;
-          const message = new Promise<Buffer>((resolve) => socket.once("message", resolve));
-          await bridge.write(media, Uint8Array.of(0x82, 1, 42));
-          expect(new Uint8Array(await message)).toEqual(Uint8Array.of(42));
-        } finally {
-          socket.terminate();
+        for (const route of ["/api/preview/tunnel?port=5173", "/api/preview/browse"]) {
+          const url = bridge.origins.tunnel.replace(/^http/, "ws") + route;
+          const socket = new NodeWS.WebSocket(url);
+          try {
+            const opened = new Promise<void>((resolve, reject) => {
+              socket.once("open", resolve);
+              socket.once("error", reject);
+            });
+            const media = await bridge.accept();
+            const request = new TextDecoder().decode(await bridge.read(media));
+            expect(request).toContain(`GET ${route} HTTP/1.1`);
+            const key = /^sec-websocket-key: ([^\r\n]+)$/im.exec(
+              request.replaceAll("\r\n", "\n"),
+            )![1]!;
+            const token = Buffer.from(
+              await crypto.subtle.digest(
+                "SHA-1",
+                new TextEncoder().encode(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"),
+              ),
+            ).toString("base64");
+            await bridge.write(
+              media,
+              Buffer.from(
+                `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${token}\r\n\r\n`,
+              ),
+            );
+            await opened;
+            const message = new Promise<Buffer>((resolve) => socket.once("message", resolve));
+            await bridge.write(media, Uint8Array.of(0x82, 1, 42));
+            expect(new Uint8Array(await message)).toEqual(Uint8Array.of(42));
+          } finally {
+            socket.terminate();
+          }
         }
       });
     }).pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer)),

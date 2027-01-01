@@ -68,6 +68,7 @@ import {
 } from "./features/keyboard/HardwareKeyboardCommandProvider";
 import { ReviewCommentComposerSheet } from "./features/review/ReviewCommentComposerSheet";
 import { ReviewSheet } from "./features/review/ReviewSheet";
+import { ParallelEditsScreen } from "./features/review/ParallelEditsScreen";
 import { ThreadTerminalRouteScreen } from "./features/terminal/ThreadTerminalRouteScreen";
 import { DevicePreviewRouteScreen } from "./features/devices/DevicePreviewRouteScreen";
 import { BrowserPreviewRouteScreen } from "./features/browser/BrowserPreviewRouteScreen";
@@ -116,11 +117,13 @@ import { SettingsNavigationRouteScreen } from "./features/settings/SettingsNavig
 import { SettingsThreadRowsRouteScreen } from "./features/settings/SettingsThreadRowsRouteScreen";
 import { SettingsThreadMenuRouteScreen } from "./features/settings/SettingsThreadMenuRouteScreen";
 import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
+import { SettingsDiffsRouteScreen } from "./features/settings/SettingsDiffsRouteScreen";
 import { SettingsClientStorageRouteScreen } from "./features/settings/SettingsClientStorageRouteScreen";
 import { SettingsDiagnosticsRouteScreen } from "./features/diagnostics/SettingsDiagnosticsRouteScreen";
 import { SettingsProviderAccountsRouteScreen } from "./features/settings/SettingsProviderAccountsRouteScreen";
 import { SettingsProviderSessionsRouteScreen } from "./features/settings/SettingsProviderSessionsRouteScreen";
 import { SettingsVirtualModelRouteScreen } from "./features/settings/SettingsVirtualModelRouteScreen";
+import { SettingsThreadDefaultRouteScreen } from "./features/settings/SettingsThreadDefaultRouteScreen";
 import { SettingsSkillsRouteScreen } from "./features/settings/SettingsSkillsRouteScreen";
 import { SkillsRouteScreen } from "./features/skills/SkillsScreen";
 import { AccountRouteScreen, AccountSheetHost } from "./features/layout/account-presentation";
@@ -236,6 +239,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsIssueTracker: msg("Issue tracker"),
   SettingsEnvironmentAgentBehavior: msg({ context: "settings page title" })`Conversations`,
   SettingsWorktrees: msg("Worktrees"),
+  SettingsDiffs: msg("Diffs"),
   SettingsProviderAccounts: msg("Providers"),
   SettingsProviderSessions: msg("Native sessions"),
   SettingsBot: msg("Bot"),
@@ -417,6 +421,11 @@ const SETTINGS_SCREENS = {
     linking: "settings/worktrees",
     options: settingsPage(),
   }),
+  SettingsDiffs: createNativeStackScreen({
+    screen: SettingsDiffsRouteScreen,
+    linking: "settings/diffs",
+    options: settingsPage(),
+  }),
   SettingsProviderAccounts: createNativeStackScreen({
     screen: SettingsProviderAccountsRouteScreen,
     linking: "settings/provider-accounts",
@@ -453,6 +462,10 @@ const SETTINGS_SCREENS = {
   SettingsThreads: createNativeStackScreen({
     screen: SettingsThreadsRouteScreen,
     linking: "settings/thread-preferences",
+    options: settingsPage(),
+  }),
+  SettingsThreadDefault: createNativeStackScreen({
+    screen: SettingsThreadDefaultRouteScreen,
     options: settingsPage(),
   }),
   SettingsAbout: createNativeStackScreen({
@@ -960,6 +973,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: LocalPreviewRouteScreen,
       linking: "environments/:environmentId/local-preview",
       options: immersiveRoute({ fullWidth: true }),
+    }),
+    ParallelEdits: createNativeStackScreen({
+      screen: ParallelEditsScreen,
+      options: pageRoute(),
     }),
     ThreadReview: createNativeStackScreen({
       screen: ReviewSheet,

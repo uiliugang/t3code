@@ -198,10 +198,10 @@ describe("queued message file edits", () => {
         [file.id]: { status: "ready", environmentId, attachmentId: uploadedFile.id },
       },
     });
-    expect(recoverQueuedMessageEdit({ ...originalMessage, originalText: "" })).toBe("discarded");
+    expect(recoverQueuedMessageEdit({ ...originalMessage, originalText: "" })).toBe("detached");
     expect(store.getComposerDraft(threadTarget)?.prompt).toBe("Separate draft");
-    expect(store.getComposerDraft(editTarget)).toBeNull();
-    expect(readAttachmentUpload(file.id)).toBeUndefined();
+    expect(store.getComposerDraft(editTarget)?.files).toEqual([file]);
+    expect(readAttachmentUpload(file.id)).toBeDefined();
   });
 
   it.each([
@@ -224,7 +224,8 @@ describe("queued message file edits", () => {
     store.setPrompt(editTarget, "Edited message");
     const preparing = { id: "image:thread", name: "shot.png", file: image.file, hidden: false };
     addPreparingComposerImages(composerTargetKey(threadTarget), [preparing]);
-    expect(recoverQueuedMessageEdit(originalMessage)).toBe("discarded");
+    expect(recoverQueuedMessageEdit(originalMessage)).toBe("detached");
+    expect(store.getComposerDraft(editTarget)?.prompt).toBe("Edited message");
     expect(store.getComposerDraft(threadTarget)).toBeNull();
     expect(getPreparingComposerImages(composerTargetKey(threadTarget))).toEqual([preparing]);
   });

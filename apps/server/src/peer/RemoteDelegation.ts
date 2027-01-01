@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -208,6 +209,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+  const crypto = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
@@ -680,14 +682,21 @@ const make = Effect.gen(function* () {
       const legacyCommandId = CommandId.make(
         `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
       );
-      const legacyTaskId = IdAllocator.derive.delegatedTaskNode({ commandId: legacyCommandId });
-      const existingLegacyTask = parent?.subagents.find(
-        (task) => task.id === legacyTaskId && isThere(task),
-      );
+      // Both the percent-encoded tuple and its successor, a hex digest of the raw IDs,
+      // have shipped. Reuse their command receipts when a send is retried after upgrade.
+      const digest = yield* crypto
+        .digestHex(
+          Digest.sha256,
+          new TextEncoder().encode(`${parentThreadId}\0${environmentId}\0${sent.messageId}`),
+        )
+        .pipe(Effect.orDie);
+      const digestCommandId = CommandId.make(`command:remote-followup:${digest.slice(0, 32)}`);
       const commandId =
-        existingLegacyTask !== undefined
-          ? legacyCommandId
-          : CommandId.make(`command-remote-followup-${IdAllocator.compactDigest(legacyCommandId)}`);
+        [legacyCommandId, digestCommandId].find((candidate) => {
+          const taskId = IdAllocator.derive.delegatedTaskNode({ commandId: candidate });
+          return parent?.subagents.some((task) => task.id === taskId && isThere(task));
+        }) ??
+        CommandId.make(`command-remote-followup-${IdAllocator.compactDigest(legacyCommandId)}`);
       const expectedTaskId = IdAllocator.derive.delegatedTaskNode({ commandId });
       const recorded = yield* threads
         .dispatch({

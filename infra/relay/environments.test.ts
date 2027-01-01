@@ -285,6 +285,40 @@ it("DPoP binds exchange, key, scope, URL and token hash to one use", async () =>
   NodeAssert.equal(signedOut.reason, "invalid_bearer");
 });
 
+it("cleans up a failed first link but keeps a live tunnel when renewal fails", async () => {
+  const { env, machine, send, challenge } = setup();
+  const managed = { ...flags, managedTunnelsEnabled: true };
+  const link = async (status: number) =>
+    send(links, { ...managed, proof: machine.link(await challenge(managed)) }, {}, status);
+  let tunnel: { id: string; name: string } | null = null;
+  let failToken = true;
+  const ok = (result: unknown) => Response.json({ success: true, result });
+  mockFetch(async (input: string, init: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (path.endsWith("/cfd_tunnel")) {
+      if (init.method === "GET") return ok(tunnel ? [tunnel] : []);
+      tunnel = { id: "first", name: JSON.parse(String(init.body)).name };
+    }
+    if (path.endsWith("/dns_records")) return ok([]);
+    if (path.endsWith("/token"))
+      return failToken ? new Response(null, { status: 503 }) : ok("connector");
+    if (init.method === "DELETE") tunnel = null;
+    return ok(tunnel);
+  });
+  await link(503);
+  NodeAssert.equal(tunnel, null);
+  NodeAssert.equal(await env.DB.prepare("SELECT * FROM tunnel_allocations").first(), null);
+  failToken = false;
+  await link(200);
+  failToken = true;
+  await link(503);
+  NodeAssert.ok(tunnel);
+  NodeAssert.equal(
+    await env.DB.prepare("SELECT tunnel_id FROM tunnel_allocations").first("tunnel_id"),
+    "first",
+  );
+});
+
 it("managed link, signed health and mint, release and recovery use the allocated hostname", async () => {
   const { machine, send, device, exchange, challenge } = setup();
   const managed = { ...flags, managedTunnelsEnabled: true };

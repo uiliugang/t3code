@@ -9,6 +9,9 @@ export type ConnectionWakeup =
   | "application-active-probe"
   | "application-active-long"
   | "application-focused"
+  /** A session became available without replacing a signed-in account. */
+  | "credentials-loaded"
+  /** The signed-in account was replaced or signed out. */
   | "credentials-changed"
   | "network-changed"
   | "secure-storage-available"
@@ -24,7 +27,10 @@ function isApplicationActiveWakeup(reason: ConnectionWakeup): boolean {
 
 export function resetsRetryBackoff(reason: ConnectionWakeup): boolean {
   return (
-    isApplicationActiveWakeup(reason) || reason === "network-changed" || typeof reason === "object"
+    isApplicationActiveWakeup(reason) ||
+    reason === "network-changed" ||
+    reason === "credentials-loaded" ||
+    typeof reason === "object"
   );
 }
 

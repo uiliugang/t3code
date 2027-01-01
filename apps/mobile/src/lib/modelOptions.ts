@@ -10,6 +10,7 @@ import type {
   ModelSelection,
   ProjectId,
   RuntimeMode,
+  ServerSettings,
   ServerConfig as T3ServerConfig,
 } from "@t3tools/contracts";
 import {
@@ -18,6 +19,7 @@ import {
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
+import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
 import { withStoredModelOptions } from "@t3tools/client-runtime/model-option-memory";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
@@ -179,6 +181,47 @@ export function findSelectedModel(
     provider?.models.find((candidate) => candidate.slug === model) ??
     provider?.models.find((candidate) => candidate.aliases?.includes(model))
   );
+}
+
+export function savedThreadDefault(settings: ServerSettings, projectId: ProjectId | null) {
+  // Project resolution can mask a disabled override with another account. Keep the saved
+  // choice visible until the user explicitly clears it or picks a replacement.
+  const override =
+    projectId === null
+      ? undefined
+      : settings.projectSettingsOverrides[projectId]?.defaultModelSelection;
+  const saved = override === undefined ? settings.defaultModelSelection : override;
+  return { saved, resolved: resolveVirtualModel(settings, saved) };
+}
+
+export function availableThreadModel(
+  config: T3ServerConfig | null | undefined,
+  projectId: ProjectId | null,
+  selection: ModelSelection,
+  requireMultipleRoots = false,
+) {
+  const provider = config?.providers.find((entry) => entry.instanceId === selection.instanceId);
+  if (
+    !provider ||
+    !provider.installed ||
+    provider.auth.status === "unauthenticated" ||
+    provider.availability === "unavailable" ||
+    isModelSelectionUnavailable(config, selection, projectId, requireMultipleRoots)
+  )
+    return undefined;
+  const model = findSelectedModel(provider, selection.model);
+  if (
+    !model ||
+    (!model.isCustom &&
+      config?.settings.providerModelPreferences?.[selection.instanceId]?.hiddenModels?.includes(
+        model.slug,
+      )) ||
+    provider.subProviders?.some(
+      (entry) => entry.name === model.subProvider && entry.unavailableReason !== undefined,
+    )
+  )
+    return undefined;
+  return provider;
 }
 
 /** Require explicit projectId or null so omissions cannot bypass project provider disablement. */

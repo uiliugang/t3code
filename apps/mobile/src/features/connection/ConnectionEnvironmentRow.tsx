@@ -25,6 +25,7 @@ import { serverEnvironment } from "../../state/server";
 import { environmentPresentations } from "../../state/presentation";
 import { ConnectionDiagnosisDetails, useConnectionDiagnosis } from "./ConnectionDiagnosisDetails";
 import { ConnectionFormField } from "./ConnectionFormField";
+import { RemoteBrowsingDetails } from "./RemoteBrowsing";
 import { ConnectionStatusDot } from "./ConnectionStatusDot";
 import { environmentStatusText } from "./environmentStatusText";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -427,6 +428,7 @@ export function ConnectionEnvironmentRow(props: {
               </Pressable>
             </View>
           )}
+          <RemoteBrowsingDetails environmentId={props.environment.environmentId} />
         </View>
       ) : null}
     </View>

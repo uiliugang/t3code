@@ -221,8 +221,21 @@ const reportHumanKeyInput = (event: KeyboardEvent): void => {
   });
 };
 
-window.addEventListener("pointerdown", reportHumanPointerInput, true);
-window.addEventListener("keydown", reportHumanKeyInput, true);
+if (process.argv.includes("--t3-remote-browsing")) {
+  let nextReport = 0;
+  const reportActivity = (event: Event) => {
+    const now = performance.now();
+    if (!event.isTrusted || now < nextReport) return;
+    nextReport = now + 1000;
+    ipcRenderer.sendToHost("preview:remote-activity");
+  };
+  for (const type of ["pointerdown", "keydown", "wheel"]) {
+    window.addEventListener(type, reportActivity, { capture: true, passive: true });
+  }
+} else {
+  window.addEventListener("pointerdown", reportHumanPointerInput, true);
+  window.addEventListener("keydown", reportHumanKeyInput, true);
+}
 
 // Capture runs before a page can stop the event; the task delay lets every page
 // listener call preventDefault before the host is told the key went unhandled.

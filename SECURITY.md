@@ -69,6 +69,21 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 9. **Filesystem writes escaping workspace path rules.** Reads are separate:
    `filesystem:read` intentionally covers the whole OS account.
 
+## Experimental remote browsing
+
+A local desktop administrator can designate a device key for approving remote browsing.
+The mobile app signs a single pending request with that key. The server verifies possession
+of the configured key and the access management scope. Device labels and the reported OS
+are informational. Anyone controlling the enrolled key can approve, so verify it on the phone.
+
+A grant lets one connected preview client reach public and internal services on permitted
+ports for the lifetime of the approved browser session. **Every site in the group can initiate
+requests to those services.** Internal services must enforce authentication and cross-site
+request protections. The tunnel carries TCP bytes and cannot enforce application protocols.
+The server checks resolved addresses before dialing, blocks local interfaces and sensitive
+address ranges, and disconnects streams when access ends. The ordinary loopback tunnel,
+server browser and terminal have independent permissions.
+
 ## Intended, not vulnerabilities
 
 - A full-scope session gives a shell. Leaking its token is serious, but the bug
@@ -131,6 +146,7 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 
 ## Where enforcement lives
 
+- Personal prompt ownership and source checks: [PersonalPrompts.ts](apps/server/src/orchestration-v2/PersonalPrompts.ts). An orchestration grant alone does not identify another session's private favorites. See [personal data](docs/internals/04_environment-auth.md#personal-data).
 - Session issuance, pairing, token exchange: [`auth/http.ts`](apps/server/src/auth/http.ts), [`auth/EnvironmentAuth.ts`](apps/server/src/auth/EnvironmentAuth.ts), [`auth/dpop.ts`](apps/server/src/auth/dpop.ts)
 - Per-RPC scopes: [`auth/RpcAuthorization.ts`](apps/server/src/auth/RpcAuthorization.ts). It also enforces the scopes [`clientRpcPermissions.ts`](packages/contracts/src/clientRpcPermissions.ts) declares for client UI.
 - MCP: [`auth/McpOAuth.ts`](apps/server/src/auth/McpOAuth.ts), [`mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts)

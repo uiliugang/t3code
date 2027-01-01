@@ -393,6 +393,19 @@ Browser tabs belong to the host environment so you and your agents share them fr
 - **Take control**: Click **Take control** before typing into an agent's tab, and release control when done.
 - **Local servers**: T3 Code lists listening ports from your terminals and agents as `http://localhost:<port>` (set a script's **Preview URL** for HTTPS or subpaths). Disable discovery with `T3CODE_PORT_DISCOVERY=0`.
 
+### Browse through a remote network (Labs)
+
+Use a remote computer's DNS and network from a temporary browser window on a Mac or Linux desktop. The computer providing network access must run T3 Code Desktop with **Preview tunnel** enabled. Connect both the browsing desktop and the approval phone to that computer using device-bound pairing over [Tailscale HTTPS](#tailscale-https), another supported HTTPS route, or encrypted Noise. Plain LAN and bearer-only SSH connections do not offer this mode.
+
+1. On the phone, expand the computer in Connections and copy the phone key under **Remote browsing**. The phone needs access management and browser permissions. Keep T3 Code in the foreground for requests.
+2. On the computer providing access, open **Settings → Labs**, enable **Allow other devices to browse through this machine’s network**, paste the key and save. Check the key against the phone before saving.
+3. On the browsing desktop, open the remote environment's Browser panel. In **⋯**, choose **New tab through the environment’s network**. Compare the code on both devices, then approve on the phone within a minute.
+4. Enter an address in the new window. All tabs in it can visit public and internal sites without further prompts. Sign in again as needed. Downloads and pop-ups are blocked. The host can see destinations and unencrypted HTTP traffic.
+
+Close the window or last tab to end access. The phone can revoke access in Connections and the host can end it in Labs. A lost control connection requires fresh approval. The default limits are 15 minutes without input and two hours total.
+
+Supported ports are 80, 443, 3000, 4200, 5173, 8000, 8080 and 8443. Use a regular preview for localhost. Some services that rely on a system proxy or a client certificate on the host may be unavailable.
+
 ### Browser host setup
 
 The first server browser tab downloads ~120 MB headless Chromium (shared with [HTML renders](./html-renders.md)). On Ubuntu 23.10+ or minimal Linux containers, run the one-time setup command on the host:

@@ -120,10 +120,19 @@ export function startElectronBrowserHost(): () => void {
       useBrowserPointerStore.getState().apply(event);
     }),
     preview.onOpenLink(openLinkInPreview),
-    preview.onTunnelAccessRequest(({ requestId, environmentId }) => {
-      void readPreviewTunnelUrl(environmentId).then((url) =>
-        preview.resolveTunnelAccess(requestId, url),
-      );
+    preview.onTunnelAccessRequest(({ requestId, environmentId, browsingSessionId }) => {
+      void readPreviewTunnelUrl(environmentId).then(async (url) => {
+        if (!browsingSessionId || !url) return preview.resolveTunnelAccess(requestId, url);
+        const result = await runAtomCommand(appAtomRegistry, previewEnvironment.remoteBrowsing, {
+          environmentId,
+          input: { action: "connect", id: browsingSessionId },
+        });
+        const ticket =
+          result._tag === "Success"
+            ? result.value.sessions.find((s) => s.id === browsingSessionId)?.token
+            : undefined;
+        return preview.resolveTunnelAccess(requestId, ticket ? url : null, ticket);
+      });
     }),
   ];
   return () => {
