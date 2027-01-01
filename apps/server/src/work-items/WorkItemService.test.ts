@@ -5084,7 +5084,9 @@ const verificationInput = (item: WorkItem, key: string): VerificationStore.NewRu
   mode: "agent_loop",
   participant,
   specRevision: item.specRevision,
-  deadlineAt: "2027-01-01T10:00:00.000Z",
+  deadlineAt: DateTime.formatIso(
+    DateTime.add(DateTime.nowUnsafe(), { minutes: DEFAULT_VERIFICATION_BUDGET.maxWallMinutes }),
+  ),
   spec: {
     digestVersion: 1,
     repositories: [{ repoKey: "app", repoIdentity: { kind: "local", canonicalId: "app" } }],

@@ -158,10 +158,17 @@ vi.mock("@effect/atom-react", async () => {
   return { useAtomValue: <A>(atom: Atom.Atom<A>) => appAtomRegistry.get(atom) };
 });
 vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => null }));
-vi.mock("./session", () => ({
-  readEnvironmentScope: (environmentId: string, scope: string) =>
-    scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
-}));
+vi.mock("./session", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentSession: {
+      sessionStateValueAtom: (environmentId: string) =>
+        Atom.make({ sessionId: "session-" + environmentId }),
+    },
+    readEnvironmentScope: (environmentId: string, scope: string) =>
+      scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
+  };
+});
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
     selectedThread: state.thread,
