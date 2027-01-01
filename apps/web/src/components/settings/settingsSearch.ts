@@ -694,6 +694,18 @@ const SETTINGS_ROWS = [
     environmentOnly: true,
   },
   {
+    id: "terminal-command-blocks",
+    title: msg("Terminal command blocks"),
+    to: "/settings/labs",
+    searchTerms: [msg("shell bash zsh output rerun failure notifications")],
+  },
+  {
+    id: "terminal-command-notifications",
+    title: msg("Long command notifications"),
+    to: "/settings/labs",
+    searchTerms: [msg("terminal background completion")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -2453,6 +2465,8 @@ const SETTINGS_SUBSECTIONS = {
     rows: [
       "incremental-pr-review",
       "thread-popout-windows",
+      "terminal-command-blocks",
+      "terminal-command-notifications",
       "remote-browsing",
       "meituan-integration-beta",
     ],

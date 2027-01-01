@@ -1,3 +1,4 @@
+import { CommandBlocks } from "./CommandBlocks.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -2395,6 +2396,162 @@ it.layer(
         ).toEqual([expected]);
       }
     }),
+  );
+
+  it("only exposes final long results, never a command or log, and disarms rerun on input", () => {
+    let now = 0;
+    const tracker = new CommandBlocks("session", () => now);
+    const start = "C;/tmp\x1ftest --password=DEMO";
+    const end = "P;/tmp\x1f";
+    tracker.append(0, start);
+    now += 29_999;
+    tracker.append(0, end + "0");
+    expect(tracker.lastLongCommand).toBeUndefined();
+    tracker.append(0, start);
+    now += 30_000;
+    tracker.append(0, end + "7");
+    expect(tracker.lastLongCommand).toEqual({ startedAt: 29_999, id: "59999-4", succeeded: false });
+    expect(tracker.rerun(3, 4)).toBeDefined();
+    tracker.input("cat\r");
+    expect(tracker.rerun(3, 4)).toBeUndefined();
+    tracker.append(0, "C;/tmp\x1fcat");
+    now += 31_000;
+    tracker.input("\x03");
+    expect(tracker.append(0, end + "130")).toMatchObject({ interrupted: true, exitCode: 130 });
+    expect(tracker.lastLongCommand?.id).toBe("59999-4");
+    tracker.clear();
+    expect(tracker.rerun(3, 4)).toBeUndefined();
+  });
+
+  it("keeps queued input separate from the command that just finished", () => {
+    const tracker = new CommandBlocks("session", () => 0);
+    tracker.input("sleep 1\rprintf next\r");
+    tracker.append(0, "C;/tmp\x1fsleep 1");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 2)).toBeUndefined();
+    tracker.input(TERMINAL_BRACKETED_PASTE_START + "printf ");
+    tracker.input("pending" + TERMINAL_BRACKETED_PASTE_END);
+    tracker.append(0, "C;/tmp\x1fprintf next");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 4)).toBeUndefined();
+    tracker.input("\r");
+    tracker.append(0, "C;/tmp\x1fprintf pending");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 6)).toBeDefined();
+    tracker.input(TERMINAL_BRACKETED_PASTE_START + "printf one |\r");
+    tracker.input("cat" + TERMINAL_BRACKETED_PASTE_END);
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 7)).toBeUndefined();
+    tracker.input("\r");
+    tracker.append(0, "C;/tmp\x1fprintf one |\ncat");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 9)).toBeDefined();
+  });
+
+  it.effect("rejects rerun after reconnect without touching typeahead in the PTY", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(10, {
+        env: { SHELL: "/bin/bash" },
+        providerShellPaths: { source: "/env.sh", zshDirectory: "/zsh", bashRc: "/bashrc" },
+      }).pipe(Effect.provide(layerWithHostPlatform("darwin")));
+      const input = openInput({ commandBlocks: true });
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const prefix = "\x1b]777;T3;" + ptyAdapter.spawnInputs[0]!.env.T3_COMMAND_TOKEN + ";";
+      const mark = (kind: string, value: string) =>
+        prefix + kind + ";" + input.cwd + "\x1f" + value + "\x07";
+      const events = yield* Queue.unbounded<void>();
+      const stop = yield* manager.subscribe((event) =>
+        event.type === "output" && event.commandMark
+          ? Queue.offer(events, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(stop));
+      const target = { threadId: input.threadId, terminalId: input.terminalId };
+      yield* manager.write({ ...target, data: "printf OK\r" });
+      process.emitData(mark("C", "printf OK") + mark("P", "0"));
+      yield* Queue.take(events);
+      yield* Queue.take(events);
+      yield* manager.write({ ...target, data: "sleep 1\r" });
+      process.emitData(mark("C", "sleep 1"));
+      yield* Queue.take(events);
+      const ahead = 'printf "prefix-" && ';
+      yield* manager.write({ ...target, data: ahead });
+      process.emitData(mark("P", "0"));
+      yield* Queue.take(events);
+      const snapshot = yield* manager.open(input);
+      const rerun = {
+        ...target,
+        data: "",
+        expectedPid: process.pid,
+        rerun: { sessionGeneration: snapshot.sessionGeneration!, commandId: 1, promptId: 4 },
+      };
+      expect(yield* manager.write(rerun).pipe(Effect.flip)).toMatchObject({
+        _tag: "TerminalProcessChangedError",
+      });
+      expect(process.writes).toEqual(["printf OK\r", "sleep 1\r", ahead]);
+    }),
+  );
+
+  it.effect(
+    "keeps authenticated command boundaries out of history and consumes rerun approval once at the same idle prompt",
+    () =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager(10, {
+          env: { SHELL: "/bin/zsh" },
+          providerShellPaths: { source: "/env.sh", zshDirectory: "/zsh", bashRc: "/bashrc" },
+        }).pipe(Effect.provide(layerWithHostPlatform("darwin")));
+        const input = openInput({ commandBlocks: true });
+        const initial = yield* manager.open(input);
+        const process = ptyAdapter.processes[0]!;
+        const token = ptyAdapter.spawnInputs[0]!.env.T3_COMMAND_TOKEN;
+        expect(token).toBeTruthy();
+        const prefix = "\x1b]777;T3;" + token + ";";
+        const finish = yield* Deferred.make<void>();
+        const unsubscribe = yield* manager.subscribe((event) =>
+          event.type === "output" && event.data === "prompt"
+            ? Deferred.succeed(finish, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+        const command = "printf '%s' 'test' |\r\ncat";
+        process.emitData("$ echo fake\r\n" + prefix.slice(0, 7));
+        process.emitData(
+          prefix.slice(7) +
+            "C;" +
+            input.cwd +
+            "\x1f" +
+            command +
+            "\x07E12\r\n" +
+            prefix +
+            "P;/tmp\x1f7\x07prompt",
+        );
+        yield* Deferred.await(finish);
+        const snapshot = yield* manager.open(input);
+        expect(snapshot.history).toBe("$ echo fake\r\nE12\r\nprompt");
+        expect(snapshot.commandMarks).toMatchObject([
+          { command: "printf '%s' 'test' |\ncat", cwd: input.cwd, exitCode: null, offset: -11 },
+          { command: null, cwd: "/tmp", exitCode: 7, offset: -6 },
+        ]);
+        const rerun = {
+          threadId: input.threadId,
+          terminalId: input.terminalId,
+          data: "",
+          expectedPid: process.pid,
+          rerun: { sessionGeneration: initial.sessionGeneration!, commandId: 1, promptId: 2 },
+        };
+        yield* manager
+          .write({ ...rerun, rerun: { ...rerun.rerun, sessionGeneration: "stale" } })
+          .pipe(Effect.flip);
+        expect(yield* manager.writeAuthorized(rerun, Effect.succeed(false))).toBe(false);
+        expect(process.writes).toEqual([]);
+        yield* manager.write(rerun);
+        yield* manager.write(rerun).pipe(Effect.flip);
+        expect(process.writes).toHaveLength(1);
+        expect(process.writes[0]).toContain("builtin cd -- ");
+        expect(process.writes[0]).toContain("printf");
+        expect(process.writes[0]).not.toContain("\n");
+      }),
   );
 
   it.effect("retains the original ZDOTDIR when the server was launched inside a T3 terminal", () =>

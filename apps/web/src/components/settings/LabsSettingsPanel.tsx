@@ -1,5 +1,8 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { useState } from "react";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { getClientSettings } from "~/hooks/useSettings";
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
@@ -51,6 +54,7 @@ export function LabsSettingsPanel() {
         <IncrementalPrReviewRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <TaskBudgetRow />
+        <TerminalCommandSettings />
         <RemoteBrowsingSettings />
         <MeituanIntegrationBetaRow />
       </SettingsSection>
@@ -502,5 +506,69 @@ function MeituanIntegrationBetaRow() {
         )
       }
     />
+  );
+}
+
+function TerminalCommandSettings() {
+  const searchable = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const update = useUpdateScopedSettings();
+  const [requesting, setRequesting] = useState(false);
+  const [denied, setDenied] = useState(false);
+  const enabled = settings.terminalCommandBlocksSince > 0;
+  const toggleNotifications = async (checked: boolean) => {
+    setDenied(false);
+    if (!checked) {
+      update({ terminalCommandNotifications: false });
+      return;
+    }
+    setRequesting(true);
+    const permission = await settlePromise(() => Notification.requestPermission());
+    setRequesting(false);
+    if (permission._tag === "Failure" || permission.value !== "granted") {
+      setDenied(true);
+      return;
+    }
+    if (getClientSettings().terminalCommandBlocksSince === settings.terminalCommandBlocksSince) {
+      update({ terminalCommandNotifications: true });
+    }
+  };
+  return (
+    <>
+      <SettingsRow
+        {...searchable("terminal-command-blocks")}
+        devicePreference
+        description={gt`Group new Bash and Zsh terminal output by command. Review failures in your draft or confirm a rerun in the original directory.`}
+        control={
+          <Switch
+            checked={enabled}
+            aria-label={searchable("terminal-command-blocks").title}
+            onCheckedChange={(checked) =>
+              update({ terminalCommandBlocksSince: checked ? Date.now() : 0 })
+            }
+          />
+        }
+      />
+      <SettingsRow
+        {...searchable("terminal-command-notifications")}
+        devicePreference
+        description={
+          denied ||
+          (settings.terminalCommandNotifications &&
+            (typeof Notification === "undefined" || Notification.permission !== "granted"))
+            ? gt`Allow notifications in your browser or system settings to receive command results.`
+            : gt`Notify me when a background terminal command finishes after at least 30 seconds.`
+        }
+        control={
+          <Switch
+            checked={settings.terminalCommandNotifications}
+            disabled={!enabled || requesting}
+            aria-label={searchable("terminal-command-notifications").title}
+            onCheckedChange={(checked) => void toggleNotifications(checked)}
+          />
+        }
+      />
+    </>
   );
 }

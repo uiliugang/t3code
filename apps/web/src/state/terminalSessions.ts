@@ -145,7 +145,11 @@ export interface WebTerminalSessionState extends TerminalSessionState {
   readonly errorCause?: Cause.Cause<unknown>;
 }
 
-const SESSION_KEYS = Object.keys(EMPTY_TERMINAL_SESSION_STATE) as Array<keyof TerminalSessionState>;
+const SESSION_KEYS: Array<keyof TerminalSessionState> = [
+  ...(Object.keys(EMPTY_TERMINAL_SESSION_STATE) as Array<keyof TerminalSessionState>),
+  "commandMarks",
+  "commandClockOffset",
+];
 const sameTerminalSession = (a: WebTerminalSessionState, b: WebTerminalSessionState) =>
   a.errorCause === b.errorCause && SESSION_KEYS.every((key) => a[key] === b[key]);
 
@@ -176,7 +180,11 @@ const attachedTerminalSessionFamily = Atom.family((key: string) => {
         ? get(
             terminalEnvironment.observe({
               environmentId,
-              input: { threadId: terminal.threadId, terminalId: terminal.terminalId },
+              input: {
+                threadId: terminal.threadId,
+                terminalId: terminal.terminalId,
+                ...(terminal.commandBlocks && { commandBlocks: true }),
+              },
             }),
           )
         : null;

@@ -29,6 +29,7 @@ import {
   type TerminalAttachInput,
   type TerminalAttachStreamEvent,
   type TerminalClearInput,
+  type TerminalCommandMark,
   type TerminalCloseInput,
   type TerminalEvent,
   type TerminalMetadataStreamEvent,
@@ -92,6 +93,7 @@ import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
 import type { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { CommandBlocks } from "./CommandBlocks.ts";
 import * as ProviderCliShell from "./ProviderCliShell.ts";
 import { increment, terminalSessionsTotal } from "../observability/Metrics.ts";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
@@ -349,6 +351,7 @@ interface TerminalOutputDeltaEntry {
 }
 
 interface TerminalSessionState {
+  commands?: CommandBlocks | undefined;
   processGeneration: number;
   keepOnSettle: boolean;
   stopOnSettle: boolean;
@@ -415,7 +418,7 @@ interface PersistHistoryRequest {
 }
 
 type PendingProcessEvent =
-  | { type: "output"; data: string }
+  | { type: "output"; data: string; frame?: string | undefined }
   | { type: "exit"; event: PtyAdapter.PtyExitEvent };
 
 type DrainProcessEventAction =
@@ -426,6 +429,7 @@ type DrainProcessEventAction =
       terminalId: string;
       sequence: number;
       history: BoundedTerminalHistory | null;
+      commandMark?: TerminalCommandMark | undefined;
       data: string;
     }
   | {
@@ -483,7 +487,9 @@ function snapshot(
   supportsSnapshotSequenceState = false,
   maxHistoryBytes?: number,
 ): TerminalSessionSnapshot {
+  const retained = snapshotHistory(session, supportsSnapshotSequenceState, maxHistoryBytes);
   return {
+    ...session.commands?.snapshot(retained.history.length),
     threadId: session.threadId,
     terminalId: session.terminalId,
     cwd: session.cwd,
@@ -491,7 +497,7 @@ function snapshot(
     status: session.status,
     pid: session.pid,
     supportsConditionalWrites: true,
-    ...snapshotHistory(session, supportsSnapshotSequenceState, maxHistoryBytes),
+    ...retained,
     exitCode: session.exitCode,
     exitSignal: session.exitSignal,
     label: terminalWireLabel(session),
@@ -583,6 +589,7 @@ function snapshotForAttach(
     pid: session.pid,
     supportsConditionalWrites: true,
     history: delta,
+    ...session.commands?.snapshot(DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
     exitCode: session.exitCode,
     exitSignal: session.exitSignal,
     label: terminalWireLabel(session),
@@ -598,6 +605,9 @@ function snapshotForAttach(
 
 function summary(session: TerminalSessionState): TerminalSummary {
   return {
+    ...(session.commands?.lastLongCommand
+      ? { lastLongCommand: session.commands.lastLongCommand }
+      : {}),
     threadId: session.threadId,
     terminalId: session.terminalId,
     cwd: session.cwd,
@@ -626,6 +636,20 @@ function shouldPublishTerminalMetadataEvent(event: TerminalEvent): boolean {
     case "cleared":
       return false;
   }
+}
+
+const isTerminalProcessChanged = Schema.is(TerminalProcessChangedError);
+
+function withoutCommandMarks(event: TerminalAttachStreamEvent): TerminalAttachStreamEvent {
+  if (event.type === "output" && event.commandMark) {
+    const { commandMark: _mark, ...output } = event;
+    return output;
+  }
+  if ("snapshot" in event && event.snapshot.commandMarks) {
+    const { commandMarks: _marks, commandClock: _clock, ...snapshot } = event.snapshot;
+    return { ...event, snapshot };
+  }
+  return event;
 }
 
 function terminalEventToAttachEvent(event: TerminalEvent): TerminalAttachStreamEvent {
@@ -3232,6 +3256,18 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             session.pendingHistoryControlSequence.length > 0,
           );
 
+          const previousLongCommand = session.commands?.lastLongCommand;
+          const commandMark = session.commands?.append(
+            sanitized.visibleText.length,
+            nextEvent.frame,
+          );
+          if (previousLongCommand !== session.commands?.lastLongCommand) {
+            enqueueMetadataChange({
+              type: "changed",
+              threadId: session.threadId,
+              terminalId: session.terminalId,
+            });
+          }
           return {
             type: "output",
             threadId: session.threadId,
@@ -3239,6 +3275,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             sequence: eventStamp.sequence,
             history: sanitized.visibleText.length > 0 ? session.history : null,
             data: nextEvent.data,
+            commandMark,
           } as const;
         }
 
@@ -3291,6 +3328,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           terminalId: action.terminalId,
           sequence: action.sequence,
           data: action.data,
+          ...(action.commandMark && { commandMark: action.commandMark }),
         });
         continue;
       }
@@ -3414,6 +3452,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const shellName = path.basename(executable);
     const shellEnv = { ...spawnEnv };
     let shellArgs = candidate.args ?? [];
+    delete shellEnv.T3_COMMAND_TOKEN;
+    if (
+      session.commands &&
+      options.providerShellPaths &&
+      (shellName === "zsh" || shellName === "bash")
+    ) {
+      shellEnv.T3_COMMAND_TOKEN = session.commands.token;
+    }
     if (options.providerShellPaths && shellName === "zsh") {
       shellEnv.T3CODE_ORIGINAL_ZDOTDIR =
         baseEnv.T3CODE_ORIGINAL_ZDOTDIR ?? spawnEnv.ZDOTDIR ?? spawnEnv.HOME;
@@ -3594,10 +3640,24 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               liveHistories.set(session.history, Deferred.makeUnsafe<void>());
               // onExit may replay an exit immediately; accept it before subscribing.
               session.unsubscribeData = spawnResult.process.onData((data) => {
-                if (!enqueueProcessEvent(session, processPid, { type: "output", data })) {
+                if (!session.commands) {
+                  if (
+                    enqueueProcessEvent(session, processPid, { type: "output", data }) &&
+                    eventsActivated
+                  ) {
+                    runFork(drainProcessEvents(session, processPid));
+                  }
                   return;
                 }
-                if (eventsActivated) runFork(drainProcessEvents(session, processPid));
+                let startDrain = false;
+                const enqueue = (text: string, frame?: string) => {
+                  if (
+                    enqueueProcessEvent(session, processPid, { type: "output", data: text, frame })
+                  )
+                    startDrain = true;
+                };
+                session.commands.split(data, enqueue);
+                if (eventsActivated && startDrain) runFork(drainProcessEvents(session, processPid));
               });
               session.unsubscribeExit = spawnResult.process.onExit((event) => {
                 if (!enqueueProcessEvent(session, processPid, { type: "exit", event })) {
@@ -3997,6 +4057,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         pid: null,
         history,
         sessionGeneration: nextSessionGeneration(),
+        commands: input.commandBlocks
+          ? new CommandBlocks(NodeCrypto.randomUUID(), () => clock.currentTimeMillisUnsafe())
+          : undefined,
         outputDeltas: [],
         outputDeltaHead: 0,
         outputDeltaBytes: 0,
@@ -4109,6 +4172,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
 
     if (!liveSession.process) {
+      liveSession.commands = input.commandBlocks
+        ? new CommandBlocks(NodeCrypto.randomUUID(), () => clock.currentTimeMillisUnsafe())
+        : undefined;
       yield* startSession(
         liveSession,
         {
@@ -4270,14 +4336,17 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   // Subscribe after taking the lock so contention cannot accumulate an unbounded replay.
   // Snapshot listeners run under that lock and must not block.
-  const streamSession = (
+  const streamSession = Effect.fn("terminal.streamSession")((
     input: TerminalObserveInput,
     initial: Effect.Effect<TerminalSessionSnapshot | null, TerminalError>,
-    rawListener: (event: TerminalAttachStreamEvent) => Effect.Effect<void>,
+    send: (event: TerminalAttachStreamEvent) => Effect.Effect<void>,
     registerCleanup?: (stop: () => void) => void,
     delivered?: DeliveredOutput,
   ) => {
     const { maxHistoryBytes, supportsSnapshotSequenceState } = input;
+    const rawListener = input.commandBlocks
+      ? send
+      : (event: TerminalAttachStreamEvent) => send(withoutCommandMarks(event));
     const listener =
       maxHistoryBytes === undefined
         ? rawListener
@@ -4385,7 +4454,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       (effect) => withThreadLock(input.threadId, effect),
       Effect.onError(() => Effect.sync(stop)),
     );
-  };
+  });
 
   /** Retains `viewer` and returns its release, which runs at most once. */
   const retainViewerOnce = (
@@ -4701,10 +4770,43 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         terminalPid: process.pid,
         cause,
       });
+    if (input.rerun) {
+      const { sessionGeneration, commandId, promptId } = input.rerun;
+      const commands = session.commands;
+      const replay = commands?.rerun(commandId, promptId);
+      if (!replay || !commands || sessionGeneration !== session.sessionGeneration) {
+        return yield* new TerminalProcessChangedError();
+      }
+      yield* assertValidCwd(replay.original.cwd);
+      const group = yield* foregroundProcessGroup(process.pid);
+      if (canWrite && !(yield* canWrite)) return false;
+      return yield* Effect.try({
+        try: () => {
+          if (
+            group !== process.pid ||
+            isStopped() ||
+            heldLines.has(process) ||
+            activePastes.has(process) ||
+            session.pendingProcessEventIndex < session.pendingProcessEvents.length ||
+            session.commands !== commands ||
+            sessionGeneration !== session.sessionGeneration ||
+            !commands.rerun(commandId, promptId)
+          ) {
+            throw new TerminalProcessChangedError();
+          }
+          commands.commitRerun(replay);
+          session.inputCount += 1;
+          process.write(replay.line + "\r");
+          return true;
+        },
+        catch: (cause) => (isTerminalProcessChanged(cause) ? cause : writeError(cause)),
+      });
+    }
     const writeData = (data: string, binary?: boolean) =>
       Effect.try({
         try: () => {
           session.inputCount += 1;
+          session.commands?.input(data);
           process.write(PtyAdapter.ptyInput(data, binary));
           // Without a viewer there is no delivery to compare, and a refused write must retire nothing.
           if (viewerId === undefined) session.omittedQueries = [];
@@ -4937,6 +5039,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           );
         }
         session.history.clear();
+        session.commands?.clear();
         session.pendingProcessEvents = queuedExit ? [queuedExit] : [];
         session.pendingProcessEventIndex = 0;
         const eventStamp = advanceEventSequence(session);
