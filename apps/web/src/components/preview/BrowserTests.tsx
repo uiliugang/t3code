@@ -219,7 +219,8 @@ export function ProjectTests({
     }
     return result.value;
   });
-  const refresh = useStableCallback(async (id: string | undefined = selected?.id) => {
+  const refresh = useStableCallback(async (requestedId?: string) => {
+    const id = requestedId ?? selected?.id;
     const result = await command({ kind: "list", ...(id ? { id } : {}) });
     if (result) setData(result);
   });
