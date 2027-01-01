@@ -68,7 +68,7 @@ export function bookmarkMatches(state: Snapshot) {
       [item.title, item.tags, item.note].some((field) => field.toLowerCase().includes(keyword)),
   );
 }
-export function bookmarkProjects(items: readonly MessageBookmark[]) {
+function bookmarkProjects(items: readonly MessageBookmark[]) {
   return new Map(items.map((item) => [item.source?.projectId ?? "-", item.source?.project ?? ""]));
 }
 export type BookmarkHost = {

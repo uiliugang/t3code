@@ -109,7 +109,7 @@ export function updateTrace(trace: Trace, patch: Partial<Trace>) {
 export function evidenceDigest(value: ProvenanceTurn | ProvenanceSegment) {
   return fileContentRevision(JSON.stringify(value));
 }
-export function matchesSource(citation: Citation, result: CodeProvenanceResult) {
+function matchesSource(citation: Citation, result: CodeProvenanceResult) {
   const source = citation.source;
   if (result.stale || result.revision !== citation.revision) return false;
   return "runId" in source
