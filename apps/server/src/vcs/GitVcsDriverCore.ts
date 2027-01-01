@@ -11154,8 +11154,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
 
       if (input.checkLocalBranchOnly && input.refKind === "local" && input.query) {
+        const localBranchExists = yield* branchExists(input.cwd, input.query);
+        const { gitCommonDir } = repositoryPaths;
+        // Even a refresh can reuse a recent snapshot that predates an external deletion.
+        if (!localBranchExists && listRefsEpochByCommonDir.has(gitCommonDir)) {
+          yield* invalidateListRefsSnapshots(gitCommonDir, currentListRefsGeneration(gitCommonDir));
+        }
         return {
-          localBranchExists: yield* branchExists(input.cwd, input.query),
+          localBranchExists,
           refs: [],
           isRepo: true,
           hasPrimaryRemote: false,

@@ -2833,9 +2833,21 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     const movedWorktree = path.join(cwd, "moved checkout");
     yield* initRepoWithCommit(cwd);
     yield* git(cwd, ["branch", "feature"]);
+    yield* git(cwd, ["branch", "deleted"]);
     const driver = yield* GitVcsDriver.GitVcsDriver;
     const list = driver.listRefs({ cwd, refresh: true, query: "feature" });
     yield* list;
+
+    yield* git(cwd, ["branch", "-D", "deleted"]);
+    const missing = yield* driver.listRefs({
+      cwd,
+      refKind: "local",
+      query: "deleted",
+      checkLocalBranchOnly: true,
+    });
+    assert.isFalse(missing.localBranchExists);
+    const fallback = yield* driver.listRefs({ cwd, refresh: true });
+    assert.isFalse(fallback.refs.some((ref) => ref.name === "deleted"));
 
     yield* git(cwd, ["worktree", "add", worktree, "feature"]);
     assert.equal((yield* list).refs[0]?.worktreePath, worktree);
