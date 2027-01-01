@@ -71,7 +71,7 @@ export function ParallelEditBanner({
         <ComposerBanner.Icon>
           <TriangleAlertIcon />
         </ComposerBanner.Icon>
-        <ComposerBanner.Content>
+        <ComposerBanner.Content className="@min-[560px]:basis-0">
           <span className="line-clamp-2">
             <EditSummary edit={first} />
           </span>

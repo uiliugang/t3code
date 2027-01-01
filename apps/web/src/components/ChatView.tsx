@@ -2612,6 +2612,7 @@ export default function ChatView(props: ChatViewProps) {
     refreshBeforeSend,
     onAutoEnvironmentStable,
     autoEnvironmentLabel,
+    pendingEnvironmentId,
     isEnvironmentChanging,
     readPendingEnvironmentChange,
     onEnvironmentChangeStable,
@@ -5561,6 +5562,7 @@ export default function ChatView(props: ChatViewProps) {
                                   {...(canChangeEnvironment
                                     ? { onEnvironmentChange: onEnvironmentChangeStable }
                                     : {})}
+                                  pendingEnvironmentId={pendingEnvironmentId}
                                   autoEnvironmentLabel={autoEnvironmentLabel}
                                   onAutoEnvironment={
                                     draftId &&
@@ -5728,6 +5730,7 @@ export default function ChatView(props: ChatViewProps) {
                     envLocked={workspaceLocked}
                     machineLocked={machineLocked}
                     availableEnvironments={logicalProjectEnvironments}
+                    pendingEnvironmentId={pendingEnvironmentId}
                     autoEnvironmentLabel={autoEnvironmentLabel}
                     onAutoEnvironment={
                       draftId &&

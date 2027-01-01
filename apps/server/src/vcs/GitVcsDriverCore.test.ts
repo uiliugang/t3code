@@ -2852,7 +2852,17 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     );
     assert.equal((yield* driver.listRefs(newBranchQuery)).refs[0]?.worktreePath, worktree);
 
+    const check = driver.listRefs({
+      cwd,
+      refKind: "local",
+      query: "made-outside",
+      checkLocalBranchOnly: true,
+    });
+    assert.isFalse((yield* check).localBranchExists);
     yield* git(cwd, ["branch", "made-outside"]);
+    const verified = yield* check;
+    assert.isTrue(verified.localBranchExists);
+    assert.deepStrictEqual(verified.refs, []);
     const madeOutside = yield* driver.listRefs({ cwd, refresh: true, query: "made-outside" });
     assert.deepStrictEqual(
       madeOutside.refs.map((ref) => [ref.name, ref.worktreePath]),

@@ -78,7 +78,7 @@ function BotComposerBadgeActive(props: ComposerBadgeProps) {
       ref={dockRef}
       data-bot-anchor="composer_pet"
       data-bot-composer-pet="true"
-      className="pointer-events-none absolute top-0 left-0 z-20 flex w-max"
+      className="pointer-events-none absolute top-0 left-0 z-20 flex w-max group-has-data-[composer-banner-surface=detached]/composer-surface:hidden"
     >
       {microBubble !== null ? (
         <div

@@ -11153,6 +11153,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         };
       }
 
+      if (input.checkLocalBranchOnly && input.refKind === "local" && input.query) {
+        return {
+          localBranchExists: yield* branchExists(input.cwd, input.query),
+          refs: [],
+          isRepo: true,
+          hasPrimaryRemote: false,
+          nextCursor: null,
+          totalCount: 0,
+        };
+      }
+
       // Both caches outlive a checkout made outside T3 Code, so this checkout's branch is read
       // on every call and replaces whatever the cached snapshot claims for it.
       const generation = currentListRefsGeneration(repositoryPaths.gitCommonDir);
