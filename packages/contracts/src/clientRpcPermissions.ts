@@ -21,6 +21,9 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.subscribeParallelEdits]: AuthOrchestrationReadScope,
+  [WS_METHODS.setParallelEditIgnored]: AuthOrchestrationReadScope,
+  [WS_METHODS.resolveParallelEdit]: AuthOrchestrationReadScope,
   [WS_METHODS.usageLimitLogin]: AuthProvidersManageScope,
   [WS_METHODS.serverGetAgentActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.assetsReadWorkspaceChunk]: AuthFilesystemReadScope,
@@ -230,6 +233,12 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.subscribeParallelEdits ||
+    method === WS_METHODS.setParallelEditIgnored ||
+    method === WS_METHODS.resolveParallelEdit
+  )
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
   if (
     method === WS_METHODS.verificationStart ||
     method === WS_METHODS.verificationReverify ||

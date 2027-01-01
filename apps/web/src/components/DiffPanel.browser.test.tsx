@@ -48,6 +48,7 @@ const state = vi.hoisted(() => ({
   },
   toolCallItem: null as unknown,
   config: null as unknown as Atom.Atom<null>,
+  parallelEdits: null as unknown as Atom.Atom<null>,
   status: null as unknown as ResultAtom<VcsStatusResult>,
   statusByCwd: new Map<string, ResultAtom<VcsStatusResult>>(),
   taskFolder: null as ResultAtom<unknown> | null,
@@ -80,6 +81,7 @@ vi.mock("~/state/review", () => ({
 }));
 vi.mock("~/state/vcs", () => ({
   vcsEnvironment: {
+    parallelEdits: () => state.parallelEdits,
     status: ({ input }: { input: { cwd: string } }) =>
       state.statusByCwd.get(input.cwd) ?? state.status,
     listRefs: ({ input }: { input: { refKind: "local" | "remote" } }) =>
@@ -295,6 +297,7 @@ function setup(failedBaseRef: string | null) {
   state.previews.set("main", Atom.make(AsyncResult.success(preview())));
   state.previews.set(failedBaseRef, Atom.make(AsyncResult.fail(new Error(errorMessage))));
   state.config = Atom.make(null);
+  state.parallelEdits = Atom.make(null);
   state.status = Atom.make(
     AsyncResult.success({
       isRepo: true,

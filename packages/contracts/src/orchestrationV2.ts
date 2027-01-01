@@ -688,6 +688,8 @@ export function threadRequiresMultipleRoots(
 
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
+  /** One original multi-model send, independent of any optional comparison UI. */
+  fanoutBatchId: Schema.optional(TrimmedNonEmptyString),
   id: ThreadId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
@@ -3819,6 +3821,7 @@ export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.create"),
     ...OrchestrationV2CreationFields,
+    fanoutBatchId: Schema.optional(TrimmedNonEmptyString),
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,
@@ -4862,6 +4865,7 @@ export type OrchestrationV2ArchivedShellSnapshot = typeof OrchestrationV2Archive
 
 export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   commandId: CommandId,
+  fanoutBatchId: Schema.optional(TrimmedNonEmptyString),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   threadId: Schema.optional(ThreadId),
   reuseExistingThread: Schema.optional(Schema.Boolean),

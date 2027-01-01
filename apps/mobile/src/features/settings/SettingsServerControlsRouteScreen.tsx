@@ -1163,6 +1163,25 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 </SettingsSection>
                 {!projectSelected ? <SpotlightExclusionSection /> : null}
                 {!projectSelected ? deviceStorageSection : null}
+                {!projectSelected &&
+                displayTargets.every(
+                  ({ environment }) =>
+                    environment.serverConfig.environment.capabilities.parallelEditWarnings === true,
+                ) ? (
+                  <SettingsSection title={gt`Experimental features`}>
+                    <SettingsSwitchRow
+                      icon="cube"
+                      label={gt`Parallel edit warnings`}
+                      subtitle={managedSubtitle(
+                        "parallelEditWarnings",
+                        gt`Flag files edited in other worktrees and warn when edits overlap.`,
+                      )}
+                      value={uniform("parallelEditWarnings")}
+                      disabled={disabledFor("parallelEditWarnings")}
+                      onValueChange={(value) => write({ parallelEditWarnings: value })}
+                    />
+                  </SettingsSection>
+                ) : null}
                 <SettingsSection title={t("Meituan integration")}>
                   <SettingsSwitchRow
                     icon="cube"
