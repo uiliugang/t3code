@@ -50,6 +50,7 @@ import {
   BridgedConnectionProfile,
   type ConnectionCatalogEntry,
   type ConnectionCredential,
+  DpopConnectionCredential,
 } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionCredentialStore from "./credentialStore.ts";
@@ -144,9 +145,9 @@ const makeResolverTestLayer = (input: {
       }),
     ),
   ).pipe(Layer.provideMerge(httpLayer));
-  const remoteAuthLayer = RemoteEnvironmentAuthorization.layerWithOptions().pipe(
-    Layer.provide(authDeps),
-  );
+  const remoteAuthLayer = RemoteEnvironmentAuthorization.layerWithOptions({
+    directWebSocketHeaders: "dpop",
+  }).pipe(Layer.provide(authDeps));
   return ConnectionResolver.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -446,9 +447,9 @@ describe("prepareBridgeTransport", () => {
 });
 
 describe("ConnectionResolver + RemoteEnvironmentAuthorization over SSH bridge", () => {
-  it.effect(
-    "routes descriptor and websocket-ticket requests through transport.httpClient for direct HTTP bridges",
-    () =>
+  it.effect.each(["Bearer", "DPoP"] as const)(
+    "keeps %s authentication on the inner ticket request for direct HTTP bridges",
+    (scheme) =>
       Effect.gen(function* () {
         const seenRequests: Array<{
           readonly method: string;
@@ -482,7 +483,7 @@ describe("ConnectionResolver + RemoteEnvironmentAuthorization over SSH bridge", 
             return Effect.succeed(HttpClientResponse.fromWeb(req, Response.json(hostBDescriptor)));
           }
           if (parsed.pathname === "/api/ssh-bridge/bridge_1234/api/auth/websocket-ticket/rpc") {
-            expect(auth).toBe("Bearer host-b-token");
+            expect(auth).toBe(`${scheme} host-b-token`);
             return Effect.succeed(
               HttpClientResponse.fromWeb(
                 req,
@@ -530,12 +531,21 @@ describe("ConnectionResolver + RemoteEnvironmentAuthorization over SSH bridge", 
           baseHttpClient,
           host,
           credentials: new Map([
-            [BRIDGE_CONNECTION_ID, new BearerConnectionCredential({ token: "host-b-token" })],
+            [
+              BRIDGE_CONNECTION_ID,
+              scheme === "DPoP"
+                ? new DpopConnectionCredential({
+                    accessToken: "host-b-token",
+                    expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+                  })
+                : new BearerConnectionCredential({ token: "host-b-token" }),
+            ],
           ]),
         });
 
         const prepared = yield* ConnectionResolver.ConnectionResolver.pipe(
           Effect.flatMap((resolver) => resolver.prepare(makeBridgedCatalogEntry())),
+          Effect.flatMap(ConnectionResolver.withTicket),
           Effect.provide(layer),
         );
 
@@ -549,6 +559,9 @@ describe("ConnectionResolver + RemoteEnvironmentAuthorization over SSH bridge", 
         const socketUrl = new URL(prepared.socketUrl);
         expect(socketUrl.pathname).toBe("/api/ssh-bridge/bridge_1234/ws");
         expect(socketUrl.searchParams.get("wsTicket")).toBe("ws-ticket-b");
+        expect(socketUrl.searchParams.has("dpop")).toBe(scheme === "DPoP");
+        expect(prepared.socketHeaders).toBeUndefined();
+        expect(prepared.socketUrl).not.toContain("host-b-token");
         expect(socketUrl.searchParams.get(SSH_BRIDGE_TICKET_QUERY_PARAM)).toBe("api-ticket-1");
         expect(prepared.bridgeAuth?.assetBaseUrl).toBe(
           "https://host-a.example.com/api/ssh-bridge/bridge_1234/a/asset-ticket-1",
@@ -621,6 +634,7 @@ describe("ConnectionResolver + RemoteEnvironmentAuthorization over SSH bridge", 
 
         const prepared = yield* ConnectionResolver.ConnectionResolver.pipe(
           Effect.flatMap((resolver) => resolver.prepare(makeBridgedCatalogEntry())),
+          Effect.flatMap(ConnectionResolver.withTicket),
           Effect.provide(layer),
         );
 
@@ -932,13 +946,9 @@ describe("Noise-bridged device hub and preview tunnel auth", () => {
           const hostStatus =
             yield* Ref.make<EnvironmentSupervisor.BridgeHostAvailability>("connecting");
           const connectCalls = yield* Ref.make(0);
-          const connectedAttempt = yield* Deferred.make<void>();
           const driver = ConnectionDriver.ConnectionDriver.of({
             connect: () =>
-              Ref.update(connectCalls, (count) => count + 1).pipe(
-                Effect.andThen(Deferred.succeed(connectedAttempt, undefined)),
-                Effect.andThen(Effect.never),
-              ),
+              Ref.update(connectCalls, (count) => count + 1).pipe(Effect.andThen(Effect.never)),
             preflight: () => Effect.succeed("unchecked"),
             checkHost: () => Effect.succeed("unchecked"),
           });
@@ -984,6 +994,7 @@ describe("Noise-bridged device hub and preview tunnel auth", () => {
           );
           expect(Option.isSome(initialWaiting)).toBe(true);
           if (Option.isSome(initialWaiting)) {
+            expect(initialWaiting.value.waitingForBridgeHost).toBe("Host A");
             expect(initialWaiting.value.attempt).toBe(1);
             expect(initialWaiting.value.retryAt).toBeNull();
             expect(initialWaiting.value.lastFailure?.reason).toBe("remote-unavailable");
@@ -992,6 +1003,15 @@ describe("Noise-bridged device hub and preview tunnel auth", () => {
             );
           }
 
+          // A missed host-ready notification must not cost a full 15 s recheck.
+          yield* TestClock.adjust(0);
+          yield* Ref.set(hostStatus, "live");
+          yield* TestClock.adjust("1 second");
+          expect(yield* Ref.get(connectCalls)).toBe(1);
+          yield* supervisor.disconnect;
+          yield* Ref.set(hostStatus, "connecting");
+          yield* Ref.set(connectCalls, 0);
+          yield* supervisor.connect;
           // Advancing past normal backoff delays must not dial the driver while Host A is down.
           yield* TestClock.adjust("10 seconds");
           expect(yield* Ref.get(connectCalls)).toBe(0);
@@ -1008,7 +1028,7 @@ describe("Noise-bridged device hub and preview tunnel auth", () => {
           // Once Host A connects and watchBridgedHosts wakes Host B, it dials immediately.
           yield* Ref.set(hostStatus, "live");
           yield* supervisor.retryNow;
-          yield* Deferred.await(connectedAttempt);
+          yield* TestClock.adjust(0);
           expect(yield* Ref.get(connectCalls)).toBe(1);
 
           // A mixed entry with a direct route must not pause when the bridge host is unavailable.

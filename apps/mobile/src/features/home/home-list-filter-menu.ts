@@ -25,7 +25,19 @@ export interface HomeListFilterMenuEnvironment {
   readonly icon?: (typeof ENVIRONMENT_MACHINE_SYMBOLS)[EnvironmentMachineKind];
   readonly displayUrl?: string;
   readonly connectionState?: WorkspaceEnvironment["connectionState"];
+  readonly waitingForBridgeHost?: string;
+  readonly awaitingApproval?: true;
   readonly isPinned?: boolean;
+}
+
+export function environmentTone(environment: HomeListFilterMenuEnvironment, appReturning: boolean) {
+  const phase = environment.connectionState;
+  if (phase === "connected") return "online";
+  if (environment.awaitingApproval) return "pending";
+  if (phase === "connecting" || phase === "reconnecting") {
+    return appReturning ? "quiet" : "pending";
+  }
+  return "offline";
 }
 
 export function homeListFilterEnvironments(
@@ -48,6 +60,10 @@ export function homeListFilterEnvironments(
             : {}),
           displayUrl: environment.displayUrl || undefined,
           connectionState: environment.connectionState,
+          ...(environment.waitingForBridgeHost !== undefined
+            ? { waitingForBridgeHost: environment.waitingForBridgeHost }
+            : {}),
+          ...(environment.awaitingApproval ? { awaitingApproval: true as const } : {}),
           isPinned: environment.isPinned,
         })),
       Order.mapInput(Order.String, (environment: { readonly label: string }) => environment.label),

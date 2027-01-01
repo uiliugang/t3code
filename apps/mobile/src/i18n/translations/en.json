@@ -19,6 +19,7 @@
   "004a7c346792b455": ["Can't reach ", ["environment"]],
   "004b2b37fbbf025e": ["Managed by ", ["organization"], "."],
   "005e771fb11f4598": "Enable Bot on a connected environment in Bot settings.",
+  "0d1123972537dc36": "The network changed during connection setup.",
   "c119b623b1a65a26": "No Bot environments shown",
   "6abc7de9b705ff10": "Your current environment filter hides all environments with Bot enabled.",
   "0065f3caf86e60a1": "Could not prepare voice transcription.",

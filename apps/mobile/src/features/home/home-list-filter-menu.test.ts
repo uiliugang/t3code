@@ -2,7 +2,11 @@ import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
 import type { WorkspaceEnvironment } from "../../state/workspaceModel";
-import { homeListFilterEnvironments, homeAddProjectTarget } from "./home-list-filter-menu";
+import {
+  environmentTone,
+  homeListFilterEnvironments,
+  homeAddProjectTarget,
+} from "./home-list-filter-menu";
 
 function environment(
   environmentId: string,
@@ -82,4 +86,21 @@ it("maps environment machine kinds to symbols and falls back to server", () => {
     { environmentId: laptop, icon: "laptopcomputer" },
     { environmentId: unknown, icon: "server.rack" },
   ]);
+});
+
+it("keeps a recovering bridge distinct from an offline machine and surfaces approval immediately", () => {
+  const [bridge, offline, approval] = homeListFilterEnvironments([
+    {
+      ...environment("a", "A", true),
+      connectionState: "reconnecting",
+      waitingForBridgeHost: "Laptop",
+    },
+    { ...environment("b", "B", true), connectionState: "offline" },
+    { ...environment("c", "C", true), connectionState: "reconnecting", awaitingApproval: true },
+  ]);
+  expect(bridge!.waitingForBridgeHost).toBe("Laptop");
+  expect(environmentTone(bridge!, true)).toBe("quiet");
+  expect(environmentTone(bridge!, false)).toBe("pending");
+  expect(environmentTone(offline!, true)).toBe("offline");
+  expect(environmentTone(approval!, true)).toBe("pending");
 });
