@@ -35,6 +35,7 @@ import {
   type WorkItemDraft,
   type WorkItemDraftInput,
   VerificationAttempt,
+  type VerificationError,
   type VerificationRunId,
 } from "@t3tools/contracts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
@@ -123,6 +124,7 @@ export class WorkItemService extends Context.Service<
       expectedRunVersion: number;
       attempt: VerificationAttempt;
       lastAttempt?: VerificationAttempt;
+      authorizeParallel?: Effect.Effect<void, VerificationError>;
       status: "passed" | "failed";
     }) => Effect.Effect<VerificationStore.StoredRun, WorkItemError>;
     readonly requestVerificationStop: (input: {
@@ -1508,7 +1510,15 @@ const make = Effect.gen(function* () {
 
   const finishVerification: WorkItemService["Service"]["finishVerification"] = Effect.fn(
     "WorkItemService.finishVerification",
-  )(function* ({ workItemId, runId, expectedRunVersion, attempt, lastAttempt, status }) {
+  )(function* ({
+    workItemId,
+    runId,
+    expectedRunVersion,
+    attempt,
+    lastAttempt,
+    status,
+    authorizeParallel,
+  }) {
     const item = yield* readItem(workItemId);
     const run = yield* verificationStore.getRun(runId);
     if (
@@ -1580,6 +1590,28 @@ const make = Effect.gen(function* () {
         !sameAttempt(recordedCandidate, attempt))
     )
       return yield* verificationConflict();
+    if (run.parallelStrategy && passed) {
+      if (!authorizeParallel) return yield* verificationConflict();
+      const authorization = yield* Effect.result(authorizeParallel);
+      if (
+        authorization._tag === "Failure" &&
+        authorization.failure.reasonCode !== "approval_revoked"
+      )
+        return yield* authorization.failure;
+      if (run.latestReasonCode === "approval_revoked" || authorization._tag === "Failure") {
+        yield* registerTrackCleanups(
+          run,
+          yield* verificationStore.listTracks(runId),
+          new Set(),
+        ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+        return yield* verificationStore.transitionRun({
+          runId,
+          expectedVersion: expectedRunVersion,
+          expectedStatus: "finalizing",
+          patch: { status: "failed", endedAt: now, latestReasonCode: "approval_revoked" },
+        });
+      }
+    }
     let reverifiedTrackId: string | undefined;
     if (passed && run.mode === "verify_only" && run.parentRunId) {
       const parent = yield* verificationStore.getRun(run.parentRunId);

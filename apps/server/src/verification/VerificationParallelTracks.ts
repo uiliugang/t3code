@@ -349,6 +349,8 @@ export const make = Effect.fn("VerificationParallelTracks.make")(function* (
                   status: passed ? "passed" : retry ? "queued" : "failed",
                   endedAt: retry ? null : endedAt,
                 });
+                if (completed.reasonCode === "approval_revoked")
+                  return { status: "finalizing" as const, latestReasonCode: completed.reasonCode };
                 if (passed && run.parallelStrategy === "first_pass")
                   return {
                     status: "finalizing" as const,
@@ -391,8 +393,11 @@ export const make = Effect.fn("VerificationParallelTracks.make")(function* (
         expectedRunVersion: retired.version,
         attempt,
         status: "passed",
+        authorizeParallel: checks.authorize(run.projectId, run.frozenSpec),
       })
       .pipe(Effect.mapError(failure));
+    if (finished.status === "failed")
+      yield* workspaces.reclaimPendingCleanups(run.id).pipe(Effect.ignore);
     return yield* changed(finished);
   });
   const drive = Effect.fn("VerificationParallelTracks.drive")(function* (

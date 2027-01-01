@@ -5544,7 +5544,7 @@ it.effect(
   },
 );
 describe("verification execution", () => {
-  type Race = "all_complete" | "first_pass" | "cancel" | "spec_changed" | "budget";
+  type Race = "revoked" | "all_complete" | "first_pass" | "cancel" | "spec_changed" | "budget";
   type Mode = "single" | "combined" | "split" | "blind";
   type Scenario = "target" | "budget" | "none" | "blocked" | "wall";
   const runVerificationFixture = (mode: Mode, optimize?: Scenario, race?: Race) => () =>
@@ -5844,7 +5844,13 @@ describe("verification execution", () => {
             }),
         }),
         Layer.succeed(Approvals.VerificationCommandApprovals, {
-          isApproved: () => Effect.succeed(true),
+          isApproved: () =>
+            race !== "revoked"
+              ? Effect.succeed(true)
+              : database`SELECT id FROM verification_runs WHERE status = 'finalizing'`.pipe(
+                  Effect.map((rows) => rows.length === 0),
+                  Effect.orDie,
+                ),
           listApprovedForProject: () => Effect.succeed([]),
         }),
         Layer.succeed(ThreadLaunch.ThreadLaunchService, {
@@ -6363,6 +6369,13 @@ describe("verification execution", () => {
             yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind = 'temp_check_dir'`,
           );
           assert.isUndefined(yield* store.getActiveRunForWorkItem(item.id));
+          if (race === "revoked") {
+            assert.equal(result.status, "failed");
+            assert.equal(result.latestReasonCode, "approval_revoked");
+            assert.isNull((yield* service.get(item.id)).submission);
+            assert.isEmpty([...sessions.keys()]);
+            return;
+          }
           assert.sameMembers(
             [...sessions.keys()],
             result
@@ -6723,9 +6736,15 @@ describe("verification execution", () => {
       ),
       Effect.scoped,
     );
-  it.live.each(["first_pass", "all_complete", "budget", "cancel", "spec_changed"] as const)(
-    "parallel verification %s",
-    (race) => runVerificationFixture("single", undefined, race)(),
+  it.live.each([
+    "first_pass",
+    "all_complete",
+    "revoked",
+    "budget",
+    "cancel",
+    "spec_changed",
+  ] as const)("parallel verification %s", (race) =>
+    runVerificationFixture("single", undefined, race)(),
   );
   it.live(
     "isolates blind reviews, reworks findings, rechecks and interrupts an outstanding review",
