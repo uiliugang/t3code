@@ -7259,7 +7259,11 @@ it.live(
           action: "resume",
         });
         const passed = yield* settled(prepPaused.id);
-        assert.equal(passed.status, "passed");
+        assert.equal(
+          passed.status,
+          "passed",
+          JSON.stringify([passed.latestReasonCode, passed.pauseMessage]),
+        );
         assert.isNull((yield* store.getAttempt(passed.verifiedAttemptId!))?.decisionMessage);
         assert.equal(sentMessageIds.length, 2);
         assert.isTrue(sentMessageIds[1]!.endsWith(":r1"));
