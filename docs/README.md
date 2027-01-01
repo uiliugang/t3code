@@ -70,3 +70,4 @@ anything.
 - [04 · Observability](./operations/04_observability.md)
 - [05 · Relay observability](./operations/05_relay-observability.md)
 - [Mobile showcase screenshots](./operations/mobile-app-store-screenshots.md)
+- [Web and Android manual test cases (简体中文)](./operations/web-android-test-cases.md)
