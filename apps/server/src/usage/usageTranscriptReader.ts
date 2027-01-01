@@ -79,11 +79,38 @@ function fnv1a(buffer: Buffer): number {
   return hash >>> 0;
 }
 
+export function makeTranscriptDirectoryCache() {
+  const directories = new Map<
+    string,
+    {
+      stamp: string;
+      checkedAt: number;
+      entries: readonly NodeFS.Dirent[];
+    }
+  >();
+  return async (dir: string, now: number, reuse: boolean) => {
+    const stats = await statFile(dir);
+    const stamp = `${stats.dev}:${stats.ino}:${stats.mtimeMs}:${stats.ctimeMs}`;
+    const saved = directories.get(dir);
+    // Appends do not change directory timestamps. Cache names only and still stat each file.
+    if (reuse && saved?.stamp === stamp && now - saved.checkedAt < 15 * 60_000) {
+      return saved.entries;
+    }
+    const entries = await NodeFSP.readdir(dir, { withFileTypes: true });
+    if (directories.size >= 4096) directories.clear();
+    directories.set(dir, { stamp, checkedAt: now, entries });
+    return entries;
+  };
+}
+
 /** Skips Grok logs without usage; preserves readdir order for first-seen deduplication. */
 export async function listTranscriptFiles(
   root: string,
   sinceMs: number,
-  options?: { readonly fileName?: string },
+  options?: {
+    readonly fileName?: string;
+    readonly readDirectory?: (dir: string) => Promise<readonly NodeFS.Dirent[]>;
+  },
 ): Promise<{
   readonly files: readonly TranscriptFile[];
   readonly walked: readonly string[];
@@ -99,7 +126,8 @@ export async function listTranscriptFiles(
     else await new Promise<void>((resume) => waiting.push(resume));
     let entries;
     try {
-      entries = await NodeFSP.readdir(dir, { withFileTypes: true });
+      entries = await (options?.readDirectory?.(dir) ??
+        NodeFSP.readdir(dir, { withFileTypes: true }));
     } catch {
       failedPaths += 1;
       return [];

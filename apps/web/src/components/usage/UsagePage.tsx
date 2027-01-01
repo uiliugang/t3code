@@ -86,6 +86,7 @@ import type { UsageAccessPrompt } from "@t3tools/client-runtime/state/usage-acce
 import { UsageAccessQuestion } from "./UsageAccessDialog";
 import { UsageLimitsSection } from "./UsageLimits";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
+import { UsageDateRange } from "./UsageDateRange";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
@@ -197,7 +198,10 @@ export function UsagePage() {
     });
     return shortcut ? gt`${{ label: m(option.label) }} (${{ shortcut }})` : m(option.label);
   };
-  const [windowSelection, setWindowSelection] = useState(() => ({
+  const [windowSelection, setWindowSelection] = useState<{
+    days: UsagePagePreferences["windowDays"] | null;
+    window: UsageSummaryInput;
+  }>(() => ({
     days: preferences.windowDays,
     window: makeWindow(
       preferences.windowDays,
@@ -360,7 +364,10 @@ export function UsagePage() {
       });
       return;
     }
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow =
+      windowDays === null
+        ? window
+        : makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
@@ -419,6 +426,14 @@ export function UsagePage() {
         <T>Usage</T>
       </h1>
       <div className="flex shrink-0 items-center justify-end gap-1 py-1.5 pe-2 sm:order-last sm:py-0 sm:pe-0">
+        {!showingLimits && (
+          <UsageDateRange
+            window={window}
+            active={windowDays === null}
+            disabled={awaitingAccess}
+            onApply={(range) => setWindowSelection({ days: null, window: range })}
+          />
+        )}
         {metric === "cost" && !awaitingAccess ? (
           <Button size="compact" variant="outline" onClick={() => setPriceDialog({})}>
             <SlidersHorizontalIcon aria-hidden />
@@ -478,7 +493,7 @@ export function UsagePage() {
               aria-label={t("Usage period")}
               variant="segmented"
               disabled={awaitingAccess}
-              value={[String(windowDays)]}
+              value={windowDays === null ? [] : [String(windowDays)]}
               onValueChange={(next) => {
                 const value = next[0];
                 if (value) selectWindow(Number(value));
@@ -511,7 +526,7 @@ export function UsagePage() {
           {showingLimits ? null : (
             <Select
               disabled={awaitingAccess}
-              value={String(windowDays)}
+              value={windowDays === null ? null : String(windowDays)}
               onValueChange={(value) => selectWindow(Number(value))}
             >
               <SelectTrigger
@@ -520,7 +535,7 @@ export function UsagePage() {
                 variant="ghost"
                 className="w-auto min-w-0"
               >
-                <SelectValue>{windowOptionLabel && m(windowOptionLabel)}</SelectValue>
+                <SelectValue>{windowOptionLabel ? m(windowOptionLabel) : gt`Custom`}</SelectValue>
               </SelectTrigger>
               <SelectPopup align="end" alignItemWithTrigger={false}>
                 {WINDOW_OPTIONS.map((option) => (
@@ -863,16 +878,27 @@ function UsageOverview({
         </div>
 
         <div className="flex min-w-0 flex-col gap-3">
-          <h2 className="text-sm font-medium text-foreground">
-            {shownHourly
-              ? metric === "tokens"
-                ? gt`Hourly processed tokens`
-                : gt`Hourly cost`
-              : metric === "tokens"
-                ? gt`Daily processed tokens`
-                : gt`Daily cost`}
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <h2 className="text-sm font-medium text-foreground">
+              {shownHourly
+                ? metric === "tokens"
+                  ? gt`Hourly processed tokens`
+                  : gt`Hourly cost`
+                : metric === "tokens"
+                  ? gt`Daily processed tokens`
+                  : gt`Daily cost`}
+            </h2>
+            {!shownHourly && (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {shownWindow.sinceDay === shownWindow.untilDay
+                  ? shownWindow.sinceDay
+                  : gt`${{ start: shownWindow.sinceDay }} to ${{ end: shownWindow.untilDay }}`}
+              </span>
+            )}
+          </div>
           <UsageProviderChart
+            key={`${shownWindow.sinceDay}/${shownWindow.untilDay}`}
+            showDailyTrend
             providers={activeProviders}
             providerOrder={orderedProviders}
             loadingProviders={chartLoadingProviders}
