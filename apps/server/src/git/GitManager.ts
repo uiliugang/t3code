@@ -483,6 +483,7 @@ interface SharedPrLookupGitReads {
   readonly remoteUrls: Map<string, RememberedPrLookupValue>;
   // Remote URLs read fresh for this confirmation, reusable until this scope calls the host.
   readonly prefetchedRemoteUrls: Map<string, RememberedPrLookupValue> | undefined;
+  readonly prefetchedProviderQuerySeq: number | undefined;
   readonly remoteTrackingRemotesByBranch: Map<string, ReadonlyArray<string>>;
   readonly targetsRemotes: Map<string, boolean>;
 }
@@ -2276,6 +2277,7 @@ export const make = Effect.gen(function* () {
     handoff:
       | (Pick<SharedPrLookupGitReads, "configValues" | "remoteUrls"> & {
           readonly prefetchedRemoteUrls?: Map<string, RememberedPrLookupValue>;
+          readonly prefetchedProviderQuerySeq?: number;
         })
       | undefined,
     freshGitState = false,
@@ -2295,6 +2297,7 @@ export const make = Effect.gen(function* () {
         configValues: handoff?.configValues ?? new Map(),
         remoteUrls: handoff?.remoteUrls ?? new Map(),
         prefetchedRemoteUrls: handoff?.prefetchedRemoteUrls,
+        prefetchedProviderQuerySeq: handoff?.prefetchedProviderQuerySeq,
         remoteTrackingRemotesByBranch: new Map(),
         targetsRemotes: new Map(),
       };
@@ -2869,6 +2872,7 @@ export const make = Effect.gen(function* () {
       }),
     );
   const freshUnpublishedEntriesByReads = new WeakMap<object, WeakSet<object>>();
+  let nextPrLookupProviderQuerySeq = 0;
   const prLookupCache = yield* Cache.makeWith(
     (key: string) => {
       const [
@@ -2909,6 +2913,7 @@ export const make = Effect.gen(function* () {
               headContext,
               headSha: null as string | null,
               queriedProvider: false,
+              providerQuerySeq: 0,
               unpublished: false,
               ttlMs: undefined,
               stale: false,
@@ -2925,6 +2930,7 @@ export const make = Effect.gen(function* () {
               headContext,
               headSha: null as string | null,
               queriedProvider: false,
+              providerQuerySeq: 0,
               unpublished: true,
               ttlMs: undefined,
               stale: false,
@@ -2950,6 +2956,7 @@ export const make = Effect.gen(function* () {
             headContext,
             details.defaultBranch,
           );
+          const providerQuerySeq = ++nextPrLookupProviderQuerySeq;
           if (latest !== null && !stale) yield* noteLookupState(latest);
           if (!stale) yield* trackBranchKeys(headContext.headBranch);
           return {
@@ -2957,6 +2964,7 @@ export const make = Effect.gen(function* () {
             headContext,
             headSha,
             queriedProvider: true,
+            providerQuerySeq,
             unpublished: false,
             ttlMs,
             stale,
@@ -2993,19 +3001,29 @@ export const make = Effect.gen(function* () {
   );
   const getPrLookup = (key: string) =>
     detachStackFrame(
-      Cache.get(prLookupCache, key).pipe(
-        Effect.tap((entry) =>
-          entry.queriedProvider
-            ? Effect.flatMap(prLookupGitReads, (shared) =>
-                Effect.sync(() => {
-                  if (shared !== null && isActivePrLookupGitReads(shared, shared.cwd)) {
-                    shared.queriedProvider = true;
-                  }
-                }),
-              )
-            : Effect.void,
-        ),
-      ),
+      Effect.suspend(() => {
+        const beforeSeq = nextPrLookupProviderQuerySeq;
+        return Cache.get(prLookupCache, key).pipe(
+          Effect.tap((entry) =>
+            entry.queriedProvider
+              ? Effect.flatMap(prLookupGitReads, (shared) =>
+                  Effect.sync(() => {
+                    if (shared !== null && isActivePrLookupGitReads(shared, shared.cwd)) {
+                      shared.queriedProvider = true;
+                      if (
+                        entry.providerQuerySeq > beforeSeq ||
+                        (shared.prefetchedProviderQuerySeq !== undefined &&
+                          entry.providerQuerySeq > shared.prefetchedProviderQuerySeq)
+                      ) {
+                        shared.providerQueriedInScope = true;
+                      }
+                    }
+                  }),
+                )
+              : Effect.void,
+          ),
+        );
+      }),
     );
   const commitPullRequestRemoteRefsCache = yield* Cache.makeWith(
     (key: string) =>
@@ -3567,6 +3585,7 @@ export const make = Effect.gen(function* () {
         configValues: new Map(),
         remoteUrls: new Map(),
         prefetchedRemoteUrls: undefined,
+        prefetchedProviderQuerySeq: undefined,
         remoteTrackingRemotesByBranch: new Map(),
         targetsRemotes: new Map(),
       };
@@ -5981,6 +6000,7 @@ export const make = Effect.gen(function* () {
   ) {
     const stateScope = yield* resolvePrLookupStateScope(cacheCwd);
     const epoch = prLookupEpoch(cacheCwd, stateScope);
+    const providerQuerySeq = nextPrLookupProviderQuerySeq;
     const remoteUrlsReadAtMs = yield* Clock.currentTimeMillis;
     const [branchRef, remoteUrls] = yield* Effect.all(
       [
@@ -6003,6 +6023,7 @@ export const make = Effect.gen(function* () {
       remoteUrlsReadAtMs,
       stateScope,
       epoch,
+      providerQuerySeq,
     };
   });
   // A fresh identity check, which confirms terminal results, must read git itself.
@@ -6014,6 +6035,7 @@ export const make = Effect.gen(function* () {
       readonly freshGitState: boolean;
       readonly refresh?: boolean;
       readonly prefetchedRemoteUrls?: Map<string, RememberedPrLookupValue> | undefined;
+      readonly prefetchedProviderQuerySeq?: number | undefined;
     },
   ) => {
     const withBypass = <X, Y, Z>(inner: Effect.Effect<X, Y, Z>) =>
@@ -6030,6 +6052,9 @@ export const make = Effect.gen(function* () {
             configValues: new Map<string, RememberedPrLookupValue>(),
             remoteUrls: options.prefetchedRemoteUrls,
             prefetchedRemoteUrls: options.prefetchedRemoteUrls,
+            ...(options.prefetchedProviderQuerySeq === undefined
+              ? {}
+              : { prefetchedProviderQuerySeq: options.prefetchedProviderQuerySeq }),
           };
     return openPrLookupGitReads(withBypass(effect), cacheCwd, handoff, true);
   };
@@ -6045,6 +6070,7 @@ export const make = Effect.gen(function* () {
       readonly includeHeadRepository?: boolean | undefined;
       readonly prefetchedBranchRef?: string | null | undefined;
       readonly prefetchedRemoteUrls?: Map<string, RememberedPrLookupValue> | undefined;
+      readonly prefetchedProviderQuerySeq?: number | undefined;
     },
   ) {
     const remember = <E>(key: string, read: Effect.Effect<string | null, E>) =>
@@ -6415,6 +6441,7 @@ export const make = Effect.gen(function* () {
       ...(prefetchedReadsCurrent()
         ? {
             prefetchedBranchRef: fingerprintRead.branchRef,
+            prefetchedProviderQuerySeq: fingerprintRead.providerQuerySeq,
             ...(prefetchedRemoteUrls === undefined ? {} : { prefetchedRemoteUrls }),
           }
         : {}),

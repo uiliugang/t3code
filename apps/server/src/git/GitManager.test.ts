@@ -1870,6 +1870,75 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect(
+    "re-reads git identity when a provider query completes during settled branch PR confirmation",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        yield* runGit(repoDir, ["remote", "set-head", "origin", "main"]);
+        const branch = "feature/settled-provider-finish";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:old-owner/old-repository.git",
+          remoteDir,
+        );
+        const merged: FakeChangeRequest = {
+          number: 1,
+          title: "Settled",
+          url: "https://github.com/old-owner/old-repository/pull/1",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "merged",
+          updatedAt: "2026-04-07T15:00:00Z",
+        };
+        const confirmRemoteReached = yield* Deferred.make<void>();
+        const releaseConfirmRemote = yield* Deferred.make<void>();
+        let remoteSpawns = 0;
+        const { manager, providerCalls } = yield* makeManager({
+          gitSpawnGate: {
+            matches: (args) => {
+              if (args.length !== 1 || args[0] !== "remote") return false;
+              remoteSpawns += 1;
+              return remoteSpawns === 2;
+            },
+            reached: confirmRemoteReached,
+            release: releaseConfirmRemote,
+            beforeSpawn: true,
+          },
+          providerScenario: {
+            prListSequence: [[merged], [merged], []],
+          },
+        });
+        const lookup = yield* manager
+          .branchPullRequest({ cwd: repoDir, branch })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(confirmRemoteReached);
+        // Replace the cached provider result while confirmation is paused before reading remotes.
+        expect(
+          yield* manager.branchPullRequest(
+            { cwd: repoDir, branch },
+            { refresh: true, confirmTerminal: false },
+          ),
+        ).toMatchObject({ number: 1, state: "merged" });
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:new-owner/new-repository.git",
+          remoteDir,
+        );
+        yield* Deferred.succeed(releaseConfirmRemote, undefined);
+        expect(yield* Fiber.join(lookup)).toBeNull();
+        expect(listed(providerCalls)).toHaveLength(3);
+      }),
+  );
+
   it.effect("caches a branch without a PR for 15 minutes while its headSha is unchanged", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
