@@ -2834,7 +2834,11 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     yield* initRepoWithCommit(cwd);
     yield* git(cwd, ["branch", "feature"]);
     yield* git(cwd, ["branch", "deleted"]);
-    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const { spawner, release, fullReads } = yield* makeGatedFullRefsSpawner();
+    yield* Deferred.succeed(release, undefined);
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
     const list = driver.listRefs({ cwd, refresh: true, query: "feature" });
     yield* list;
 
@@ -2864,6 +2868,7 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     );
     assert.equal((yield* driver.listRefs(newBranchQuery)).refs[0]?.worktreePath, worktree);
 
+    const readsBeforeCheck = fullReads();
     const check = driver.listRefs({
       cwd,
       refKind: "local",
@@ -2876,6 +2881,7 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     assert.isTrue(verified.localBranchExists);
     assert.deepStrictEqual(verified.refs, []);
     const madeOutside = yield* driver.listRefs({ cwd, refresh: true, query: "made-outside" });
+    assert.equal(fullReads(), readsBeforeCheck);
     assert.deepStrictEqual(
       madeOutside.refs.map((ref) => [ref.name, ref.worktreePath]),
       [["made-outside", null]],
