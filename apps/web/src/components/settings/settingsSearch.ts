@@ -776,6 +776,13 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("remote browsing phone approval preview tunnel intranet")],
   },
   {
+    id: "parallel-edit-warnings",
+    title: msg("Parallel edit warnings"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: ["worktree diff overlap conflict 并行修改 冲突 差异 重叠"],
+  },
+  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
@@ -2436,7 +2443,12 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "remote-browsing", "meituan-integration-beta"],
+    rows: [
+      "thread-popout-windows",
+      "remote-browsing",
+      "parallel-edit-warnings",
+      "meituan-integration-beta",
+    ],
   },
   about: {
     title: msg("App"),

@@ -1,6 +1,11 @@
 import { useGT, useMessages } from "gt-react-native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { Button } from "../../components/ui/Button";
-import { AuthSettingsWriteScope, type ServerSettingsPatch } from "@t3tools/contracts";
+import {
+  AuthSettingsWriteScope,
+  type EnvironmentId,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { AutoSettleDaysField } from "./components/AutoSettleDaysField";
 import { useAtomValue } from "@effect/atom-react";
@@ -13,6 +18,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "./components/SettingsSection";
+import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { planAutoSettleSettingsSync, type AutoSettleSettings } from "./autoSettleSettingsSync";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -20,10 +26,104 @@ import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import {
   managedSettingReason,
   resolveMobileSettingsTargets,
+  THREAD_DEFAULT_LABELS,
+  threadDefaultsScopeKey,
   uniformMobileSetting,
+  type ScopedMobileSettingsTarget,
+  type ThreadDefaultKey,
 } from "./settings-scoped-server";
+import { useThreadDefaultModels } from "./useThreadDefaultModels";
 
 const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterDays ?? 7;
+
+export function ThreadDefaultRows(props: {
+  readonly targets: readonly ScopedMobileSettingsTarget[];
+  readonly projectSelected: boolean;
+  readonly writable: ReadonlySet<EnvironmentId>;
+  readonly pending: boolean;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigation = useNavigation();
+  const { targets, projectSelected } = props;
+  const unsupported =
+    projectSelected &&
+    targets.some(
+      ({ environment }) =>
+        environment.serverConfig.environment.capabilities.projectSettingsOverrides !== true,
+    );
+  const mixed = gt({ context: "values differ across targets" })`Mixed`;
+  const { model, unavailable } = useThreadDefaultModels(targets);
+  const selection = model?.saved && model.effective;
+  const instructions = uniformMobileSetting(targets, "threadTitleInstructions");
+  const folder = uniformMobileSetting(targets, "addProjectBaseDirectory");
+  const readOnly = targets.filter(
+    ({ environment }) => !props.writable.has(environment.environmentId),
+  );
+  const managed = managedSettingReason(targets, Object.keys(THREAD_DEFAULT_LABELS), m);
+  const disabled = (key: ThreadDefaultKey) =>
+    props.pending ||
+    readOnly.length > 0 ||
+    unsupported ||
+    !!managedSettingReason(targets, [key], m);
+  const edit = (setting: ThreadDefaultKey) => {
+    navigation.dispatch(
+      StackActions.push("SettingsThreadDefault", {
+        setting,
+        scopeKey: threadDefaultsScopeKey(targets),
+      }),
+    );
+  };
+  return (
+    <SettingsSection
+      title={gt`Thread defaults`}
+      separated
+      problem={
+        unavailable ? gt`Default model unavailable on ${{ environments: unavailable }}.` : undefined
+      }
+      footer={
+        unsupported
+          ? gt`Update the selected environments to use project overrides.`
+          : readOnly.length > 0
+            ? gt`Read-only: ${{ environments: readOnly.map(({ environment }) => environment.label).join(", ") }}`
+            : (managed ??
+              (projectSelected
+                ? gt`The base folder belongs to the environment. Select All projects to change it.`
+                : undefined))
+      }
+    >
+      <SettingsRow
+        icon="brain"
+        label={m(THREAD_DEFAULT_LABELS.defaultModelSelection)}
+        valuePosition="below"
+        value={
+          !model
+            ? mixed
+            : selection
+              ? `${selection.instanceId} · ${selection.model}`
+              : gt`Automatic`
+        }
+        disabled={disabled("defaultModelSelection")}
+        onPress={() => edit("defaultModelSelection")}
+      />
+      <SettingsRow
+        icon="textformat"
+        label={m(THREAD_DEFAULT_LABELS.threadTitleInstructions)}
+        value={instructions === null ? mixed : instructions ? gt`Custom` : gt`None`}
+        disabled={disabled("threadTitleInstructions")}
+        onPress={() => edit("threadTitleInstructions")}
+      />
+      <SettingsRow
+        icon="folder"
+        label={m(THREAD_DEFAULT_LABELS.addProjectBaseDirectory)}
+        valuePosition="below"
+        value={folder === null ? mixed : folder || "~/"}
+        disabled={projectSelected || disabled("addProjectBaseDirectory")}
+        onPress={() => edit("addProjectBaseDirectory")}
+      />
+    </SettingsSection>
+  );
+}
 
 /**
  * Usage-limit and auto-settle rows. The Threads page owns their writes, so they share its queue

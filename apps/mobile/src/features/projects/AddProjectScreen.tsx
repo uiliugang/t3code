@@ -121,6 +121,7 @@ import {
   threadHasUnsentDraft,
   retargetSavedNewTaskDraft,
   setComposerDraftText,
+  useDraftEnvironmentLock,
   waitForComposerDraftsLoaded,
   waitForHandoffLocalWork,
 } from "../../state/use-composer-drafts";
@@ -483,6 +484,12 @@ function useBrowsePathInput(
 function useEnvironmentOptions(
   selectedEnvironmentId: EnvironmentId | null = null,
 ): ReadonlyArray<EnvironmentOption> {
+  const navigation = useNavigation();
+  const chooserDraft = chooserDraftKey(
+    navigation.getState()?.routes ?? [],
+    (flowKey) => readNewTaskFlowState(flowKey).draftKey,
+  );
+  const { lockedEnvironmentId } = useDraftEnvironmentLock(chooserDraft);
   const serverConfigByEnvironmentId = useServerConfigs();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const { connectedEnvironments } = useRemoteConnectionStatus();
@@ -516,8 +523,9 @@ function useEnvironmentOptions(
     return Arr.sort(
       options.filter(
         (environment) =>
-          canCreateProjectInEnvironment(environment.connectionState) ||
-          environment.environmentId === selectedEnvironmentId,
+          (lockedEnvironmentId === null || environment.environmentId === lockedEnvironmentId) &&
+          (canCreateProjectInEnvironment(environment.connectionState) ||
+            environment.environmentId === selectedEnvironmentId),
       ),
       environmentOptionOrder,
     );
@@ -875,7 +883,7 @@ function useOpenNewTaskDraft() {
         environmentId: params.environmentId,
         projectId: params.projectId,
       }).catch(() => false));
-    if (!isActiveRoute(navigation, originRoute)) return;
+    if (!isActiveRoute(navigation, originRoute) || (chooserDraft !== null && !carried)) return;
     selectDetail({
       name: "Thread",
       params: { draft: carried ? { ...params, draftId: chooserDraft } : params },

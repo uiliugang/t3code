@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, "../..");
 const INERT = [
   /^native\/connect-noise\//,
   /^docs\//,
+  /^todo\/.+\.md$/,
   /^\.(agents|cursor|vscode|devcontainer|macroscope|repos)\//,
   /^[^/]+\.md$/,
   /^LICENSE$/,

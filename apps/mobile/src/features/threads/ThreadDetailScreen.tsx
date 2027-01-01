@@ -15,6 +15,7 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { ParallelEditNotice } from "../review/ParallelEditsScreen";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
@@ -2021,6 +2022,14 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
                     />
+                    {!props.draftMode && props.serverConfig?.settings.parallelEditWarnings ? (
+                      <ParallelEditNotice
+                        thread={{
+                          environmentId: props.environmentId,
+                          threadId: props.selectedThread.id,
+                        }}
+                      />
+                    ) : null}
                     {props.botTab ? null : (
                       <ThreadGuestShareBar
                         threadRef={props.selectedThreadDetailRef}

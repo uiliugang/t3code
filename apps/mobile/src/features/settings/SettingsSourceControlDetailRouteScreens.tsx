@@ -5,21 +5,20 @@ import {
   issueTrackerBindings,
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
-import {
-  sourceControlClients,
-  sourceControlProviderSummary,
-} from "@t3tools/client-runtime/source-control-clients";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   AuthSettingsWriteScope,
   type EnvironmentId,
   type SourceControlProviderKind,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { T, useGT, useMessages } from "gt-react-native";
+import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useEnvironments } from "../../state/environments";
 import { issueTrackerEnvironment } from "../../state/issueTrackers";
@@ -33,7 +32,10 @@ import {
 } from "./components/IssueTrackerSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { SourceControlAccounts } from "./components/SourceControlAccounts";
 import {
+  GitStatusRow,
+  providerStatus,
   SourceControlHostFieldsForm,
   SourceControlTokenForm,
 } from "./components/SourceControlProvidersSection";
@@ -53,7 +55,14 @@ function useDetailEnvironment(environmentId: EnvironmentId) {
     environment ? [environment] : [],
     AuthSettingsWriteScope,
   );
-  return { environment, canWrite: writable.has(environmentId) };
+  const duplicate = environments.some(
+    (other) => other.environmentId !== environmentId && other.label === environment?.label,
+  );
+  return {
+    environment,
+    label: duplicate ? `${environment?.label} · ${environmentId}` : environment?.label,
+    canWrite: writable.has(environmentId),
+  };
 }
 
 function DetailPage(props: { readonly title: string; readonly children: ReactNode }) {
@@ -89,10 +98,10 @@ export function SettingsSourceControlProviderRouteScreen({
   const gt = useGT();
   const messages = useMessages();
   const { environmentId, kind } = route.params;
-  const { environment, canWrite } = useDetailEnvironment(environmentId);
+  const { environment, label, canWrite } = useDetailEnvironment(environmentId);
   const definition = sourceControlClients.find(kind);
   const discovery = useEnvironmentQuery(
-    sourceControlEnvironment.discovery({ environmentId, input: {} }),
+    environment ? sourceControlEnvironment.discovery({ environmentId, input: {} }) : null,
   );
   const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const item = discovery.data?.sourceControlProviders.find((entry) => entry.kind === kind);
@@ -101,6 +110,7 @@ export function SettingsSourceControlProviderRouteScreen({
   const disabled = !canWrite || !canUpdate;
   return (
     <DetailPage
+      key={`${environmentId}:${kind}`}
       title={
         definition?.label ??
         gt({ context: "settings page of one source control provider" })`Provider`
@@ -110,12 +120,43 @@ export function SettingsSourceControlProviderRouteScreen({
         <Unavailable />
       ) : (
         <>
-          {item ? (
-            <Text selectable className="px-2 text-sm text-foreground-muted">
-              {[Option.getOrNull(item.version), sourceControlProviderSummary(item, messages)]
-                .filter(Boolean)
-                .join(" · ")}
-            </Text>
+          <SettingsSection
+            title={label ?? environment.label}
+            separated
+            problem={discovery.error ? gt`Could not scan the server environment` : undefined}
+            {...(disabled ? { footer: messages(msg("Read-only")) } : {})}
+          >
+            {discovery.data ? (
+              <GitStatusRow
+                git={discovery.data.versionControlSystems.find((vcs) => vcs.kind === "git")}
+              />
+            ) : null}
+            {item ? (
+              <ListRowLayout
+                label={item.label}
+                description={[
+                  Option.getOrNull(item.version),
+                  providerStatus(item, environment, messages).description,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              />
+            ) : null}
+            <ListActionRow
+              icon="arrow.clockwise"
+              label={discovery.isPending ? gt`Checking…` : gt`Scan again`}
+              loading={discovery.isPending}
+              onPress={discovery.refresh}
+            />
+          </SettingsSection>
+          {item && credentials ? (
+            <SourceControlAccounts
+              environment={environment}
+              item={item}
+              credentials={credentials}
+              disabled={disabled || discovery.isPending || discovery.error !== null}
+              onSaved={discovery.refresh}
+            />
           ) : null}
           {appSignIn ? (
             <SettingsSection

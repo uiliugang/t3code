@@ -1,7 +1,11 @@
+import { virtualModelReference } from "@t3tools/shared/virtualModels";
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+  WorkspaceRootId,
   type EnvironmentId,
   type ProjectId,
+  type ServerConfig,
   type ServerSettings,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -14,6 +18,7 @@ import {
   resolveMobileSettingsTargets,
   uniformMobileSetting,
 } from "./settings-scoped-server";
+import { threadDefaultCatalog } from "./thread-default-models";
 
 const firstId = "first" as EnvironmentId;
 const secondId = "second" as EnvironmentId;
@@ -67,6 +72,60 @@ function environment(environmentId: EnvironmentId, settings: ServerSettings): Se
 }
 
 describe("mobile project settings scope", () => {
+  it("checks physical and virtual defaults against the roots selected on each checkout", () => {
+    const selection = { instanceId: ProviderInstanceId.make("codex"), model: "single" };
+    const alias = virtualModelReference("agent");
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: alias,
+      virtualModels: { agent: { binding: selection } },
+    };
+    const config = {
+      settings,
+      providers: [
+        {
+          instanceId: selection.instanceId,
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          supportsMultipleRoots: false,
+          models: [{ slug: selection.model, name: "Single", isCustom: false, capabilities: null }],
+        },
+      ],
+    } as unknown as ServerConfig;
+    const workspaceConfig = (both: boolean) => ({
+      version: 1,
+      roots: ["app", "lib"].map((alias, index) => ({
+        id: WorkspaceRootId.make(alias),
+        alias,
+        sourcePath: `/work/${alias}`,
+        description: "",
+        defaultSelected: index === 0 || both,
+        accessIntent: "write" as const,
+      })),
+    });
+    const targets = resolveMobileSettingsTargets(
+      [environment(firstId, settings), environment(secondId, settings)],
+      [
+        { environmentId: firstId, id: firstProject, workspaceConfig: workspaceConfig(false) },
+        { environmentId: secondId, id: secondProject, workspaceConfig: workspaceConfig(true) },
+      ],
+    );
+    const catalogs = targets.map((target) => threadDefaultCatalog(target, config));
+    expect(catalogs.map((catalog) => catalog.unavailable)).toEqual([false, true]);
+    expect(catalogs.map((catalog) => catalog.options().length)).toEqual([1, 0]);
+    for (const pick of [selection, alias]) {
+      expect(catalogs.map((catalog) => catalog.supportsRoots(pick))).toEqual([true, false]);
+      expect(catalogs.map((catalog) => !!catalog.providerForPick(pick))).toEqual([true, false]);
+    }
+    const automatic = threadDefaultCatalog(
+      { ...targets[1]!, settings: { ...settings, defaultModelSelection: null } },
+      config,
+    );
+    expect(automatic.model.effective).toBeNull();
+  });
+
   it("edits each checkout's own override without changing either environment default", () => {
     const firstSettings: ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,

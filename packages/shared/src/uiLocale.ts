@@ -3907,6 +3907,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "You're currently checked out on another branch.": "当前已检出其他分支。",
   "Handed off from": "交接来源",
   "Usage limit reached": "已达到用量限制",
+  "Auto-resume stopped after three server crashes. Resume manually.":
+    "服务器在恢复时连续崩溃三次，已停止自动恢复。请手动恢复。",
   "Error occurred": "发生错误",
   "Snooze thread": "暂停会话",
   "Custom…": "自定义…",

@@ -9,11 +9,14 @@ import { useGT } from "gt-react-native";
 import { useRef } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { startComposerDraftOperation } from "../../state/composerDraftOperations";
 import {
+  composerContextImportsAtom,
   getComposerDraftSnapshot,
   insertComposerDraftText,
+  isNewTaskDraftKey,
   setComposerContextImporting,
 } from "../../state/use-composer-drafts";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -63,10 +66,8 @@ export function useSecurePastedKeys(input: {
     const taken = new Set(pastedSecretReferenceFiles(removed).map((ref) => ref.name));
     const references: string[] = [];
     let failed = false;
-    // Holds sends and edits until the references are in, as a context import does; leaving or
-    // discarding the draft aborts the operation so a late result stays out of it.
+    // Discarding the draft aborts the operation so a late result stays out of it.
     const operation = startComposerDraftOperation(draftKey);
-    setComposerContextImporting(draftKey, true);
     const storeAll = async () => {
       for (const secret of paste.secrets) {
         if (operation.signal.aborted) return;
@@ -82,30 +83,22 @@ export function useSecurePastedKeys(input: {
         taken.add(name);
         references.push(pastedSecretReference(name, result.value.file));
       }
+      if (operation.signal.aborted) return;
+      const currentEnvironmentId = getComposerDraftSnapshot(draftKey).project?.environmentId;
+      if (currentEnvironmentId !== snapshot.project?.environmentId) {
+        failed = true;
+      } else if (references.length > 0) {
+        const before = removed[caret - 1];
+        const prefix = before !== undefined && !/\s/u.test(before) ? " " : "";
+        insertComposerDraftText(draftKey, `${prefix}${references.join(" ")} `, {
+          text: removed,
+          start: caret,
+          end: caret,
+        });
+      }
     };
-    await storeAll().finally(() => {
-      setComposerContextImporting(draftKey, false);
-      operation.finish();
-    });
-    const currentEnvironmentId = getComposerDraftSnapshot(draftKey).project?.environmentId;
-    if (currentEnvironmentId !== undefined && currentEnvironmentId !== input.environmentId) {
-      Dialog.alert(
-        gt`Could not save the secret. Try again.`,
-        gt`The key was taken out of your draft. Paste it again to retry.`,
-      );
-      return;
-    }
-    if (operation.signal.aborted) return;
-    if (references.length > 0) {
-      const before = removed[caret - 1];
-      const prefix = before !== undefined && !/\s/u.test(before) ? " " : "";
-      insertComposerDraftText(draftKey, `${prefix}${references.join(" ")} `, {
-        text: removed,
-        start: caret,
-        end: caret,
-      });
-    }
-    if (failed) {
+    await storeAll().finally(operation.finish);
+    if (failed && !operation.signal.aborted) {
       Dialog.alert(
         gt`Could not save the secret. Try again.`,
         gt`The key was taken out of your draft. Paste it again to retry.`,
@@ -139,9 +132,14 @@ export function useSecurePastedKeys(input: {
       });
       return;
     }
-    if (!input.canStore) return;
+    const { draftKey } = input;
+    if (!input.canStore || appAtomRegistry.get(composerContextImportsAtom)[draftKey]) return;
     offering.current = true;
-    const done = () => {
+    // An earlier machine switch can still complete while the confirmation is open.
+    const holdsDraft = isNewTaskDraftKey(draftKey);
+    if (holdsDraft) setComposerContextImporting(draftKey, true);
+    const done = (release: boolean) => {
+      if (release) setComposerContextImporting(draftKey, false);
       offering.current = false;
     };
     const names = paste.secrets.map((secret) => secret.name).join(", ");
@@ -153,8 +151,14 @@ export function useSecurePastedKeys(input: {
         : gt`${{ names }} look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for 24 hours.`,
       cancelText: gt`Paste as text`,
       confirmText: gt`Save privately`,
-      onCancel: done,
-      onConfirm: () => void secure(paste, next).finally(done),
+      onCancel: () => done(holdsDraft),
+      onConfirm: () => {
+        if (!holdsDraft) {
+          if (appAtomRegistry.get(composerContextImportsAtom)[draftKey]) return done(false);
+          setComposerContextImporting(draftKey, true);
+        }
+        void secure(paste, next).finally(() => done(true));
+      },
     });
   };
 }

@@ -1,10 +1,22 @@
-import { effectiveBotName, type BotIconId } from "@t3tools/contracts";
+import {
+  effectiveBotName,
+  type BotIconId,
+  type ExecutionEnvironmentCapabilities,
+} from "@t3tools/contracts";
 import {
   botNativeIosSfSymbol,
   botSymbolName,
   isMobileBotSupervisionEligible,
   isMobileThreadSupervisedByBot,
 } from "../bot/bot.logic";
+
+export function supportsThreadServerStop(
+  capabilities: ExecutionEnvironmentCapabilities | undefined,
+) {
+  return (
+    capabilities?.localServerStop === true && capabilities.threadScopedLocalServerStop === true
+  );
+}
 
 export interface ThreadHeaderBotMenuAction {
   readonly id: "bot:pause" | "bot:resume";

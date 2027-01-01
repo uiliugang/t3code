@@ -74,7 +74,7 @@ export function VerifiedRuns({
           ) : null}
           {review.canStart ? (
             <ConfigureVerification
-              key={item.specRevision}
+              key={JSON.stringify([environmentId, item.id, item.projectId, item.specRevision])}
               environmentId={environmentId}
               item={item}
             />

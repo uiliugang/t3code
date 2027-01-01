@@ -225,6 +225,7 @@ import {
   restoreCloudComposerDrafts,
   retargetNewTaskDraft,
   retargetSavedNewTaskDraft,
+  setComposerContextImporting,
   setComposerDraftText,
   cutComposerDraftImageIds,
   insertComposerDraftContext,
@@ -1696,7 +1697,7 @@ describe("mobile composer drafts", () => {
     expect(getComposerDraftSnapshot(key).botSupervision).toBeUndefined();
   });
 
-  it("allows same-environment retargets and blocks cross-environment retargets when secrets are saved", () => {
+  it("keeps a draft on its machine while a secret is saving or referenced", async () => {
     const from = {
       environmentId: EnvironmentId.make("environment-1"),
       projectId: ProjectId.make("project-1"),
@@ -1710,16 +1711,35 @@ describe("mobile composer drafts", () => {
       projectId: ProjectId.make("project-1"),
     };
     const key = createNewTaskDraft(from);
+    setComposerDraftText(key, "Use this key");
+    setComposerContextImporting(key, true);
+    try {
+      expect(retargetNewTaskDraft(key, otherMachine)).toBe(false);
+      expect(await retargetSavedNewTaskDraft(key, otherMachine)).toBe(false);
+      expect(getComposerDraftSnapshot(key)).toMatchObject({ text: "Use this key", project: from });
+      expect(retargetNewTaskDraft(key, sameMachine)).toBe(true);
+    } finally {
+      setComposerContextImporting(key, false);
+    }
+    // A failed import leaves no reference.
+    expect(retargetNewTaskDraft(key, otherMachine)).toBe(true);
+    expect(retargetNewTaskDraft(key, from)).toBe(true);
     setComposerDraftText(
       key,
       pastedSecretReference("API_KEY", `/state/secrets/files/${"a".repeat(32)}`),
     );
 
-    retargetNewTaskDraft(key, sameMachine);
+    expect(retargetNewTaskDraft(key, sameMachine)).toBe(true);
     expect(getComposerDraftSnapshot(key).project).toMatchObject(sameMachine);
 
-    retargetNewTaskDraft(key, otherMachine);
+    expect(retargetNewTaskDraft(key, otherMachine)).toBe(false);
     expect(getComposerDraftSnapshot(key).project).toMatchObject(sameMachine);
+    setComposerDraftText(key, "Use this key");
+    expect(await retargetSavedNewTaskDraft(key, otherMachine)).toBe(true);
+    expect(getComposerDraftSnapshot(key)).toMatchObject({
+      text: "Use this key",
+      project: otherMachine,
+    });
   });
 
   it("clears an explicit Bot supervision override back to the inherited default", () => {

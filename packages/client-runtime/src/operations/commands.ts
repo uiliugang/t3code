@@ -25,6 +25,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
+  type RunAttemptId,
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
@@ -189,6 +190,7 @@ export interface SetThreadToolOverridesInput extends ThreadCommandInput {
 
 interface StartThreadBootstrap {
   readonly createThread?: {
+    readonly fanoutBatchId?: string;
     readonly projectId: ProjectId;
     readonly title: string;
     readonly modelSelection: ModelSelection;
@@ -328,6 +330,10 @@ export interface ResumeThreadQueueInput extends ThreadCommandInput {
 export interface PromoteQueuedRunInput extends ThreadCommandInput {
   readonly queuedRunId: RunId;
   readonly targetRunId: RunId;
+  readonly restartForSkill?: {
+    readonly attemptId: RunAttemptId;
+    readonly messageVersion: number;
+  };
 }
 
 export interface CancelQueuedRunInput extends ThreadCommandInput {
@@ -1015,6 +1021,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
             };
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId,
+      ...(bootstrap?.fanoutBatchId ? { fanoutBatchId: bootstrap.fanoutBatchId } : {}),
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
       ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
@@ -1425,11 +1432,17 @@ export const promoteQueuedRun = Effect.fn("EnvironmentCommands.promoteQueuedRun"
 ) {
   return yield* resendAfterSocketLoss(
     dispatch({
-      type: "queued-message.promote-to-steer",
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       queuedRunId: input.queuedRunId,
       targetRunId: input.targetRunId,
+      ...(input.restartForSkill === undefined
+        ? { type: "queued-message.promote-to-steer" as const }
+        : {
+            type: "queued-message.restart-for-skill" as const,
+            restartForSkillAttemptId: input.restartForSkill.attemptId,
+            expectedMessageVersion: input.restartForSkill.messageVersion,
+          }),
     }),
   );
 });

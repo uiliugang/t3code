@@ -1,7 +1,14 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import { RunId } from "@t3tools/contracts";
+import {
+  CommandId,
+  OrchestrationV2DispatchCommandError,
+  RunId,
+  SKILL_REQUIRES_NEW_TURN_CODE,
+} from "@t3tools/contracts";
 
+import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { createRef, Profiler, type ComponentProps } from "react";
@@ -83,6 +90,7 @@ import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/th
 
 import { act, render as renderUi } from "../../../test/render";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
 
 function setup() {
@@ -207,6 +215,76 @@ it("keeps the send shortcut without sending while editing the first queued messa
   await expect.element(moveDown).toBeEnabled();
   await screen.rerender(<QueuedRunsControl {...baseProps} canOperateThread={false} />);
   await expect.element(moveDown).not.toBeInTheDocument();
+});
+
+it("only confirms the attempt and message version shown when sending the queued skill", async () => {
+  setup();
+  const message = { role: "user", createdAt: DateTime.makeUnsafe(0) };
+  const workflow = {
+    activeRun: { id: "run:active", status: "running", activeAttemptId: "attempt:first" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: "run:queued", userMessageId: "message:queued" },
+        message: { ...message, text: "$review", queuedEditVersion: 3 },
+        text: "$review",
+        attachments: [],
+      },
+    ],
+  };
+  state.workflow = workflow;
+  state.commandResult = AsyncResult.failure(
+    Cause.fail(
+      new OrchestrationV2DispatchCommandError({
+        commandId: CommandId.make("cmd:steer"),
+        commandType: "queued-message.promote-to-steer",
+        message: "Skill requires a new turn",
+        code: SKILL_REQUIRES_NEW_TURN_CODE,
+      }),
+    ),
+  );
+  const ref = createRef<QueuedRunsControlHandle>();
+  const queue = () => (
+    <>
+      <ConfirmDialogHost />
+      <QueuedRunsControl {...baseProps} ref={ref} />
+    </>
+  );
+  await using screen = await renderUi(queue());
+  const send = page.getByRole("button", { name: "Send now" });
+  await send.click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(send).toBeEnabled();
+  expect(state.command).toHaveBeenCalledTimes(1);
+  await send.click();
+  const confirm = page.getByRole("button", { name: "Confirm" });
+  await expect.element(confirm).toBeVisible();
+  expect(ref.current?.steerNext(false)).toBe(true);
+  expect(state.command).toHaveBeenCalledTimes(2);
+  state.workflow = {
+    ...workflow,
+    activeRun: { ...workflow.activeRun, activeAttemptId: "attempt:next" },
+    queuedRuns: [
+      {
+        ...workflow.queuedRuns[0],
+        text: "$deploy",
+        message: { ...message, text: "$deploy", queuedEditVersion: 4 },
+      },
+    ],
+  };
+  state.commandResult = AsyncResult.success(undefined);
+  await screen.rerender(queue());
+  await confirm.click();
+  await vi.waitFor(() => expect(state.command).toHaveBeenCalledTimes(3));
+  expect(state.command).toHaveBeenLastCalledWith({
+    environmentId: baseProps.environmentId,
+    input: {
+      threadId: baseProps.threadId,
+      queuedRunId: "run:queued",
+      targetRunId: "run:active",
+      restartForSkill: { attemptId: "attempt:first", messageVersion: 3 },
+    },
+  });
 });
 
 it("shows a queued code fragment with its first line's indentation", async () => {

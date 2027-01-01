@@ -1,3 +1,8 @@
+import {
+  ParallelEditPreference,
+  ParallelEditRequest,
+  ParallelEditSnapshot,
+} from "./parallelEdits.ts";
 import * as Verification from "./verification.ts";
 import {
   BotMemoryListInput,
@@ -1051,6 +1056,7 @@ export const WS_METHODS = {
   verificationResume: "verification.resume",
   verificationCancel: "verification.cancel",
   verificationInspectProject: "verification.inspectProject",
+  verificationSuggestSpec: "verification.suggestSpec",
   verificationGetRun: "verification.getRun",
   verificationListAttempts: "verification.listAttempts",
   verificationGetAttemptLog: "verification.getAttemptLog",
@@ -1191,6 +1197,9 @@ export const WS_METHODS = {
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
+  subscribeParallelEdits: "subscribeParallelEdits",
+  setParallelEditIgnored: "review.setParallelEditIgnored",
+  resolveParallelEdit: "review.resolveParallelEdit",
   vcsRefreshBranch: "vcs.refreshBranch",
   subscribeWorktreeSetup: "subscribeWorktreeSetup",
   worktreeSetupCancel: "worktreeSetup.cancel",
@@ -3102,6 +3111,25 @@ const WsMcpGatewaySignOutRpc = Rpc.make(WS_METHODS.mcpGatewaySignOut, {
   error: Schema.Union([ProviderMcpSignInError, EnvironmentAuthorizationError]),
 });
 
+const WsSubscribeParallelEditsRpc = Rpc.make(WS_METHODS.subscribeParallelEdits, {
+  payload: ParallelEditRequest,
+  success: ParallelEditSnapshot,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsSetParallelEditIgnoredRpc = Rpc.make(WS_METHODS.setParallelEditIgnored, {
+  payload: ParallelEditPreference,
+  success: Schema.Void,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsResolveParallelEditRpc = Rpc.make(WS_METHODS.resolveParallelEdit, {
+  payload: Schema.Struct({ threadId: ThreadId, id: Schema.String }),
+  success: Schema.NullOr(ThreadId),
+  error: EnvironmentAuthorizationError,
+});
+
 const WsSubscribeVcsBranchRpc = Rpc.make(WS_METHODS.subscribeVcsBranch, {
   payload: VcsStatusInput,
   success: VcsBranchStatus,
@@ -3754,6 +3782,11 @@ const WsVerificationInspectProjectRpc = Rpc.make(WS_METHODS.verificationInspectP
   success: Verification.VerificationInspectProjectResult,
   error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
 });
+const WsVerificationSuggestSpecRpc = Rpc.make(WS_METHODS.verificationSuggestSpec, {
+  payload: Verification.VerificationSuggestSpecInput,
+  success: Verification.VerificationSuggestSpecResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
 const WsVerificationGetRunRpc = Rpc.make(WS_METHODS.verificationGetRun, {
   payload: Verification.VerificationGetRunInput,
   success: Verification.VerificationGetRunResult,
@@ -4124,6 +4157,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVerificationResumeRpc,
   WsVerificationCancelRpc,
   WsVerificationInspectProjectRpc,
+  WsVerificationSuggestSpecRpc,
   WsVerificationGetRunRpc,
   WsVerificationListAttemptsRpc,
   WsVerificationGetAttemptLogRpc,
@@ -4291,6 +4325,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpGatewaySignOutRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeVcsBranchRpc,
+  WsSubscribeParallelEditsRpc,
+  WsSetParallelEditIgnoredRpc,
+  WsResolveParallelEditRpc,
   WsVcsRefreshBranchRpc,
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,
