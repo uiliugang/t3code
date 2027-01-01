@@ -20,7 +20,12 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { act, render } from "../../test/render";
-import { readSessionSnapshot, useProvenance, useTraceCode } from "~/codeProvenance";
+import {
+  clearSentQuotes,
+  readSessionSnapshot,
+  useProvenance,
+  useTraceCode,
+} from "~/codeProvenance";
 import { appAtomRegistry, AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { environmentSession } from "~/state/session";
 import { reviewEnvironment } from "~/state/review";
@@ -770,6 +775,89 @@ it("removes only the user-deleted citation while another citation is still resto
     expect(storedQuotePaths()).toEqual(["src/second.ts"]);
   } finally {
     await first.unmount().catch(() => {});
+    localStorage.clear();
+    vi.restoreAllMocks();
+    useProvenance.setState(useProvenance.getInitialState());
+  }
+});
+
+it("does not re-insert an in-flight citation after send clears the sent quotes", async () => {
+  const harness = installHarness();
+  localStorage.setItem("t3code:code-provenance", "true");
+  const first = await renderPanel();
+  try {
+    await first.getByRole("button", { name: "Trace" }).click();
+    await expect.element(page.getByText("private patch")).toBeVisible();
+    await page.getByRole("button", { name: "Quote in draft" }).click();
+    await expect.element(first.getByRole("button", { name: "src/retry.ts · L10" })).toBeVisible();
+    await first.getByRole("button", { name: "Trace second" }).click();
+    await expect.element(page.getByText("private patch")).toBeVisible();
+    await page.getByRole("button", { name: "Quote in draft" }).click();
+    await expect.element(first.getByRole("button", { name: "src/second.ts · L1" })).toBeVisible();
+
+    await first.unmount();
+    resetProvenanceStore();
+    const pending = Promise.withResolvers<void>();
+    harness.control.holdPath = "src/second.ts";
+    harness.control.holdGate = pending;
+
+    await using second = await renderPanel();
+    await expect.element(second.getByRole("button", { name: "src/retry.ts · L10" })).toBeVisible();
+    const key = scopedThreadKey(OWNER);
+    const sent = useProvenance.getState().quotes[key];
+    expect(sent).toHaveLength(1);
+    expect(storedQuotePaths().sort()).toEqual(["src/retry.ts", "src/second.ts"]);
+
+    await act(() => {
+      clearSentQuotes(key, sent!);
+      return Promise.resolve();
+    });
+    expect(useProvenance.getState().quotes[key]).toBeUndefined();
+    expect(storedQuotePaths()).toEqual([]);
+
+    await act(() => {
+      pending.resolve();
+      return Promise.resolve();
+    });
+    await act(() => Promise.resolve());
+    expect(useProvenance.getState().quotes[key]).toBeUndefined();
+    expect(storedQuotePaths()).toEqual([]);
+    expect(second.container.textContent).not.toContain("src/second.ts");
+  } finally {
+    await first.unmount().catch(() => {});
+    localStorage.clear();
+    vi.restoreAllMocks();
+    useProvenance.setState(useProvenance.getInitialState());
+  }
+});
+
+it("keeps new citations quoted after send started", async () => {
+  installHarness();
+  localStorage.setItem("t3code:code-provenance", "true");
+  await using screen = await renderPanel();
+  try {
+    await screen.getByRole("button", { name: "Trace" }).click();
+    await expect.element(page.getByText("private patch")).toBeVisible();
+    await page.getByRole("button", { name: "Quote in draft" }).click();
+    await expect.element(screen.getByRole("button", { name: "src/retry.ts · L10" })).toBeVisible();
+    const key = scopedThreadKey(OWNER);
+    const sent = useProvenance.getState().quotes[key]!;
+
+    await screen.getByRole("button", { name: "Trace second" }).click();
+    await expect.element(page.getByText("private patch")).toBeVisible();
+    await page.getByRole("button", { name: "Quote in draft" }).click();
+    await expect.element(screen.getByRole("button", { name: "src/second.ts · L1" })).toBeVisible();
+
+    await act(() => {
+      clearSentQuotes(key, sent);
+      return Promise.resolve();
+    });
+    expect((useProvenance.getState().quotes[key] ?? []).map((quote) => quote.input.path)).toEqual([
+      "src/second.ts",
+    ]);
+    expect(storedQuotePaths()).toEqual(["src/second.ts"]);
+  } finally {
+    await screen.unmount().catch(() => {});
     localStorage.clear();
     vi.restoreAllMocks();
     useProvenance.setState(useProvenance.getInitialState());

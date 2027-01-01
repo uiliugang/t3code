@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
+  MessageId,
   ProviderInstanceId,
   AuthFilesystemReadScope,
   AuthOrchestrationReadScope,
@@ -93,7 +94,14 @@ function sourceCitation(
     input: { ...input, linesDigest },
     session,
     revision,
-    source: "runId" in source ? { runId: source.runId, threadId: source.threadId } : source,
+    source:
+      "runId" in source
+        ? {
+            runId: source.runId,
+            threadId: source.threadId,
+            ...(origin.kind === "message" ? { messageId: MessageId.make(origin.messageId) } : {}),
+          }
+        : source,
     digest: evidenceDigest(source),
     preview: collectAssistantCitations(text)[0]?.citation.text ?? text,
     text: [

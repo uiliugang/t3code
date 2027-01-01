@@ -18,6 +18,7 @@ import {
   codeProvenanceEvidenceDigest,
   formatCodeProvenanceCitationHref,
 } from "@t3tools/shared/codeProvenanceCitations";
+import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -25,6 +26,7 @@ import {
   codeProvenanceCitationEnvironmentAllowed,
   codeProvenanceCitationFromMessage,
   codeProvenanceCitationJumpTarget,
+  codeProvenanceCitationKeepsLocatorAtClick,
   codeProvenanceCitationLastRemoval,
   codeProvenanceCitationSessionAllowed,
 } from "./codeProvenanceCitations";
@@ -79,6 +81,34 @@ function citation(kind: "segment" | "turn", selection: Partial<CodeProvenanceInp
   })!;
 }
 
+function session(
+  sessionId: string | undefined,
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+): AuthSessionState {
+  return {
+    authenticated: true,
+    ...(sessionId === undefined ? {} : { sessionId: AuthSessionId.make(sessionId) }),
+    scopes: [...scopes],
+    auth: {
+      policy: "loopback-browser",
+      sessionCookieName: "test",
+      bootstrapMethods: [],
+      sessionMethods: [],
+    },
+  };
+}
+
+function messageCitation(messageId = MessageId.make("message-1")) {
+  return buildCodeProvenanceCitation({
+    ref: { environmentId, threadId },
+    input,
+    revision: result.revision,
+    source: { threadId: turnThreadId, runId, messageId },
+    digest: codeProvenanceEvidenceDigest(turn),
+    text: "src/retry.ts L10 · new @ rev\nconst retries = 3;",
+  })!;
+}
+
 describe("mobile code provenance citations", () => {
   it("finds the decoded locator by the link's context id", () => {
     const built = citation("segment");
@@ -113,6 +143,34 @@ describe("mobile code provenance citations", () => {
       codeProvenanceCitationJumpTarget(built.record.payload, {
         ...result,
         verifiedLines: undefined,
+      }),
+    ).toBeNull();
+  });
+
+  it("jumps verified message citations to the exact original message, not another turn", () => {
+    const built = messageCitation();
+    expect(built.record.payload.source).toMatchObject({
+      kind: "turn",
+      threadId: turnThreadId,
+      runId,
+      messageId: MessageId.make("message-1"),
+    });
+    expect(codeProvenanceCitationJumpTarget(built.record.payload, result)).toEqual({
+      kind: "message",
+      environmentId,
+      threadId: turnThreadId,
+      messageId: MessageId.make("message-1"),
+    });
+    expect(
+      codeProvenanceCitationJumpTarget(
+        messageCitation(MessageId.make("missing")).record.payload,
+        result,
+      ),
+    ).toBeNull();
+    expect(
+      codeProvenanceCitationJumpTarget(built.record.payload, {
+        ...result,
+        turns: [{ ...turn, messages: [] }],
       }),
     ).toBeNull();
   });
@@ -153,20 +211,6 @@ describe("mobile code provenance citations", () => {
   });
 
   it("only allows a settled session with the required scopes at click time", () => {
-    const session = (
-      sessionId: string | undefined,
-      scopes: ReadonlyArray<AuthEnvironmentScope>,
-    ): AuthSessionState => ({
-      authenticated: true,
-      ...(sessionId === undefined ? {} : { sessionId: AuthSessionId.make(sessionId) }),
-      scopes: [...scopes],
-      auth: {
-        policy: "loopback-browser",
-        sessionCookieName: "test",
-        bootstrapMethods: [],
-        sessionMethods: [],
-      },
-    });
     const locator = citation("turn").record.payload;
     const ready = AsyncResult.success(
       session("session-a", [AuthFilesystemReadScope, AuthOrchestrationReadScope]),
@@ -185,6 +229,35 @@ describe("mobile code provenance citations", () => {
         AsyncResult.success(
           session(undefined, [AuthFilesystemReadScope, AuthOrchestrationReadScope]),
         ),
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the locator through a temporary session failure but denies revoked scopes", () => {
+    const locator = citation("turn").record.payload;
+    const allowed = AsyncResult.success(
+      session("session-a", [AuthFilesystemReadScope, AuthOrchestrationReadScope]),
+    );
+    expect(
+      codeProvenanceCitationKeepsLocatorAtClick(
+        locator,
+        AsyncResult.failure(Cause.fail(new Error("offline"))),
+      ),
+    ).toBe(true);
+    expect(codeProvenanceCitationKeepsLocatorAtClick(locator, AsyncResult.waiting(allowed))).toBe(
+      true,
+    );
+    expect(codeProvenanceCitationKeepsLocatorAtClick(locator, allowed)).toBe(true);
+    expect(
+      codeProvenanceCitationKeepsLocatorAtClick(
+        locator,
+        AsyncResult.success(session("session-a", [AuthFilesystemReadScope])),
+      ),
+    ).toBe(false);
+    expect(
+      codeProvenanceCitationKeepsLocatorAtClick(
+        locator,
+        AsyncResult.success(session(undefined, [AuthFilesystemReadScope])),
       ),
     ).toBe(false);
   });

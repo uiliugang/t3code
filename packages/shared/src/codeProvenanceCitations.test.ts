@@ -97,6 +97,17 @@ function buildTurnCitation() {
   })!;
 }
 
+function buildMessageCitation(messageId = MessageId.make("message-1")) {
+  return buildCodeProvenanceCitation({
+    ref: { environmentId, threadId },
+    input,
+    revision: result.revision,
+    source: { threadId: turnThreadId, runId, messageId },
+    digest: codeProvenanceEvidenceDigest(turn),
+    text: "Candidate · Retry discussion · Turn 2 · L10\nLimit retries.",
+  })!;
+}
+
 describe("code provenance citations", () => {
   it("builds a locator without private auth fields and a readable markdown label", () => {
     const built = buildSegmentCitation();
@@ -149,6 +160,30 @@ describe("code provenance citations", () => {
     expect(parseCodeProvenanceCitationPayload({ version: 2 })).toBeNull();
     expect(parseCodeProvenanceCitationHref("t3-provenance://v2/ctx")).toBeNull();
     expect(parseCodeProvenanceCitationHref("t3-provenance://v1/bad/id")).toBeNull();
+  });
+
+  it("carries a verifiable original message id for message citations", () => {
+    const built = buildMessageCitation();
+    expect(built.record.payload.source).toEqual({
+      kind: "turn",
+      threadId: turnThreadId,
+      runId,
+      messageId: MessageId.make("message-1"),
+    });
+    expect(parseCodeProvenanceCitationPayload(built.record.payload)).toEqual(built.record.payload);
+    expect(codeProvenanceCitationMatches(built.record.payload, result)).toBe(true);
+    expect(
+      codeProvenanceCitationMatches(
+        buildMessageCitation(MessageId.make("missing")).record.payload,
+        result,
+      ),
+    ).toBe(false);
+    expect(
+      codeProvenanceCitationMatches(buildMessageCitation().record.payload, {
+        ...result,
+        turns: [{ ...turn, messages: [] }],
+      }),
+    ).toBe(false);
   });
 
   it("matches only the verified revision, range, lines digest and evidence digest", () => {

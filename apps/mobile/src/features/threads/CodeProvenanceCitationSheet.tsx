@@ -1,4 +1,6 @@
-import { type CodeProvenanceResult } from "@t3tools/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
+import { type CodeProvenanceResult, type ScopedThreadRef } from "@t3tools/contracts";
 import {
   codeProvenanceCitationMatches,
   codeProvenanceCitationVerifiedLines,
@@ -103,12 +105,13 @@ function ActiveCitationSheet(props: {
   readonly sessionId: string;
   readonly shellKey: string;
   readonly onRetry: () => void;
+  readonly onOpenThread: (thread: ScopedThreadRef) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const { locator, onClose, sessionId, shellKey } = props;
+  const { locator, onClose, onOpenThread, sessionId, shellKey } = props;
   const environmentId = locator.environmentId;
   const request = useAtomCommand(reviewEnvironment.codeProvenance, { reportFailure: false });
   const runRequest = useStableCallback(
@@ -192,6 +195,12 @@ function ActiveCitationSheet(props: {
       return;
     }
     onClose();
+    if (target.kind === "message") {
+      const thread = scopeThreadRef(target.environmentId, target.threadId);
+      requestThreadMessageJump(scopedThreadKey(thread), target.messageId);
+      onOpenThread(thread);
+      return;
+    }
     if (target.kind === "turn-review") {
       navigation.navigate("ThreadReview", {
         environmentId: target.environmentId,
@@ -249,7 +258,13 @@ function ActiveCitationSheet(props: {
               <ListSection>
                 <ListActionRow
                   icon="arrow.up.right"
-                  label={jumpTarget.kind === "turn-review" ? gt`Open diff` : gt`Open file`}
+                  label={
+                    jumpTarget.kind === "message"
+                      ? gt`Go to message`
+                      : jumpTarget.kind === "turn-review"
+                        ? gt`Open diff`
+                        : gt`Open file`
+                  }
                   onPress={jump}
                 />
               </ListSection>
@@ -278,8 +293,9 @@ function ActiveCitationSheet(props: {
 function VerifiedCitationSheet(props: {
   readonly locator: CodeProvenanceCitationLocator;
   readonly onClose: () => void;
+  readonly onOpenThread: (thread: ScopedThreadRef) => void;
 }) {
-  const { locator, onClose } = props;
+  const { locator, onClose, onOpenThread } = props;
   const environmentId = locator.environmentId;
   const sessionResult = useAtomValue(environmentSession.sessionStateAtom(environmentId));
   const verifying = sessionResult.waiting;
@@ -300,6 +316,7 @@ function VerifiedCitationSheet(props: {
       sessionId={sessionId}
       shellKey={shellKey}
       onRetry={() => setRetryCount((count) => count + 1)}
+      onOpenThread={onOpenThread}
       onClose={onClose}
     />
   );
@@ -308,7 +325,14 @@ function VerifiedCitationSheet(props: {
 export function CodeProvenanceCitationSheet(props: {
   readonly locator: CodeProvenanceCitationLocator | null;
   readonly onClose: () => void;
+  readonly onOpenThread?: (thread: ScopedThreadRef) => void;
 }) {
   if (props.locator === null) return <UnavailableSheet onClose={props.onClose} />;
-  return <VerifiedCitationSheet locator={props.locator} onClose={props.onClose} />;
+  return (
+    <VerifiedCitationSheet
+      locator={props.locator}
+      onClose={props.onClose}
+      onOpenThread={props.onOpenThread ?? (() => {})}
+    />
+  );
 }

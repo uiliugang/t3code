@@ -135,7 +135,7 @@ import { ComposerContextSheet } from "../../components/ComposerContextSheet";
 import {
   codeProvenanceCitationEnvironmentAllowed,
   codeProvenanceCitationFromMessage,
-  codeProvenanceCitationSessionAllowed,
+  codeProvenanceCitationKeepsLocatorAtClick,
 } from "../../lib/codeProvenanceCitations";
 import { CodeProvenanceCitationSheet } from "./CodeProvenanceCitationSheet";
 import { writeComposerContextClipboard } from "../../lib/composerContextClipboard";
@@ -3370,10 +3370,10 @@ function UserMessageContent(props: UserMessageContentProps) {
         const session = appAtomRegistry.get(
           environmentSession.sessionStateAtom(candidate.environmentId),
         );
-        // Re-check the current identity and scopes at click time; a revalidating session keeps
-        // the locator so the sheet hides it and verifies again once the session settles.
-        if (session.waiting || codeProvenanceCitationSessionAllowed(candidate, session))
-          locator = candidate;
+        // Re-check the current identity and scopes at click time; a revalidating or temporarily
+        // unreachable session keeps the locator so the sheet verifies again after it reconnects,
+        // while a settled success with revoked scopes still denies it.
+        if (codeProvenanceCitationKeepsLocatorAtClick(candidate, session)) locator = candidate;
       }
       setSelectedProvenance({ locator });
       return;
@@ -3534,6 +3534,7 @@ function UserMessageContent(props: UserMessageContentProps) {
         <CodeProvenanceCitationSheet
           locator={selectedProvenance.locator}
           onClose={() => setSelectedProvenance(null)}
+          onOpenThread={openThreadLink}
         />
       ) : null}
     </>

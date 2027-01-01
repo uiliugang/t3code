@@ -1,7 +1,7 @@
 import {
   canReadCitation,
   provenanceEnabled,
-  setQuotes,
+  clearSentQuotes,
   useProvenance,
   useValidateProvenance,
 } from "~/codeProvenance";
@@ -2069,8 +2069,7 @@ export function useComposerSend(input: ComposerSendInput) {
     });
     if (quotes?.length)
       void messageSent.then(() => {
-        if (useProvenance.getState().quotes[routeThreadKey] === quotes)
-          setQuotes(routeThreadKey, []);
+        clearSentQuotes(routeThreadKey, quotes);
       });
     clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: messageSent });
     writeToEditor("");

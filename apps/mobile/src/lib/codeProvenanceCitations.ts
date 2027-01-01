@@ -6,6 +6,7 @@ import {
   type CodeProvenanceResult,
   type ComposerContextRecord,
   type EnvironmentId,
+  type MessageId,
   type ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -18,6 +19,12 @@ import {
 import type { AsyncResult } from "effect/reactivity";
 
 export type CodeProvenanceCitationJumpTarget =
+  | {
+      readonly kind: "message";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly messageId: MessageId;
+    }
   | {
       readonly kind: "turn-review";
       readonly environmentId: EnvironmentId;
@@ -47,6 +54,18 @@ export function codeProvenanceCitationSessionAllowed(
   });
 }
 
+/**
+ * At click time, a revalidating or temporarily unreachable session keeps the locator so the sheet
+ * can re-verify after reconnect; only a settled success without the required scopes denies it.
+ */
+export function codeProvenanceCitationKeepsLocatorAtClick(
+  locator: CodeProvenanceCitationLocator,
+  result: AsyncResult.AsyncResult<AuthSessionState, unknown>,
+): boolean {
+  if (result.waiting || result._tag !== "Success") return true;
+  return codeProvenanceCitationSessionAllowed(locator, result);
+}
+
 /** Sources may come from this message's environment or one it links to, never an unrelated one. */
 export function codeProvenanceCitationEnvironmentAllowed(
   locator: CodeProvenanceCitationLocator,
@@ -66,15 +85,22 @@ export function codeProvenanceCitationJumpTarget(
     const turn = result.turns.find(
       (candidate) => candidate.threadId === source.threadId && candidate.runId === source.runId,
     );
-    return turn
-      ? {
-          kind: "turn-review",
-          environmentId: locator.environmentId,
-          threadId: turn.threadId,
-          turnCount: turn.ordinal,
-          path: locator.input.path,
-        }
-      : null;
+    if (!turn) return null;
+    if (source.messageId !== undefined) {
+      return {
+        kind: "message",
+        environmentId: locator.environmentId,
+        threadId: turn.threadId,
+        messageId: source.messageId,
+      };
+    }
+    return {
+      kind: "turn-review",
+      environmentId: locator.environmentId,
+      threadId: turn.threadId,
+      turnCount: turn.ordinal,
+      path: locator.input.path,
+    };
   }
   const version = locator.input.version;
   if (version.kind === "turn") {

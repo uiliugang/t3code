@@ -3,6 +3,7 @@ import {
   CodeProvenanceInput,
   ComposerContextId,
   EnvironmentId,
+  MessageId,
   RunId,
   ThreadId,
   type CodeProvenanceResult,
@@ -33,6 +34,8 @@ const TurnSource = Schema.Struct({
   kind: Schema.Literal("turn"),
   threadId: ThreadId,
   runId: RunId,
+  // Present when the quote came from a specific message, so readers can verify and jump to it.
+  messageId: Schema.optionalKey(MessageId),
 });
 const CitationSource = Schema.Union([SegmentSource, TurnSource]);
 export type CodeProvenanceCitationSource = typeof CitationSource.Type;
@@ -119,7 +122,9 @@ export function codeProvenanceCitationMatches(
       (turn) =>
         turn.runId === source.runId &&
         turn.threadId === source.threadId &&
-        codeProvenanceEvidenceDigest(turn) === locator.digest,
+        codeProvenanceEvidenceDigest(turn) === locator.digest &&
+        (source.messageId === undefined ||
+          turn.messages.some((message) => message.id === source.messageId)),
     );
   }
   return result.segments.some(
@@ -189,10 +194,19 @@ function citationContextId(seed: string): ComposerContextId {
 }
 
 function toCitationSource(
-  source: ProvenanceSegment | Pick<ProvenanceTurn, "runId" | "threadId">,
+  source:
+    | ProvenanceSegment
+    | (Pick<ProvenanceTurn, "runId" | "threadId"> & {
+        readonly messageId?: MessageId;
+      }),
 ): CodeProvenanceCitationSource {
   return "runId" in source
-    ? { kind: "turn", threadId: source.threadId, runId: source.runId }
+    ? {
+        kind: "turn",
+        threadId: source.threadId,
+        runId: source.runId,
+        ...(source.messageId === undefined ? {} : { messageId: source.messageId }),
+      }
     : { kind: "segment", start: source.start, end: source.end, sha: source.sha };
 }
 
@@ -217,7 +231,9 @@ export function buildCodeProvenanceCitation(input: {
   readonly ref: Pick<ScopedThreadRef, "environmentId" | "threadId">;
   readonly input: CodeProvenanceInput;
   readonly revision: string;
-  readonly source: ProvenanceSegment | Pick<ProvenanceTurn, "runId" | "threadId">;
+  readonly source:
+    | ProvenanceSegment
+    | (Pick<ProvenanceTurn, "runId" | "threadId"> & { readonly messageId?: MessageId });
   readonly digest: string;
   readonly text: string;
 }): {
@@ -273,7 +289,9 @@ export interface CodeProvenanceCitationQuote {
   readonly ref: Pick<ScopedThreadRef, "environmentId" | "threadId">;
   readonly input: CodeProvenanceInput;
   readonly revision: string;
-  readonly source: ProvenanceSegment | Pick<ProvenanceTurn, "runId" | "threadId">;
+  readonly source:
+    | ProvenanceSegment
+    | (Pick<ProvenanceTurn, "runId" | "threadId"> & { readonly messageId?: MessageId });
   readonly digest: string;
   readonly text: string;
 }

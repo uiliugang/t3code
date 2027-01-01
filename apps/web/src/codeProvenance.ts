@@ -85,7 +85,9 @@ export type Citation = {
   session: string;
   input: CodeProvenanceInput;
   revision: string;
-  source: ProvenanceSegment | Pick<ProvenanceTurn, "runId" | "threadId">;
+  source:
+    | ProvenanceSegment
+    | (Pick<ProvenanceTurn, "runId" | "threadId"> & { readonly messageId?: MessageId });
   digest: string;
   preview: string;
   text: string;
@@ -261,7 +263,9 @@ function matchesSource(citation: Citation, result: CodeProvenanceResult) {
         (turn) =>
           turn.runId === source.runId &&
           turn.threadId === source.threadId &&
-          evidenceDigest(turn) === citation.digest,
+          evidenceDigest(turn) === citation.digest &&
+          (source.messageId === undefined ||
+            turn.messages.some((message) => message.id === source.messageId)),
       )
     : result.segments.some((segment) => evidenceDigest(segment) === citation.digest);
 }
@@ -419,6 +423,77 @@ function commitQuotes(
 
 export function setQuotes(key: string, items: readonly Citation[]) {
   commitQuotes(key, (previous) => (previous === items ? previous : items));
+}
+
+const quoteClearGenerations = new Map<string, number>();
+
+function quoteClearGeneration(key: string): number {
+  return quoteClearGenerations.get(key) ?? 0;
+}
+
+/** Citations rebuilt from storage by recovery, never new edits made after the send began. */
+const recoveredCitations = new WeakSet<Citation>();
+
+function trackRecovered(item: Citation): Citation {
+  recoveredCitations.add(item);
+  return item;
+}
+
+/**
+ * Clears the draft citations that were sent, including stored locators still waiting for recovery,
+ * and invalidates any recovery already in flight. Citations the user quoted after the send began
+ * are newer edits and stay in both memory and storage.
+ */
+export function clearSentQuotes(key: string, sent: readonly Citation[]) {
+  const current = useProvenance.getState().quotes[key] ?? [];
+  const sentItems = new Set(sent);
+  const next = current.filter((item) => !sentItems.has(item) && !recoveredCitations.has(item));
+  const parsed = parseScopedThreadKey(key);
+  const ownerThreadId =
+    parsed?.threadId ?? sent.find((item) => item.owner !== undefined)?.owner?.threadId;
+  const scopes = new Map<string, OwnerScope>();
+  const addScope = (scope: OwnerScope) => {
+    scopes.set(provenanceScopeFingerprint(String(scope.environmentId), scope.session), scope);
+  };
+  for (const item of current) {
+    const scope = ownerScopeOfCitation(item);
+    if (scope) addScope(scope);
+  }
+  for (const item of sent) {
+    const scope = ownerScopeOfCitation(item);
+    if (scope) addScope(scope);
+  }
+  if (parsed) {
+    const snapshot = readSessionSnapshot(parsed.environmentId);
+    if (snapshot.kind === "ready" && snapshot.sessionId !== null) {
+      addScope({ environmentId: parsed.environmentId, session: snapshot.sessionId });
+    }
+  }
+  quoteClearGenerations.set(key, quoteClearGeneration(key) + 1);
+  const preservedKeys = new Set<string>();
+  for (const item of next) {
+    const record = storedQuoteFromCitation(item);
+    if (record) preservedKeys.add(storedQuoteIdentityKey(record));
+  }
+  commitQuotes(
+    key,
+    (previous) => {
+      const kept = previous.filter((item) => !sentItems.has(item) && !recoveredCitations.has(item));
+      return kept.length === previous.length ? previous : kept;
+    },
+    { sync: false },
+  );
+  if (ownerThreadId === undefined) {
+    syncStoredQuotes(key, next, current);
+    return;
+  }
+  for (const scope of scopes.values()) {
+    const records = readStoredForThread(scope.environmentId, ownerThreadId, scope.session);
+    const dropped = new Set(
+      records.map(storedQuoteIdentityKey).filter((recordKey) => !preservedKeys.has(recordKey)),
+    );
+    removeStoredRecords(scope.environmentId, ownerThreadId, scope.session, dropped);
+  }
 }
 
 export function removeQuote(key: string, quote: Citation) {
@@ -718,7 +793,11 @@ function citationSourceFromOrigin(origin: PersistedOrigin): Citation["source"] {
       title: "",
     };
   }
-  return { runId: RunId.make(origin.runId), threadId: ThreadId.make(origin.threadId) };
+  return {
+    runId: RunId.make(origin.runId),
+    threadId: ThreadId.make(origin.threadId),
+    ...(origin.kind === "message" ? { messageId: MessageId.make(origin.messageId) } : {}),
+  };
 }
 
 function citationFromRecord(
@@ -866,7 +945,11 @@ function buildCitationFromResult(
       : turn.threadId + "/" + message.id + "\n" + message.text;
   const body = candidate + " · " + message.role + "\n" + payload;
   const rebuilt = withLines({
-    source: { runId: turn.runId, threadId: turn.threadId },
+    source: {
+      runId: turn.runId,
+      threadId: turn.threadId,
+      messageId: MessageId.make(origin.messageId),
+    },
   });
   return {
     ...rebuilt,
@@ -933,6 +1016,8 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
   const ownerKey = scopedThreadKey(thread);
   const ownerBefore = readSessionSnapshot(thread.environmentId);
   if (ownerBefore.kind !== "ready" || ownerBefore.sessionId !== ownerSession) return;
+  const clearGeneration = quoteClearGeneration(ownerKey);
+  const invalidated = () => signal.aborted || quoteClearGeneration(ownerKey) !== clearGeneration;
   pruneStaleSummaries();
 
   const liveUnavailable = new Set<string>();
@@ -966,7 +1051,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
   // Revalidate every live citation from its current source. A denied scope or a changed auth
   // session clears its content and persisted locator; a transient failure leaves it for retry.
   for (const item of quotes) {
-    if (signal.aborted) return;
+    if (invalidated()) return;
     if (item.unavailable) {
       const key = citationIdentityKey(item);
       if (key) liveUnavailable.add(key);
@@ -985,7 +1070,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       if (key) liveUnavailable.add(key);
       commitQuotes(ownerKey, (previous) =>
         previous.map((candidate) =>
-          candidate === item ? sanitizedCitation(candidate) : candidate,
+          candidate === item ? trackRecovered(sanitizedCitation(candidate)) : candidate,
         ),
       );
       forgetSummaries(item.ref.environmentId);
@@ -997,7 +1082,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       if (key) liveUnavailable.add(key);
       commitQuotes(ownerKey, (previous) =>
         previous.map((candidate) =>
-          candidate === item ? sanitizedCitation(candidate) : candidate,
+          candidate === item ? trackRecovered(sanitizedCitation(candidate)) : candidate,
         ),
       );
       forgetSummaries(item.ref.environmentId);
@@ -1008,7 +1093,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       { environmentId: item.ref.environmentId, input: requestInput },
       { signal },
     );
-    if (signal.aborted) return;
+    if (invalidated()) return;
     const sourceAfter = readSessionSnapshot(item.ref.environmentId);
     const ownerAfter = readSessionSnapshot(thread.environmentId);
     const shellAfter = readShell(item.ref);
@@ -1032,20 +1117,21 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       if (key) liveUnavailable.add(key);
       commitQuotes(ownerKey, (previous) =>
         previous.map((candidate) =>
-          candidate === item ? sanitizedCitation(candidate) : candidate,
+          candidate === item ? trackRecovered(sanitizedCitation(candidate)) : candidate,
         ),
       );
       forgetSummaries(item.ref.environmentId);
       continue;
     }
     if (rebuilt !== item) {
+      trackRecovered(rebuilt);
       commitQuotes(ownerKey, (previous) =>
         previous.map((candidate) => (candidate === item ? rebuilt : candidate)),
       );
     }
   }
 
-  if (signal.aborted) return;
+  if (invalidated()) return;
   const existingKeys = new Set<string>();
   for (const item of useProvenance.getState().quotes[ownerKey] ?? []) {
     if (item.unavailable) continue;
@@ -1058,11 +1144,8 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
   const addUnavailable = (record: StoredProvenanceQuote, sourceSession: string) => {
     const key = storedQuoteIdentityKey(record);
     if (existingKeys.has(key) || liveUnavailable.has(key)) return;
-    const placeholder = unavailableCitationFromRecord(
-      record,
-      sourceSession,
-      thread.environmentId,
-      ownerSession,
+    const placeholder = trackRecovered(
+      unavailableCitationFromRecord(record, sourceSession, thread.environmentId, ownerSession),
     );
     commitQuotes(ownerKey, (previous) => {
       if (previous.some((item) => citationIdentityKey(item) === key)) return previous;
@@ -1072,7 +1155,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
   };
 
   for (const record of stored) {
-    if (signal.aborted) return;
+    if (invalidated()) return;
     const recordKey = storedQuoteIdentityKey(record);
     if (existingKeys.has(recordKey)) continue;
     if (liveUnavailable.has(recordKey)) {
@@ -1121,7 +1204,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       { environmentId: sourceEnvironmentId, input: requestInput },
       { signal },
     );
-    if (signal.aborted) return;
+    if (invalidated()) return;
     if (response._tag !== "Success") continue;
     const sourceAfter = readSessionSnapshot(sourceEnvironmentId);
     const ownerAfter = readSessionSnapshot(thread.environmentId);
@@ -1149,6 +1232,7 @@ export async function reconcileProvenanceQuotes(input: ReconcileQuotesInput): Pr
       }
       continue;
     }
+    trackRecovered(built);
     commitQuotes(ownerKey, (previous) => {
       if (previous.some((item) => citationIdentityKey(item) === recordKey)) return previous;
       return [...previous, built];
