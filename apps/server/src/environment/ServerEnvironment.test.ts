@@ -164,7 +164,7 @@ it.layer(
           threadAutoSettlementScope: true,
           threadTerminalCleanup: true,
           localServerStop: true,
-          threadScopedLocalServerStop: platform !== "win32",
+          threadScopedLocalServerStop: true,
           verifiedRuns: true,
           assetsBatchCreateUrls: true,
           issueProjectSourcesCas: true,
