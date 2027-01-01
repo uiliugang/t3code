@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { saveMobilePreferences, usageLimitsShowUsedAtom } from "../../state/preferences";
+import { restoreMobilePresetDrafts } from "../../state/use-composer-drafts";
+import {
+  developmentPresetsEnabledAtom,
+  saveMobilePreferences,
+  usageLimitsShowUsedAtom,
+} from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { useGT } from "gt-react-native";
@@ -23,6 +28,7 @@ import { SidebarAndGroupingSections } from "./SettingsProjectGroupingRouteScreen
 export function SettingsAppearanceRouteScreen() {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const presets = useAtomValue(developmentPresetsEnabledAtom);
   const showUsed = useAtomValue(usageLimitsShowUsedAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
 
@@ -37,6 +43,18 @@ export function SettingsAppearanceRouteScreen() {
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >
+        <SettingsSection title={gt`Experimental features`}>
+          <SettingsSwitchRow
+            label={gt`Development presets`}
+            subtitle={gt`Save model, permissions, workspace, skills and prompt settings for new threads on this device.`}
+            value={presets === true}
+            disabled={presets === null}
+            onValueChange={(value) => {
+              if (!value) restoreMobilePresetDrafts();
+              void savePreferences({ developmentPresetsEnabled: value });
+            }}
+          />
+        </SettingsSection>
         <ThemeAppearanceSection />
         <ProjectPresentationSection />
         <BranchIssuesSection />

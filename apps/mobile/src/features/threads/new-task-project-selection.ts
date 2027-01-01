@@ -145,6 +145,21 @@ export function workspaceFolderName(workspaceRoot: string): string | null {
   return /^(?:[a-zA-Z]:)?[/\\]*$/.test(workspaceRoot) ? null : fileBasename(workspaceRoot);
 }
 
+export function resolvePresetProject(
+  projects: readonly EnvironmentProject[],
+  selected: EnvironmentProject | null,
+  environmentId: EnvironmentId | null,
+) {
+  if (!selected || !environmentId) return null;
+  if (selected.environmentId === environmentId) return selected;
+  return (
+    findSameRepositoryFolderProject(
+      selected,
+      projects.filter((project) => project.environmentId === environmentId),
+    ) ?? null
+  );
+}
+
 export function resolveEnvironmentProjectMatch(
   projectsOnTarget: ReadonlyArray<EnvironmentProject>,
   selectedProject: EnvironmentProject | null,

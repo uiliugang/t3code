@@ -1042,6 +1042,66 @@ describe("composerDraftStore project draft thread mapping", () => {
     resetComposerDraftStore();
   });
 
+  it("preserves manual draft edits and removes only preset skills on disable", async () => {
+    const { useComposerDraftStore: presetDraftStore } = await import("./composerDraftStore");
+    const { applyDraftPreset, restoreDraftPresets } =
+      await import("./components/chat/developmentPresetDraft");
+    const { removeLocalStorageItem, setLocalStorageItem } = await import("./hooks/useLocalStorage");
+    const Schema = await import("effect/Schema");
+    const key = "t3code:development-presets-enabled";
+    setLocalStorageItem(key, true, Schema.Boolean);
+    onTestFinished(() => removeLocalStorageItem(key));
+    const store = presetDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, {
+      threadId,
+      envMode: "local",
+      interactionMode: "plan",
+    });
+    store.setPrompt(draftId, "keep $K3");
+    const selection = modelSelection(CODEX_DRIVER, "M", { reasoningEffort: "high" });
+    const original = modelSelection(CLAUDE_AGENT_DRIVER, "N");
+    applyDraftPreset(
+      draftId,
+      "owner",
+      projectRef,
+      {
+        id: "review",
+        name: "Review",
+        project: null,
+        environmentId: TEST_ENVIRONMENT_ID,
+        instanceId: selection.instanceId,
+        model: "M",
+        effort: "high",
+        workspace: "worktree",
+        branch: "release",
+        startFromOrigin: false,
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+        skills: ["K1", "K2", "K3"],
+        prompt: "",
+      },
+      selection,
+      original,
+      "approval-required",
+      "session",
+    );
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("keep $K3\n$K1 $K2");
+    store.setPrompt(draftId, "keep $K3\n$K1");
+    store.setPrompt(draftId, "keep $K3\n$K1 edited $K2");
+    store.setDraftThreadContext(draftId, { branch: "main" });
+    store.setRuntimeMode(draftId, "auto-accept-edits");
+    store.setInteractionMode(draftId, "default");
+    restoreDraftPresets();
+    expect(store.getComposerDraft(draftId)).toMatchObject({
+      prompt: "keep $K3 edited $K2",
+      activeProvider: original.instanceId,
+      runtimeMode: "auto-accept-edits",
+      interactionMode: "default",
+    });
+    expect(store.getDraftSession(draftId)).toMatchObject({ branch: "main", envMode: "worktree" });
+    expect(store.getDraftSession(draftId)?.preset).toBeUndefined();
+  });
+
   it("persists a draft's Bot supervision override and drops it on an environment change", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, { threadId });

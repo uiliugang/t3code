@@ -1,3 +1,5 @@
+import { useDevelopmentPresets } from "../../hooks/useDevelopmentPresets";
+import { restoreDraftPresets } from "../chat/developmentPresetDraft";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useState } from "react";
@@ -48,6 +50,9 @@ const LabsWarningAccepted = Schema.Boolean;
 /** Features still settling in. */
 export function LabsSettingsPanel() {
   const subsection = useSettingsSubsection();
+  const [enabled, setEnabled] = useDevelopmentPresets();
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
   return (
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection {...subsection("beta")}>
@@ -55,6 +60,21 @@ export function LabsSettingsPanel() {
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <TaskBudgetRow />
         <TerminalCommandSettings />
+        <SettingsRow
+          {...searchableSetting("development-presets")}
+          devicePreference
+          description={gt`Save model, permissions, workspace, skills and prompt settings for new threads on this device.`}
+          control={
+            <Switch
+              checked={enabled}
+              aria-label={gt`Development presets`}
+              onCheckedChange={(value) => {
+                setEnabled(value);
+                if (!value) restoreDraftPresets();
+              }}
+            />
+          }
+        />
         <RemoteBrowsingSettings />
         <SelectiveUndoRow />
         <MeituanIntegrationBetaRow />

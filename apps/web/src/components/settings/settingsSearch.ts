@@ -706,6 +706,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("terminal background completion")],
   },
   {
+    id: "development-presets",
+    title: msg("Development presets"),
+    to: "/settings/labs",
+    searchTerms: [msg("Presets")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -2474,6 +2480,7 @@ const SETTINGS_SUBSECTIONS = {
       "thread-popout-windows",
       "terminal-command-blocks",
       "terminal-command-notifications",
+      "development-presets",
       "remote-browsing",
       "selective-undo",
       "meituan-integration-beta",

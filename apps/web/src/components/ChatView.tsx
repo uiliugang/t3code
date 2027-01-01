@@ -3205,6 +3205,7 @@ export default function ChatView(props: ChatViewProps) {
   const prepareWorktreeOnEdit = useStableCallback(() => {
     if (
       !isLocalDraftThread ||
+      draftThread?.preset ||
       sendEnvMode !== "worktree" ||
       activeWorktreePath ||
       worktreeRepositoryChoices.tracksGitRepositories ||
@@ -4131,6 +4132,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
+    presetSkills: timelineSkills,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,

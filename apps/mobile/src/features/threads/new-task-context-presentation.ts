@@ -205,6 +205,7 @@ export function resolveNewTaskDraftWorkspace(input: {
   readonly branches: Parameters<typeof fillNewTaskWorkspaceBranch>[0]["branches"];
   readonly projectCwd: string | null;
   readonly mainBranchOnly?: boolean;
+  readonly presetApplied?: boolean;
 }): ComposerDraftWorkspaceSelection {
   const selection = input.canChooseWorkspace ? input.selection : undefined;
   const resolved = fillNewTaskWorkspaceBranch({
@@ -218,7 +219,13 @@ export function resolveNewTaskDraftWorkspace(input: {
     projectCwd: input.projectCwd,
     worktreeDefaultSettled: selection?.mode !== undefined || input.defaultModeSettled,
   });
-  if (resolved.mode !== "worktree" || !input.mainBranchOnly) return resolved;
+  // The preset send check must see the explicit base even if policy changed after application.
+  if (
+    resolved.mode !== "worktree" ||
+    !input.mainBranchOnly ||
+    (input.presetApplied && selection?.branch)
+  )
+    return resolved;
   const bases = input.branches.filter((branch) =>
     isMainOrMasterBranch(branch.name, branch.isRemote ? branch.remoteName : undefined),
   );

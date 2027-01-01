@@ -1,3 +1,4 @@
+import { AppliedPreset, trackPresetSkills } from "@t3tools/client-runtime/development-presets";
 import { relayStorageKey } from "./cloud/personalRelay";
 import {
   composerFileAttachmentMimeType,
@@ -480,7 +481,25 @@ type LegacyPersistedComposerDraftStoreState = PersistedComposerDraftStoreState &
   LegacyStickyModelFields &
   LegacyV2StoreFields;
 
+const DraftPreset = Schema.Struct({
+  ...AppliedPreset.fields,
+  previous: Schema.Struct({
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    environmentSelection: Schema.Literals(["manual", "auto"]),
+    modelSelection: ModelSelection,
+    runtimeMode: RuntimeMode,
+    interactionMode: ProviderInteractionMode,
+    envMode: DraftThreadEnvModeSchema,
+    workspaceExplicit: Schema.optionalKey(Schema.Boolean),
+    branch: Schema.NullOr(Schema.String),
+    startFromOrigin: Schema.Boolean,
+    worktreePath: Schema.NullOr(Schema.String),
+  }),
+});
+const isDraftPreset = Schema.is(DraftPreset);
 const PersistedDraftThreadState = Schema.Struct({
+  preset: Schema.optionalKey(DraftPreset),
   threadId: ThreadId,
   environmentId: Schema.String,
   projectId: ProjectId,
@@ -585,6 +604,7 @@ export function composerDraftHasUserContent(
 }
 
 export interface DraftSessionState {
+  preset?: typeof DraftPreset.Type;
   threadId: ThreadId;
   environmentId: EnvironmentId;
   projectId: ProjectId;
@@ -724,6 +744,7 @@ interface ComposerDraftStoreState {
   setDraftThreadContext: (
     threadRef: ComposerThreadTarget,
     options: {
+      preset?: typeof DraftPreset.Type | null;
       branch?: string | null;
       worktreePath?: string | null;
       projectRef?: ScopedProjectRef;
@@ -913,6 +934,7 @@ export interface EffectiveComposerModelState {
 }
 
 interface ComposerDraftModelState {
+  presetApplied?: boolean;
   activeProvider: ProviderInstanceId | null;
   modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   modelSelectionExplicit: boolean;
@@ -1525,8 +1547,9 @@ export function deriveEffectiveComposerModelState(input: {
       instanceId: input.selectedInstanceId ?? baseSelection.instanceId,
       model: selectedModel,
     });
+  const presetApplied = draft && "presetApplied" in draft && draft.presetApplied === true;
   const storedOptions = optionsFrom(
-    !draftPicksOtherModel && (draftOptions === null || storedIsShownModel)
+    !presetApplied && !draftPicksOtherModel && (draftOptions === null || storedIsShownModel)
       ? selectionsByInstance(baseSelection)
       : null,
   );
@@ -1983,6 +2006,7 @@ function createDraftThreadState(
       : (options?.envMode ??
         (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local"))),
     startFromOrigin: nextStartFromOrigin,
+    ...(existingThread?.preset ? { preset: existingThread.preset } : {}),
     ...((options?.workspaceExplicit ?? existingThread?.workspaceExplicit)
       ? { workspaceExplicit: true as const }
       : {}),
@@ -2259,6 +2283,9 @@ function normalizePersistedDraftThreads(
         worktreePath: normalizedWorktreePath,
         envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
         startFromOrigin,
+        ...(isDraftPreset(candidateDraftThread.preset)
+          ? { preset: candidateDraftThread.preset }
+          : {}),
         ...(candidateDraftThread.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
         ...(candidateDraftThread.environmentSelection === "manual" ||
         candidateDraftThread.environmentSelection === "auto"
@@ -3118,6 +3145,7 @@ function toHydratedDraftThreadState(
     worktreePath: persistedDraftThread.worktreePath,
     envMode: persistedDraftThread.envMode,
     startFromOrigin: persistedDraftThread.startFromOrigin,
+    ...(persistedDraftThread.preset ? { preset: persistedDraftThread.preset } : {}),
     ...(persistedDraftThread.workspaceExplicit ? { workspaceExplicit: true } : {}),
     ...(persistedDraftThread.environmentSelection
       ? { environmentSelection: persistedDraftThread.environmentSelection }
@@ -3437,7 +3465,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 : projectChanged
                   ? undefined
                   : existing.initialScratchTagIds;
+            const preset = options.preset === undefined ? existing.preset : options.preset;
             const nextDraftThread: DraftThreadState = {
+              ...(preset ? { preset } : {}),
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
               projectId: nextProjectRef.projectId,
@@ -3491,6 +3521,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftThread.worktreePath === existing.worktreePath &&
               nextDraftThread.envMode === existing.envMode &&
               nextDraftThread.startFromOrigin === existing.startFromOrigin &&
+              nextDraftThread.preset === existing.preset &&
               nextDraftThread.workspaceExplicit === existing.workspaceExplicit &&
               checkoutPullRequestsEqual(
                 nextDraftThread.checkoutPullRequest,
@@ -3716,6 +3747,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               delete nextDraftsByThreadKey[threadKey];
             } else {
               nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            const session = state.draftThreadsByThreadKey[threadKey];
+            if (session?.preset) {
+              const preset = trackPresetSkills(session.preset, prompt);
+              if (preset !== session.preset) {
+                return {
+                  draftsByThreadKey: nextDraftsByThreadKey,
+                  draftThreadsByThreadKey: {
+                    ...state.draftThreadsByThreadKey,
+                    [threadKey]: { ...session, preset },
+                  },
+                };
+              }
             }
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
@@ -5348,6 +5392,9 @@ export function useComposerDraftModelState(
             activeProvider: draft.activeProvider,
             modelSelectionByProvider: draft.modelSelectionByProvider,
             modelSelectionExplicit: draft.modelSelectionExplicit === true,
+            ...(typeof threadRef === "string" && state.getDraftSession(threadRef)?.preset
+              ? { presetApplied: true }
+              : {}),
           }
         : EMPTY_COMPOSER_DRAFT_MODEL_STATE;
     }),
