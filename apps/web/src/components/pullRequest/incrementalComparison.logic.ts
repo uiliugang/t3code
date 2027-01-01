@@ -11,7 +11,7 @@ import {
 } from "~/lib/diffRendering";
 
 export type ReviewSelection =
-  | { mode: "manual"; from: string; to: string }
+  | { mode: "manual"; from: string; to: string; headAtSelection: string }
   | { mode: "since"; to: string };
 
 export function resolveReviewRange(

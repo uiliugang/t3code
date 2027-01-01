@@ -478,9 +478,16 @@ it("keeps a manually picked comparison while progress identity loads and clears 
   await screen.getByRole("button", { name: "Diff scope: All commits" }).click();
   await page.getByText("Compare two versions", { exact: true }).click();
   await screen.rerender(renderTab(saved, false));
+  await page.getByRole("combobox", { name: "End version" }).click();
+  await page.getByRole("option", { name: /bbbbbbbbb/ }).click();
   await expect.element(page.getByRole("button", { name: "Compare", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Compare", exact: true }).click();
   await expect.element(screen.getByText("manual.txt", { exact: true })).toBeVisible();
+  await expect
+    .element(
+      screen.getByRole("button", { name: "New commits available. Compare with the new head" }),
+    )
+    .not.toBeInTheDocument();
   await screen.rerender(renderTab(saved, false, d));
   await expect
     .element(
@@ -489,7 +496,7 @@ it("keeps a manually picked comparison while progress identity loads and clears 
     .toBeVisible();
   await expect.element(screen.getByText("manual.txt", { exact: true })).toBeVisible();
   expect(mocks.compare).toHaveBeenLastCalledWith(
-    expect.objectContaining({ input: expect.objectContaining({ from: a, to: c }) }),
+    expect.objectContaining({ input: expect.objectContaining({ from: a, to: b }) }),
     expect.anything(),
   );
   await screen

@@ -105,7 +105,7 @@ export function ReviewRangePicker({
           <Button variant="outline" onClick={onCancel}>{gt`Cancel`}</Button>
           <Button
             disabled={invalid}
-            onClick={() => onApply({ mode: "manual", from, to })}
+            onClick={() => onApply({ mode: "manual", from, to, headAtSelection: head })}
           >{gt`Compare`}</Button>
         </DialogFooter>
       </DialogPopup>
@@ -428,7 +428,9 @@ export function IncrementalComparison({
         data-workspace-focus-default
         className="min-h-0 flex-1 space-y-3 overflow-auto px-4 pt-3 pb-20 text-sm outline-none [&_[aria-current=true]]:ring-2 [&_[aria-current=true]]:ring-inset [&_[aria-current=true]]:ring-primary"
       >
-        {detail.headSha && detail.headSha !== to ? (
+        {detail.headSha &&
+        detail.headSha !== to &&
+        (range.mode === "since" || range.headAtSelection !== detail.headSha) ? (
           <Button
             size="xs"
             variant="secondary"

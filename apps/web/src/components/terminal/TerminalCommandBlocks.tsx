@@ -9,15 +9,7 @@ import {
 } from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
-import {
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Files,
-  RotateCw,
-  Search,
-  SlidersHorizontal,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Files, RotateCw, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
@@ -387,20 +379,13 @@ function CommandRow({
             <Button
               variant="secondary"
               size="micro"
-              onClick={() => attach(commandExcerpt(commandExcerptSource(block)), true)}
+              onClick={() => {
+                const source = commandExcerptSource(block);
+                if (previous) setRange(source);
+                else attach(commandExcerpt(source), true);
+              }}
             >
-              <T>Attach to chat</T>
-            </Button>
-          )}
-          {previous && (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title={gt`Review terminal excerpt`}
-              aria-label={gt`Review terminal excerpt`}
-              onClick={() => setRange(commandExcerptSource(block))}
-            >
-              <SlidersHorizontal />
+              {previous ? gt`Review terminal excerpt` : <T>Attach to chat</T>}
             </Button>
           )}
           {!block.running && (

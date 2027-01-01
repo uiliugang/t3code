@@ -1945,7 +1945,12 @@ function PullRequestCodeTab({
             detail.headSha &&
             chooseRange(
               range.mode === "manual" && range.from
-                ? { mode: "manual", from: range.from, to: detail.headSha }
+                ? {
+                    mode: "manual",
+                    from: range.from,
+                    to: detail.headSha,
+                    headAtSelection: detail.headSha,
+                  }
                 : { mode: "since", to: detail.headSha },
             )
           }

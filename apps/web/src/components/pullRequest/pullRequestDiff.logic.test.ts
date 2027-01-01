@@ -43,7 +43,7 @@ describe("getFileViewedRange", () => {
 
 it("tracks the refreshed review baseline only for a since-last-review selection", () => {
   const since = { mode: "since", to: "c" } as const;
-  const manual = { mode: "manual", from: "a", to: "c" } as const;
+  const manual = { mode: "manual", from: "a", to: "c", headAtSelection: "d" } as const;
   const changed = { sha: "b", revision: 2 };
   expect(resolveReviewRange(since, { sha: "c", revision: 1 })).toMatchObject({
     from: "c",
