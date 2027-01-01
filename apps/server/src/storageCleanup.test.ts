@@ -14559,6 +14559,92 @@ it.effect(
 );
 
 it.effect(
+  "batches unmerged worktree branch tips in one ref scan and still resolves detached commits by merge-base",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeUnchanged: true,
+          worktreeOnMerge: true,
+          worktreeSettledAfterDays: null,
+        });
+        const { repo, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+
+        // Detached at an intermediate commit of a merged branch: an ancestor of base that is not
+        // a branch tip, so it must fall back to `merge-base --is-ancestor`.
+        const merged = `${fixture.config.worktreesDir}/merged`;
+        yield* command(repo, ["worktree", "add", "-b", "merged", merged]);
+        yield* fs.writeFileString(`${merged}/merged-a.txt`, "a\n");
+        yield* command(merged, ["add", "."]);
+        yield* command(merged, ["commit", "-m", "merged a"]);
+        const detachedSha = (yield* command(merged, ["rev-parse", "HEAD"])).stdout.trim();
+        yield* fs.writeFileString(`${merged}/merged-b.txt`, "b\n");
+        yield* command(merged, ["add", "."]);
+        yield* command(merged, ["commit", "-m", "merged b"]);
+        yield* command(repo, ["merge", "--no-ff", "merged", "-m", "merge merged"]);
+        yield* command(repo, ["push", "-u", "origin", "main"]);
+        yield* command(repo, ["remote", "set-head", "origin", "main"]);
+        const detached = `${fixture.config.worktreesDir}/detached`;
+        yield* command(repo, ["worktree", "add", "--detach", detached, detachedSha]);
+
+        const unmergedPaths = [1, 2, 3].map(
+          (index) => `${fixture.config.worktreesDir}/unmerged-${index}`,
+        );
+        for (const [index, worktreePath] of unmergedPaths.entries()) {
+          yield* command(repo, ["worktree", "add", "-b", `unmerged-${index + 1}`, worktreePath]);
+          yield* fs.writeFileString(`${worktreePath}/unmerged-${index + 1}.txt`, "work\n");
+          yield* command(worktreePath, ["add", "."]);
+          yield* command(worktreePath, ["commit", "-m", `unmerged ${index + 1}`]);
+        }
+
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-detached"),
+            branch: "detached",
+            worktreePath: detached,
+            status: "completed",
+            settledAt: at(-2 * DAY_MS),
+          }),
+          ...unmergedPaths.map((worktreePath, index) =>
+            shell({
+              id: ThreadId.make(`thread-unmerged-${index + 1}`),
+              branch: `unmerged-${index + 1}`,
+              worktreePath,
+              status: "completed",
+              settledAt: at(-2 * DAY_MS),
+            }),
+          ),
+        ]);
+
+        let unmergedWorktreeCommitsCalls = 0;
+        let integratedBranchCalls = 0;
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.unmergedWorktreeCommits") {
+              unmergedWorktreeCommitsCalls += 1;
+            }
+            if (input.operation === "StorageCleanup.integratedBranch") {
+              integratedBranchCalls += 1;
+            }
+          }),
+        );
+
+        const report = yield* fixture.service.runNow;
+        expect(report.counts.failed).toBe(0);
+        expect(unmergedWorktreeCommitsCalls).toBe(1);
+        expect(integratedBranchCalls).toBe(1);
+        expect(yield* fs.exists(detached)).toBe(false);
+        for (const worktreePath of unmergedPaths) expect(yield* fs.exists(worktreePath)).toBe(true);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
   "reuses remoteDefaultBranchCache across automatic sweeps until TTL expiry or manual runNow",
   () =>
     runCleanupTest(

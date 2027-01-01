@@ -2582,6 +2582,7 @@ const make = Effect.gen(function* () {
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
     const projectsById = new Map(snapshot.projects.map((project) => [project.id, project]));
     const repoBaseAncestorChecks = new Map<string, number>();
+    const repoBaseUnmergedMisses = new Map<string, number>();
     const successOnlyTtl = <A, E>(exit: Exit.Exit<A, E>) =>
       Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
     // Every worktree of a repository shares one primary remote; resolve it once per sweep.
@@ -2740,6 +2741,43 @@ const make = Effect.gen(function* () {
             }
           }
           sweepMergedCommitsByBase.set(repoBaseKey, commits);
+          return commits as ReadonlySet<string>;
+        }),
+      { capacity: 256, timeToLive: () => Duration.infinity },
+    );
+    const unmergedCommitsByBaseInputs = new Map<
+      string,
+      { readonly repositoryCwd: string; readonly baseSha: string }
+    >();
+    const unmergedCommitsByBaseCache = yield* Cache.makeWith(
+      (repoBaseKey: string) =>
+        Effect.gen(function* () {
+          const { repositoryCwd, baseSha } = unmergedCommitsByBaseInputs.get(repoBaseKey)!;
+          const unmergedResult = yield* git
+            .execute({
+              operation: "StorageCleanup.unmergedWorktreeCommits",
+              cwd: repositoryCwd,
+              args: [
+                "for-each-ref",
+                `--no-merged=${baseSha}`,
+                "--format=%(objectname)",
+                "refs/heads/",
+              ],
+              allowNonZeroExit: true,
+              appendTruncationMarker: true,
+            })
+            .pipe(Effect.option);
+          const commits = new Set<string>();
+          if (
+            Option.isSome(unmergedResult) &&
+            unmergedResult.value.exitCode === 0 &&
+            !unmergedResult.value.stdoutTruncated
+          ) {
+            for (const line of unmergedResult.value.stdout.split(/\r?\n/)) {
+              const sha = line.trim();
+              if (sha) commits.add(sha);
+            }
+          }
           return commits as ReadonlySet<string>;
         }),
       { capacity: 256, timeToLive: () => Duration.infinity },
@@ -3093,6 +3131,16 @@ const make = Effect.gen(function* () {
           if (mergedCommits?.has(headSha) === true) {
             rememberIntegratedBranch(cacheKey, true);
             return true;
+          }
+          const misses = (repoBaseUnmergedMisses.get(repoBaseKey) ?? 0) + 1;
+          repoBaseUnmergedMisses.set(repoBaseKey, misses);
+          if (misses >= 2) {
+            unmergedCommitsByBaseInputs.set(repoBaseKey, { repositoryCwd, baseSha });
+            const unmergedCommits = yield* Cache.get(unmergedCommitsByBaseCache, repoBaseKey);
+            if (unmergedCommits.has(headSha)) {
+              rememberIntegratedBranch(cacheKey, false);
+              return false;
+            }
           }
         }
         const ancestor = yield* git.execute({
