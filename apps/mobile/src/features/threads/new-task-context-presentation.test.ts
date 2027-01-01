@@ -88,6 +88,28 @@ it.each([
   ).toMatchObject({ mode: input.mode, branch: input.expected });
 });
 
+it("keeps allowed per-root bases when a non-Git container has no refs", () => {
+  const selection = {
+    mode: "worktree" as const,
+    branch: "main",
+    worktreePath: null,
+    baseRefByRootId: { api: "main", docs: "master" },
+  };
+  expect(
+    resolveNewTaskDraftWorkspace({
+      selection,
+      canChooseWorkspace: true,
+      defaultMode: "local",
+      defaultModeSettled: true,
+      isGitRepo: false,
+      multiRoot: true,
+      branches: [],
+      projectCwd: "/container",
+      mainBranchOnly: true,
+    }),
+  ).toEqual(selection);
+});
+
 it.each(["release", "main"])(
   "drops restored per-root refs prohibited by a new main-only policy with base %s",
   (branch) => {

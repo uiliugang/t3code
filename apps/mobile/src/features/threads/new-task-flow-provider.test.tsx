@@ -538,7 +538,7 @@ it("carries an explicit Bot supervision choice into the queued creation", async 
   expect(screen.current.buildPendingTaskMessage(metadata)?.creation?.botSupervision).toBe(true);
 });
 
-it("sends restored per-root base refs and drops them when the branch changes", async () => {
+it.each([true, false])("restores per-root bases (Git root: %s)", async (isGit) => {
   using screen = setup();
   mocks.serverConfig.mockReturnValue({
     settings: { ...DEFAULT_SERVER_SETTINGS, newWorktreesMainBranchOnly: false },
@@ -580,6 +580,7 @@ it("sends restored per-root base refs and drops them when the branch changes", a
       ],
     },
   };
+  screen.checkout(isGit ? "main" : "", isGit);
   mocks.projects.mockReturnValue([multiRoot, ...screen.projects.slice(1)]);
   const draftId = mocks.createDraft({
     environmentId: multiRoot.environmentId,
@@ -604,10 +605,15 @@ it("sends restored per-root base refs and drops them when the branch changes", a
     createdAt: "2026-10-26T00:00:00Z",
   };
 
+  expect(screen.current.workspaceMode).toBe("worktree");
+  expect(screen.current.selectedBranchName).toBe("release");
+  expect(screen.current.baseRefByRootId).toEqual({ r1: "main", r2: "release" });
   expect(screen.current.buildPendingTaskMessage(metadata)?.creation?.baseRefByRootId).toEqual({
     r1: "main",
     r2: "release",
   });
+  act(() => screen.current.setStartFromOrigin(false));
+  expect(screen.current.buildPendingTaskMessage(metadata)?.creation?.startFromOrigin).toBe(false);
   act(() => screen.current.setStartFromOrigin(true));
   expect(screen.current.buildPendingTaskMessage(metadata)?.creation).toMatchObject({
     startFromOrigin: true,

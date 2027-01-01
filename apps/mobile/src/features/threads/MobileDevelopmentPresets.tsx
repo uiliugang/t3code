@@ -638,13 +638,13 @@ function ThreadPresetButton({
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt`Save as preset`}
+        accessibilityLabel={gt`Save preset`}
         disabled={disabled}
         onPress={() => setOpen(true)}
-        className="min-h-[48px] min-w-[48px] max-w-24 items-center justify-center px-2"
+        className="min-h-[48px] min-w-[48px] max-w-24 items-center justify-center px-1"
       >
-        <Text numberOfLines={1} className="text-sm text-foreground">
-          {gt`Save as preset`}
+        <Text numberOfLines={2} className="text-center text-sm text-foreground">
+          {gt`Save preset`}
         </Text>
       </Pressable>
       {open ? (

@@ -464,6 +464,7 @@ describe("thread outbox recovery rollback", () => {
           branch: "release",
           worktreePath: null,
           repositories: ["/api", "/docs"],
+          startFromOrigin: false,
           baseRefByRootId: { api: "main", docs: "release" },
         },
       };
@@ -479,6 +480,7 @@ describe("thread outbox recovery rollback", () => {
         branch: "release",
         worktreePath: null,
         repositories: ["/api", "/docs"],
+        startFromOrigin: false,
         baseRefByRootId: { api: "main", docs: "release" },
       });
       expect(remainingMessages()).toEqual([]);

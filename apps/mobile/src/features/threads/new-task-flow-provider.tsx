@@ -190,6 +190,26 @@ export function branchBadgeLabel(
   return null;
 }
 
+function resolvePresetBranches(
+  workspaceSelection: ComposerDraftWorkspaceSelection,
+  preset: ReturnType<typeof getComposerDraftSnapshot>["preset"],
+  roots: NonNullable<EnvironmentProject["workspaceConfig"]>["roots"] | undefined,
+) {
+  return workspaceSelection.mode === "worktree" && !workspaceSelection.worktreePath
+    ? preset?.workspace?.mode === "worktree" &&
+      preset.workspace.branch === workspaceSelection.branch
+      ? presetBaseRefByRootId(
+          {
+            workspace: "worktree",
+            branch: workspaceSelection.branch ?? "",
+            branchesByRoot: preset.branchesByRoot,
+          },
+          roots,
+        )
+      : restoredPresetBaseRefs(workspaceSelection, roots)
+    : undefined;
+}
+
 /** Per-root base refs restored from a failed task, still matching the project's current roots. */
 function restoredPresetBaseRefs(
   selection: ComposerDraftWorkspaceSelection,
@@ -226,6 +246,7 @@ type NewTaskFlowContextValue = {
   readonly selectedProjectKey: string | null;
   readonly selectedModelKey: string | null;
   readonly workspaceMode: WorkspaceMode;
+  readonly baseRefByRootId?: Readonly<Record<string, string>> | undefined;
   readonly isGitRepo: boolean;
   readonly isGitRepoKnown: boolean;
   /** The project tracks a Git folder, so a worktree is possible without a Git project folder. */
@@ -626,6 +647,7 @@ export function NewTaskFlowProvider(
   });
   const knownIsGitRepo = projectGitStatus.data?.isRepo ?? projectBranches.data?.isRepo ?? null;
   const isGitRepo = knownIsGitRepo ?? true;
+  const multiRoot = (selectedProject?.workspaceConfig?.roots.length ?? 0) >= 2;
   const {
     choices: worktreeRepositoryChoices,
     tracksGitRepositories,
@@ -648,6 +670,7 @@ export function NewTaskFlowProvider(
       defaultMode: defaultWorkspaceMode,
       defaultModeSettled: projectDefaults.defaultWorkspaceModeSettled,
       isGitRepo,
+      multiRoot,
       tracksGitRepositories,
       branches: allBranchRefs,
       projectCwd: selectedProject?.workspaceRoot ?? null,
@@ -655,6 +678,11 @@ export function NewTaskFlowProvider(
       presetApplied: !!selectedProjectDraft.preset,
     });
   const workspaceSelection = resolveWorkspaceSelection(selectedProjectDraft.workspaceSelection);
+  const baseRefByRootId = resolvePresetBranches(
+    workspaceSelection,
+    selectedProjectDraft.preset,
+    selectedProject?.workspaceConfig?.roots,
+  );
   const workspaceMode = workspaceSelection.mode;
   const availableBranches = pipe(
     allBranchRefs,
@@ -687,7 +715,8 @@ export function NewTaskFlowProvider(
     messages,
   );
   const startFromOrigin =
-    isGitRepo && (draftStartFromOrigin ?? projectSettings.settings.newWorktreesStartFromOrigin);
+    (isGitRepo || multiRoot) &&
+    (draftStartFromOrigin ?? projectSettings.settings.newWorktreesStartFromOrigin);
   const defaultRuntimeMode = projectSettings.settings.defaultRuntimeMode;
   const managedPolicy = selectedEnvironmentServerConfig?.managedPolicy;
   const runtimeMode = resolveNewThreadRuntimeMode(
@@ -1403,20 +1432,11 @@ export function NewTaskFlowProvider(
       selectedBranch: workspaceSelection?.branch ?? null,
       currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
     });
-    const presetBranches =
-      mode === "worktree" && !workspaceSelection.worktreePath
-        ? draft.preset?.workspace?.mode === "worktree" &&
-          draft.preset.workspace.branch === workspaceSelection.branch
-          ? presetBaseRefByRootId(
-              {
-                workspace: "worktree",
-                branch: workspaceSelection.branch ?? "",
-                branchesByRoot: draft.preset.branchesByRoot,
-              },
-              selectedProject.workspaceConfig?.roots,
-            )
-          : restoredPresetBaseRefs(workspaceSelection, selectedProject.workspaceConfig?.roots)
-        : undefined;
+    const presetBranches = resolvePresetBranches(
+      workspaceSelection,
+      draft.preset,
+      selectedProject.workspaceConfig?.roots,
+    );
     return {
       environmentId: selectedProject.environmentId,
       threadId: ThreadId.make(metadata.threadId),
@@ -1445,8 +1465,8 @@ export function NewTaskFlowProvider(
         // Queued local tasks use drain-time checkout; snapshot branches only for immediate sends or explicit choices.
         branch: creationBranch,
         worktreePath: mode === "worktree" ? null : (workspaceSelection?.worktreePath ?? null),
-        ...((workspaceSelection?.startFromOrigin ?? startFromOrigin)
-          ? { startFromOrigin: true }
+        ...(workspaceSelection.startFromOrigin !== undefined || startFromOrigin
+          ? { startFromOrigin: workspaceSelection.startFromOrigin ?? startFromOrigin }
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
         ...(presetBranches ? { baseRefByRootId: presetBranches } : {}),
@@ -1608,9 +1628,10 @@ export function NewTaskFlowProvider(
     selectedProjectKey,
     selectedModelKey,
     workspaceMode,
+    baseRefByRootId,
     isGitRepo,
     isGitRepoKnown: knownIsGitRepo !== null,
-    tracksGitRepositories,
+    tracksGitRepositories: tracksGitRepositories || multiRoot,
     worktreeRepositoryChoices,
     refreshWorktreeRepositoryChoices,
     worktreeRepositorySelection,

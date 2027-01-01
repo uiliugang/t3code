@@ -13,11 +13,20 @@ export function resolveNewTaskWorkspaceSelection(input: {
   readonly selection: ComposerDraftWorkspaceSelection | undefined;
   readonly fallback: ComposerDraftWorkspaceSelection;
   readonly isGitRepo: boolean;
+  readonly multiRoot?: boolean | undefined;
   /** A project folder that is no repository can still take a worktree of one it tracks. */
   readonly tracksGitRepositories?: boolean | undefined;
 }): ComposerDraftWorkspaceSelection {
   const selection = input.selection ?? input.fallback;
   if (input.isGitRepo) return selection;
+  // A composed workspace uses the roots' branches even if its container isn't a checkout.
+  if (
+    input.multiRoot &&
+    input.selection?.mode === "worktree" &&
+    !selection.worktreePath &&
+    !selection.pullRequestReference
+  )
+    return selection;
   const mode = resolveSendEnvMode({
     requestedEnvMode: selection.mode,
     isGitRepo: false,
@@ -201,6 +210,7 @@ export function resolveNewTaskDraftWorkspace(input: {
   readonly defaultMode: WorkspaceMode;
   readonly defaultModeSettled: boolean;
   readonly isGitRepo: boolean;
+  readonly multiRoot?: boolean | undefined;
   readonly tracksGitRepositories?: boolean | undefined;
   readonly branches: Parameters<typeof fillNewTaskWorkspaceBranch>[0]["branches"];
   readonly projectCwd: string | null;
@@ -213,6 +223,7 @@ export function resolveNewTaskDraftWorkspace(input: {
       selection,
       fallback: { mode: input.defaultMode, branch: null, worktreePath: null },
       isGitRepo: input.isGitRepo,
+      multiRoot: input.multiRoot,
       tracksGitRepositories: input.tracksGitRepositories,
     }),
     branches: input.branches,
@@ -230,7 +241,14 @@ export function resolveNewTaskDraftWorkspace(input: {
     isMainOrMasterBranch(branch.name, branch.isRemote ? branch.remoteName : undefined),
   );
   const { baseRefByRootId, ...withoutRestoredBases } = resolved;
-  if (bases.some((branch) => branch.name === resolved.branch)) {
+  if (
+    bases.some((branch) => branch.name === resolved.branch) ||
+    (input.multiRoot &&
+      !input.isGitRepo &&
+      baseRefByRootId &&
+      resolved.branch &&
+      isMainOrMasterBranch(resolved.branch, "origin"))
+  ) {
     return baseRefByRootId &&
       Object.values(baseRefByRootId).some((ref) => !isMainOrMasterBranch(ref, "origin"))
       ? withoutRestoredBases

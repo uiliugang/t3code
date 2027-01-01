@@ -1358,7 +1358,11 @@ export function NewTaskDraftScreen(props: {
       {startsNewWorktree && !flow.isGitRepo ? (
         <View className="min-h-[34px] min-w-0 shrink justify-center px-1">
           <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-            <T>Each repository starts from its own default branch</T>
+            {flow.baseRefByRootId ? (
+              Object.values(flow.baseRefByRootId).join(" · ")
+            ) : (
+              <T>Each repository starts from its own default branch</T>
+            )}
           </Text>
         </View>
       ) : (
