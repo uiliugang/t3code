@@ -38,14 +38,17 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
   const started = yield* Clock.currentTimeNanos;
   // Toggling the feature advances the settings generation synchronously, so a quick disable
   // and re-enable rejects prior sessions without relying on the async change stream.
-  const epoch = () => `${started}:${settings.reviewProgressGeneration}`;
+  const epoch = Effect.map(
+    settings.reviewProgressGeneration,
+    (generation) => `${started}:${generation}`,
+  );
 
   const snapshot = Effect.fn("IncrementalReview.snapshot")(function* () {
     return yield* settings
       .withSettingsSnapshot((current) =>
-        Effect.sync(() => ({
+        Effect.map(epoch, (value) => ({
           enabled: current.incrementalPrReviewEnabled,
-          epoch: epoch(),
+          epoch: value,
         })),
       )
       .pipe(Effect.mapError(unavailable));
@@ -129,15 +132,16 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
     const { checkpoint, sha } = input;
     const key = reviewKey(project, input.number, checkpoint.accountId);
     return yield* settings
-      .withSettingsSnapshot((current) => {
-        const currentEpoch = epoch();
-        return current.incrementalPrReviewEnabled && checkpoint.epoch === currentEpoch
-          ? store.markReviewed({ ...key, sha, revision: checkpoint.revision }).pipe(
-              Effect.map((saved) => (saved ? ("saved" as const) : ("conflict" as const))),
-              Effect.orElseSucceed(() => "failed" as const),
-            )
-          : Effect.succeed("unverified" as const);
-      })
+      .withSettingsSnapshot((current) =>
+        Effect.flatMap(epoch, (currentEpoch) => {
+          return current.incrementalPrReviewEnabled && checkpoint.epoch === currentEpoch
+            ? store.markReviewed({ ...key, sha, revision: checkpoint.revision }).pipe(
+                Effect.map((saved) => (saved ? ("saved" as const) : ("conflict" as const))),
+                Effect.orElseSucceed(() => "failed" as const),
+              )
+            : Effect.succeed("unverified" as const);
+        }),
+      )
       .pipe(Effect.mapError(unavailable));
   });
 

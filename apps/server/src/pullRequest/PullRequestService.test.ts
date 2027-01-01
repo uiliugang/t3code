@@ -2586,10 +2586,10 @@ it.effect("keeps incremental review progress and receipts across unrelated setti
     });
     const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
     const checkpoint = yield* service.reviewProgress(ref);
-    const generation = settings.reviewProgressGeneration;
+    const generation = yield* settings.reviewProgressGeneration;
     yield* settings.updateSettings({ defaultAutoPull: false });
     yield* settings.updateSettings({ enableProviderUpdateChecks: false });
-    assert.equal(settings.reviewProgressGeneration, generation);
+    assert.equal(yield* settings.reviewProgressGeneration, generation);
     assert.equal((yield* service.reviewProgress(ref)).epoch, checkpoint.epoch);
     assert.equal(yield* service.markReviewed({ ...ref, checkpoint, sha: head }), "saved");
     const updated = yield* service.reviewProgress(ref);
@@ -2634,21 +2634,21 @@ it.effect(
         ],
       });
       const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
-      const initial = settings.reviewProgressGeneration;
+      const initial = yield* settings.reviewProgressGeneration;
       yield* settings.updateSettings({ defaultAutoPull: false });
       yield* settings.updateSettings({ incrementalPrReviewEnabled: true });
-      assert.equal(settings.reviewProgressGeneration, initial);
+      assert.equal(yield* settings.reviewProgressGeneration, initial);
       const changes = yield* settings.subscribeChanges;
       const drained = yield* Stream.runCollect(Stream.take(changes, 3)).pipe(Effect.forkChild);
       yield* settings.updateSettings({ incrementalPrReviewEnabled: false });
-      assert.equal(settings.reviewProgressGeneration, initial + 1);
+      assert.equal(yield* settings.reviewProgressGeneration, initial + 1);
       yield* settings.updateSettings({ incrementalPrReviewEnabled: false });
-      assert.equal(settings.reviewProgressGeneration, initial + 1);
+      assert.equal(yield* settings.reviewProgressGeneration, initial + 1);
       yield* settings.updateSettings({ incrementalPrReviewEnabled: true });
-      assert.equal(settings.reviewProgressGeneration, initial + 2);
+      assert.equal(yield* settings.reviewProgressGeneration, initial + 2);
       const checkpoint = yield* service.reviewProgress(ref);
       yield* Fiber.join(drained);
-      assert.equal(settings.reviewProgressGeneration, initial + 2);
+      assert.equal(yield* settings.reviewProgressGeneration, initial + 2);
       assert.equal((yield* service.reviewProgress(ref)).epoch, checkpoint.epoch);
       assert.equal(yield* service.markReviewed({ ...ref, checkpoint, sha: head }), "saved");
     }),

@@ -741,7 +741,7 @@ export class ServerSettingsService extends Context.Service<
      * Advances synchronously only when `incrementalPrReviewEnabled` flips. Read it inside a
      * withSettingsSnapshot callback so unrelated settings edits never invalidate a session.
      */
-    readonly reviewProgressGeneration: number;
+    readonly reviewProgressGeneration: Effect.Effect<number>;
 
     readonly streamChanges: Stream.Stream<ServerSettings>;
 
@@ -873,9 +873,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
-    get reviewProgressGeneration() {
-      return reviewProgressGeneration;
-    },
+    reviewProgressGeneration: Effect.sync(() => reviewProgressGeneration),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },
@@ -2745,9 +2743,7 @@ const make = Effect.gen(function* () {
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
       ),
     withSettingsSnapshot,
-    get reviewProgressGeneration() {
-      return reviewProgressGeneration;
-    },
+    reviewProgressGeneration: Effect.sync(() => reviewProgressGeneration),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },
