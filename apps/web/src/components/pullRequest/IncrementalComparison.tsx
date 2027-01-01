@@ -213,6 +213,17 @@ function ComparisonFile({
   );
 }
 
+interface ComparisonPage {
+  readonly cursor?: string;
+  readonly value: PullRequestComparison;
+}
+
+interface ComparisonRequest {
+  readonly cursor?: string;
+  readonly advance?: boolean;
+  readonly threads?: boolean;
+}
+
 export function IncrementalComparison({
   range,
   environmentId,
@@ -231,8 +242,8 @@ export function IncrementalComparison({
   const gt = useGT();
   const session = use(IncrementalReviewContext);
   const compare = useAtomCommand(pullRequestEnvironment.compare, { reportFailure: false });
-  const [pages, setPages] = useState<readonly PullRequestComparison[]>([]);
-  const [request, setRequest] = useState<{ cursor?: string; advance?: boolean }>({});
+  const [pages, setPages] = useState<readonly ComparisonPage[]>([]);
+  const [request, setRequest] = useState<ComparisonRequest>({});
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(true);
   const [current, setCurrent] = useState(-1);
@@ -252,7 +263,7 @@ export function IncrementalComparison({
   const canPrevious = free("k");
   const { from, to } = range;
   const active = from !== null && from !== to;
-  const model = comparisonModel(pages);
+  const model = comparisonModel(pages.map((entry) => entry.value));
   const load = useEffectEvent(async (signal: AbortSignal, cursor?: string) => {
     if (!session || !from || from === to) return;
     return compare(
@@ -279,19 +290,43 @@ export function IncrementalComparison({
         setFailed(true);
         return;
       }
-      setPages((previous) => (request.cursor ? [...previous, result.value] : [result.value]));
-      if (request.advance && comparisonModel([result.value]).total)
-        setCurrent((index) => index + 1);
-      if (!request.cursor) setCurrent(-1);
+      const page = result.value;
+      setPages((previous) => {
+        if (request.threads) {
+          if (previous.length === 0) return [{ value: page }];
+          return previous.map((entry) => ({
+            ...entry,
+            value: {
+              ...entry.value,
+              threads: page.threads,
+              threadsIncomplete: page.threadsIncomplete,
+              historyRewritten: page.historyRewritten,
+            },
+          }));
+        }
+        return request.cursor
+          ? [...previous, { cursor: request.cursor, value: page }]
+          : [{ value: page }];
+      });
+      if (request.advance && comparisonModel([page]).total) setCurrent((index) => index + 1);
+      if (!request.cursor && !request.threads) setCurrent(-1);
     });
     return () => controller.abort();
   }, [request]);
-  const next = pages.at(-1)?.nextCursor;
+  const next = pages.at(-1)?.value.nextCursor;
   const loading = active && pending;
-  const readPage = (cursor?: string | null, advance = false) => {
+  const readPage = (cursor?: string | null, advance = false, threads = false) => {
     setPending(true);
     setFailed(false);
-    setRequest({ ...(cursor ? { cursor } : {}), advance });
+    setRequest({
+      ...(cursor ? { cursor } : {}),
+      ...(advance ? { advance: true } : {}),
+      ...(threads ? { threads: true } : {}),
+    });
+  };
+  const refreshThreads = () => {
+    if (loading || pages.length === 0) return;
+    readPage(pages.at(-1)?.cursor, false, true);
   };
   const move = (delta: number) => {
     if (!model.total || loading) return;
@@ -315,7 +350,7 @@ export function IncrementalComparison({
       <span data-privacy="title">{detail.commits.find((c) => c.oid === sha)?.messageHeadline}</span>
     </SharedTooltipTrigger>
   );
-  const rewritten = pages.some((page) => page.historyRewritten);
+  const rewritten = pages.some((page) => page.value.historyRewritten);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -393,7 +428,7 @@ export function IncrementalComparison({
         data-workspace-focus-default
         className="min-h-0 flex-1 space-y-3 overflow-auto px-4 pt-3 pb-20 text-sm outline-none [&_[aria-current=true]]:ring-2 [&_[aria-current=true]]:ring-inset [&_[aria-current=true]]:ring-primary"
       >
-        {detail.headSha && detail.headSha !== to && range.mode === "since" ? (
+        {detail.headSha && detail.headSha !== to ? (
           <Button
             size="xs"
             variant="secondary"
@@ -418,10 +453,15 @@ export function IncrementalComparison({
             {model.incomplete ? (
               <p>{gt`Some changes are unavailable. Counts cover only the displayed text.`}</p>
             ) : null}
-            {model.incompleteThreads ? (
+            {model.incompleteThreads && !(failed && request.threads) ? (
               <div>
                 {gt`Some discussions or replies could not be loaded.`}{" "}
-                <Button size="xs" variant="outline" onClick={() => readPage()}>{gt`Retry`}</Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={loading}
+                  onClick={refreshThreads}
+                >{gt`Retry`}</Button>
               </div>
             ) : null}
             {!loading && !failed && !next && !model.incomplete && !model.entries.length ? (
@@ -444,12 +484,14 @@ export function IncrementalComparison({
             ) : failed ? (
               <div>
                 {pages.length
-                  ? gt`The remaining files could not be loaded.`
+                  ? request.threads
+                    ? gt`Some discussions or replies could not be loaded.`
+                    : gt`The remaining files could not be loaded.`
                   : gt`Could not verify or read ${{ from }} → ${{ to }}. Your saved version has not changed.`}{" "}
                 <Button
                   size="xs"
                   variant="outline"
-                  onClick={() => readPage(request.cursor, request.advance)}
+                  onClick={() => readPage(request.cursor, request.advance, request.threads)}
                 >{gt`Retry`}</Button>
               </div>
             ) : next ? (

@@ -129,7 +129,12 @@ const {
 } = diffAtoms;
 
 const mocks = vi.hoisted(() => ({
-  compare: vi.fn<() => Promise<{ _tag: "Success"; value: PullRequestComparison }>>(),
+  compare:
+    vi.fn<
+      () => Promise<
+        { _tag: "Success"; value: PullRequestComparison } | { _tag: "Failure"; error: unknown }
+      >
+    >(),
   paged: false,
   shortPages: false,
   withTestFile: false,
@@ -281,6 +286,22 @@ function setup({ paged }: { paged: boolean }) {
   return { environmentId, tab: tabIn(environmentId) };
 }
 
+function comparison(overrides: Partial<PullRequestComparison> = {}): PullRequestComparison {
+  return {
+    patch: "",
+    nextCursor: null,
+    historyRewritten: false,
+    threads: [],
+    threadsIncomplete: false,
+    truncated: false,
+    ...overrides,
+  };
+}
+
+function filePatch(path: string, oldLine = "10", newLine = "12") {
+  return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${oldLine}\n+${newLine}\n`;
+}
+
 const tabIn =
   (environmentId: EnvironmentId) =>
   (
@@ -402,6 +423,197 @@ it("navigates incremental review pages and releases the shortcut when the experi
   await expect.element(screen.getByRole("button", { name: /Next item/ })).not.toBeInTheDocument();
   expect(enabled.mark).not.toHaveBeenCalled();
   expect(mocks.compare).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a manually picked comparison while progress identity loads and clears it on identity change", async () => {
+  const { tab } = setup({ paged: false });
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+  const c = "c".repeat(40);
+  const d = "d".repeat(40);
+  const saved = {
+    host: "github.com",
+    accountId: "7",
+    viewer: "author",
+    sha: a,
+    revision: 1,
+    epoch: "session",
+  };
+  mocks.compare.mockResolvedValue({
+    _tag: "Success",
+    value: comparison({ patch: filePatch("manual.txt") }),
+  });
+  const renderTab = (progress: typeof saved | null, loading: boolean, head = c) => (
+    <IncrementalReviewContext
+      value={{
+        key: "pr",
+        progress,
+        accountRef: detail,
+        saving: false,
+        loading,
+        denied: false,
+        mark: vi.fn(),
+        reload: vi.fn(),
+        complete: vi.fn(),
+        reviewInput: {},
+      }}
+    >
+      {cloneElement(tab(0), {
+        detail: {
+          ...detail,
+          headSha: head,
+          capabilities: { ...detail.capabilities, compareCommits: true },
+          commits: [a, b, c, d].slice(0, head === d ? 4 : 3).map((oid) => ({
+            oid,
+            messageHeadline: oid[0]!,
+            committedDate: detail.createdAt,
+          })),
+        },
+      })}
+    </IncrementalReviewContext>
+  );
+  const container = document.createElement("div");
+  container.className = "h-[700px] w-[900px]";
+  await using screen = await render(renderTab(null, true), { container });
+  await screen.getByRole("button", { name: "Diff scope: All commits" }).click();
+  await page.getByText("Compare two versions", { exact: true }).click();
+  await screen.rerender(renderTab(saved, false));
+  await expect.element(page.getByRole("button", { name: "Compare", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
+  await expect.element(screen.getByText("manual.txt", { exact: true })).toBeVisible();
+  await screen.rerender(renderTab(saved, false, d));
+  await expect
+    .element(
+      screen.getByRole("button", { name: "New commits available. Compare with the new head" }),
+    )
+    .toBeVisible();
+  await expect.element(screen.getByText("manual.txt", { exact: true })).toBeVisible();
+  expect(mocks.compare).toHaveBeenLastCalledWith(
+    expect.objectContaining({ input: expect.objectContaining({ from: a, to: c }) }),
+    expect.anything(),
+  );
+  await screen
+    .getByRole("button", { name: "New commits available. Compare with the new head" })
+    .click();
+  await vi.waitFor(() =>
+    expect(mocks.compare).toHaveBeenLastCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ from: a, to: d }) }),
+      expect.anything(),
+    ),
+  );
+  await screen.rerender(renderTab({ ...saved, accountId: "8" }, false, d));
+  await expect
+    .element(screen.getByRole("button", { name: "Diff scope: All commits" }))
+    .toBeVisible();
+  await expect.element(screen.getByText("manual.txt")).not.toBeInTheDocument();
+});
+
+it("recovers failed pages and partial discussions without losing loaded files", async () => {
+  const { tab } = setup({ paged: false });
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+  const c = "c".repeat(40);
+  const progress = {
+    host: "github.com",
+    accountId: "7",
+    viewer: "author",
+    sha: a,
+    revision: 1,
+    epoch: "session",
+  };
+  const enabled = {
+    key: "pr",
+    progress,
+    accountRef: detail,
+    saving: false,
+    loading: false,
+    denied: false,
+    mark: vi.fn(),
+    reload: vi.fn(),
+    complete: vi.fn(),
+    reviewInput: {},
+  };
+  const comment = (id: string, body: string) => ({
+    id,
+    author: null,
+    body,
+    createdAt: detail.createdAt,
+    url: null,
+  });
+  const thread = (comments: ReadonlyArray<ReturnType<typeof comment>>) => ({
+    id: "thread-1",
+    path: "two.txt",
+    line: 1,
+    side: "right" as const,
+    isResolved: false,
+    isOutdated: false,
+    comments,
+    commentCount: 2,
+  });
+  const partial = thread([comment("c1", "first reply")]);
+  const full = thread([comment("c1", "first reply"), comment("c2", "second reply")]);
+  mocks.compare
+    .mockResolvedValueOnce({
+      _tag: "Success",
+      value: comparison({ patch: filePatch("one.txt"), nextCursor: "2" }),
+    })
+    .mockResolvedValueOnce({ _tag: "Failure", error: new Error("timeout") })
+    .mockResolvedValueOnce({
+      _tag: "Success",
+      value: comparison({ patch: filePatch("two.txt"), threads: [partial] }),
+    })
+    .mockResolvedValueOnce({
+      _tag: "Success",
+      value: comparison({ threads: [full] }),
+    });
+  const container = document.createElement("div");
+  container.className = "h-[700px] w-[900px]";
+  await using screen = await render(
+    <IncrementalReviewContext value={enabled}>
+      {cloneElement(tab(0), {
+        detail: {
+          ...detail,
+          headSha: c,
+          capabilities: { ...detail.capabilities, compareCommits: true },
+          commits: [a, b, c].map((oid) => ({
+            oid,
+            messageHeadline: oid[0]!,
+            committedDate: detail.createdAt,
+          })),
+        },
+      })}
+    </IncrementalReviewContext>,
+    { container },
+  );
+  await screen.getByRole("button", { name: "Diff scope: All commits" }).click();
+  await page.getByText("Since last review", { exact: true }).click();
+  await expect.element(screen.getByText("one.txt", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "Load more files" }).click();
+  await expect.element(screen.getByText(/The remaining files could not be loaded\./)).toBeVisible();
+  await expect.element(screen.getByText("one.txt", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "Retry" }).click();
+  await expect.element(screen.getByText("two.txt", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("one.txt", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("first reply", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText(/Some discussions or replies could not be loaded\./))
+    .toBeVisible();
+  await screen.getByRole("button", { name: "Retry" }).click();
+  await expect.element(screen.getByText("second reply", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText(/Some discussions or replies could not be loaded\./))
+    .not.toBeInTheDocument();
+  await expect.element(screen.getByText("first reply", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("one.txt", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("two.txt", { exact: true })).toBeVisible();
+  expect(mocks.compare).toHaveBeenCalledTimes(4);
+  expect(mocks.compare).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({ from: a, to: c, cursor: "2", checkpoint: progress }),
+    }),
+    expect.anything(),
+  );
+  expect(enabled.mark).not.toHaveBeenCalled();
 });
 
 it("keeps the diff after a refresh that brings back the same page", async () => {

@@ -2419,6 +2419,241 @@ it.effect(
     }),
 );
 
+it.effect(
+  "rejects incremental review checkpoints across a disable and re-enable with no gap observed",
+  () =>
+    Effect.gen(function* () {
+      const head = "b".repeat(40);
+      const provider = fakePullRequestProvider("github");
+      const { service, settings } = yield* makePullRequestServiceHarness({
+        settings: { ...DEFAULT_SERVER_SETTINGS, incrementalPrReviewEnabled: true },
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider("github", {
+            withVerifiedCredential: (_, use) =>
+              use({ accountId: "7", viewer: "octocat", credentialFingerprint: "token" }),
+            getViewerPermissions: (input) =>
+              provider
+                .getViewerPermissions(input)
+                .pipe(Effect.map((permissions) => ({ ...permissions, headSha: head }))),
+          }),
+        ],
+      });
+      const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
+      const before = yield* service.reviewProgress(ref);
+      // Both toggles run before any request can observe the disabled state.
+      yield* settings.updateSettings({ incrementalPrReviewEnabled: false });
+      yield* settings.updateSettings({ incrementalPrReviewEnabled: true });
+      yield* Effect.flip(service.markReviewed({ ...ref, checkpoint: before, sha: head }));
+      const current = yield* service.reviewProgress(ref);
+      assert.notEqual(current.epoch, before.epoch);
+      assert.isNull(current.sha);
+      assert.equal(
+        yield* service.markReviewed({ ...ref, checkpoint: current, sha: head }),
+        "saved",
+      );
+      assert.equal((yield* service.reviewProgress(ref)).sha, head);
+    }),
+);
+
+it.effect("drops a delayed review receipt that arrives after a rapid disable and re-enable", () =>
+  Effect.gen(function* () {
+    const head = "b".repeat(40);
+    const entered = yield* Deferred.make<void>();
+    const sent = yield* Deferred.make<void>();
+    const provider = fakePullRequestProvider("github");
+    const { service, settings } = yield* makePullRequestServiceHarness({
+      settings: { ...DEFAULT_SERVER_SETTINGS, incrementalPrReviewEnabled: true },
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider("github", {
+          withVerifiedCredential: (_, use) =>
+            use({ accountId: "7", viewer: "octocat", credentialFingerprint: "token" }),
+          getViewerPermissions: (input) =>
+            provider
+              .getViewerPermissions(input)
+              .pipe(Effect.map((permissions) => ({ ...permissions, headSha: head }))),
+          getChangeRequest: () => Effect.succeed({ ...hostedChangeRequest("Body"), headSha: head }),
+          submitReview: () =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(sent))),
+        }),
+      ],
+    });
+    const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
+    const recordReview = yield* service.reviewProgress(ref);
+    const review = yield* service
+      .submitReview({
+        ...ref,
+        expectedHeadSha: head,
+        recordReview,
+        verdict: "comment",
+        body: "Reviewed",
+        comments: [],
+      })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(entered);
+    // Both toggles happen before the platform answer settles; the old epoch must not save.
+    yield* settings.updateSettings({ incrementalPrReviewEnabled: false });
+    yield* settings.updateSettings({ incrementalPrReviewEnabled: true });
+    yield* Deferred.succeed(sent, undefined);
+    assert.equal(yield* Fiber.join(review), "unverified");
+    const current = yield* service.reviewProgress(ref);
+    assert.isNull(current.sha);
+    assert.notEqual(current.epoch, recordReview.epoch);
+    yield* Effect.flip(service.markReviewed({ ...ref, checkpoint: recordReview, sha: head }));
+  }),
+);
+
+it.effect("keeps deliberate rewind and concurrent marks on one checkpoint revision", () =>
+  Effect.gen(function* () {
+    const a = "a".repeat(40);
+    const b = "b".repeat(40);
+    const c = "c".repeat(40);
+    const provider = fakePullRequestProvider("github");
+    const { service } = yield* makePullRequestServiceHarness({
+      settings: { ...DEFAULT_SERVER_SETTINGS, incrementalPrReviewEnabled: true },
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider("github", {
+          withVerifiedCredential: (_, use) =>
+            use({ accountId: "7", viewer: "octocat", credentialFingerprint: "token" }),
+          getViewerPermissions: (input) =>
+            provider
+              .getViewerPermissions(input)
+              .pipe(Effect.map((permissions) => ({ ...permissions, headSha: c }))),
+          getChangeRequestActivity: () =>
+            Effect.succeed({
+              commits: [a, b, c].map((oid) => ({
+                oid,
+                messageHeadline: "Change",
+                committedDate: "2026-01-01T00:00:00.000Z",
+              })),
+              comments: [],
+              commentCount: 0,
+              reviewThreads: [],
+              commentsTruncated: false,
+            }),
+        }),
+      ],
+    });
+    const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
+    const start = yield* service.reviewProgress(ref);
+    assert.equal(yield* service.markReviewed({ ...ref, checkpoint: start, sha: c }), "saved");
+    const markedC = yield* service.reviewProgress(ref);
+    // A deliberate rewind is allowed and advances the checkpoint revision.
+    assert.equal(yield* service.markReviewed({ ...ref, checkpoint: markedC, sha: a }), "saved");
+    const rewound = yield* service.reviewProgress(ref);
+    assert.equal(rewound.sha, a);
+    assert.equal(rewound.revision, markedC.revision + 1);
+    // Two writes from the same revision: exactly one saves, the other conflicts.
+    const results = yield* Effect.all(
+      [
+        service.markReviewed({ ...ref, checkpoint: rewound, sha: b }),
+        service.markReviewed({ ...ref, checkpoint: rewound, sha: c }),
+      ],
+      { concurrency: 2 },
+    );
+    assert.deepEqual([...results].sort(), ["conflict", "saved"]);
+    const final = yield* service.reviewProgress(ref);
+    assert.equal(final.revision, rewound.revision + 1);
+    assert.include([b, c], final.sha);
+  }),
+);
+
+it.effect("keeps incremental review progress and receipts across unrelated settings changes", () =>
+  Effect.gen(function* () {
+    const head = "b".repeat(40);
+    const entered = yield* Deferred.make<void>();
+    const sent = yield* Deferred.make<void>();
+    const provider = fakePullRequestProvider("github");
+    const { service, settings } = yield* makePullRequestServiceHarness({
+      settings: { ...DEFAULT_SERVER_SETTINGS, incrementalPrReviewEnabled: true },
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider("github", {
+          withVerifiedCredential: (_, use) =>
+            use({ accountId: "7", viewer: "octocat", credentialFingerprint: "token" }),
+          getViewerPermissions: (input) =>
+            provider
+              .getViewerPermissions(input)
+              .pipe(Effect.map((permissions) => ({ ...permissions, headSha: head }))),
+          submitReview: () =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(sent))),
+        }),
+      ],
+    });
+    const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
+    const checkpoint = yield* service.reviewProgress(ref);
+    const generation = settings.reviewProgressGeneration;
+    yield* settings.updateSettings({ defaultAutoPull: false });
+    yield* settings.updateSettings({ enableProviderUpdateChecks: false });
+    assert.equal(settings.reviewProgressGeneration, generation);
+    assert.equal((yield* service.reviewProgress(ref)).epoch, checkpoint.epoch);
+    assert.equal(yield* service.markReviewed({ ...ref, checkpoint, sha: head }), "saved");
+    const updated = yield* service.reviewProgress(ref);
+    const review = yield* service
+      .submitReview({
+        ...ref,
+        expectedHeadSha: head,
+        recordReview: updated,
+        verdict: "comment",
+        body: "Reviewed",
+        comments: [],
+      })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(entered);
+    yield* settings.updateSettings({ defaultAutoPull: true });
+    yield* Deferred.succeed(sent, undefined);
+    assert.equal(yield* Fiber.join(review), "saved");
+    assert.equal((yield* service.reviewProgress(ref)).sha, head);
+  }),
+);
+
+it.effect(
+  "advances review progress generation only on incremental review toggles and ignores delayed stream changes",
+  () =>
+    Effect.gen(function* () {
+      const head = "b".repeat(40);
+      const provider = fakePullRequestProvider("github");
+      const { service, settings } = yield* makePullRequestServiceHarness({
+        settings: { ...DEFAULT_SERVER_SETTINGS, incrementalPrReviewEnabled: true },
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider("github", {
+            withVerifiedCredential: (_, use) =>
+              use({ accountId: "7", viewer: "octocat", credentialFingerprint: "token" }),
+            getViewerPermissions: (input) =>
+              provider
+                .getViewerPermissions(input)
+                .pipe(Effect.map((permissions) => ({ ...permissions, headSha: head }))),
+          }),
+        ],
+      });
+      const ref = { projectId: ProjectId.make("p1"), repository: "acme/web", number: 1 };
+      const initial = settings.reviewProgressGeneration;
+      yield* settings.updateSettings({ defaultAutoPull: false });
+      yield* settings.updateSettings({ incrementalPrReviewEnabled: true });
+      assert.equal(settings.reviewProgressGeneration, initial);
+      const changes = yield* settings.subscribeChanges;
+      const drained = yield* Stream.runCollect(Stream.take(changes, 3)).pipe(Effect.forkChild);
+      yield* settings.updateSettings({ incrementalPrReviewEnabled: false });
+      assert.equal(settings.reviewProgressGeneration, initial + 1);
+      yield* settings.updateSettings({ incrementalPrReviewEnabled: false });
+      assert.equal(settings.reviewProgressGeneration, initial + 1);
+      yield* settings.updateSettings({ incrementalPrReviewEnabled: true });
+      assert.equal(settings.reviewProgressGeneration, initial + 2);
+      const checkpoint = yield* service.reviewProgress(ref);
+      yield* Fiber.join(drained);
+      assert.equal(settings.reviewProgressGeneration, initial + 2);
+      assert.equal((yield* service.reviewProgress(ref)).epoch, checkpoint.epoch);
+      assert.equal(yield* service.markReviewed({ ...ref, checkpoint, sha: head }), "saved");
+    }),
+);
+
 it.effect.each([
   { source: "the permission read", withPermissions: true },
   { source: "a read of the change request", withPermissions: false },

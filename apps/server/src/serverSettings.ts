@@ -737,6 +737,12 @@ export class ServerSettingsService extends Context.Service<
       options?: { readonly tryTrusted?: true },
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
 
+    /**
+     * Advances synchronously only when `incrementalPrReviewEnabled` flips. Read it inside a
+     * withSettingsSnapshot callback so unrelated settings edits never invalidate a session.
+     */
+    readonly reviewProgressGeneration: number;
+
     readonly streamChanges: Stream.Stream<ServerSettings>;
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
@@ -768,19 +774,31 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
+  let reviewProgressGeneration = 0;
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
+
+  const replaceSettings = Effect.fn("ServerSettings.replaceTestSettings")(function* (
+    current: ServerSettings,
+    next: ServerSettings,
+  ) {
+    if (current.incrementalPrReviewEnabled !== next.incrementalPrReviewEnabled) {
+      reviewProgressGeneration++;
+    }
+    yield* Ref.set(currentSettingsRef, next);
+    const resolved = resolveTextGenerationProvider(next);
+    yield* PubSub.publish(changesPubSub, resolved);
+    return resolved;
+  });
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
-      Ref.get(currentSettingsRef).pipe(
-        Effect.flatMap(update),
-        Effect.flatMap(normalizeServerSettings),
-        Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
-        Effect.map(resolveTextGenerationProvider),
-        Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
-      ),
+      Effect.gen(function* () {
+        const current = yield* Ref.get(currentSettingsRef);
+        const next = yield* normalizeServerSettings(yield* update(current));
+        return yield* replaceSettings(current, next);
+      }),
     );
 
   return {
@@ -821,10 +839,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
             "test settings",
           );
           const nextSettings = yield* normalizeServerSettings(patched);
-          yield* Ref.set(currentSettingsRef, nextSettings);
-          const resolved = resolveTextGenerationProvider(nextSettings);
-          yield* PubSub.publish(changesPubSub, resolved);
-          return resolved;
+          return yield* replaceSettings(currentSettings, nextSettings);
         }),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
@@ -858,6 +873,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
+    get reviewProgressGeneration() {
+      return reviewProgressGeneration;
+    },
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },
@@ -2060,6 +2078,19 @@ const make = Effect.gen(function* () {
   // Every secret write rewrites the settings file, so a new cached object implies fresh secrets.
   let materialized: { readonly source: ServerSettings; readonly value: ServerSettings } | null =
     null;
+  let reviewProgressGeneration = 0;
+  const replaceMaterialized = (next: {
+    readonly source: ServerSettings;
+    readonly value: ServerSettings;
+  }) => {
+    if (
+      materialized !== null &&
+      materialized.value.incrementalPrReviewEnabled !== next.value.incrementalPrReviewEnabled
+    ) {
+      reviewProgressGeneration++;
+    }
+    materialized = next;
+  };
   // Raw JSON written by our last save; lets the file watcher skip re-reading secrets and
   // re-emitting an identical snapshot for our own write.
   let lastWrittenRaw: string | null = null;
@@ -2078,8 +2109,9 @@ const make = Effect.gen(function* () {
           return materializeSettingsSecrets(source).pipe(
             Effect.flatMap((settings) => {
               if (generation % 2 === 0 && generation === secretWriteGeneration) {
-                materialized = { source, value: toEffective(settings) };
-                return Effect.succeed(materialized.value);
+                const next = { source, value: toEffective(settings) };
+                replaceMaterialized(next);
+                return Effect.succeed(next.value);
               }
               return materialized === null
                 ? writeSemaphore.withPermits(1)(getMaterializedSettings)
@@ -2392,9 +2424,10 @@ const make = Effect.gen(function* () {
           parseFailure: Option.none(),
           skippedProviderInstances,
         });
-        materialized = { source: next, value: toEffective(materializedExit.value) };
+        const nextMaterialized = { source: next, value: toEffective(materializedExit.value) };
+        replaceMaterialized(nextMaterialized);
         lastWrittenRaw = writeExit.value;
-        return materialized.value;
+        return nextMaterialized.value;
       }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
     );
     yield* emitChange(resolved);
@@ -2712,6 +2745,9 @@ const make = Effect.gen(function* () {
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
       ),
     withSettingsSnapshot,
+    get reviewProgressGeneration() {
+      return reviewProgressGeneration;
+    },
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

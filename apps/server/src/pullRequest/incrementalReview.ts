@@ -12,7 +12,6 @@ import {
 import { PullRequestWebOrigin } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as Stream from "effect/Stream";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { PullRequestError, SupportedProject } from "./PullRequestService.ts";
@@ -37,26 +36,29 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
   const settings = yield* ServerSettings.ServerSettingsService;
   const store = yield* PullRequestFilesViewed.PullRequestFilesViewedRepository;
   const started = yield* Clock.currentTimeNanos;
-  let generation = 0;
-  const epoch = () => `${started}:${generation}`;
-  // A disable followed by a re-enable must also reject the previous session's receipts.
-  yield* (yield* settings.subscribeChanges).pipe(
-    Stream.runForEach((next) =>
-      Effect.sync(() => {
-        if (!next.incrementalPrReviewEnabled) generation++;
-      }),
-    ),
-    Effect.forkScoped,
-  );
+  // Toggling the feature advances the settings generation synchronously, so a quick disable
+  // and re-enable rejects prior sessions without relying on the async change stream.
+  const epoch = () => `${started}:${settings.reviewProgressGeneration}`;
+
+  const snapshot = Effect.fn("IncrementalReview.snapshot")(function* () {
+    return yield* settings
+      .withSettingsSnapshot((current) =>
+        Effect.sync(() => ({
+          enabled: current.incrementalPrReviewEnabled,
+          epoch: epoch(),
+        })),
+      )
+      .pipe(Effect.mapError(unavailable));
+  });
 
   const enabled = Effect.fn("IncrementalReview.enabled")(function* (
     checkpoint?: PullRequestReviewCheckpoint,
   ) {
-    const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-    if (!current.incrementalPrReviewEnabled || (checkpoint && checkpoint.epoch !== epoch())) {
+    const current = yield* snapshot();
+    if (!current.enabled || (checkpoint && checkpoint.epoch !== current.epoch)) {
       return yield* unavailable();
     }
-    return epoch();
+    return current.epoch;
   });
 
   const reviewKey = (project: SupportedProject, number: number, viewer: string) => ({
@@ -127,14 +129,15 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
     const { checkpoint, sha } = input;
     const key = reviewKey(project, input.number, checkpoint.accountId);
     return yield* settings
-      .withSettingsSnapshot((current) =>
-        current.incrementalPrReviewEnabled && checkpoint.epoch === epoch()
+      .withSettingsSnapshot((current) => {
+        const currentEpoch = epoch();
+        return current.incrementalPrReviewEnabled && checkpoint.epoch === currentEpoch
           ? store.markReviewed({ ...key, sha, revision: checkpoint.revision }).pipe(
               Effect.map((saved) => (saved ? ("saved" as const) : ("conflict" as const))),
               Effect.orElseSucceed(() => "failed" as const),
             )
-          : Effect.succeed("unverified" as const),
-      )
+          : Effect.succeed("unverified" as const);
+      })
       .pipe(Effect.mapError(unavailable));
   });
 

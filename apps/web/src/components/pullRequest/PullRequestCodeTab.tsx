@@ -4,6 +4,7 @@ import type { PendingReviewComment } from "./pullRequestReviewStore";
 import { IncrementalReviewContext, ReviewProgressBar } from "./IncrementalReviewSession";
 import { IncrementalComparison, ReviewRangePicker } from "./IncrementalComparison";
 import { resolveReviewRange, type ReviewSelection } from "./incrementalComparison.logic";
+import { nextReviewScope, type ReviewScope } from "./incrementalReview.logic";
 import { useCodeTheme } from "~/hooks/useCodeTheme";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -535,18 +536,37 @@ function PullRequestCodeTab({
   const selectedCommit = detail.commits.find((entry) => entry.oid === selectedCommitOid);
   const commit = selectedCommit?.oid ?? null;
   const incremental = use(IncrementalReviewContext);
-  const reviewScope = JSON.stringify([
-    incremental?.key,
-    incremental?.progress?.accountId,
-    incremental?.progress?.epoch,
-  ]);
-  const [comparison, setComparison] = useState<{ scope: string; range: ReviewSelection } | null>(
-    null,
-  );
-  const [picking, setPicking] = useState<string | null>(null);
-  if (comparison && (comparison.scope !== reviewScope || commit || revealUrl)) setComparison(null);
-  if (picking && picking !== reviewScope) setPicking(null);
-  const selectedRange = incremental && comparison?.scope === reviewScope ? comparison.range : null;
+  const reviewScopeBase = incremental?.key ?? "";
+  const reviewIdentity = incremental?.progress
+    ? JSON.stringify([incremental.progress.accountId, incremental.progress.epoch])
+    : null;
+  const reviewScope: ReviewScope = { base: reviewScopeBase, identity: reviewIdentity };
+  const [comparison, setComparison] = useState<{
+    scope: ReviewScope;
+    range: ReviewSelection;
+  } | null>(null);
+  const [picking, setPicking] = useState<ReviewScope | null>(null);
+  const comparisonScope = comparison
+    ? nextReviewScope(
+        comparison.scope,
+        reviewScopeBase,
+        reviewIdentity,
+        commit !== null || revealUrl !== undefined,
+      )
+    : null;
+  if (comparison && comparisonScope !== comparison.scope) {
+    setComparison(comparisonScope === null ? null : { ...comparison, scope: comparisonScope });
+  }
+  const pickingScope = picking
+    ? nextReviewScope(
+        picking,
+        reviewScopeBase,
+        reviewIdentity,
+        commit !== null || revealUrl !== undefined,
+      )
+    : null;
+  if (picking && pickingScope !== picking) setPicking(pickingScope);
+  const selectedRange = incremental && comparison && comparisonScope ? comparison.range : null;
   const range = resolveReviewRange(selectedRange, incremental?.progress ?? null);
   const chooseRange = (next: ReviewSelection) => {
     onSelectedCommitChange(null);
@@ -1522,7 +1542,7 @@ function PullRequestCodeTab({
     ) : null;
   const reviewBar = incremental ? (
     <>
-      {picking && detail.headSha ? (
+      {pickingScope && detail.headSha ? (
         <ReviewRangePicker
           commits={detail.commits}
           head={detail.headSha}
@@ -1923,10 +1943,11 @@ function PullRequestCodeTab({
           renderThread={renderThreadCard}
           onUpdate={() =>
             detail.headSha &&
-            chooseRange({
-              mode: "since",
-              to: detail.headSha,
-            })
+            chooseRange(
+              range.mode === "manual" && range.from
+                ? { mode: "manual", from: range.from, to: detail.headSha }
+                : { mode: "since", to: detail.headSha },
+            )
           }
         />
       </div>

@@ -4,28 +4,24 @@ import type {
   EnvironmentId,
   PullRequestDetailView,
   PullRequestRef,
-  PullRequestReviewProgress,
   PullRequestReviewSaveResult,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { createContext, use, useEffect, useState } from "react";
+import { createContext, use, useEffect, useRef, useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
+import {
+  reconcileReviewProgress,
+  settleReviewReceipt,
+  type ReviewProgressState,
+} from "./incrementalReview.logic";
 
 export const IncrementalReviewContext =
   createContext<ReturnType<typeof useIncrementalReview>>(null);
-
-interface ProgressState {
-  key: string;
-  progress: PullRequestReviewProgress | null;
-  loading: boolean;
-  saving: boolean;
-  retry?: { sha: string; review: boolean } | undefined;
-}
 
 export function useIncrementalReview(
   environmentId: EnvironmentId,
@@ -56,12 +52,29 @@ export function useIncrementalReview(
         ])
       : "";
   const available = !!key && detail?.capabilities.compareCommits === true;
-  const [state, setState] = useState<ProgressState>({
+  const [state, setState] = useState<ReviewProgressState>({
     key,
     progress: null,
     loading: available,
     saving: false,
   });
+  const stateRef = useRef(state);
+  const enabledRef = useRef(enabled);
+  const keyRef = useRef(key);
+  const mountedRef = useRef(true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep async progress receipts bound to the latest scope after commit
+  useEffect(() => {
+    stateRef.current = state;
+    enabledRef.current = enabled;
+    keyRef.current = key;
+  }, [state, enabled, key]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps late receipts from touching another screen after unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   if (state.key !== key) {
     setState({ key, progress: null, loading: available, saving: false });
   }
@@ -86,27 +99,7 @@ export function useIncrementalReview(
         (!viewer || viewer.toLowerCase() === result.value.viewer.toLowerCase())
           ? result.value
           : null;
-      setState((previous) => {
-        if (previous.key !== key) return previous;
-        if (
-          progress &&
-          progress.accountId === previous.progress?.accountId &&
-          progress.epoch === previous.progress.epoch &&
-          previous.progress.revision > progress.revision
-        )
-          return previous;
-        const keepRetry =
-          progress &&
-          progress.accountId === previous.progress?.accountId &&
-          progress.epoch === previous.progress.epoch &&
-          progress.revision === previous.progress.revision;
-        return {
-          ...previous,
-          loading: false,
-          progress,
-          retry: keepRetry ? previous.retry : undefined,
-        };
-      });
+      setState((previous) => reconcileReviewProgress(previous, key, progress));
     });
     return () => controller.abort();
   }, [registry, available, environmentId, reference, key, viewer, refreshLabel]);
@@ -126,8 +119,11 @@ export function useIncrementalReview(
     result: PullRequestReviewSaveResult | undefined,
     review: boolean,
   ) => {
-    if (!available) return;
-    if (!sha || !progress || result === undefined || result === "unverified") {
+    if (!available || !enabledRef.current || !mountedRef.current || keyRef.current !== key) return;
+    const receipt = { key, checkpoint: progress, sha, result, review };
+    const { outcome } = settleReviewReceipt(stateRef.current, receipt);
+    if (outcome === "ignore") return;
+    if (outcome === "unverified") {
       toastManager.add({
         type: "warning",
         title: gt`Could not verify the review target or account. Progress was not updated.`,
@@ -135,14 +131,13 @@ export function useIncrementalReview(
       setRefresh((n) => n + 1);
       return;
     }
-    if (result === "conflict") {
+    if (outcome === "conflict") {
       toastManager.add({
         type: "warning",
         title: gt`Review progress changed elsewhere. Reloading the saved version.`,
       });
       setRefresh((n) => n + 1);
-    }
-    if (result === "failed") {
+    } else if (outcome === "failed") {
       toastManager.add({
         type: "warning",
         title: review
@@ -150,19 +145,7 @@ export function useIncrementalReview(
           : gt`Progress could not be saved.`,
       });
     }
-    setState((previous) =>
-      previous.key === key &&
-      previous.progress?.accountId === progress.accountId &&
-      previous.progress.epoch === progress.epoch &&
-      previous.progress.revision === progress.revision
-        ? {
-            ...previous,
-            progress:
-              result === "saved" ? { ...progress, sha, revision: progress.revision + 1 } : progress,
-            retry: result === "failed" ? { sha, review } : undefined,
-          }
-        : previous,
-    );
+    setState((previous) => settleReviewReceipt(previous, receipt).state);
   };
   const mark = async (sha: string, retry = false) => {
     if (!progress || state.saving) return;
