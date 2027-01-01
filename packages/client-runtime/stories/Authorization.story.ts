@@ -501,12 +501,12 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
     ),
   );
 
-  it.effect("mints at the LAN address when the socket carries the token in headers", () =>
+  it.effect("uses a ticket for plain LAN upgrades even when the socket supports DPoP headers", () =>
     learnedLan("learned-lan-header-mint", { directWebSocketHeaders: "dpop" })(
       ...uncachedRelay(),
       Auth.rememberCounts(lanBox),
       ...expectLanMint(Auth.authorize(lanBox, { mode: "dpop", directEndpoint: lanEndpoint })),
-      Auth.expectCounts(lanBox, { tokenExchangesDelta: 1, wsTicketFetchesDelta: 0 }),
+      Auth.expectCounts(lanBox, { tokenExchangesDelta: 1, wsTicketFetchesDelta: 1 }),
     ),
   );
 

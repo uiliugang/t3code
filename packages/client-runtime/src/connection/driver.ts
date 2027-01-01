@@ -656,9 +656,21 @@ export const make = Effect.gen(function* () {
       Effect.raceFirst(appClosed),
     );
     const ticketSocket = Effect.gen(function* () {
-      const [prepared] = yield* Effect.all([Fiber.join(ticket), failedOrSlow], {
+      // A transient ticket failure says nothing about a header socket still within its budget.
+      // Authentication and permission errors must still stop both paths immediately.
+      const ticketResult = Fiber.join(ticket).pipe(
+        Effect.catchIf(
+          (error) =>
+            error._tag === "ConnectionTransientError" &&
+            error.reason !== "session-pending" &&
+            error.reason !== "approval-pending",
+          Effect.succeed,
+        ),
+      );
+      const [prepared] = yield* Effect.all([ticketResult, failedOrSlow], {
         concurrency: "unbounded",
       });
+      if ("_tag" in prepared) return yield* prepared;
       // A token that had to be replaced was the reason, not the headers.
       if (first !== undefined && dpopToken(prepared) !== dpopToken(first.prepared)) {
         ticketAddresses.delete(address);

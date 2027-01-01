@@ -8,6 +8,7 @@ import {
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
 import { RelayEnvironmentConnectScope } from "@t3tools/contracts/relay";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
   exchangeRemoteDpopAccessToken,
@@ -24,6 +25,7 @@ import {
   mapManagedRelayError,
   mapRemoteDpopEnvironmentError,
   mapRemoteEnvironmentError,
+  sessionPendingError,
 } from "../connection/errors.ts";
 import { DpopConnectionCredential } from "../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
@@ -481,15 +483,6 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       ),
     });
 
-  // A missing identity before the attempt captures one means the cloud session
-  // is still loading, not a sign-out. Only a captured identity that goes away
-  // or changes is evidence of one.
-  const sessionPending = () =>
-    new ConnectionTransientError({
-      reason: "session-pending",
-      ...translatableDetail(msg("Waiting for the T3 Connect sign-in to load.")),
-    });
-
   const assertSession = Effect.fnUntraced(function* (
     identity: ClientCapabilities.CloudSessionIdentity,
   ) {
@@ -750,7 +743,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
   ) {
     const session = yield* cloudSession.identity;
     if (Option.isNone(session)) {
-      return yield* sessionPending();
+      return yield* sessionPendingError();
     }
     const identity = session.value;
     if (expectedIdentity !== undefined && identity !== expectedIdentity)
@@ -1021,8 +1014,8 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
     );
   });
 
-  // Only the HTTP endpoint answered the identity check. A bridge authenticates the outer
-  // socket separately, and the inner credential must stay with its ticket request.
+  // Wi-Fi can switch without a network event between checking the HTTP host and opening the
+  // socket. Only TLS or loopback binds the upgrade to the same host. Bridges use their own auth.
   const canSendDpopHeaders = (endpoint: {
     readonly httpBaseUrl: string;
     readonly wsBaseUrl: string;
@@ -1033,7 +1026,9 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
     return (
       http.host === socket.host &&
       ((http.protocol === "https:" && socket.protocol === "wss:") ||
-        (http.protocol === "http:" && socket.protocol === "ws:")) &&
+        (http.protocol === "http:" &&
+          socket.protocol === "ws:" &&
+          isLocalLoopbackHost(http.hostname))) &&
       !http.pathname.includes("/api/ssh-bridge/")
     );
   };

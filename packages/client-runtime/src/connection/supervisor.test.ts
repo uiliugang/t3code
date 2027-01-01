@@ -55,6 +55,20 @@ const LEARNED_THEN_RELAY_ENTRY: ConnectionCatalogEntry = {
   enabled: true,
 };
 
+const DIRECT_ENTRY: ConnectionCatalogEntry = {
+  target: LEARNED,
+  enabled: true,
+  profile: Option.some(
+    new BearerConnectionProfile({
+      connectionId: LEARNED.connectionId,
+      environmentId,
+      label: "Host",
+      httpBaseUrl: "https://old.example.test/",
+      wsBaseUrl: "wss://old.example.test/",
+    }),
+  ),
+};
+
 function makeRelayLease(): ConnectionDriver.EnvironmentConnectionLease {
   return {
     prepared: {
@@ -191,23 +205,10 @@ it.effect.each(["before", "during"] as const)(
       const cancelled = yield* Deferred.make<void>();
       const probed = yield* Deferred.make<void>();
       const direct = makeRelayLease();
-      const entry = {
-        ...LEARNED_THEN_RELAY_ENTRY,
-        profile: Option.some(
-          new BearerConnectionProfile({
-            connectionId: LEARNED.connectionId,
-            environmentId,
-            label: "Host",
-            httpBaseUrl: "https://old.example.test/",
-            wsBaseUrl: "wss://old.example.test/",
-          }),
-        ),
-      };
       let dials = 0;
-      const supervisor = yield* EnvironmentSupervisor.make(
-        { ...entry, alternateRoutes: [] },
-        { initiallyDesired: true },
-      ).pipe(
+      const supervisor = yield* EnvironmentSupervisor.make(DIRECT_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(
         Effect.provide(
           makeSupervisorLayer(
             makeVisibility(true).source,
@@ -231,7 +232,7 @@ it.effect.each(["before", "during"] as const)(
         ),
       );
       yield* awaitConnectedState(supervisor.state, 1);
-      yield* supervisor.updateEntry!(entry);
+      yield* supervisor.updateEntry!({ ...DIRECT_ENTRY, alternateRoutes: [RELAY_ENTRY] });
       yield* Queue.offer(wakeups, "application-active-long");
       yield* Deferred.await(probed);
       yield* TestClock.adjust("200 millis");
@@ -249,6 +250,55 @@ it.effect.each(["before", "during"] as const)(
           phase: "connected",
           generation: 1,
         });
+    }),
+);
+
+it.effect.each(["pinned", "independent"] as const)(
+  "loading credentials only wakes a direct route that needs the account (%s)",
+  (mode) =>
+    Effect.gen(function* () {
+      const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+      let dials = 0;
+      const supervisor = yield* EnvironmentSupervisor.make(DIRECT_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(
+        Effect.provide(
+          makeSupervisorLayer(
+            makeVisibility(true).source,
+            () => Effect.succeed("silent"),
+            Stream.fromQueue(wakeups),
+            (_entry, report) =>
+              Effect.gen(function* () {
+                dials++;
+                if (mode === "independent")
+                  return yield* new ConnectionTransientError({
+                    reason: "network",
+                    detail: "Offline.",
+                  });
+                yield* report({
+                  stage: "opening",
+                  prepared: { ...makeRelayLease().prepared, transport: "noise" },
+                });
+                if (dials === 1)
+                  return yield* new ConnectionTransientError({
+                    reason: "session-pending",
+                    detail: "No account.",
+                  });
+                return yield* Effect.never;
+              }),
+          ),
+        ),
+      );
+      yield* TestClock.adjust(0);
+      expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("backoff");
+      yield* Queue.offer(wakeups, "credentials-loaded");
+      yield* TestClock.adjust(0);
+      expect(dials).toBe(mode === "pinned" ? 2 : 1);
+      if (mode === "pinned") {
+        yield* Queue.offer(wakeups, "credentials-changed");
+        yield* TestClock.adjust(0);
+        expect(dials).toBe(3);
+      }
     }),
 );
 

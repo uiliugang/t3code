@@ -111,7 +111,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     () => {
       const paired = Story.Host.define("env-dpop-headers", {
         label: "Paired Box",
-        httpBaseUrl: "http://192.168.1.70:3773",
+        httpBaseUrl: "https://192.168.1.70:3773",
         dpopEnabled: true,
       });
       const bearer = Story.Host.define("env-bearer-tickets", {
@@ -169,6 +169,47 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     },
   );
 
+  it.effect.each([503, 401] as const)(
+    "an open header socket respects the ticket failure kind (%i)",
+    (status) => {
+      const box = Story.Host.define("env-header-config", {
+        label: "Slow Config",
+        httpBaseUrl: "http://127.0.0.1:3773",
+        dpopEnabled: true,
+      });
+      const config = Deferred.makeUnsafe<void>();
+      return Story.make({
+        name: `header-upgrade-ticket-failure-${status}`,
+        connection: { directWebSocketHeaders: "dpop" },
+        hosts: [box],
+      })(
+        Story.do("let the header socket open before the ticket fails", (state) => {
+          state.host(box).setDeferInitialConfig(config);
+          state.dpopSigner.ticketProofDelay = "100 millis";
+        }),
+        Auth.setHostFault(box, {
+          wsTicket:
+            status === 401
+              ? { status, credentialFailureReason: "session_revoked" }
+              : { status, once: true },
+        }),
+        Story.Client.pair(box),
+        Story.advance("200 millis"),
+        Connection.expectTransport(box, {
+          socketCount: 1,
+          httpRequests: { pathname: "/api/auth/websocket-ticket/rpc", count: 1 },
+        }),
+        Connection.expectState(box, { phase: status === 401 ? "blocked" : "connecting" }),
+        Story.do("release the initial config", () =>
+          Deferred.succeed(config, undefined).pipe(Effect.asVoid),
+        ),
+        Story.settle(),
+        Connection.expectState(box, { phase: status === 401 ? "blocked" : "connected" }),
+        Connection.expectTransport(box, { socketCount: 1 }),
+      );
+    },
+  );
+
   // Whatever a host does with header sockets, they may only cost a connect two seconds. The token
   // for the ticket goes out at once, while the address has just shown that it is the host's.
   for (const headerSockets of ["ignored", "closed", "silent"] as const) {
@@ -177,7 +218,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       () => {
         const box = Story.Host.define(`env-${headerSockets}-headers`, {
           label: "No Headers",
-          httpBaseUrl: "http://192.168.1.61:3773",
+          httpBaseUrl: "https://192.168.1.61:3773",
           dpopEnabled: true,
         });
         return Story.make({
@@ -212,7 +253,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
   it.effect("a slow host that ignores header sockets connects within the setup time", () => {
     const box = Story.Host.define("env-slow-setup", {
       label: "Slow Setup",
-      httpBaseUrl: "http://100.64.1.62:3773",
+      httpBaseUrl: "https://100.64.1.62:3773",
       dpopEnabled: true,
     });
     return Story.make({
@@ -245,6 +286,38 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Connection.expectState(box, { phase: "connected" }),
     );
   });
+
+  it.effect(
+    "a network change while signing the HTTPS upgrade leaves only the issued ticket",
+    () => {
+      const box = Story.Host.define("env-header-switch", {
+        label: "Network Switch",
+        httpBaseUrl: "https://config.example.test",
+        dpopEnabled: true,
+      });
+      return Story.make({
+        name: "cancel-in-flight-header-upgrade",
+        connection: { directWebSocketHeaders: "dpop" },
+        hosts: [box],
+      })(
+        Story.do("delay the upgrade proof", (state) => {
+          state.dpopSigner.socketProofDelay = "500 millis";
+        }),
+        Story.Client.pair(box),
+        Story.advance("100 millis"),
+        Connection.expectTransport(box, {
+          socketCount: 0,
+          httpRequests: { pathname: "/api/auth/websocket-ticket/rpc", count: 1 },
+        }),
+        Story.Network.wakeup("network-changed"),
+        Story.advance("500 millis"),
+        Connection.expectState(box, { phase: "connected" }),
+        Story.do("only the ticket socket opened", (state) => {
+          expect(state.host(box).sockets.map((socket) => socket.headers)).toEqual([undefined]);
+        }),
+      );
+    },
+  );
 
   // A token sent later than the address check can reach another machine.
   it.effect("a socket that is not open yet keeps its token when the network changes", () => {
@@ -322,9 +395,10 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.Network.setStatus("offline"),
       Connection.stepUntil(box, { step: "50 millis", maxSteps: 60, connected: true }),
       Connection.expectState(box, { phase: "connected" }),
-      Story.do("only a freshly verified address can receive the header", (state) => {
-        const [, ...later] = state.host(box).sockets;
-        expect(later.map((socket) => socket.headers !== undefined)).toEqual([false, true, false]);
+      Story.do("plain LAN upgrades only use tickets even without a network event", (state) => {
+        const sockets = state.host(box).sockets;
+        expect(sockets).toHaveLength(4);
+        expect(sockets.every((socket) => socket.headers === undefined)).toBe(true);
       }),
     );
   });
@@ -335,7 +409,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     "the ticket after an ignored header upgrade keeps the time a new token gives it",
     () => {
       const relay = "https://slow-ticket.example.test";
-      const lan = "http://192.168.1.62:3773";
+      const lan = "https://192.168.1.62:3773";
       const box = Story.Host.define("env-slow-ticket", {
         label: "Slow Ticket",
         httpBaseUrl: relay,
@@ -370,7 +444,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     "a route that answers no upgrade makes way for T3 Connect after its ticket socket",
     () => {
       const relay = "https://two-routes.example.test";
-      const direct = "http://192.168.1.60:3773";
+      const direct = "https://192.168.1.60:3773";
       const box = Story.Host.define("env-two-routes", {
         label: "Two Routes",
         httpBaseUrl: direct,

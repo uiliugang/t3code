@@ -28,6 +28,7 @@ import type {
 } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
+import { sessionPendingError } from "./errors.ts";
 import {
   type BridgedConnectionTarget,
   type ConnectionAttemptError,
@@ -238,6 +239,7 @@ interface PendingReplacement {
 class EstablishmentProgress {
   synchronizedRoutes = 0;
   routes: ReadonlyArray<ConnectionRoute> = [];
+  openingRelay = false;
   missedAccount = false;
   readonly onRouteFailure = (error: ConnectionAttemptError) => {
     this.missedAccount ||= error.reason === "session-pending";
@@ -247,6 +249,8 @@ class EstablishmentProgress {
   readonly record = (progress: ConnectionDriver.ConnectionDriverProgress) =>
     Effect.sync(() => {
       this.preparingTarget = progress.stage === "preparing" ? progress.target : undefined;
+      this.openingRelay =
+        "prepared" in progress && progress.prepared.target._tag === "RelayConnectionTarget";
       if (progress.stage === "synchronizing") this.synchronizedRoutes += 1;
     });
 }
@@ -385,10 +389,7 @@ function sessionPendingState(
     stage: "preparing",
     attempt: 0,
     generation,
-    lastFailure: new ConnectionTransientError({
-      reason: "session-pending",
-      ...translatableDetail(msg("Waiting for the T3 Connect sign-in to load.")),
-    }),
+    lastFailure: sessionPendingError(),
     retryAt: null,
     refusedRouteIds: NO_REFUSED_ROUTES,
   };
@@ -1403,7 +1404,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           if (ConnectionWakeups.resetsRetryBackoff(next.reason)) {
             wokeDuringSetup = true;
           }
-          if (next.reason === "credentials-changed" && setup.routes.some(requiresCloudSession)) {
+          if (
+            next.reason === "credentials-changed" &&
+            (setup.openingRelay || setup.routes.some(requiresCloudSession))
+          ) {
             yield* logManagedRelayAccountChange;
             return false;
           }
@@ -2468,6 +2472,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         retryAt: (yield* Clock.currentTimeMillis) + delayMs,
         refusedRouteIds: NO_REFUSED_ROUTES,
       });
+      // A pin can require an account even after the relay route was removed. Its load event
+      // may have arrived before we published the failure that makes this wait wakeable.
+      if (
+        error.reason === "session-pending" &&
+        cloudSession &&
+        Option.isSome(yield* cloudSession.identity)
+      )
+        continue;
       const applicationActivated = yield* waitForRetrySignal(delayMs);
       if (applicationActivated) {
         if (error.reason === "endpoint-unavailable") {
@@ -2542,7 +2554,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       // Loading an account only helps routes that need it. Keep unrelated retries on their ladder.
       Stream.filterEffect((reason) =>
         reason === "credentials-loaded"
-          ? Effect.map(currentRoutes, (routes) => routes.some(requiresCloudSession))
+          ? Effect.gen(function* () {
+              if ((yield* currentRoutes).some(requiresCloudSession)) return true;
+              return (yield* SubscriptionRef.get(state)).lastFailure?.reason === "session-pending";
+            })
           : Effect.succeed(true),
       ),
       Stream.filter(
