@@ -366,6 +366,7 @@ function createTextGeneration(
         title: "Update workflow",
       }),
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
+    generateVerificationDraft: () => Effect.die("unused"),
     generateWorkItemDraft: () => Effect.die("unused"),
     generatePredictedMessage: () => Effect.succeed({ text: null }),
     generateTranscriptionPostProcessing: () => Effect.die("unused"),
@@ -418,6 +419,7 @@ function createTextGeneration(
         ),
       ),
     generateReviewGuide: (input) => implementation.generateReviewGuide(input),
+    generateVerificationDraft: () => Effect.die("unused"),
     generateWorkItemDraft: () => Effect.die("unused"),
     generatePredictedMessage: (input) => implementation.generatePredictedMessage(input),
     generateTranscriptionPostProcessing: (input) =>

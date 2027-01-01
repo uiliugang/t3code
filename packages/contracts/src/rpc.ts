@@ -1051,6 +1051,7 @@ export const WS_METHODS = {
   verificationResume: "verification.resume",
   verificationCancel: "verification.cancel",
   verificationInspectProject: "verification.inspectProject",
+  verificationSuggestSpec: "verification.suggestSpec",
   verificationGetRun: "verification.getRun",
   verificationListAttempts: "verification.listAttempts",
   verificationGetAttemptLog: "verification.getAttemptLog",
@@ -3754,6 +3755,11 @@ const WsVerificationInspectProjectRpc = Rpc.make(WS_METHODS.verificationInspectP
   success: Verification.VerificationInspectProjectResult,
   error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
 });
+const WsVerificationSuggestSpecRpc = Rpc.make(WS_METHODS.verificationSuggestSpec, {
+  payload: Verification.VerificationSuggestSpecInput,
+  success: Verification.VerificationSuggestSpecResult,
+  error: Schema.Union([Verification.VerificationError, EnvironmentAuthorizationError]),
+});
 const WsVerificationGetRunRpc = Rpc.make(WS_METHODS.verificationGetRun, {
   payload: Verification.VerificationGetRunInput,
   success: Verification.VerificationGetRunResult,
@@ -4124,6 +4130,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVerificationResumeRpc,
   WsVerificationCancelRpc,
   WsVerificationInspectProjectRpc,
+  WsVerificationSuggestSpecRpc,
   WsVerificationGetRunRpc,
   WsVerificationListAttemptsRpc,
   WsVerificationGetAttemptLogRpc,

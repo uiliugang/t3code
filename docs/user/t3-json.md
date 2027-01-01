@@ -60,6 +60,35 @@ Add `"$schema": "https://t3.codes/schema/t3.json"` for editor autocomplete and v
 | `ignoreRepositories`         | Repo-relative paths to exclude in [multi-repo projects](./multi-repo-projects.md).                                                                                                                 |
 | `worktreeLayout`             | Custom `{ "create": "...", "remove": "..." }` commands for multi-repo or custom worktrees (requires approval; see [Custom worktree layout](./multi-repo-projects.md#lay-the-folder-out-yourself)). |
 | `scripts`                    | Up to 50 project actions (see below).                                                                                                                                                              |
+| `verification`               | Up to 16 editable [verified run presets](#verified-run-presets).                                                                                                                                   |
+
+## Verified run presets
+
+On web or desktop, open **Configure verified run** on a task and choose a template from **Preset templates**. For example, add this section to the project file:
+
+```json
+{
+  "verification": {
+    "presets": [
+      {
+        "id": "web",
+        "name": "Web checks",
+        "checks": [
+          { "name": "Types", "command": "npm run typecheck", "cwd": "web" },
+          { "name": "Tests", "command": "npm test", "cwd": "web", "timeoutSeconds": 300 }
+        ],
+        "budget": { "maxAttempts": 3 }
+      }
+    ]
+  }
+}
+```
+
+Give each preset a unique ID and one to eight checks. Directories are relative to the repository root. Checks default to 180 seconds. Omit `protectedPaths` to keep the default list; supplying a list replaces it, and `[]` clears it. Baseline test protection and the requirement for changes both default to on.
+
+**Suggest checks with AI** requires a text-only model API configured in **Settings → Providers**. It sends the task description, title, constraints, acceptance criteria and detected project metadata (such as script names). Coding agents cannot be used for this step, even as fallback models, because they may have access to files or tools.
+
+Neither option runs a check or grants approval. Review and edit the commands, choose **Approve specification**, then start the run separately. Reopen configuration to reload a changed file. If the file is invalid, you can still enter checks manually.
 
 ## Project actions (`scripts`)
 

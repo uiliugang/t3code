@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import {
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   TextGenerationError,
@@ -164,6 +165,25 @@ it.effect(
 
     return Effect.gen(function* () {
       const service = yield* TextGeneration.make;
+
+      // A failing API must not pass verification metadata to the agent fallback or
+      // put the primary into cooldown for unrelated text generation.
+      const draft = {
+        cwd: "/unused",
+        context: "verification metadata",
+        projectId: ProjectId.make("verify"),
+      };
+      for (const modelSelection of [
+        fallbackModel,
+        virtualModelReference("textGenerationModelSelection"),
+      ]) {
+        const failure = yield* Effect.flip(
+          service.generateVerificationDraft({ ...draft, modelSelection }),
+        );
+        expect(failure.detail).toContain("text-only model API");
+      }
+      expect(calls).toEqual([`${primaryId}:${primaryModel.model}`]);
+      calls.length = 0;
 
       // 1. Primary errors -> cools down for 30s and immediately switches to fallback.
       expect(yield* generate(service)).toEqual({ title: "From fallback" });

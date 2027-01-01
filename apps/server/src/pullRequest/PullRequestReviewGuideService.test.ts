@@ -240,6 +240,7 @@ const makeService = (input: {
         ),
       ),
       generateReviewGuide: input.generate,
+      generateVerificationDraft: () => Effect.die("unused"),
       generateWorkItemDraft: () => Effect.die("unused"),
       generatePredictedMessage: () => Effect.die("unused"),
     });

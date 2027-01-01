@@ -167,6 +167,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.botMemoryUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.botMemoryMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.verificationInspectProject]: AuthOrchestrationReadScope,
+  [WS_METHODS.verificationSuggestSpec]: AuthOrchestrationReadScope,
   [WS_METHODS.verificationApproveSpec]: AuthTerminalOperateScope,
   [WS_METHODS.verificationRevokeSpec]: AuthTerminalOperateScope,
   [WS_METHODS.verificationStart]: AuthOrchestrationOperateScope,
