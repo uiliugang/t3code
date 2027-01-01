@@ -90,6 +90,11 @@ describe("RPC authorization scopes", () => {
         AuthOrchestrationOperateScope,
         AuthTerminalOperateScope,
       ]);
+    for (const method of [WS_METHODS.verificationGetRun, WS_METHODS.verificationSubscribeRun])
+      expect(clientRpcRequiredScopes(method, { checkAcceptedTrees: true })).toEqual([
+        AuthOrchestrationReadScope,
+        AuthFilesystemReadScope,
+      ]);
     for (const method of [WS_METHODS.verificationApproveSpec, WS_METHODS.verificationRevokeSpec])
       expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);
     for (const method of [WS_METHODS.verificationPause, WS_METHODS.verificationCancel])
