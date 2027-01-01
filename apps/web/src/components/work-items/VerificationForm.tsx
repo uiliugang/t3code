@@ -28,6 +28,7 @@ import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import { OptimizationEditor } from "./OptimizationEditor";
 import { AgentPermissions, WorkItemSelect, useWorkItemModels } from "./WorkItemAgent";
 
 type Target = { environmentId: EnvironmentId; item: WorkItem };
@@ -116,6 +117,7 @@ export function ConfigureVerification({ environmentId, item }: Target) {
           environmentId={environmentId}
           repositories={inspection.repositories ?? [inspection.repository!]}
           supportsCombined={inspection.repositories !== undefined}
+          supportsOptimization={inspection.supportsOptimization === true}
           approvedSpecs={inspection.approvedSpecs ?? []}
           onApproved={upsertApproved}
           onRevoked={removeApproved}
@@ -171,6 +173,7 @@ function ApprovedSpecsList({
               {entry.spec.checks.map((c) => c.command).join(" && ")}
             </p>
             <p className="text-muted-foreground">
+              {entry.spec.optimization ? <>{gt`Optimize a metric`} · </> : null}
               <code>{entry.specHash.slice(0, 12)}</code> ·{" "}
               {new Date(entry.approvedAt).toLocaleString()}
             </p>
@@ -477,12 +480,14 @@ function VerificationForm({
   item,
   repositories,
   supportsCombined,
+  supportsOptimization,
   approvedSpecs,
   onApproved,
   onRevoked,
 }: Target & {
   repositories: ReadonlyArray<VerificationRepoTarget>;
   supportsCombined: boolean;
+  supportsOptimization: boolean;
   approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
   onApproved: (entry: VerificationApprovedSpec) => void;
   onRevoked: (specHash: string) => void;
@@ -674,7 +679,13 @@ function VerificationForm({
             }
             remove={
               checks.length > 1
-                ? () => change({ checks: checks.filter((row) => row.id !== check.id) })
+                ? () =>
+                    change({
+                      checks: checks.filter((row) => row.id !== check.id),
+                      ...(draft.optimization?.metricCheckId === check.id
+                        ? { optimization: undefined }
+                        : {}),
+                    })
                 : undefined
             }
           />
@@ -689,6 +700,14 @@ function VerificationForm({
             })
           }
         >{gt`Add check`}</Button>
+        {supportsOptimization ? (
+          <OptimizationEditor
+            checks={checks}
+            disabled={disabled}
+            value={draft.optimization}
+            onChange={(optimization) => change({ optimization })}
+          />
+        ) : null}
         {supportsCombined ? (
           <details className="space-y-2">
             <summary className="cursor-pointer font-medium">

@@ -5542,7 +5542,8 @@ it.effect(
   },
 );
 describe("verification execution", () => {
-  const runVerificationFixture = (combined: boolean) => () =>
+  type Scenario = "target" | "budget" | "none" | "blocked" | "wall";
+  const runVerificationFixture = (combined: boolean, optimize?: Scenario) => () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
@@ -5607,6 +5608,8 @@ describe("verification execution", () => {
       const { item } = yield* createMeituanDelivery(service, "loop-ones");
       let current = projection(ThreadId.make("placeholder"));
       const messages: string[] = [];
+      const previousFiles: string[] = [];
+      const database = yield* SqlClient.SqlClient;
       const running = yield* Deferred.make<void>();
       const runner = yield* ProcessRunner.make();
       const setupTracker = yield* SetupTracker.WorktreeSetupTracker;
@@ -5673,10 +5676,28 @@ describe("verification execution", () => {
                 status: "completed" as const,
                 checkpointId,
               };
-              yield* fs.writeFileString(
-                agent + "/new.test.ts",
-                messages.length === 1 ? "empty" : "passed",
-              );
+              if (optimize) {
+                previousFiles.push(
+                  yield* fs
+                    .readFileString(agent + "/score")
+                    .pipe(Effect.orElseSucceed(() => "baseline")),
+                );
+                if (optimize === "wall" && messages.length === 2) {
+                  yield* database`UPDATE verification_runs SET deadline_at = '2000-01-01T00:00:00.000Z' WHERE id = ${current.thread.verificationRun!.runId}`;
+                }
+                const values =
+                  optimize === "none"
+                    ? ["NaN", "100"]
+                    : optimize === "budget"
+                      ? ["90", "NaN"]
+                      : ["90", "95", "78"];
+                yield* fs.writeFileString(agent + "/score", values[messages.length - 1] ?? "0");
+              } else {
+                yield* fs.writeFileString(
+                  agent + "/new.test.ts",
+                  messages.length === 1 ? "empty" : "passed",
+                );
+              }
               current = {
                 ...current,
                 runs: [...current.runs, run],
@@ -5771,6 +5792,116 @@ describe("verification execution", () => {
             Effect.map(Option.getOrThrow),
           )).run;
         });
+        if (optimize) {
+          const spec = {
+            ...verificationInput(item, "optimize").spec,
+            repositories: [inspection.repository!],
+            checks: [
+              {
+                id: "unit",
+                name: "Unit",
+                command: "test -f score",
+                repoKey: ".",
+                timeoutSeconds: 10,
+              },
+              {
+                id: "metric",
+                name: "Score",
+                command:
+                  optimize === "blocked"
+                    ? "echo NaN"
+                    : "if test -f score; then cat score; else echo 100; fi",
+                repoKey: ".",
+                timeoutSeconds: 10,
+              },
+            ],
+            optimization: {
+              metricCheckId: "metric",
+              direction: "minimize" as const,
+              extractor: { type: "regex" as const, pattern: "([0-9]+)", group: 1 },
+              targetValue: 80,
+            },
+            budget: {
+              ...DEFAULT_VERIFICATION_BUDGET,
+              maxAttempts: optimize === "target" || optimize === "wall" ? 5 : 2,
+            },
+          };
+          const started = yield* verification.start({
+            commandId: command("optimize"),
+            workItemId: item.id,
+            specRevision: 1,
+            spec,
+            participant,
+          });
+          const result = yield* settled(started.run.id);
+          assert.equal(result.mode, "optimize");
+          if (optimize === "blocked") {
+            assert.deepEqual(
+              [result.status, result.latestReasonCode, messages.length],
+              ["paused", "environment_blocked", 0],
+            );
+            assert.isUndefined(result.baselineMetricValue);
+            assert.isNotNull(result.baselineBundleSha);
+            return;
+          }
+          assert.equal(result.baselineMetricValue, 100);
+          const { attempts } = yield* verification.listAttempts({ runId: result.id });
+          const review = yield* service.get(item.id);
+          assert.isFalse(yield* fs.exists(source + "/score"));
+          if (optimize === "none") {
+            assert.deepEqual(
+              [result.status, result.latestReasonCode],
+              ["failed", "budget_exhausted"],
+            );
+            assert.isUndefined(result.bestAttemptId);
+            assert.deepEqual(previousFiles, ["baseline", "baseline"]);
+            assert.isFalse(yield* fs.exists(agent + "/score"));
+            assert.isNull(review.submission);
+            return;
+          }
+          const target = optimize === "target";
+          assert.deepEqual(
+            [result.status, result.latestReasonCode, result.pauseMessage],
+            ["passed", null, null],
+          );
+          assert.equal(review.status, "in_review");
+          assert.deepEqual(previousFiles, target ? ["baseline", "90", "90"] : ["baseline", "90"]);
+          assert.deepEqual(
+            attempts.map((a) => [a.metricValue, a.kept]),
+            target
+              ? [
+                  [90, true],
+                  [95, false],
+                  [78, true],
+                ]
+              : [
+                  [90, true],
+                  [null, false],
+                ],
+          );
+          if (target) assert.include(messages[2]!, "metric 95, previous best 90");
+          const winner = attempts[target ? 2 : 0]!;
+          assert.equal(result.attemptCount, attempts.length);
+          assert.equal(result.bestAttemptId, winner.id);
+          assert.equal(result.bestMetricValue, target ? 78 : 90);
+          assert.equal(result.bestBundleSha, winner.manifest?.candidateBundleSha);
+          assert.equal(review.submission?.verificationEvidence?.attemptId, winner.id);
+          assert.equal(yield* fs.readFileString(agent + "/score"), target ? "78" : "90");
+          if (optimize === "wall") assert.equal(attempts[1]!.reasonCode, "budget_exhausted");
+          if (optimize === "budget") {
+            const rechecked = yield* verification.reverify({
+              parentRunId: result.id,
+              commandId: command("recheck-score"),
+            });
+            const again = yield* settled(rechecked.run.id);
+            assert.deepEqual(
+              [again.mode, again.status, again.baselineMetricValue, again.bestMetricValue],
+              ["verify_only", "passed", 100, 90],
+            );
+            assert.equal(again.verifiedBundleSha, result.bestBundleSha);
+          }
+          return;
+        }
         if (combined) {
           assert.isNull(inspection.repository);
           const repositories = inspection.repositories!.map(({ repoKey, repoIdentity }) => ({
@@ -6098,6 +6229,26 @@ describe("verification execution", () => {
       ),
       Effect.scoped,
     );
+  it.live(
+    "restores the best metric tree before the next turn and submits on target",
+    runVerificationFixture(false, "target"),
+  );
+  it.live(
+    "keeps earlier evidence when an invalid final metric exhausts the budget",
+    runVerificationFixture(false, "budget"),
+  );
+  it.live(
+    "restores the best metric when the wall budget expires during a later turn",
+    runVerificationFixture(false, "wall"),
+  );
+  it.live(
+    "restores baseline and fails the budget without a strict improvement",
+    runVerificationFixture(false, "none"),
+  );
+  it.live(
+    "pauses before dispatch when the frozen baseline metric is invalid",
+    runVerificationFixture(false, "blocked"),
+  );
   it.live(
     "reworks false greens in isolation, rechecks the original baseline and retires stale evidence",
     runVerificationFixture(false),

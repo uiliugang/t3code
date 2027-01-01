@@ -260,6 +260,20 @@ it("binds checks and protection to the inspected repository and rejects unsafe c
     repoKey: ".",
     outputGuards: { mustContain: [" ok", "passed"] },
   });
+  const optimized = {
+    ...spec!,
+    optimization: {
+      metricCheckId: check.id,
+      direction: "maximize" as const,
+      extractor: { type: "json_path" as const, path: "metrics.total" },
+      targetValue: 0,
+    },
+  };
+  const restored = verificationDraftFromSpec(optimized);
+  expect(buildVerificationSpec(target, restored)).toEqual(optimized);
+  expect(
+    buildVerificationSpec(target, { ...restored, checks: [{ ...check, id: "other" }] }),
+  ).toBeNull();
   expect(spec?.protectedPaths).toContainEqual({ repoKey: ".", pattern: "**/package.json" });
   expect(buildVerificationSpec(target, { ...draft, checks: [check, check] })).toBeNull();
   for (const patch of [

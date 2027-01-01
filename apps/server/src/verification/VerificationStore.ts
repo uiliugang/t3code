@@ -59,6 +59,10 @@ const runKeys = {
   hostBindings: "host_bindings_json",
   baselineManifest: "baseline_manifest_json",
   baselineBundleSha: "baseline_bundle_sha",
+  baselineMetricValue: "baseline_metric_value",
+  bestAttemptId: "best_attempt_id",
+  bestMetricValue: "best_metric_value",
+  bestBundleSha: "best_bundle_sha",
   attemptCount: "attempt_count",
   consecutiveCodeFailures: "consecutive_code_failures",
   latestReasonCode: "latest_reason_code",
@@ -74,7 +78,18 @@ const runKeys = {
 } as const;
 const RunRow = Schema.Struct(runFields).pipe(Schema.encodeKeys(runKeys));
 const sameParticipant = Schema.toEquivalence(VerificationRun.fields.participant);
-const decodeRun = Schema.decodeUnknownEffect(RunRow);
+const decodeRunRow = Schema.decodeUnknownEffect(RunRow);
+const decodeRun = (row: Record<string, unknown>) => {
+  const { baseline_metric_value, best_attempt_id, best_metric_value, best_bundle_sha, ...rest } =
+    row;
+  return decodeRunRow({
+    ...rest,
+    ...(baseline_metric_value != null ? { baseline_metric_value } : {}),
+    ...(best_attempt_id != null ? { best_attempt_id } : {}),
+    ...(best_metric_value != null ? { best_metric_value } : {}),
+    ...(best_bundle_sha != null ? { best_bundle_sha } : {}),
+  });
+};
 const encodeRun = Schema.encodeEffect(RunRow);
 export type StoredRun = typeof RunRow.Type;
 export type NewRun = Pick<
@@ -90,6 +105,7 @@ export type NewRun = Pick<
       | "initialMessageId"
       | "hostBindings"
       | "baselineManifest"
+      | "baselineMetricValue"
       | "threadId"
     >
   > & { readonly spec: VerificationSpec };
@@ -103,6 +119,10 @@ const Patch = Schema.Struct({
   hostBindings: Schema.optionalKey(runFields.hostBindings),
   baselineManifest: Schema.optionalKey(runFields.baselineManifest),
   baselineBundleSha: Schema.optionalKey(runFields.baselineBundleSha),
+  baselineMetricValue: runFields.baselineMetricValue,
+  bestAttemptId: runFields.bestAttemptId,
+  bestMetricValue: runFields.bestMetricValue,
+  bestBundleSha: runFields.bestBundleSha,
   attemptCount: Schema.optionalKey(runFields.attemptCount),
   consecutiveCodeFailures: Schema.optionalKey(runFields.consecutiveCodeFailures),
   latestReasonCode: Schema.optionalKey(runFields.latestReasonCode),
@@ -121,6 +141,7 @@ const AttemptRow = Schema.Struct({
   violatedPaths: Schema.fromJsonString(VerificationAttempt.fields.violatedPaths),
   checks: Schema.fromJsonString(VerificationAttempt.fields.checks),
   passed: Schema.NullOr(Schema.BooleanFromBit),
+  kept: Schema.optionalKey(Schema.BooleanFromBit),
   logDir: Schema.NullOr(Schema.String),
 }).pipe(
   Schema.encodeKeys({
@@ -132,13 +153,20 @@ const AttemptRow = Schema.Struct({
     violatedPaths: "violated_paths_json",
     checks: "checks_json",
     reasonCode: "reason_code",
+    metricValue: "metric_value",
     decisionMessage: "decision_message",
     logDir: "log_dir",
     startedAt: "started_at",
     finishedAt: "finished_at",
   }),
 );
-const decodeAttempt = Schema.decodeUnknownEffect(AttemptRow);
+const decodeAttemptRow = Schema.decodeUnknownEffect(AttemptRow);
+const decodeAttempt = ({ kept, metric_value, ...row }: Record<string, unknown>) =>
+  decodeAttemptRow({
+    ...row,
+    ...(kept != null ? { kept } : {}),
+    ...(kept != null || metric_value != null ? { metric_value } : {}),
+  });
 const encodeAttempt = Schema.encodeEffect(AttemptRow);
 const encodeIds = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(WorkItemId)));
 const decodeSummary = Schema.decodeUnknownEffect(
@@ -285,6 +313,9 @@ const make = Effect.gen(function* () {
         executorRunId: null,
         hostBindings: input.hostBindings ?? null,
         baselineManifest: input.baselineManifest ?? null,
+        ...(input.baselineMetricValue !== undefined
+          ? { baselineMetricValue: input.baselineMetricValue }
+          : {}),
         baselineBundleSha: input.baselineManifest?.baselineBundleSha ?? null,
         version: 1,
         status: "queued",
@@ -343,7 +374,12 @@ const make = Effect.gen(function* () {
           AND (stale_reason IS NOT ${reason} OR (${active} AND status <> 'stopping'))`;
     }, Effect.mapError(failed)),
     upsertAttempt: Effect.fn("VerificationStore.upsertAttempt")(function* (attempt) {
-      const record = yield* encodeAttempt({ ...attempt, logDir: attempt.logDir ?? null });
+      const encoded = yield* encodeAttempt({ ...attempt, logDir: attempt.logDir ?? null });
+      const record = {
+        ...encoded,
+        kept: encoded.kept ?? null,
+        metric_value: encoded.metric_value ?? null,
+      };
       const [row] = yield* sql`
         INSERT INTO verification_attempts ${sql.insert(record)}
         ON CONFLICT(run_id,sequence) DO UPDATE SET ${sql.update(record, ["id", "run_id", "sequence", "log_dir"])},
