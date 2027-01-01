@@ -1348,6 +1348,9 @@ export function createThreadOutboxDelivery(): {
             ...(workspace.repositories === undefined
               ? {}
               : { worktreeRepositories: workspace.repositories }),
+            ...(workspace.baseRefByRootId === undefined
+              ? {}
+              : { baseRefByRootId: workspace.baseRefByRootId }),
             worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
           },
           m,

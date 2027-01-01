@@ -22,6 +22,7 @@ import {
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Schema from "effect/Schema";
 import { msg, type M } from "gt-i18n";
 import { managedRuntimeModeDenial, providerRuntimeModeLimitMessage } from "./contractLabels.ts";
@@ -39,6 +40,7 @@ export const DevelopmentPreset = Schema.Struct({
   runtimeMode: RuntimeMode,
   workspace: Schema.Literals(["local", "worktree"]),
   branch: Schema.String,
+  branchesByRoot: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   startFromOrigin: Schema.Boolean,
   skills: Schema.Array(Schema.String),
   prompt: Schema.String,
@@ -48,6 +50,116 @@ export const DevelopmentPresets = Schema.Array(DevelopmentPreset);
 
 export function presetProjectKey(environmentId: EnvironmentId, projectId: ProjectId) {
   return JSON.stringify([environmentId, projectId]);
+}
+
+export interface PresetWorkspaceRoot {
+  readonly id: string;
+  readonly alias?: string | undefined;
+  readonly sourcePath: string;
+  readonly defaultSelected?: boolean | undefined;
+  readonly defaultBaseRef?: string | undefined;
+}
+
+export interface PresetWorktreeBranchSource {
+  readonly workspace: "local" | "worktree";
+  readonly branch: string;
+  readonly branchesByRoot?: Readonly<Record<string, string>> | undefined;
+}
+
+export interface PresetBranchTarget {
+  readonly key: string;
+  readonly label: string;
+  readonly branch: string;
+  readonly root: PresetWorkspaceRoot;
+}
+
+export function presetRootKey(sourcePath: string) {
+  return normalizeProjectPathForComparison(sourcePath) || sourcePath.trim();
+}
+
+function presetWorkspaceRoots(
+  roots: readonly PresetWorkspaceRoot[] | undefined,
+): readonly PresetWorkspaceRoot[] {
+  if (!roots?.length) return [];
+  const selected = roots.filter((root) => root.defaultSelected !== false);
+  return selected.length > 0 ? selected : roots;
+}
+
+export function presetNewWorktreeBranches(
+  roots: readonly PresetWorkspaceRoot[] | undefined,
+  fallbackBranch?: string | null,
+): Readonly<Record<string, string>> | undefined {
+  const selected = presetWorkspaceRoots(roots);
+  if (selected.length < 2) return undefined;
+  const fallback = fallbackBranch?.trim() ?? "";
+  return Object.fromEntries(
+    selected.map((root) => [
+      presetRootKey(root.sourcePath),
+      root.defaultBaseRef?.trim() || fallback,
+    ]),
+  );
+}
+
+export function presetWorktreeBranches(
+  preset: PresetWorktreeBranchSource,
+  roots: readonly PresetWorkspaceRoot[] | undefined,
+): readonly PresetBranchTarget[] {
+  if (preset.workspace !== "worktree") return [];
+  const selected = presetWorkspaceRoots(roots);
+  if (selected.length < 2) return [];
+  const stored = preset.branchesByRoot;
+  const perRoot = stored !== undefined && Object.keys(stored).length > 0;
+  return selected.map((root) => {
+    const key = presetRootKey(root.sourcePath);
+    return {
+      key,
+      label: root.alias?.trim() || root.sourcePath,
+      branch: (perRoot ? (stored[key] ?? "") : preset.branch).trim(),
+      root,
+    };
+  });
+}
+
+export function withPresetRootBranch(
+  preset: DevelopmentPreset,
+  roots: readonly PresetWorkspaceRoot[] | undefined,
+  key: string,
+  branch: string,
+): DevelopmentPreset {
+  const current = Object.fromEntries(
+    presetWorktreeBranches(preset, roots).map((entry) => [entry.key, entry.branch]),
+  );
+  const next = { ...current, [key]: branch };
+  return {
+    ...preset,
+    branch: Object.values(next).find((value) => value.trim().length > 0) ?? "",
+    branchesByRoot: next,
+  };
+}
+
+export function presetMissingBranch(
+  preset: PresetWorktreeBranchSource,
+  roots: readonly PresetWorkspaceRoot[] | undefined,
+) {
+  if (preset.workspace !== "worktree") return false;
+  const branches = presetWorktreeBranches(preset, roots);
+  if (branches.length > 0) return branches.some((entry) => !entry.branch);
+  return !preset.branch.trim();
+}
+
+/** Per-root base refs for a multi-repository launch; incomplete branches are left out entirely. */
+export function presetBaseRefByRootId(
+  preset: PresetWorktreeBranchSource,
+  roots: readonly PresetWorkspaceRoot[] | undefined,
+): Readonly<Record<string, string>> | undefined {
+  if (preset.workspace !== "worktree") return undefined;
+  const selected = presetWorkspaceRoots(roots);
+  if (selected.length < 2) return undefined;
+  const entries = presetWorktreeBranches(preset, selected);
+  if (entries.some((entry) => !entry.branch)) return undefined;
+  const result: Record<string, string> = {};
+  for (const entry of entries) result[entry.root.id] = entry.branch;
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function presetEffort(model: ServerProviderModel | undefined) {
@@ -76,9 +188,21 @@ export function capturePreset(input: {
   interactionMode: ProviderInteractionMode;
   workspace: "local" | "worktree";
   newWorktreeBase: string | null;
+  newWorktreeBranches?: Readonly<Record<string, string>> | undefined;
   startFromOrigin: boolean;
 }): DevelopmentPreset {
   const effort = presetEffort(input.model);
+  const branches =
+    input.workspace === "worktree" && input.newWorktreeBranches
+      ? Object.fromEntries(
+          Object.entries(input.newWorktreeBranches)
+            .map(([key, value]) => [key.trim(), value.trim()] as const)
+            .filter(([key, value]) => key.length > 0 && value.length > 0),
+        )
+      : undefined;
+  const firstBranch = branches ? Object.values(branches)[0] : undefined;
+  const branch =
+    input.workspace === "worktree" ? input.newWorktreeBase?.trim() || firstBranch || "" : "";
   return {
     id: input.id,
     name: "",
@@ -92,9 +216,12 @@ export function capturePreset(input: {
     runtimeMode: input.runtimeMode,
     interactionMode: input.interactionMode,
     workspace: input.workspace,
-    branch: input.workspace === "worktree" ? (input.newWorktreeBase ?? "") : "",
+    branch,
+    ...(branches && Object.keys(branches).length > 0 ? { branchesByRoot: branches } : {}),
     startFromOrigin:
-      input.workspace === "worktree" && input.newWorktreeBase !== null && input.startFromOrigin,
+      input.workspace === "worktree" &&
+      (input.newWorktreeBase !== null || Object.keys(branches ?? {}).length > 0) &&
+      input.startFromOrigin,
     skills: [],
     prompt: "",
   };
@@ -174,6 +301,7 @@ export interface PresetTarget {
   policy: ManagedPolicySummary | undefined;
   provider: ServerProvider | undefined;
   skills: readonly ServerProviderSkill[];
+  roots?: readonly PresetWorkspaceRoot[] | undefined;
 }
 
 export function presetIssues(preset: DevelopmentPreset, target: PresetTarget, m: M) {
@@ -187,14 +315,29 @@ export function presetIssues(preset: DevelopmentPreset, target: PresetTarget, m:
   if (preset.workspace === "worktree") {
     if (!target.canWrite)
       issues.push(m(msg("You do not have permission to create worktrees here.")));
-    if (
-      preset.branch &&
-      resolveProjectSettings(settings, projectId).settings.newWorktreesMainBranchOnly &&
-      !isMainOrMasterBranch(preset.branch, "origin")
-    ) {
-      issues.push(m(msg`Base branch ${{ branch: preset.branch }} is not allowed in this project.`));
+    const mainBranchOnly = resolveProjectSettings(settings, projectId).settings
+      .newWorktreesMainBranchOnly;
+    const rootBranches = presetWorktreeBranches(preset, target.roots);
+    if (rootBranches.length > 0) {
+      for (const entry of rootBranches) {
+        if (!entry.branch) {
+          issues.push(m(msg`Enter a base branch for ${{ repository: entry.label }}.`));
+        } else if (mainBranchOnly && !isMainOrMasterBranch(entry.branch, "origin")) {
+          issues.push(
+            m(
+              msg`Base branch ${{ branch: entry.branch }} is not allowed in ${{ repository: entry.label }}.`,
+            ),
+          );
+        }
+      }
+    } else {
+      if (preset.branch && mainBranchOnly && !isMainOrMasterBranch(preset.branch, "origin")) {
+        issues.push(
+          m(msg`Base branch ${{ branch: preset.branch }} is not allowed in this project.`),
+        );
+      }
+      if (!preset.branch.trim()) issues.push(m(msg("Enter a base branch for the new worktree.")));
     }
-    if (!preset.branch.trim()) issues.push(m(msg("Enter a base branch for the new worktree.")));
   }
   const denial = managedRuntimeModeDenial(target.policy, preset.runtimeMode, m);
   if (denial) issues.push(denial);
@@ -245,21 +388,49 @@ export function presetIssues(preset: DevelopmentPreset, target: PresetTarget, m:
 
 export async function verifyPresetWorkspace(
   preset: DevelopmentPreset,
-  readBranch: (name: string) => Promise<boolean | null>,
+  readBranch: (name: string, root?: PresetWorkspaceRoot) => Promise<boolean | null>,
   readLimits: () => Promise<readonly ProviderRuntimeModeLimit[] | null>,
   m: M,
+  roots?: readonly PresetWorkspaceRoot[],
 ) {
   const issues: string[] = [];
-  const branch =
-    preset.startFromOrigin && !preset.branch.startsWith("origin/")
-      ? `origin/${preset.branch}`
-      : preset.branch;
-  const [exists, limits] = await Promise.all([
-    preset.workspace === "worktree" && branch ? readBranch(branch) : true,
+  const remoteName = (branch: string) =>
+    preset.startFromOrigin && !branch.startsWith("origin/") ? `origin/${branch}` : branch;
+  const rootBranches = presetWorktreeBranches(preset, roots);
+  const [branchIssues, limits] = await Promise.all([
+    (async () => {
+      const problems: string[] = [];
+      if (rootBranches.length > 0) {
+        const perRoot = await Promise.all(
+          rootBranches.map(async (entry) => {
+            if (!entry.branch) return [];
+            const branch = remoteName(entry.branch);
+            const exists = await readBranch(branch, entry.root);
+            if (exists === null) {
+              return [
+                m(msg`Unable to verify branch ${{ branch }} in ${{ repository: entry.label }}.`),
+              ];
+            }
+            if (exists === false) {
+              return [
+                m(msg`Base branch ${{ branch }} is missing in ${{ repository: entry.label }}.`),
+              ];
+            }
+            return [];
+          }),
+        );
+        problems.push(...perRoot.flat());
+        return problems;
+      }
+      const branch = preset.workspace === "worktree" ? remoteName(preset.branch) : "";
+      const exists = preset.workspace === "worktree" && branch ? await readBranch(branch) : true;
+      if (exists === null) problems.push(m(msg`Unable to verify branch ${{ branch }}.`));
+      if (exists === false) problems.push(m(msg`Base branch ${{ branch }} is missing.`));
+      return problems;
+    })(),
     readLimits(),
   ]);
-  if (exists === null) issues.push(m(msg`Unable to verify branch ${{ branch }}.`));
-  if (exists === false) issues.push(m(msg`Base branch ${{ branch }} is missing.`));
+  issues.push(...branchIssues);
   if (limits === null) issues.push(m(msg("Unable to verify folder permissions.")));
   const denial = providerRuntimeModeLimitMessage(limits ?? undefined, preset.runtimeMode, m);
   if (denial) issues.push(denial);
@@ -345,6 +516,7 @@ export function presetFields(
       change: (id) => ({
         workspace: id === "local" ? "local" : "worktree",
         branch: "",
+        branchesByRoot: {},
         startFromOrigin: false,
       }),
     },
@@ -370,6 +542,7 @@ export const AppliedPreset = Schema.Struct({
       startFromOrigin: Schema.Boolean,
     }),
   ),
+  branchesByRoot: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   effortOptionId: Schema.optionalKey(Schema.String),
   model: Schema.String,
   effort: Schema.NullOr(Schema.String),
@@ -404,6 +577,11 @@ export function makeAppliedPreset(
       branch: preset.workspace === "worktree" ? preset.branch : null,
       startFromOrigin: preset.workspace === "worktree" && preset.startFromOrigin,
     },
+    ...(preset.workspace === "worktree" &&
+    preset.branchesByRoot &&
+    Object.keys(preset.branchesByRoot).length > 0
+      ? { branchesByRoot: preset.branchesByRoot }
+      : {}),
     ...(selection.options?.[0] ? { effortOptionId: selection.options[0].id } : {}),
     name: preset.name,
     model: preset.model,

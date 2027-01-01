@@ -16,6 +16,7 @@ import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { getMessages, msg } from "gt-react-native";
 
 import {
+  AuthOrchestrationOperateScope,
   EnvironmentId as EnvironmentIdSchema,
   isRuntimeModeAbove,
   ModelSelection as ModelSelectionSchema,
@@ -115,6 +116,8 @@ import {
 import type { DraftComposerAttachment, FileBackedComposerAttachment } from "../lib/composerImages";
 import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
 import { appAtomRegistry } from "./atom-registry";
+import { environmentProjects } from "./projects";
+import { readEnvironmentScope } from "./session";
 import {
   abortComposerDraftOperations,
   abortComposerDraftOperationsWhere,
@@ -683,6 +686,8 @@ const MobileDraftPreset = Schema.Struct({
     interactionMode: Schema.optional(ProviderInteractionModeSchema),
     workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
     project: Schema.optional(ComposerDraftProjectSchema),
+    botSupervision: Schema.optional(Schema.Boolean),
+    initialScratchTagIds: Schema.optional(Schema.Array(TagIdSchema)),
   }),
 });
 const ComposerDraftSchema = Schema.Struct({
@@ -2003,11 +2008,22 @@ export function restoreMobilePresetDrafts() {
           interactionMode: draft.interactionMode,
           workspace: draft.workspaceSelection,
         });
+      const previousProjectRef = before.project
+        ? {
+            environmentId: before.project.environmentId,
+            projectId: before.project.projectId,
+          }
+        : null;
+      const previousProjectAvailable =
+        previousProjectRef !== null &&
+        appAtomRegistry.get(environmentProjects.projectAtom(previousProjectRef)) !== null &&
+        readEnvironmentScope(previousProjectRef.environmentId, AuthOrchestrationOperateScope);
       const canRestore =
         draft.project?.environmentId === preset.environmentId &&
         draft.project.projectId === preset.projectId &&
         (before.project?.environmentId === draft.project.environmentId ||
-          (!isRuntimeModeAbove(runtimeMode, before.runtimeMode ?? "approval-required") &&
+          (previousProjectAvailable &&
+            !isRuntimeModeAbove(runtimeMode, before.runtimeMode ?? "approval-required") &&
             !draft.workspaceSelection?.worktreePath &&
             !draft.workspaceSelection?.pullRequestReference &&
             !draft.workspaceSelection?.repositories &&
@@ -2025,6 +2041,15 @@ export function restoreMobilePresetDrafts() {
           ? { workspaceSelection: before.workspaceSelection }
           : {}),
         text: restorePresetText(draft.text, preset),
+        ...(canRestore && draft.botSupervision === undefined && before.botSupervision !== undefined
+          ? { botSupervision: before.botSupervision }
+          : {}),
+        ...(canRestore &&
+        draft.initialScratchTagIds === undefined &&
+        before.initialScratchTagIds !== undefined &&
+        before.initialScratchTagIds.length > 0
+          ? { initialScratchTagIds: [...before.initialScratchTagIds] }
+          : {}),
         runtimeMode,
         interactionMode,
       });

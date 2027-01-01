@@ -532,6 +532,11 @@ const DraftPreset = Schema.Struct({
     branch: Schema.NullOr(Schema.String),
     startFromOrigin: Schema.Boolean,
     worktreePath: Schema.NullOr(Schema.String),
+    selectedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+    groupTitle: Schema.optionalKey(Schema.String),
+    worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
+    botSupervision: Schema.optionalKey(Schema.Boolean),
+    initialScratchTagIds: Schema.optionalKey(Schema.Array(TagId)),
   }),
 });
 const isDraftPreset = Schema.is(DraftPreset);

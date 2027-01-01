@@ -7,17 +7,25 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  WorkspaceRootId,
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import {
   capturePreset,
+  makeAppliedPreset,
+  presetBaseRefByRootId,
   presetDraftContent,
   restorePresetText,
   presetIssues,
+  presetMissingBranch,
   presetNeedsConfirmation,
+  presetNewWorktreeBranches,
+  presetRootKey,
   presetSelection,
+  presetWorktreeBranches,
   verifyPresetWorkspace,
+  withPresetRootBranch,
   type PresetTarget,
 } from "./developmentPresets.ts";
 
@@ -191,5 +199,105 @@ describe("development presets", () => {
       mSource,
     );
     expect(issues.join(" ")).toMatch(/origin\/release.*Unable to verify/);
+  });
+  it("keeps a separate base branch for every repository and never substitutes another repository's branch", async () => {
+    const roots = [
+      {
+        id: WorkspaceRootId.make("api"),
+        alias: "api",
+        sourcePath: "/work/api",
+        defaultSelected: true,
+        defaultBaseRef: "release",
+      },
+      {
+        id: WorkspaceRootId.make("web"),
+        alias: "web",
+        sourcePath: "/work/web",
+        defaultSelected: true,
+        defaultBaseRef: "main",
+      },
+    ];
+    const multi = capturePreset({
+      ...source,
+      newWorktreeBase: null,
+      newWorktreeBranches: presetNewWorktreeBranches(roots, null),
+    });
+    expect(multi.branch).toBe("release");
+    expect(
+      presetWorktreeBranches(multi, roots).map(({ label, branch }) => [label, branch]),
+    ).toEqual([
+      ["api", "release"],
+      ["web", "main"],
+    ]);
+    expect(presetBaseRefByRootId(multi, roots)).toEqual({ api: "release", web: "main" });
+    const edited = withPresetRootBranch(multi, roots, presetRootKey("/work/web"), "develop");
+    expect(presetWorktreeBranches(edited, roots).map((entry) => entry.branch)).toEqual([
+      "release",
+      "develop",
+    ]);
+    expect(presetBaseRefByRootId(edited, roots)).toEqual({ api: "release", web: "develop" });
+    expect(
+      makeAppliedPreset(
+        edited,
+        "me",
+        environmentId,
+        target.projectId!,
+        "session",
+        {
+          insertedSkills: [],
+          skillSeparators: {},
+        },
+        presetSelection(edited, model),
+      ).branchesByRoot,
+    ).toEqual(edited.branchesByRoot);
+
+    const partial = {
+      ...multi,
+      branchesByRoot: {
+        [presetRootKey("/work/api")]: "release",
+        [presetRootKey("/work/web")]: "",
+      },
+    };
+    expect(presetWorktreeBranches(partial, roots).map((entry) => entry.branch)).toEqual([
+      "release",
+      "",
+    ]);
+    expect(presetMissingBranch(partial, roots)).toBe(true);
+    expect(presetBaseRefByRootId(partial, roots)).toBeUndefined();
+    expect(presetIssues(partial, { ...target, roots }, mSource).join(" ")).toContain(
+      "Enter a base branch for web.",
+    );
+    expect(
+      presetIssues(
+        edited,
+        {
+          ...target,
+          roots,
+          settings: { ...DEFAULT_SERVER_SETTINGS, newWorktreesMainBranchOnly: true },
+        },
+        mSource,
+      ).join(" "),
+    ).toMatch(/release.*api.*develop.*web/);
+
+    const seen: Array<readonly [string, string | undefined]> = [];
+    const missing = await verifyPresetWorkspace(
+      { ...edited, startFromOrigin: true },
+      async (name, root) => {
+        seen.push([name, root?.alias]);
+        return root?.alias !== "web";
+      },
+      async () => [],
+      mSource,
+      roots,
+    );
+    expect(seen).toEqual(
+      expect.arrayContaining([
+        ["origin/release", "api"],
+        ["origin/develop", "web"],
+      ]),
+    );
+    expect(missing.join(" ")).toContain("origin/develop");
+    expect(missing.join(" ")).toContain("web");
+    expect(missing.join(" ")).not.toContain("api");
   });
 });

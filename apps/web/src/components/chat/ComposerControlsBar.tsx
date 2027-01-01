@@ -283,6 +283,8 @@ export function ComposerControlsBar(props: {
           worktree={!!props.activeThread.worktreePath}
           disabled={props.isSendBusy}
           multiple={!!multipleModelSelections?.length}
+          activeThreadShell={props.activeThread ?? null}
+          workspaceCwd={props.workspaceCwd}
         />
       ) : null}
 

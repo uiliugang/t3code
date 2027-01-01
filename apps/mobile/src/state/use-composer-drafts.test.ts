@@ -136,6 +136,11 @@ const composerAttachmentCleanupMocks = vi.hoisted(() => ({
   releaseUploads: vi.fn(async () => undefined),
 }));
 
+const presetRestoreAccess = vi.hoisted(() => ({
+  hasProject: true,
+  canOperate: true,
+}));
+
 const pickMedia = vi.hoisted(() => vi.fn());
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: pickMedia }));
 
@@ -162,7 +167,16 @@ vi.mock("./assets", () => ({ assetEnvironment: {} }));
 vi.mock("./attachments", () => ({ attachmentEnvironment: {} }));
 vi.mock("./session", () => ({
   environmentSession: { preparedConnectionValueAtom: () => Atom.make(Option.none()) },
+  readEnvironmentScope: () => presetRestoreAccess.canOperate,
 }));
+vi.mock("./projects", async () => {
+  const { Atom: MockAtom } = await import("effect/reactivity");
+  return {
+    environmentProjects: {
+      projectAtom: () => MockAtom.make(presetRestoreAccess.hasProject ? ({} as never) : null),
+    },
+  };
+});
 vi.mock("@t3tools/client-runtime/state/runtime", () => ({
   createEnvironmentRpcCommand: () => Symbol("rpc-command"),
   executeAtomQuery: () => {
@@ -410,6 +424,86 @@ describe("mobile composer drafts", () => {
     expect(draft?.modelSelection).toEqual(selection);
     expect(draft?.interactionMode).toBe("default");
     expect(draft?.runtimeMode).toBe("approval-required");
+  });
+  it("does not return to a previous project after access is revoked and preserves environment overrides", () => {
+    const projectId = ProjectId.make("P");
+    const project = {
+      environmentId: EnvironmentId.make("E1"),
+      projectId,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const environmentId = EnvironmentId.make("E2");
+    const instanceId = ProviderInstanceId.make("A");
+    const original = { project, text: "keep $K3", attachments: [] };
+    const preset = {
+      name: "review",
+      owner: "me",
+      targetSession: "session",
+      environmentId,
+      projectId,
+      instanceId,
+      model: "M",
+      effort: null,
+      runtimeMode: "full-access" as const,
+      interactionMode: "plan" as const,
+      skills: ["K1"],
+      insertedSkills: ["K1"],
+      workspace: { mode: "worktree" as const, branch: "release", startFromOrigin: false },
+      previous: { project, runtimeMode: "auto" as const, interactionMode: "plan" as const },
+    };
+    const applied = {
+      ...original,
+      project: { ...project, environmentId },
+      text: "keep $K3\n$K1",
+      workspaceSelection: { mode: "worktree" as const, branch: "release", worktreePath: null },
+      modelSelection: { instanceId, model: "M" },
+      runtimeMode: "full-access" as const,
+      interactionMode: "plan" as const,
+      botSupervision: false,
+      preset,
+    };
+    appAtomRegistry.set(composerDraftsAtom, { draft: applied });
+    presetRestoreAccess.canOperate = false;
+    onTestFinished(() => {
+      presetRestoreAccess.canOperate = true;
+      presetRestoreAccess.hasProject = true;
+    });
+    restoreMobilePresetDrafts();
+    const denied = appAtomRegistry.get(composerDraftsAtom).draft;
+    expect(denied?.project?.environmentId).toBe(environmentId);
+    expect(denied?.preset).toBeUndefined();
+    expect(denied?.text.trim()).toBe("keep $K3");
+
+    appAtomRegistry.set(composerDraftsAtom, { draft: applied });
+    presetRestoreAccess.canOperate = true;
+    presetRestoreAccess.hasProject = false;
+    restoreMobilePresetDrafts();
+    expect(appAtomRegistry.get(composerDraftsAtom).draft?.project?.environmentId).toBe(
+      environmentId,
+    );
+
+    appAtomRegistry.set(composerDraftsAtom, {
+      draft: {
+        ...applied,
+        botSupervision: undefined,
+        initialScratchTagIds: undefined,
+        preset: {
+          ...preset,
+          previous: {
+            ...preset.previous,
+            botSupervision: true,
+            initialScratchTagIds: [TagId.make("tag")],
+          },
+        },
+      },
+    });
+    presetRestoreAccess.hasProject = true;
+    restoreMobilePresetDrafts();
+    expect(appAtomRegistry.get(composerDraftsAtom).draft).toMatchObject({
+      project,
+      botSupervision: true,
+      initialScratchTagIds: [TagId.make("tag")],
+    });
   });
   it("removes preset skills before returning to the original project and keeps manual choices", () => {
     const projectId = ProjectId.make("P");

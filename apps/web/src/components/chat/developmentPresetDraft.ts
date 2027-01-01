@@ -9,8 +9,10 @@ import {
   presetDraftContent,
   verifyPresetWorkspace,
   type DevelopmentPreset,
+  type PresetWorkspaceRoot,
 } from "@t3tools/client-runtime/development-presets";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { buildRootsFromSelectedProjects } from "@t3tools/client-runtime/operations/create-workspace";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { readRefExists } from "@t3tools/client-runtime/state/vcs";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
@@ -18,7 +20,9 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   isRuntimeModeAbove,
+  type EnvironmentId,
   type ModelSelection,
+  type ProjectId,
   type RuntimeMode,
   type ScopedProjectRef,
   type ServerProviderSkill,
@@ -34,7 +38,8 @@ import { developmentPresetsEnabled } from "../../hooks/useDevelopmentPresets";
 import type { MessageResolver } from "../../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
-import { readProject } from "../../state/entities";
+import { readProject, readProjects } from "../../state/entities";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { serverEnvironment } from "../../state/server";
 import { AsyncResult } from "effect/reactivity";
 import { environmentSession, readEnvironmentScope } from "../../state/session";
@@ -57,16 +62,41 @@ export function presetBoundContext(draft: ComposerThreadDraftState | null) {
   ];
 }
 
+export function presetTargetRoots(
+  environmentId: EnvironmentId,
+  project: EnvironmentProject | null,
+  selectedProjectIds?: readonly ProjectId[] | null,
+) {
+  if (selectedProjectIds && selectedProjectIds.length >= 2) {
+    const projects = readProjects();
+    const selected = selectedProjectIds.flatMap((projectId) => {
+      const found = projects.find(
+        (candidate) => candidate.environmentId === environmentId && candidate.id === projectId,
+      );
+      return found ? [found] : [];
+    });
+    const flattened = buildRootsFromSelectedProjects(selected);
+    if (flattened) return flattened.roots;
+  }
+  return project?.workspaceConfig?.roots;
+}
+
 export function checkPresetWorkspace(
   preset: DevelopmentPreset,
   ref: ScopedProjectRef,
   cwd: string,
   m: MessageResolver,
+  roots?: readonly PresetWorkspaceRoot[],
 ) {
   const { environmentId } = ref;
   return verifyPresetWorkspace(
     preset,
-    (name) => readRefExists(appAtomRegistry, vcsEnvironment.readRefs, { environmentId, cwd, name }),
+    (name, root) =>
+      readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+        environmentId,
+        cwd: root?.sourcePath ?? cwd,
+        name,
+      }),
     async () => {
       const result = await executeAtomQuery(
         appAtomRegistry,
@@ -79,6 +109,7 @@ export function checkPresetWorkspace(
       return result._tag === "Success" ? result.value.limits : null;
     },
     m,
+    roots,
   );
 }
 
@@ -91,6 +122,7 @@ export function applyDraftPreset(
   previousModel: ModelSelection,
   previousMode: RuntimeMode,
   targetSession: string,
+  targetProjectIds?: readonly ProjectId[],
 ) {
   const store = useComposerDraftStore.getState();
   const session = store.getDraftSession(id);
@@ -108,6 +140,11 @@ export function applyDraftPreset(
     branch: session.branch,
     startFromOrigin: session.startFromOrigin,
     worktreePath: session.worktreePath,
+    ...(session.selectedProjectIds ? { selectedProjectIds: session.selectedProjectIds } : {}),
+    ...(session.groupTitle !== undefined ? { groupTitle: session.groupTitle } : {}),
+    ...(session.worktreeRepositories ? { worktreeRepositories: session.worktreeRepositories } : {}),
+    ...(session.botSupervision !== undefined ? { botSupervision: session.botSupervision } : {}),
+    ...(session.initialScratchTagIds ? { initialScratchTagIds: session.initialScratchTagIds } : {}),
   };
   const content = presetDraftContent(
     draft?.prompt ?? "",
@@ -147,6 +184,9 @@ export function applyDraftPreset(
     startFromOrigin: preset.workspace === "worktree" && preset.startFromOrigin,
     worktreePath: null,
     checkoutPullRequest: null,
+    ...(targetProjectIds && targetProjectIds.length >= 2
+      ? { selectedProjectIds: targetProjectIds, groupTitle: session.groupTitle ?? null }
+      : {}),
   });
   store.setModelSelection(id, selection, { explicit: true, replaceOptions: true });
   store.setRuntimeMode(id, preset.runtimeMode);
@@ -189,6 +229,9 @@ export function restoreDraftPresets() {
           !session.checkoutPullRequest &&
           presetBoundContext(draft).length === 0 &&
           readProject(before) !== null &&
+          (before.selectedProjectIds ?? []).every(
+            (projectId) => readProject({ environmentId: before.environmentId, projectId }) !== null,
+          ) &&
           readEnvironmentScope(before.environmentId, AuthOrchestrationOperateScope)));
     if (draft) {
       const text = restorePresetText(draft.prompt, session.preset);
@@ -204,6 +247,18 @@ export function restoreDraftPresets() {
             environmentSelection: before.environmentSelection,
             branch: session.branch,
             loadBalancedEnvironmentId: null,
+            ...(before.selectedProjectIds && before.selectedProjectIds.length >= 2
+              ? { selectedProjectIds: before.selectedProjectIds, groupTitle: before.groupTitle }
+              : {}),
+            ...(before.worktreeRepositories
+              ? { worktreeRepositories: before.worktreeRepositories }
+              : {}),
+            ...(before.botSupervision !== undefined
+              ? { botSupervision: before.botSupervision }
+              : {}),
+            ...(before.initialScratchTagIds
+              ? { initialScratchTagIds: before.initialScratchTagIds }
+              : {}),
           }
         : {}),
       ...(canRestore && restoreWorkspace && !session.checkoutPullRequest
@@ -265,6 +320,12 @@ export async function checkPresetSend(
   const provider = readEnvironmentProviders(environmentId)?.find(
     (p) => p.instanceId === selection.instanceId,
   );
+  const roots = presetTargetRoots(environmentId, project, session.selectedProjectIds);
+  const appliedWorkspace =
+    applied.workspace &&
+    !session.worktreePath &&
+    session.envMode === applied.workspace.mode &&
+    session.branch === applied.workspace.branch;
   const preset = {
     ...capturePreset({
       id: "",
@@ -275,6 +336,9 @@ export async function checkPresetSend(
       interactionMode: session.interactionMode,
       workspace: session.worktreePath ? "local" : session.envMode,
       newWorktreeBase: session.branch,
+      ...(appliedWorkspace && applied.branchesByRoot
+        ? { newWorktreeBranches: applied.branchesByRoot }
+        : {}),
       startFromOrigin: session.startFromOrigin,
     }),
     skills: applied.skills.filter((name) => presetHasSkill(draft?.prompt ?? "", name)),
@@ -291,11 +355,18 @@ export async function checkPresetSend(
       policy: environment?.serverConfig?.managedPolicy,
       canOperate: readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
       canWrite: readEnvironmentScope(environmentId, AuthSourceControlWriteScope),
+      roots,
     },
     m,
   );
   if (issues.length) return issues;
-  const workspaceIssues = await checkPresetWorkspace(preset, session, project.workspaceRoot, m);
+  const workspaceIssues = await checkPresetWorkspace(
+    preset,
+    session,
+    project.workspaceRoot,
+    m,
+    roots,
+  );
   if (
     !developmentPresetsEnabled() ||
     !sameAuthorization() ||

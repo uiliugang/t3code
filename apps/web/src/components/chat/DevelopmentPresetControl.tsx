@@ -13,6 +13,10 @@ import {
   presetProjectKey,
   presetSelection,
   presetAccessLabel,
+  presetMissingBranch,
+  presetNewWorktreeBranches,
+  presetWorktreeBranches,
+  withPresetRootBranch,
   type DevelopmentPreset,
 } from "@t3tools/client-runtime/development-presets";
 import { isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
@@ -69,8 +73,10 @@ import {
   applyDraftPreset,
   checkPresetWorkspace,
   presetBoundContext,
+  presetTargetRoots,
   restoreDraftPresets,
 } from "./developmentPresetDraft";
+import type { ThreadShell } from "../../types";
 
 interface Source {
   environmentId: EnvironmentId;
@@ -82,6 +88,8 @@ interface Source {
   worktree: boolean;
   disabled: boolean;
   multiple: boolean;
+  activeThreadShell?: ThreadShell | null;
+  workspaceCwd?: string | null;
 }
 
 export function DevelopmentPresetControl(props: Source) {
@@ -149,7 +157,8 @@ function PresetTrigger(props: Source) {
 function PresetPicker(props: Source & { owner: string; close: () => void }) {
   const gt = useGT();
   const m = useMessages();
-  const { draftId, environmentId, projectId, selection, owner } = props;
+  const { draftId, environmentId, projectId, selection, owner, activeThreadShell, workspaceCwd } =
+    props;
   const [presets, save] = useLocalStorage(
     `t3code:development-presets:${owner}`,
     [],
@@ -173,6 +182,9 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
   const current = allProviders
     .get(environmentId)
     ?.find((p) => p.instanceId === selection.instanceId);
+  const sourceRoots = presetTargetRoots(environmentId, project, session?.selectedProjectIds);
+  const sourceBranch =
+    session?.envMode === "worktree" && !session.worktreePath ? session.branch : null;
   const source = capturePreset({
     id: "",
     environmentId: session?.environmentSelection === "auto" ? null : environmentId,
@@ -181,13 +193,15 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
     runtimeMode: props.runtimeMode,
     interactionMode: session?.interactionMode ?? props.interactionMode,
     workspace: session?.envMode ?? (props.worktree ? "worktree" : "local"),
-    newWorktreeBase:
-      session?.envMode === "worktree" && !session.worktreePath ? session.branch : null,
+    newWorktreeBase: sourceBranch,
+    newWorktreeBranches: presetNewWorktreeBranches(sourceRoots, sourceBranch),
     startFromOrigin: session?.startFromOrigin ?? false,
   });
   const projectKey = presetProjectKey(environmentId, projectId);
   const visible = presets.filter((item) => item.project === null || item.project === projectKey);
-  const [editor, setEditor] = useState<{ preset: DevelopmentPreset; apply: boolean } | null>(null);
+  const [editor, setEditor] = useState<{ preset: DevelopmentPreset; apply: boolean } | null>(() =>
+    draftId ? null : { preset: { ...source, id: randomUUID() }, apply: false },
+  );
   const [confirmed, setConfirmed] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<readonly string[]>([]);
@@ -223,18 +237,24 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
   const target = environments.find((env) => env.environmentId === targetId);
   const ref = target?.projectId ? scopeProjectRef(target.environmentId, target.projectId) : null;
   const destination = useProject(ref);
+  const targetRoots = targetId
+    ? presetTargetRoots(targetId, destination, target?.selectedProjectIds)
+    : undefined;
   const targetSession = useEnvironmentSessionId(targetId);
   const host = useEnvironment(targetId);
   const config = host?.serverConfig;
   const providers = targetId ? (allProviders.get(targetId) ?? []) : [];
   const provider = providers.find((p) => p.instanceId === preset.instanceId);
   const model = provider?.models.find((model) => model.slug === preset.model);
+  const savedFromSession = !draftId && Boolean(activeThreadShell) && targetId === environmentId;
   const skills = useComposerEffectiveSkills({
     environmentId: targetId ?? environmentId,
     providerStatus: provider,
-    cwd: destination?.workspaceRoot,
+    cwd: savedFromSession
+      ? (activeThreadShell?.worktreePath ?? workspaceCwd ?? destination?.workspaceRoot)
+      : destination?.workspaceRoot,
     activeProjectId: destination?.id ?? null,
-    activeThreadShell: null,
+    activeThreadShell: savedFromSession ? (activeThreadShell ?? null) : null,
     draftId,
     serverSettings: config?.settings,
   });
@@ -251,6 +271,7 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
       skills,
       canOperate,
       canWrite,
+      roots: targetRoots,
     },
     m,
   );
@@ -259,8 +280,10 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
     issues.push(
       gt`Remove these attachments or references before moving the draft: ${{ names: bound.join(", ") }}`,
     );
-  if (editor?.apply && (session?.selectedProjectIds?.length || session?.checkoutPullRequest))
+  if (editor?.apply && session?.checkoutPullRequest)
     issues.push(gt`Choose a single project without a pending checkout before applying a preset.`);
+  if (editor?.apply && session?.selectedProjectIds?.length && !target?.selectedProjectIds?.length)
+    issues.push(gt`Choose a matching multi-repository workspace in the target environment.`);
   if (editor?.apply && !targetSession)
     issues.push(gt`Connect to verify your identity before opening personal presets.`);
   const needsConfirmation =
@@ -311,8 +334,19 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
         setErrors([problem]);
         return;
       }
-      const item = { ...preset, name: preset.name.trim(), branch: preset.branch.trim() };
-      if (!item.model || (item.workspace === "worktree" && !item.branch)) {
+      const item = {
+        ...preset,
+        name: preset.name.trim(),
+        branch: preset.branch.trim(),
+        ...(preset.branchesByRoot
+          ? {
+              branchesByRoot: Object.fromEntries(
+                Object.entries(preset.branchesByRoot).map(([key, value]) => [key, value.trim()]),
+              ),
+            }
+          : {}),
+      };
+      if (!item.model || presetMissingBranch(item, targetRoots)) {
         setErrors([gt`Choose a model and complete the workspace settings.`]);
         return;
       }
@@ -334,7 +368,13 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
     const request = {};
     currentRequest.current = request;
     setPending(true);
-    const problems = await checkPresetWorkspace(preset, ref, destination.workspaceRoot, m);
+    const problems = await checkPresetWorkspace(
+      preset,
+      ref,
+      destination.workspaceRoot,
+      m,
+      targetRoots,
+    );
     if (currentRequest.current !== request) return;
     setPending(false);
     const latest = readLatest();
@@ -363,6 +403,7 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
       selection,
       props.runtimeMode,
       targetSession,
+      session.selectedProjectIds ? target?.selectedProjectIds : undefined,
     );
     props.close();
   };
@@ -373,6 +414,7 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
       : gt`Development presets`;
   const existing = presets.find((item) => item.id === preset.id);
   const options = presetFields(preset, environments, providers, m);
+  const rootBranches = presetWorktreeBranches(preset, targetRoots);
   const blocked =
     editor?.apply && (issues.length > 0 || (needsConfirmation && confirmed !== confirmation));
   const hasContent = composerDraftHasUserContent(draft) || Boolean(draft?.prompt);
@@ -493,10 +535,36 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
               ))}
             </div>
             {preset.workspace === "worktree" ? (
-              <label data-privacy="title">
-                {gt`Base branch`}
-                <Input value={preset.branch} onChange={(e) => update({ branch: e.target.value })} />
-              </label>
+              rootBranches.length > 0 ? (
+                <div className="grid gap-2">
+                  {rootBranches.map((entry) => (
+                    <label key={entry.key} data-privacy="title">
+                      {gt`Base branch`} · {entry.label}
+                      <Input
+                        value={entry.branch}
+                        onChange={(event) =>
+                          update(
+                            withPresetRootBranch(
+                              preset,
+                              targetRoots,
+                              entry.key,
+                              event.target.value,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+              ) : (
+                <label data-privacy="title">
+                  {gt`Base branch`}
+                  <Input
+                    value={preset.branch}
+                    onChange={(e) => update({ branch: e.target.value })}
+                  />
+                </label>
+              )
             ) : (
               <p className="text-xs text-muted-foreground">{gt`Base branch does not apply to the current checkout.`}</p>
             )}

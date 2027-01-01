@@ -31,9 +31,15 @@ import { readComposerEffectiveSkillsFromRegistry } from "./useComposerEffectiveS
 
 export function checkMobileWorkspace(preset: DevelopmentPreset, project: EnvironmentProject, m: M) {
   const { environmentId, workspaceRoot: cwd } = project;
+  const roots = project.workspaceConfig?.roots;
   return verifyPresetWorkspace(
     preset,
-    (name) => readRefExists(appAtomRegistry, vcsEnvironment.readRefs, { environmentId, cwd, name }),
+    (name, root) =>
+      readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+        environmentId,
+        cwd: root?.sourcePath ?? cwd,
+        name,
+      }),
     async () => {
       const result = await executeAtomQuery(
         appAtomRegistry,
@@ -46,6 +52,7 @@ export function checkMobileWorkspace(preset: DevelopmentPreset, project: Environ
       return result._tag === "Success" ? result.value.limits : null;
     },
     m,
+    roots,
   );
 }
 
@@ -88,6 +95,12 @@ export async function checkMobilePresetSend(
     )?.sessionId === applied.targetSession;
   if (!sameAuthorization()) return changed;
   const provider = config?.providers.find((p) => p.instanceId === expected.instanceId);
+  const roots = project.workspaceConfig?.roots;
+  const appliedWorkspace =
+    applied.workspace &&
+    !workspace.worktreePath &&
+    workspace.mode === applied.workspace.mode &&
+    workspace.branch === applied.workspace.branch;
   const preset = {
     ...capturePreset({
       id: "",
@@ -98,6 +111,9 @@ export async function checkMobilePresetSend(
       interactionMode: draft.interactionMode ?? "default",
       workspace: workspace.worktreePath ? "local" : workspace.mode,
       newWorktreeBase: workspace.branch,
+      ...(appliedWorkspace && applied.branchesByRoot
+        ? { newWorktreeBranches: applied.branchesByRoot }
+        : {}),
       startFromOrigin: workspace.startFromOrigin === true,
     }),
     skills: applied.skills.filter((name) => presetHasSkill(draft.text, name)),
@@ -120,6 +136,7 @@ export async function checkMobilePresetSend(
       policy: config?.managedPolicy,
       canOperate: readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
       canWrite: readEnvironmentScope(environmentId, AuthSourceControlWriteScope),
+      roots,
     },
     m,
   );

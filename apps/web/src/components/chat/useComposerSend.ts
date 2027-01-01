@@ -6,6 +6,7 @@ import {
   useValidateProvenance,
 } from "~/codeProvenance";
 import type { useRuntimeDebug } from "./RuntimeDebug";
+import { presetBaseRefByRootId } from "@t3tools/client-runtime/development-presets";
 import { checkPresetSend } from "./developmentPresetDraft";
 import type { ServerProviderSkill } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
@@ -2165,6 +2166,26 @@ export function useComposerSend(input: ComposerSendInput) {
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
+      const liveDraftSession = draftId
+        ? useComposerDraftStore.getState().getDraftSession(draftId)
+        : null;
+      const appliedPreset = liveDraftSession?.preset;
+      const presetBranches =
+        !preparedCheckout &&
+        appliedPreset &&
+        appliedPreset.workspace?.mode === "worktree" &&
+        resolvedEnvMode === "worktree" &&
+        !resolvedWorktreePath &&
+        resolvedBranch === appliedPreset.workspace.branch
+          ? presetBaseRefByRootId(
+              {
+                workspace: "worktree",
+                branch: resolvedBranch ?? "",
+                branchesByRoot: appliedPreset.branchesByRoot,
+              },
+              targetProject.workspaceConfig?.roots,
+            )
+          : undefined;
       const bootstrap =
         isLocalDraftThread || prepareWorktree
           ? {
@@ -2198,6 +2219,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       ...(resolvedWorktreeRepositories
                         ? { repositories: resolvedWorktreeRepositories }
                         : {}),
+                      ...(presetBranches ? { baseRefByRootId: presetBranches } : {}),
                     },
                     runSetupScript: true,
                   }

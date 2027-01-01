@@ -1,6 +1,7 @@
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
+import { presetBaseRefByRootId } from "@t3tools/client-runtime/development-presets";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useMessages, mSource } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -1366,6 +1367,25 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
+    const creationBranch = resolveProjectThreadCreationBranch({
+      workspaceMode: mode,
+      selectedBranch: workspaceSelection?.branch ?? null,
+      currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
+    });
+    const presetBranches =
+      mode === "worktree" &&
+      !workspaceSelection.worktreePath &&
+      draft.preset?.workspace?.mode === "worktree" &&
+      draft.preset.workspace.branch === workspaceSelection?.branch
+        ? presetBaseRefByRootId(
+            {
+              workspace: "worktree",
+              branch: workspaceSelection?.branch ?? "",
+              branchesByRoot: draft.preset.branchesByRoot,
+            },
+            selectedProject.workspaceConfig?.roots,
+          )
+        : undefined;
     return {
       environmentId: selectedProject.environmentId,
       threadId: ThreadId.make(metadata.threadId),
@@ -1392,16 +1412,13 @@ export function NewTaskFlowProvider(
           ? { pullRequestReference: workspaceSelection.pullRequestReference }
           : {}),
         // Queued local tasks use drain-time checkout; snapshot branches only for immediate sends or explicit choices.
-        branch: resolveProjectThreadCreationBranch({
-          workspaceMode: mode,
-          selectedBranch: workspaceSelection?.branch ?? null,
-          currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
-        }),
+        branch: creationBranch,
         worktreePath: mode === "worktree" ? null : (workspaceSelection?.worktreePath ?? null),
         ...((workspaceSelection?.startFromOrigin ?? startFromOrigin)
           ? { startFromOrigin: true }
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
+        ...(presetBranches ? { baseRefByRootId: presetBranches } : {}),
         ...(draft.botSupervision !== undefined ? { botSupervision: draft.botSupervision } : {}),
         ...(selectedProject.isScratch === true &&
         draft.initialScratchTagIds !== undefined &&

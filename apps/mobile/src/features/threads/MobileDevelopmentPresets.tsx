@@ -13,24 +13,36 @@ import {
   presetProjectKey,
   presetSelection,
   presetAccessLabel,
+  presetMissingBranch,
+  presetNewWorktreeBranches,
+  presetWorktreeBranches,
+  withPresetRootBranch,
   makeAppliedPreset,
   type DevelopmentPreset,
 } from "@t3tools/client-runtime/development-presets";
 import { isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
-import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@t3tools/contracts";
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSourceControlWriteScope,
+  type EnvironmentId,
+} from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { uuidv4 } from "../../lib/uuid";
+
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useEnvironmentServerConfig } from "../../state/entities";
+import { useEnvironmentServerConfig, useProject } from "../../state/entities";
 import {
   developmentPresetsEnabledAtom,
   mobilePreferencesAtom,
   saveMobilePreferences,
 } from "../../state/preferences";
 import { useEnvironmentScope, useEnvironmentSessionId } from "../../state/session";
+import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
 import {
@@ -155,6 +167,7 @@ function Picker({
   }));
   const targetId = preset?.environmentId ?? flow.selectedEnvironmentId;
   const target = resolvePresetProject(flow.routeDraftProjects, project, targetId);
+  const roots = target?.workspaceConfig?.roots;
   const targetSession = useEnvironmentSessionId(targetId);
   const config = useEnvironmentServerConfig(targetId);
   const runtime = useRemoteEnvironmentRuntime(targetId);
@@ -189,6 +202,7 @@ function Picker({
           skills,
           canOperate,
           canWrite,
+          roots,
         },
         m,
       )
@@ -201,6 +215,7 @@ function Picker({
     const names = [
       ...draft.attachments.map((item) => item.name),
       ...(draft.context?.records.map((item) => item.label) ?? []),
+      ...pastedSecretReferenceFiles(draft.text).map((file) => file.name),
     ];
     issues.push(
       gt`Remove these attachments or references before moving the draft: ${{ names: names.join(", ") }}`,
@@ -248,8 +263,12 @@ function Picker({
   };
   if (!editor || !preset) {
     const selection = flow.selectedModel;
-    const current = () =>
-      capturePreset({
+    const current = () => {
+      const currentBranch =
+        flow.workspaceMode === "worktree" && !flow.selectedWorktreePath
+          ? flow.selectedBranchName
+          : null;
+      return capturePreset({
         id: uuidv4(),
         environmentId: project.environmentId,
         selection,
@@ -257,12 +276,14 @@ function Picker({
         interactionMode: draft.interactionMode ?? "default",
         runtimeMode: flow.runtimeMode,
         workspace: flow.workspaceMode,
-        newWorktreeBase:
-          flow.workspaceMode === "worktree" && !flow.selectedWorktreePath
-            ? flow.selectedBranchName
-            : null,
+        newWorktreeBase: currentBranch,
+        newWorktreeBranches: presetNewWorktreeBranches(
+          project.workspaceConfig?.roots,
+          currentBranch,
+        ),
         startFromOrigin: flow.startFromOrigin,
       });
+    };
     return (
       <SheetScrollView contentContainerClassName="gap-4 p-4" keyboardShouldPersistTaps="handled">
         <Text className="text-sm text-foreground-muted">{gt`Personal presets are saved on this device. Applying a preset does not send a message.`}</Text>
@@ -327,11 +348,23 @@ function Picker({
         setErrors([problem]);
         return;
       }
-      if (!preset.model || (preset.workspace === "worktree" && !preset.branch.trim())) {
+      const item = {
+        ...preset,
+        name: preset.name.trim(),
+        branch: preset.branch.trim(),
+        ...(preset.branchesByRoot
+          ? {
+              branchesByRoot: Object.fromEntries(
+                Object.entries(preset.branchesByRoot).map(([key, value]) => [key, value.trim()]),
+              ),
+            }
+          : {}),
+      };
+      if (!item.model || presetMissingBranch(item, roots)) {
         setErrors([gt`Choose a model and complete the workspace settings.`]);
         return;
       }
-      await store({ ...preset, name: preset.name.trim(), branch: preset.branch.trim() });
+      await store(item);
       return;
     }
     if (!target || !targetSession) return;
@@ -358,6 +391,11 @@ function Picker({
       return;
     }
     const moving = target.environmentId !== project.environmentId;
+    const projectChanged = moving || target.id !== project.id;
+    const repositories =
+      target.environmentId === project.environmentId && target.id === project.id
+        ? original.workspaceSelection?.repositories
+        : undefined;
     const content = presetDraftContent(
       original.text,
       composerDraftHasUserContent(original),
@@ -371,6 +409,10 @@ function Picker({
       runtimeMode: flow.runtimeMode,
       interactionMode: original.interactionMode,
       workspaceSelection: original.workspaceSelection,
+      ...(original.botSupervision !== undefined ? { botSupervision: original.botSupervision } : {}),
+      ...(original.initialScratchTagIds !== undefined
+        ? { initialScratchTagIds: original.initialScratchTagIds }
+        : {}),
     };
     const selection = presetSelection(preset, model);
     const applied = makeAppliedPreset(
@@ -390,17 +432,22 @@ function Picker({
       runtimeMode: preset.runtimeMode,
       interactionMode: preset.interactionMode,
       project: { ...original.project, environmentId: target.environmentId, projectId: target.id },
-      ...(moving ? { botSupervision: undefined, initialScratchTagIds: undefined } : {}),
+      ...(moving ? { botSupervision: undefined } : {}),
+      ...(projectChanged ? { initialScratchTagIds: undefined } : {}),
       workspaceSelection: {
         mode: preset.workspace,
         worktreePath: null,
         branch: preset.workspace === "local" ? null : preset.branch,
         startFromOrigin: preset.workspace === "worktree" && preset.startFromOrigin,
         followsCurrentCheckout: preset.workspace === "local",
+        ...(preset.workspace === "worktree" && repositories && repositories.length > 0
+          ? { repositories }
+          : {}),
       },
     });
     close();
   };
+  const rootBranches = presetWorktreeBranches(preset, roots);
   const available = skills
     .filter(isProviderSkillUserInvocable)
     .map((s) => s.name)
@@ -456,14 +503,34 @@ function Picker({
         </View>
       ))}
       {preset.workspace === "worktree" ? (
-        <TextInput
-          className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
-          accessibilityLabel={gt`Base branch`}
-          placeholder={gt`Base branch`}
-          value={preset.branch}
-          autoCapitalize="none"
-          onChangeText={(branch) => update({ branch })}
-        />
+        rootBranches.length > 0 ? (
+          rootBranches.map((entry) => (
+            <View key={entry.key} className="gap-2">
+              <Text className="text-sm text-foreground-muted">
+                {gt`Base branch`} · {entry.label}
+              </Text>
+              <TextInput
+                className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+                accessibilityLabel={`${gt`Base branch`} · ${entry.label}`}
+                placeholder={gt`Base branch`}
+                value={entry.branch}
+                autoCapitalize="none"
+                onChangeText={(branch) =>
+                  update(withPresetRootBranch(preset, roots, entry.key, branch))
+                }
+              />
+            </View>
+          ))
+        ) : (
+          <TextInput
+            className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+            accessibilityLabel={gt`Base branch`}
+            placeholder={gt`Base branch`}
+            value={preset.branch}
+            autoCapitalize="none"
+            onChangeText={(branch) => update({ branch })}
+          />
+        )
       ) : (
         <Text>{gt`Base branch does not apply to the current checkout.`}</Text>
       )}
@@ -534,6 +601,299 @@ function Picker({
         label={busy ? gt`Checking…` : editor.apply ? gt`Apply` : gt`Save`}
         onPress={() => void submit()}
       />
+    </SheetScrollView>
+  );
+}
+
+export function MobileThreadPresetSave({
+  disabled,
+  environmentId,
+  thread,
+}: {
+  disabled: boolean;
+  environmentId: EnvironmentId;
+  thread: EnvironmentThreadShell;
+}) {
+  const enabled = useAtomValue(developmentPresetsEnabledAtom);
+  return enabled ? (
+    <ThreadPresetButton disabled={disabled} environmentId={environmentId} thread={thread} />
+  ) : null;
+}
+
+function ThreadPresetButton({
+  disabled,
+  environmentId,
+  thread,
+}: {
+  disabled: boolean;
+  environmentId: EnvironmentId;
+  thread: EnvironmentThreadShell;
+}) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const sessionId = useEnvironmentSessionId(environmentId);
+  const owner = JSON.stringify([environmentId, sessionId]);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Save as preset`}
+        disabled={disabled}
+        onPress={() => setOpen(true)}
+        className="min-h-[48px] min-w-[48px] max-w-24 items-center justify-center px-2"
+      >
+        <Text numberOfLines={1} className="text-sm text-foreground">
+          {gt`Save as preset`}
+        </Text>
+      </Pressable>
+      {open ? (
+        <Sheet fullHeight title={gt`Save preset`} onClose={() => setOpen(false)}>
+          {sessionId ? (
+            <ThreadPresetForm
+              key={owner}
+              owner={owner}
+              environmentId={environmentId}
+              thread={thread}
+              close={() => setOpen(false)}
+            />
+          ) : (
+            <Text>{gt`Connect to verify your identity before opening personal presets.`}</Text>
+          )}
+        </Sheet>
+      ) : null}
+    </>
+  );
+}
+
+function ThreadPresetForm({
+  owner,
+  environmentId,
+  thread,
+  close,
+}: {
+  owner: string;
+  environmentId: EnvironmentId;
+  thread: EnvironmentThreadShell;
+  close: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const project = useProject({ environmentId, projectId: thread.projectId });
+  const serverConfig = useEnvironmentServerConfig(environmentId);
+  const { environments: environmentList } = useEnvironments();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const save = useAtomCommand(saveMobilePreferences);
+  const providers = serverConfig?.providers ?? [];
+  const selection = thread.modelSelection;
+  const provider = providers.find((p) => p.instanceId === selection.instanceId);
+  const model = provider?.models.find((item) => item.slug === selection.model);
+  const roots = project?.workspaceConfig?.roots;
+  const [preset, setPreset] = useState<DevelopmentPreset>(() =>
+    capturePreset({
+      id: uuidv4(),
+      environmentId,
+      selection,
+      model,
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      workspace: thread.worktreePath ? "worktree" : "local",
+      newWorktreeBase: null,
+      newWorktreeBranches: presetNewWorktreeBranches(roots, null),
+      startFromOrigin: false,
+    }),
+  );
+  const [search, setSearch] = useState("");
+  const [expanded, setExpanded] = useState("");
+  const [errors, setErrors] = useState<readonly string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const presets = AsyncResult.isSuccess(preferences)
+    ? (preferences.value.developmentPresets?.[owner] ?? [])
+    : [];
+  const skills = useComposerEffectiveSkills({
+    environmentId,
+    providerStatus: provider,
+    cwd: thread.worktreePath ?? project?.workspaceRoot ?? null,
+    activeProjectId: project?.id ?? null,
+    activeThreadShell: thread,
+    serverSettings: serverConfig?.settings,
+  });
+  const environments = environmentList.map((env) => ({
+    environmentId: env.environmentId,
+    label: env.label,
+  }));
+  const available = skills
+    .filter(isProviderSkillUserInvocable)
+    .map((skill) => skill.name)
+    .filter(
+      (name) => !preset.skills.includes(name) && name.toLowerCase().includes(search.toLowerCase()),
+    );
+  const rootBranches = presetWorktreeBranches(preset, roots);
+  const currentProjectKey = project ? presetProjectKey(environmentId, project.id) : null;
+  const update = (patch: Partial<DevelopmentPreset>) => {
+    setErrors([]);
+    setPreset((current) => ({ ...current, ...patch }));
+  };
+  const submit = async () => {
+    if (busy || !appAtomRegistry.get(developmentPresetsEnabledAtom)) return;
+    const problem = presetNameIssue(preset, presets, m);
+    if (problem) {
+      setErrors([problem]);
+      return;
+    }
+    const item = {
+      ...preset,
+      name: preset.name.trim(),
+      branch: preset.branch.trim(),
+      ...(preset.branchesByRoot
+        ? {
+            branchesByRoot: Object.fromEntries(
+              Object.entries(preset.branchesByRoot).map(([key, value]) => [key, value.trim()]),
+            ),
+          }
+        : {}),
+    };
+    if (!item.model || presetMissingBranch(item, roots)) {
+      setErrors([gt`Choose a model and complete the workspace settings.`]);
+      return;
+    }
+    setBusy(true);
+    const result = await save({
+      transform: (current) => {
+        const other = current.developmentPresets ?? {};
+        const retained = (other[owner] ?? []).filter((old) => old.id !== item.id);
+        return { developmentPresets: { ...other, [owner]: [...retained, item] } };
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Success") close();
+  };
+  return (
+    <SheetScrollView
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      contentContainerClassName="gap-4 p-4"
+    >
+      <TextInput
+        className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+        accessibilityLabel={gt`Name`}
+        placeholder={gt`Name`}
+        value={preset.name}
+        onChangeText={(name) => update({ name })}
+      />
+      {currentProjectKey ? (
+        <Choice
+          active={!!preset.project}
+          label={gt`Only in ${{ project: project?.title ?? thread.projectId }}`}
+          onPress={() => update({ project: preset.project ? null : currentProjectKey })}
+        />
+      ) : null}
+      {presetFields(preset, environments, providers, m).map((field) => (
+        <View key={field.label} className="gap-2">
+          <Text className="text-sm text-foreground-muted">{field.label}</Text>
+          <Choice
+            label={
+              field.options.find((option) => option.id === field.value)?.label ??
+              (field.value || gt`Choose…`)
+            }
+            onPress={() => setExpanded(expanded === field.label ? "" : field.label)}
+          />
+          {expanded === field.label
+            ? field.options.map((option) => (
+                <Choice
+                  key={option.id}
+                  label={option.label}
+                  active={option.id === field.value}
+                  onPress={() => {
+                    setErrors([]);
+                    setPreset((current) => ({ ...current, ...field.change(option.id) }));
+                  }}
+                />
+              ))
+            : null}
+        </View>
+      ))}
+      {preset.workspace === "worktree" ? (
+        rootBranches.length > 0 ? (
+          rootBranches.map((entry) => (
+            <View key={entry.key} className="gap-2">
+              <Text className="text-sm text-foreground-muted">
+                {gt`Base branch`} · {entry.label}
+              </Text>
+              <TextInput
+                className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+                accessibilityLabel={`${gt`Base branch`} · ${entry.label}`}
+                placeholder={gt`Base branch`}
+                value={entry.branch}
+                autoCapitalize="none"
+                onChangeText={(branch) => {
+                  setErrors([]);
+                  setPreset((current) => withPresetRootBranch(current, roots, entry.key, branch));
+                }}
+              />
+            </View>
+          ))
+        ) : (
+          <TextInput
+            className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+            accessibilityLabel={gt`Base branch`}
+            placeholder={gt`Base branch`}
+            value={preset.branch}
+            autoCapitalize="none"
+            onChangeText={(branch) => update({ branch })}
+          />
+        )
+      ) : (
+        <Text>{gt`Base branch does not apply to the current checkout.`}</Text>
+      )}
+      <Text>{gt`Skills`}</Text>
+      <View className="flex-row flex-wrap gap-2">
+        {preset.skills.map((name) => (
+          <Choice
+            key={name}
+            label={`${name} ×`}
+            onPress={() => update({ skills: preset.skills.filter((skill) => skill !== name) })}
+          />
+        ))}
+      </View>
+      <TextInput
+        className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+        value={search}
+        accessibilityLabel={gt`Find skills`}
+        placeholder={gt`Find skills`}
+        onChangeText={setSearch}
+      />
+      <View className="flex-row flex-wrap gap-2">
+        {available.slice(0, 12).map((name) => (
+          <Choice
+            key={name}
+            label={`+ ${name}`}
+            onPress={() => update({ skills: [...preset.skills, name] })}
+          />
+        ))}
+      </View>
+      <TextInput
+        className="min-h-24 rounded-lg bg-foreground/5 p-3"
+        accessibilityLabel={gt`Prefill prompt`}
+        placeholder={gt`Prefill prompt`}
+        multiline
+        value={preset.prompt}
+        onChangeText={(prompt) => update({ prompt })}
+      />
+      <Text>
+        {gt`Personal presets are saved on this device. Applying a preset does not send a message.`}
+      </Text>
+      {errors.map((error) => (
+        <Text key={error} className="text-red-500">
+          {error}
+        </Text>
+      ))}
+      <Choice
+        disabled={busy}
+        active={!busy}
+        label={busy ? gt`Checking…` : gt`Save`}
+        onPress={() => void submit()}
+      />
+      <Choice label={gt`Cancel`} onPress={close} />
     </SheetScrollView>
   );
 }
