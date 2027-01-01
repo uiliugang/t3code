@@ -1,7 +1,7 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { describe, expect, it } from "vite-plus/test";
 
-import { comparisonModel } from "./incrementalComparison.logic";
+import { comparisonModel, resolveReviewRange } from "./incrementalComparison.logic";
 import { getFileViewedRange, isLineInFileDiff } from "./pullRequestDiff.logic";
 
 function fileWithHunks(
@@ -39,6 +39,18 @@ describe("getFileViewedRange", () => {
     expect(getFileViewedRange(files, "c.ts", "b.ts")).toEqual(files.slice(0, 3));
     expect(getFileViewedRange(files, "a.ts", "a.ts")).toEqual([files[1]]);
   });
+});
+
+it("tracks the refreshed review baseline only for a since-last-review selection", () => {
+  const since = { mode: "since", to: "c" } as const;
+  const manual = { mode: "manual", from: "a", to: "c" } as const;
+  const changed = { sha: "b", revision: 2 };
+  expect(resolveReviewRange(since, { sha: "c", revision: 1 })).toMatchObject({
+    from: "c",
+    to: "c",
+  });
+  expect(resolveReviewRange(since, changed)).toEqual({ ...since, from: "b", revision: 2 });
+  expect(resolveReviewRange(manual, changed)).toEqual(manual);
 });
 
 it("counts only endpoint hunks and associates each old-path discussion once across pages", () => {

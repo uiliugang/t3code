@@ -25,9 +25,12 @@ import {
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { IncrementalReviewContext } from "./IncrementalReviewSession";
-import { comparisonModel, shortReviewSha } from "./incrementalComparison.logic";
-
-export type ReviewRange = { mode: "manual" | "since"; from: string | null; to: string };
+import {
+  comparisonModel,
+  shortReviewSha,
+  type ReviewSelection,
+  type resolveReviewRange,
+} from "./incrementalComparison.logic";
 
 export function ReviewRangePicker({
   commits,
@@ -39,7 +42,7 @@ export function ReviewRangePicker({
   commits: readonly PullRequestCommit[];
   baseline: string | null;
   head: string;
-  onApply: (range: ReviewRange) => void;
+  onApply: (range: ReviewSelection) => void;
   onCancel: () => void;
 }) {
   const gt = useGT();
@@ -218,7 +221,7 @@ export function IncrementalComparison({
   renderThread,
   onUpdate,
 }: {
-  range: ReviewRange;
+  range: NonNullable<ReturnType<typeof resolveReviewRange>>;
   environmentId: EnvironmentId;
   detail: PullRequestDetailView;
   scrollerRef: (node: HTMLDivElement | null) => void;

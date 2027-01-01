@@ -2,11 +2,8 @@ import type { PullRequestChatSubject } from "./pullRequestDetail.logic";
 import type { PullRequestFinding } from "./pullRequestDetail.logic";
 import type { PendingReviewComment } from "./pullRequestReviewStore";
 import { IncrementalReviewContext, ReviewProgressBar } from "./IncrementalReviewSession";
-import {
-  IncrementalComparison,
-  ReviewRangePicker,
-  type ReviewRange,
-} from "./IncrementalComparison";
+import { IncrementalComparison, ReviewRangePicker } from "./IncrementalComparison";
+import { resolveReviewRange, type ReviewSelection } from "./incrementalComparison.logic";
 import { useCodeTheme } from "~/hooks/useCodeTheme";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -543,12 +540,15 @@ function PullRequestCodeTab({
     incremental?.progress?.accountId,
     incremental?.progress?.epoch,
   ]);
-  const [comparison, setComparison] = useState<{ scope: string; range: ReviewRange } | null>(null);
+  const [comparison, setComparison] = useState<{ scope: string; range: ReviewSelection } | null>(
+    null,
+  );
   const [picking, setPicking] = useState<string | null>(null);
   if (comparison && (comparison.scope !== reviewScope || commit || revealUrl)) setComparison(null);
   if (picking && picking !== reviewScope) setPicking(null);
-  const range = incremental && comparison?.scope === reviewScope ? comparison.range : null;
-  const chooseRange = (next: ReviewRange) => {
+  const selectedRange = incremental && comparison?.scope === reviewScope ? comparison.range : null;
+  const range = resolveReviewRange(selectedRange, incremental?.progress ?? null);
+  const chooseRange = (next: ReviewSelection) => {
     onSelectedCommitChange(null);
     setComparison({ scope: reviewScope, range: next });
     setPicking(null);
@@ -1468,7 +1468,6 @@ function PullRequestCodeTab({
                 onClick={() =>
                   chooseRange({
                     mode: "since",
-                    from: incremental.progress?.sha ?? null,
                     to: canCompare,
                   })
                 }
@@ -1926,7 +1925,6 @@ function PullRequestCodeTab({
             detail.headSha &&
             chooseRange({
               mode: "since",
-              from: incremental.progress?.sha ?? null,
               to: detail.headSha,
             })
           }
