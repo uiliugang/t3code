@@ -56,6 +56,7 @@ export function LabsSettingsPanel() {
   return (
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection {...subsection("beta")}>
+        <ModelComparisonRow />
         <IncrementalPrReviewRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <TaskBudgetRow />
@@ -83,7 +84,31 @@ export function LabsSettingsPanel() {
   );
 }
 
+function ModelComparisonRow() {
+  const setting = useSearchableSetting()("model-comparison");
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting}
+      serverScoped
+      settingKeys={["modelComparisonEnabled"]}
+      description={gt`Automatically compare new multi-model runs. Verification and independent review only start when you confirm.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["modelComparisonEnabled"]}
+          checked={settings.modelComparisonEnabled}
+          onCheckedChange={(checked) => updateSettings({ modelComparisonEnabled: checked })}
+          aria-label={setting.title}
+        />
+      }
+    />
+  );
+}
+
 function TaskBudgetRow() {
+  const setting = useSearchableSetting()("task-budgets");
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -100,14 +125,14 @@ function TaskBudgetRow() {
   return (
     <SettingsRow
       serverScoped
-      title={gt`Task budgets and automatic pause`}
+      {...setting}
       settingKeys={["taskBudgetsEnabled"]}
       description={gt`Set project defaults and limits in thread usage. Turning this off keeps existing limits and paused tasks until you release them.`}
       control={
         <ScopedSwitch
           settingKeys={["taskBudgetsEnabled"]}
           checked={settings.taskBudgetsEnabled}
-          aria-label={gt`Task budgets and automatic pause`}
+          aria-label={setting.title}
           onCheckedChange={(enabled) => updateSettings({ taskBudgetsEnabled: enabled })}
         />
       }

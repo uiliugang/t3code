@@ -78,7 +78,6 @@ export function SourceControlWritingSettingsSection() {
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const mixedComparison = useScopedSettingsMixed(["modelComparisonEnabled"]);
   const mixedReviewGuidesEnabled = useScopedSettingsMixed(["reviewGuidesEnabled"]);
   const navigate = useNavigate();
   const { environment, connectedEnvironments, targets, target, configPending } = useSettingsScope();
@@ -340,23 +339,6 @@ export function SourceControlWritingSettingsSection() {
         ) : null}
       </SettingsRow>
 
-      <SettingsRow
-        serverScoped
-        settingKeys={["modelComparisonEnabled"]}
-        mixed={mixedComparison}
-        {...setting("model-comparison")}
-        description={gt`Automatically compare new multi-model runs. Verification and independent review only start when you confirm.`}
-        control={
-          <Switch
-            mixed={mixedComparison}
-            checked={!mixedComparison && settings.modelComparisonEnabled}
-            onCheckedChange={(checked) =>
-              updateSettings({ modelComparisonEnabled: Boolean(checked) })
-            }
-            aria-label={gt`Multi-model comparison (experimental)`}
-          />
-        }
-      />
       <SettingsRow
         serverScoped
         settingKeys={["reviewGuidesEnabled"]}

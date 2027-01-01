@@ -85,6 +85,7 @@ export interface SettingsSearchItem {
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly deleteOldToolCallsOnly?: boolean;
+  readonly taskBudgetsOnly?: boolean;
   readonly spotlightExclusionOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
@@ -102,6 +103,7 @@ export interface SettingsSearchAvailability {
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasDeleteOldToolCallsEnvironment?: boolean;
+  readonly hasTaskBudgetsEnvironment?: boolean;
   readonly hasSpotlightExclusionEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
@@ -685,6 +687,22 @@ const SETTINGS_ROWS = [
     title: msg("Broadcast mode"),
     to: "/settings/appearance",
     searchTerms: [msg("streaming screen sharing privacy secrets")],
+  },
+  {
+    id: "model-comparison",
+    environmentOnly: true,
+    title: msg("Multi-model comparison (experimental)"),
+    to: "/settings/labs",
+    searchTerms: [msg("Compare solutions, experiments, independent review")],
+    scope: "environment-defaults",
+  },
+  {
+    id: "task-budgets",
+    taskBudgetsOnly: true,
+    title: msg("Task budgets and automatic pause"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: ["budget usage limit pause", "预算 用量 上限 暂停"],
   },
   {
     id: "incremental-pr-review",
@@ -2058,13 +2076,6 @@ const SETTINGS_ROWS = [
     scope: "project-defaults",
   },
   {
-    id: "model-comparison",
-    title: msg("Multi-model comparison (experimental)"),
-    to: "/settings/diffs",
-    searchTerms: [msg("Compare solutions, experiments, independent review")],
-    environmentOnly: true,
-  },
-  {
     id: "review-guides",
     title: msg("Review guides (beta)"),
     to: "/settings/diffs",
@@ -2476,8 +2487,10 @@ const SETTINGS_SUBSECTIONS = {
   beta: {
     title: msg("Labs"),
     rows: [
+      "model-comparison",
       "incremental-pr-review",
       "thread-popout-windows",
+      "task-budgets",
       "terminal-command-blocks",
       "terminal-command-notifications",
       "development-presets",
@@ -2714,6 +2727,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
+      (!item.taskBudgetsOnly || availability.hasTaskBudgetsEnvironment === true) &&
       (!item.spotlightExclusionOnly || availability.hasSpotlightExclusionEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
