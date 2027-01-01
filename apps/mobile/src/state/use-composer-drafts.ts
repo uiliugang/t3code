@@ -1726,8 +1726,15 @@ export function setComposerDraftText(draftKey: string, value: string): void {
   scheduleUnusedComposerAttachmentCleanup(removed);
 }
 
-export function insertComposerCitation(draftKey: string, citation: AssistantCitation): boolean {
-  const target = captureComposerDraftInsertion(draftKey);
+export function insertComposerCitation(
+  draftKey: string,
+  citation: AssistantCitation,
+  append = false,
+): boolean {
+  const insertion = captureComposerDraftInsertion(draftKey);
+  const target = append
+    ? { text: insertion.text, start: insertion.text.length, end: insertion.text.length }
+    : insertion;
   const prefix = target.start > 0 && !/\s/.test(target.text[target.start - 1]!) ? " " : "";
   const value = `${prefix}${serializeAssistantCitation(citation)} `;
   const text = target.text.slice(0, target.start) + value + target.text.slice(target.end);

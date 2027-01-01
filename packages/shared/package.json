@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./bookmarkBlocks": {
+      "types": "./src/bookmarkBlocks.ts",
+      "default": "./src/bookmarkBlocks.ts"
+    },
     "./repositoryProjects": {
       "types": "./src/repositoryProjects.ts",
       "default": "./src/repositoryProjects.ts"

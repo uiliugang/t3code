@@ -1,3 +1,5 @@
+import { BookmarkActions, useBookmarkShelf } from "./MessageBookmarks";
+import { AssistantCitationSource } from "./AssistantCitationSource";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
@@ -862,6 +864,7 @@ function UserTimelineRow({
           : [];
       })
     : [];
+  const bookmarks = useBookmarkShelf();
   const copyRecords = mediaOnly ? mediaCopyRecords : resolvedContext.records;
   const contextClipboardFragment =
     copyRecords.length === 0
@@ -1141,6 +1144,9 @@ function UserTimelineRow({
         {typeof revertTurnCount === "number" && (
           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
         )}
+        {copyText && ctx.threadRef ? (
+          <BookmarkActions threadId={ctx.threadRef.threadId} messageId={row.message.id} />
+        ) : null}
         {copyText && (
           <MessageCopyButton
             text={contextClipboardFragment ? copyText : plainText}
@@ -1400,14 +1406,35 @@ function UserTimelineRow({
               ) : null}
               {fileCardsOnly || audioOnly ? null : (
                 <div onCopyCapture={onBodyCopyCapture}>
-                  <CollapsibleUserMessageBody
-                    text={body.text}
-                    quotes={body.quotes}
-                    renderContextReference={renderContextReference}
-                    skills={ctx.skills}
-                    markdownCwd={ctx.markdownCwd}
-                    collapsible={!folded}
-                  />
+                  {bookmarks && ctx.threadRef ? (
+                    <AssistantCitationSource
+                      messageId={row.message.id}
+                      threadRef={ctx.threadRef}
+                      itemKey={row.id}
+                      listRef={ctx.listRef}
+                      request={ctx.citationRequest?.bookmark ? ctx.citationRequest : null}
+                    >
+                      <CollapsibleUserMessageBody
+                        text={body.text}
+                        quotes={body.quotes}
+                        renderContextReference={renderContextReference}
+                        skills={ctx.skills}
+                        markdownCwd={ctx.markdownCwd}
+                        collapsible={
+                          !folded && ctx.citationRequest?.citation.messageId !== row.message.id
+                        }
+                      />
+                    </AssistantCitationSource>
+                  ) : (
+                    <CollapsibleUserMessageBody
+                      text={body.text}
+                      quotes={body.quotes}
+                      renderContextReference={renderContextReference}
+                      skills={ctx.skills}
+                      markdownCwd={ctx.markdownCwd}
+                      collapsible={!folded}
+                    />
+                  )}
                 </div>
               )}
             </div>

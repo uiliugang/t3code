@@ -1,3 +1,8 @@
+import {
+  MessageBookmarkInput,
+  MessageBookmarkResult,
+  MessageBookmarkError,
+} from "./messageBookmarks.ts";
 import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
 import * as Verification from "./verification.ts";
 import {
@@ -895,6 +900,7 @@ export const WS_METHODS = {
 
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
+  messageBookmarks: "messageBookmarks.execute",
   reviewSelectiveUndo: "review.selectiveUndo",
   reviewGetDiffFileContents: "review.getDiffFileContents",
 
@@ -3312,6 +3318,12 @@ const WsReviewGetDiffPreviewRpc = Rpc.make(WS_METHODS.reviewGetDiffPreview, {
   error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
 });
 
+const WsMessageBookmarksRpc = Rpc.make(WS_METHODS.messageBookmarks, {
+  payload: MessageBookmarkInput,
+  success: MessageBookmarkResult,
+  error: Schema.Union([MessageBookmarkError, EnvironmentAuthorizationError]),
+});
+
 const WsReviewSelectiveUndoRpc = Rpc.make(WS_METHODS.reviewSelectiveUndo, {
   payload: SelectiveUndoInput,
   success: SelectiveUndoResult,
@@ -4395,6 +4407,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceCheckoutRpc,
   WsReviewGetBranchCommitsRpc,
   WsReviewGetDiffPreviewRpc,
+  WsMessageBookmarksRpc,
   WsReviewSelectiveUndoRpc,
   WsReviewGetDiffFileContentsRpc,
   WsTerminalOpenRpc,

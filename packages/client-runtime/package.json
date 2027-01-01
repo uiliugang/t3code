@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./messageBookmarks": {
+      "types": "./src/messageBookmarks.ts",
+      "default": "./src/messageBookmarks.ts"
+    },
     "./development-presets": {
       "types": "./src/developmentPresets.ts",
       "default": "./src/developmentPresets.ts"

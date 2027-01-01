@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { restoreMobilePresetDrafts } from "../../state/use-composer-drafts";
 import {
+  messageBookmarksEnabledAtom,
   developmentPresetsEnabledAtom,
   saveMobilePreferences,
   usageLimitsShowUsedAtom,
@@ -28,6 +29,7 @@ import { SidebarAndGroupingSections } from "./SettingsProjectGroupingRouteScreen
 export function SettingsAppearanceRouteScreen() {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const bookmarks = useAtomValue(messageBookmarksEnabledAtom);
   const presets = useAtomValue(developmentPresetsEnabledAtom);
   const showUsed = useAtomValue(usageLimitsShowUsedAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -44,6 +46,13 @@ export function SettingsAppearanceRouteScreen() {
         }}
       >
         <SettingsSection title={gt`Experimental features`}>
+          <SettingsSwitchRow
+            label={gt`Message bookmarks`}
+            subtitle={gt`Save private notes and jump back to messages on your devices.`}
+            value={bookmarks === true}
+            disabled={bookmarks === null}
+            onValueChange={(value) => void savePreferences({ messageBookmarksEnabled: value })}
+          />
           <SettingsSwitchRow
             label={gt`Development presets`}
             subtitle={gt`Save model, permissions, workspace, skills and prompt settings for new threads on this device.`}
