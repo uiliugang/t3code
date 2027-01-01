@@ -167,6 +167,7 @@ const applicationServerSettingsTransferPolicy = {
   sourceControlWritingStyle: "portable",
   sourceControlWriterModelSelection: "portable",
   modelComparisonEnabled: "portable",
+  incrementalPrReviewEnabled: "local",
   reviewGuidesEnabled: "portable",
   reviewGuideModelSelection: "portable",
   reviewGuideInstructions: "portable",

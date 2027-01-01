@@ -1,3 +1,4 @@
+import { IncrementalReviewContext } from "./IncrementalReviewSession";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import type {
   EnvironmentId,
@@ -16,7 +17,7 @@ import {
   PlayIcon,
 } from "lucide-react";
 import { useMessages, msg, Select, T, useGT } from "gt-react";
-import { useId, useState, type ReactNode } from "react";
+import { use, useId, useState, type ReactNode } from "react";
 
 import { AnimatedWidth } from "~/components/AnimatedWidth";
 
@@ -526,6 +527,7 @@ export function PullRequestApproveAction({
   const summaryStarted = usePullRequestReviewStore(
     (store) => (store.summaries[reviewKey] ?? "").trim().length > 0,
   );
+  const incremental = use(IncrementalReviewContext);
   const submitReview = useAtomCommand(pullRequestEnvironment.submitReview, {
     reportFailure: false,
   });
@@ -588,12 +590,13 @@ export function PullRequestApproveAction({
   }
 
   const approve = async () => {
-    if (pending) return;
+    if (pending || incremental?.loading) return;
     setPending(true);
     const result = await submitReview({
       environmentId,
       input: {
         ...reference,
+        ...incremental?.reviewInput,
         ...(headSha === undefined ? {} : { expectedHeadSha: headSha }),
         verdict: "approve",
         body: "",
@@ -611,6 +614,7 @@ export function PullRequestApproveAction({
         ),
       });
     } else {
+      incremental?.complete(headSha, result.value, true);
       setApprovedHead({ sha: headSha, readAt: null });
       toastManager.add({
         type: "success",
@@ -622,7 +626,13 @@ export function PullRequestApproveAction({
 
   const armed = inlineConfirm.isArmed("approve-review");
   const approveLabel = gt({ context: "review verdict" })`Approve`;
-  const label = pending ? gt`Approving...` : armed ? gt`Confirm approve?` : approveLabel;
+  const label = pending
+    ? gt`Approving...`
+    : armed
+      ? incremental && headSha
+        ? gt`Approve ${{ sha: headSha.slice(0, 9) }}?`
+        : gt`Confirm approve?`
+      : approveLabel;
   return (
     <SharedTooltipTrigger
       render={
@@ -630,7 +640,7 @@ export function PullRequestApproveAction({
           <Button
             size="xs"
             variant={variant}
-            disabled={pending}
+            disabled={pending || incremental?.loading}
             {...inlineConfirm.props("approve-review", () => void approve())}
             aria-label={label}
             aria-describedby={approvalAdvisory ? approvalNoteId : undefined}

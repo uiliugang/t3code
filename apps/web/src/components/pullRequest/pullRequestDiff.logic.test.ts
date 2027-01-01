@@ -1,6 +1,7 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { describe, expect, it } from "vite-plus/test";
 
+import { comparisonModel } from "./incrementalComparison.logic";
 import { getFileViewedRange, isLineInFileDiff } from "./pullRequestDiff.logic";
 
 function fileWithHunks(
@@ -37,5 +38,55 @@ describe("getFileViewedRange", () => {
     expect(getFileViewedRange(files, "b.ts", "c.ts")).toEqual(files.slice(0, 3));
     expect(getFileViewedRange(files, "c.ts", "b.ts")).toEqual(files.slice(0, 3));
     expect(getFileViewedRange(files, "a.ts", "a.ts")).toEqual([files[1]]);
+  });
+});
+
+it("counts only endpoint hunks and associates each old-path discussion once across pages", () => {
+  const thread = (path: string) => ({
+    id: path,
+    path,
+    side: "right" as const,
+    line: null,
+    isResolved: true,
+    isOutdated: true,
+    comments: [],
+  });
+  const page = {
+    historyRewritten: false,
+    truncated: false,
+    threadsIncomplete: false,
+    nextCursor: null,
+    threads: [thread("old.txt"), thread("keep.txt"), thread("price.txt")],
+  };
+  const model = comparisonModel([
+    {
+      ...page,
+      nextCursor: "2",
+      patch:
+        "diff --git a/price.txt b/price.txt\n--- a/price.txt\n+++ b/price.txt\n@@ -1 +1 @@\n-10\n+12\n",
+    },
+    {
+      ...page,
+      patch:
+        "diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+new\n",
+    },
+  ]);
+  expect(model).toMatchObject({ additions: 2, deletions: 2, total: 5, incomplete: false });
+  expect(model.entries.map((entry) => entry.path)).toEqual(["price.txt", "old.txt", "new.txt"]);
+  expect(model.entries.flatMap((entry) => entry.related.map((item) => item.path))).toEqual([
+    "price.txt",
+    "old.txt",
+  ]);
+  const rename = comparisonModel([
+    {
+      ...page,
+      patch:
+        "diff --git a/price.txt b/cost.txt\nsimilarity index 100%\nrename from price.txt\nrename to cost.txt\n",
+    },
+  ]);
+  expect(rename.entries[0]).toMatchObject({
+    oldPath: "price.txt",
+    path: "cost.txt",
+    related: [thread("price.txt")],
   });
 });

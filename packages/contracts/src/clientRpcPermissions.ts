@@ -101,6 +101,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.pullRequestsReplyToThread]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsSetThreadResolution]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsSetReaction]: AuthSourceControlWriteScope,
+  [WS_METHODS.pullRequestsMarkReviewed]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsSetFilesViewed]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsRequestReviewers]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsAssignDefaultReviewers]: AuthSourceControlWriteScope,

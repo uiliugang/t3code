@@ -863,6 +863,40 @@ layer("GitLabPullRequestCli.layer", (it) => {
     }),
   );
 
+  it.effect("checks ancestry and reads a straight GitLab review comparison with truncation", () =>
+    Effect.gen(function* () {
+      const from = "a".repeat(40);
+      const to = "c".repeat(40);
+      const target = { cwd: "/w", repository: "acme/web", host: "gitlab.com", number: 7, from, to };
+      mockedExecute
+        .mockReturnValueOnce(Effect.succeed(output(JSON.stringify({ id: from }))))
+        .mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              JSON.stringify({
+                compare_timeout: true,
+                diffs: [
+                  { old_path: "price.txt", new_path: "cost.txt", renamed_file: true, diff: "" },
+                ],
+              }),
+            ),
+          ),
+        )
+        .mockReturnValueOnce(Effect.succeed(output(JSON.stringify({ id: "b".repeat(40) }))));
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+      const diff = yield* cli.compareCommits(target);
+      expect(diff.patch).toContain("rename from price.txt\nrename to cost.txt");
+      assert.isTrue(diff.truncated);
+      expect(mockedExecute.mock.calls[1]?.[0].args[1]).toContain(
+        `repository/compare?from=${from}&to=${to}&straight=true`,
+      );
+      expect(yield* cli.compareCommits(target)).toMatchObject({
+        historyRewritten: true,
+        patch: "",
+      });
+    }),
+  );
+
   it.effect("reads one withheld file's section from the merge request's raw diff", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(

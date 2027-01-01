@@ -3,6 +3,7 @@ import {
   ProjectId,
   SourceControlProviderKind,
   type PullRequestDetailView,
+  type PullRequestComparison,
   type PullRequestDiffResult,
 } from "@t3tools/contracts";
 import { cloneElement } from "react";
@@ -128,6 +129,7 @@ const {
 } = diffAtoms;
 
 const mocks = vi.hoisted(() => ({
+  compare: vi.fn<() => Promise<{ _tag: "Success"; value: PullRequestComparison }>>(),
   paged: false,
   shortPages: false,
   withTestFile: false,
@@ -149,7 +151,10 @@ function deliverViewedPaths(paths: ReadonlySet<string> | null) {
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
   // Thread commands resolve like Atom commands do; a bare vi.fn() would reject inside send().
-  useAtomCommand: (() => vi.fn(async () => ({ _tag: "Success", value: undefined }))) as never,
+  useAtomCommand: ((command: { label?: string }) =>
+    command.label === "environment-data:pull-requests:compare"
+      ? mocks.compare
+      : vi.fn(async () => ({ _tag: "Success", value: undefined }))) as never,
 }));
 vi.mock(import("./usePullRequestFilesViewed"), async () => {
   const { useSyncExternalStore } = await import("react");
@@ -199,6 +204,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
   };
 });
 import { render } from "../../../test/render";
+import { IncrementalReviewContext } from "./IncrementalReviewSession";
 import PullRequestCodeTab from "./PullRequestCodeTab";
 import { __resetUnsentRepliesForTests } from "./PullRequestReviewAnnotation";
 
@@ -258,6 +264,7 @@ function setup({ paged }: { paged: boolean }) {
   window.localStorage.removeItem("t3code.diffHideTestFiles");
   __resetUnsentRepliesForTests();
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  mocks.compare.mockReset();
   mocks.paged = paged;
   mocks.shortPages = false;
   mocks.tallFirstFile = false;
@@ -308,6 +315,83 @@ const tabIn =
       onRevealSettled={onRevealSettled}
     />
   );
+
+it("navigates incremental review pages and releases the shortcut when the experiment closes", async () => {
+  const { tab } = setup({ paged: false });
+  const a = "a".repeat(40);
+  const c = "c".repeat(40);
+  const progress = {
+    host: "github.com",
+    accountId: "7",
+    viewer: "author",
+    sha: a,
+    revision: 1,
+    epoch: "session",
+  };
+  const enabled = {
+    key: "pr",
+    progress,
+    accountRef: detail,
+    saving: false,
+    loading: false,
+    denied: false,
+    mark: vi.fn(),
+    reload: vi.fn(),
+    complete: vi.fn(),
+    reviewInput: {},
+  };
+  const renderTab = (on: boolean) => (
+    <IncrementalReviewContext value={on ? enabled : null}>
+      {cloneElement(tab(0), {
+        detail: {
+          ...detail,
+          headSha: c,
+          capabilities: { ...detail.capabilities, compareCommits: true },
+          commits: [a, c].map((oid) => ({
+            oid,
+            messageHeadline: oid[0]!,
+            committedDate: detail.createdAt,
+          })),
+        },
+      })}
+    </IncrementalReviewContext>
+  );
+  for (const [file, nextCursor] of [
+    ["one.txt", "2"],
+    ["two.txt", null],
+  ] as const) {
+    mocks.compare.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        patch: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-10\n+12\n`,
+        nextCursor,
+        historyRewritten: false,
+        threads: [],
+        threadsIncomplete: false,
+        truncated: false,
+      },
+    });
+  }
+  const container = document.createElement("div");
+  container.className = "h-[700px] w-[900px]";
+  await using screen = await render(renderTab(true), { container });
+  await screen.getByRole("button", { name: "Diff scope: All commits" }).click();
+  await page.getByText("Since last review", { exact: true }).click();
+  await expect.element(screen.getByText("one.txt", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: /Next item/ }).click();
+  await userEvent.keyboard("j");
+  await expect.element(screen.getByText("two.txt", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Last item", { exact: true })).toBeVisible();
+  await userEvent.keyboard("k");
+  await expect.element(screen.getByText("First item", { exact: true })).toBeVisible();
+  await screen.rerender(renderTab(false));
+  await expect
+    .element(screen.getByRole("button", { name: "Diff scope: All commits" }))
+    .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /Next item/ })).not.toBeInTheDocument();
+  expect(enabled.mark).not.toHaveBeenCalled();
+  expect(mocks.compare).toHaveBeenCalledTimes(2);
+});
 
 it("keeps the diff after a refresh that brings back the same page", async () => {
   const { tab } = setup({ paged: false });

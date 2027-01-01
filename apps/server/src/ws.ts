@@ -5074,6 +5074,12 @@ const layerWsRpc = (
             withPullRequestViewer(input, pullRequests.threadComments(input)),
           [WS_METHODS.pullRequestsDiffFileContents]: (input) =>
             withPullRequestViewer(input, pullRequests.diffFileContents(input)),
+          [WS_METHODS.pullRequestsReviewProgress]: (input) =>
+            withPullRequestViewer(input, pullRequests.reviewProgress(input)),
+          [WS_METHODS.pullRequestsCompare]: (input) =>
+            withPullRequestViewer(input, pullRequests.compare(input)),
+          [WS_METHODS.pullRequestsMarkReviewed]: (input) =>
+            withPullRequestViewer(input, pullRequests.markReviewed(input)),
           [WS_METHODS.pullRequestsFilesViewed]: (input) =>
             withPullRequestViewer(input, pullRequests.filesViewed(input)),
           [WS_METHODS.pullRequestsChangeBreakdown]: (input) =>
