@@ -222,7 +222,7 @@ export function useRuntimeDebug(
     controls,
     validateTarget,
     submit,
-    selected: !!selected || active,
+    sendTarget: active ? `${state.id}:${state.revision}` : selected,
     canSend: !busy && (!active || state?.phase === "ready"),
     show: () => setOpen(route),
   };

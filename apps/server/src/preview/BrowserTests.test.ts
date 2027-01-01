@@ -1,6 +1,11 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId, type BrowserTestRule } from "@t3tools/contracts";
+import {
+  AuthSettingsWriteScope,
+  AuthPreviewOperateScope,
+  ProjectId,
+  type BrowserTestRule,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
@@ -11,6 +16,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as BrowserTests from "./BrowserTests.ts";
 
+const operator = { sessionId: "human", scopes: [AuthPreviewOperateScope] } as const;
+const manager = { ...operator, scopes: [...operator.scopes, AuthSettingsWriteScope] } as const;
 const dependencies = Layer.mergeAll(
   Layer.succeed(PreviewBrowser.PreviewBrowser, {
     executable: Effect.succeed("/unavailable/chromium"),
@@ -39,11 +46,11 @@ it.live(
         steps: [{ kind: "value" as const, target: "#theme", value: "dark" }],
       };
       const save = { kind: "save" as const, draft };
-      assert.isTrue(yield* Effect.isFailure(tests.command({ projectId, action: save }, "human")));
+      assert.isTrue(yield* Effect.isFailure(tests.command({ projectId, action: save }, manager)));
       yield* settings.updateSettings({ browserTestsEnabled: true });
-      const saved = yield* tests.command({ projectId, action: save }, "human");
+      const saved = yield* tests.command({ projectId, action: save }, manager);
       const { id, version } = saved.tests![0]!;
-      const list = tests.command({ projectId, action: { kind: "list" } }, "human");
+      const list = tests.command({ projectId, action: { kind: "list" } }, manager);
       const agent = tests.agent(projectId, id, version, "thread", "request");
       assert.isTrue(yield* Effect.isFailure(agent));
       const rule: BrowserTestRule = {
@@ -62,8 +69,12 @@ it.live(
       const configure = (source: BrowserTestRule["source"], enabled: boolean) =>
         tests.command(
           { projectId, action: { kind: "rule", rule: { ...rule, source }, enabled } },
-          "human",
+          manager,
         );
+      const denied = yield* Effect.flip(
+        tests.command({ projectId, action: { kind: "rule", rule, enabled: true } }, operator),
+      );
+      assert.equal(denied._tag, "EnvironmentAuthorizationError");
       yield* configure("agent", true);
       assert.isTrue(yield* Effect.isFailure(agent));
       yield* settings.updateSettings({ enableAgentBrowserAccess: true });
@@ -88,7 +99,7 @@ it.live(
           projectId,
           action: { ...save, base: { id, version }, draft: { ...draft, name: "Changed" } },
         },
-        "human",
+        manager,
       );
       const result = yield* workflow;
       assert.equal(result[0]?.test.name, "Theme");
@@ -101,10 +112,21 @@ it.live(
       assert.isTrue(yield* Effect.isFailure(agent));
       assert.equal((yield* list).runs?.length, 2);
       yield* settings.updateSettings({ browserTestsEnabled: true });
-      yield* tests.command({ projectId, action: { kind: "remove", id, version: 2 } }, "human");
+      const remove = { projectId, action: { kind: "remove", id, version: 2 } } as const;
+      const failure = yield* Effect.flip(tests.command(remove, operator));
+      assert.equal(failure._tag, "EnvironmentAuthorizationError");
+      assert.equal((yield* list).tests?.length, 1);
+      assert.equal((yield* list).rules?.length, 2);
+      yield* tests.command(remove, manager);
       const after = yield* list;
       assert.equal(after.tests?.length, 0);
       assert.equal(after.rules?.length, 0);
+      const unlinked = yield* tests.command({ projectId, action: save }, operator);
+      yield* tests.command(
+        { projectId, action: { kind: "remove", id: unlinked.tests![0]!.id, version: 1 } },
+        operator,
+      );
+      assert.deepEqual((yield* list).tests, []);
       assert.equal((yield* sql`SELECT run_id FROM browser_test_runs`).length, 2);
       assert.isTrue(yield* Effect.isFailure(agent));
     }).pipe(Effect.provide(fixture)),
@@ -132,7 +154,7 @@ it.effect("never treats a PR opened while disabled as new after restarting with 
             },
           },
         },
-        "human",
+        manager,
       );
       const { id, version } = saved.tests![0]!;
       yield* tests.command(
@@ -156,7 +178,7 @@ it.effect("never treats a PR opened while disabled as new after restarting with 
             },
           },
         },
-        "human",
+        manager,
       );
       yield* settings.updateSettings({ browserTestsEnabled: false });
       yield* TestClock.adjust("1 minute");

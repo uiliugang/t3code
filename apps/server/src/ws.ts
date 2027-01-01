@@ -5629,10 +5629,10 @@ const layerWsRpc = (
               ),
               input,
             ),
-          [WS_METHODS.previewTests]: (input) => {
-            const command = browserTests.command(
+          [WS_METHODS.previewTests]: (input) =>
+            browserTests.command(
               input,
-              currentSessionId,
+              currentSession,
               Effect.fn("preview.tests.record")(function* (action) {
                 const thread = yield* threadManagement
                   .getThreadShell(action.threadId)
@@ -5656,11 +5656,7 @@ const layerWsRpc = (
                   ),
                 );
               }),
-            );
-            return input.action.kind === "rule"
-              ? authorizeEffect(AuthSettingsWriteScope, command)
-              : command;
-          },
+            ),
           [WS_METHODS.previewOpen]: Effect.fn("preview.open")(function* (input) {
             const entry = input.url && URL.parse(input.url);
             if (entry && entry.origin === NOISE_PREVIEW_ORIGIN) {

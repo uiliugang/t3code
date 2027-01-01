@@ -613,6 +613,28 @@ export function useComposerSend(input: ComposerSendInput) {
     if (draftStatus === "edited") reportDraftChangedBeforeSend();
     return { result, draftReady: draftStatus === "ready", sameRoute };
   };
+  // Routing can refresh the callback and even move a normal draft to another machine.
+  // A diagnostic submission stays bound to its original selection or session revision.
+  const debugTarget = input.runtimeDebug.sendTarget;
+  const readSendTarget = useStableCallback(() => ({
+    debugTarget,
+    routeThreadKey,
+    projectId: activeProject?.id,
+    threadId: activeThread?.id,
+    environmentId,
+  }));
+  const sendTargetUnchanged = () => {
+    const current = readSendTarget();
+    return (
+      current.debugTarget === debugTarget &&
+      (debugTarget === null ||
+        (current.routeThreadKey === routeThreadKey &&
+          currentRouteThreadKeyRef.current === routeThreadKey &&
+          current.environmentId === environmentId &&
+          current.projectId === activeProject?.id &&
+          current.threadId === activeThread?.id))
+    );
+  };
   const onSend = async (
     e?: { preventDefault: () => void },
     dispatchMode: ComposerDispatchMode = "auto",
@@ -645,7 +667,8 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
-    if (input.runtimeDebug.selected) {
+    if (debugTarget !== null) {
+      if (!sendTargetUnchanged()) return;
       const ctx = detachedOverride?.sendContext ?? composerRef.current?.getSendContext();
       if (
         !ctx ||
@@ -665,6 +688,7 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
       if (
+        countPreparingComposerImages(composerTargetKey(composerDraftTarget)) > 0 ||
         ctx.images.length ||
         ctx.files.length ||
         ctx.previewAnnotations.length ||
@@ -714,7 +738,7 @@ export function useComposerSend(input: ComposerSendInput) {
                 worktreePath: resolvedWorktreePath,
               },
             });
-            if (created._tag === "Failure") return false;
+            if (created._tag === "Failure" || !sendTargetUnchanged()) return false;
           }
           return input.runtimeDebug.submit(problem, ctx.selectedModelSelection);
         })(),
@@ -2453,13 +2477,19 @@ export function useComposerSend(input: ComposerSendInput) {
     if (refresh === null) return onSend(...args);
     const { result, draftReady } = await waitBeforeSend(refresh);
     if (!draftReady) return;
-    if (result === "changed" || !isStillOpen()) return reportDraftChangedBeforeSend();
+    if (result === "changed" || !isStillOpen() || !sendTargetUnchanged())
+      return reportDraftChangedBeforeSend();
     if (result) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
     toastManager.close(notSentToastId);
+    if (
+      debugTarget !== null &&
+      countPreparingComposerImages(composerTargetKey(composerDraftTarget)) > 0
+    )
+      return onSend(...args);
     const pendingCheckout =
       draftId && !sendInFlightRef.current ? readPendingDraftCheckout(draftId) : null;
     if (draftId && pendingCheckout) {
@@ -2472,6 +2502,7 @@ export function useComposerSend(input: ComposerSendInput) {
         !readPreparedDraftCheckout(draftId, result.workspace)
       )
         return;
+      if (!sendTargetUnchanged()) return reportDraftChangedBeforeSend();
       return onSendLatest(...args);
     }
     const workspaceDefault =
@@ -2480,7 +2511,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const { result, draftReady, sameRoute } = await waitBeforeSend(workspaceDefault);
     if (result === "moved") reportDraftChangedBeforeSend();
     if (result === false || result === "moved" || !draftReady) return;
-    if (!sameRoute) return reportDraftChangedBeforeSend();
+    if (!sameRoute || !sendTargetUnchanged()) return reportDraftChangedBeforeSend();
     return sendWithEnvironmentRefreshLatest(...args);
   };
   // A detached dictation retains the checkout operation even if it settled before transcription.

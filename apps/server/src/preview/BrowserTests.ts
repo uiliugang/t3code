@@ -1,4 +1,7 @@
 import {
+  AuthSettingsWriteScope,
+  type AuthEnvironmentScope,
+  EnvironmentAuthorizationError,
   BrowserTestError,
   BrowserTestRun,
   BrowserTestRule,
@@ -24,6 +27,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import { loadPlaywright } from "./ServerBrowserContexts.ts";
@@ -42,9 +46,9 @@ export class BrowserTests extends Context.Service<
   {
     readonly command: (
       input: BrowserTestCommand,
-      actor: string,
+      session: { readonly sessionId: string; readonly scopes: readonly AuthEnvironmentScope[] },
       open?: (action: RecordAction) => Operation<Recorder>,
-    ) => Operation<BrowserTestResult>;
+    ) => Effect.Effect<BrowserTestResult, BrowserTestError | EnvironmentAuthorizationError>;
     readonly agent: (
       project: ProjectId,
       id: string,
@@ -62,6 +66,7 @@ const readTest = Schema.decodeSync(Schema.fromJsonString(BrowserTestVersion));
 const readRule = Schema.decodeSync(Schema.fromJsonString(BrowserTestRule));
 const readRun = Schema.decodeSync(Schema.fromJsonString(BrowserTestRun));
 const isError = Schema.is(BrowserTestError);
+const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const safeError = (error: unknown) =>
   isError(error)
@@ -336,7 +341,10 @@ const make = Effect.gen(function* () {
     return options.wait ? yield* Fiber.join(fiber) : first.run;
   }, Effect.mapError(safeError));
   const command: BrowserTests["Service"]["command"] = Effect.fn("BrowserTests.command")(
-    function* ({ projectId: project, action }, actor, open) {
+    function* ({ projectId: project, action }, { sessionId: actor, scopes }, open) {
+      const canManageRules = scopes.includes(AuthSettingsWriteScope);
+      if (action.kind === "rule" && !canManageRules)
+        return yield* rpcAuthorizationError(AuthSettingsWriteScope);
       if (action.kind === "list") {
         const tests = yield* sql<{
           definition: string;
@@ -415,8 +423,14 @@ const make = Effect.gen(function* () {
           return yield* new BrowserTestError({ message: "Reopen the latest version first." });
         yield* sql.withTransaction(
           Effect.gen(function* () {
+            if (canManageRules) {
+              yield* sql`DELETE FROM browser_test_rules WHERE project_id=${project} AND id=${action.id}`;
+            } else {
+              const [rule] =
+                yield* sql`SELECT 1 FROM browser_test_rules WHERE project_id=${project} AND id=${action.id} LIMIT 1`;
+              if (rule) return yield* rpcAuthorizationError(AuthSettingsWriteScope);
+            }
             yield* sql`UPDATE browser_tests SET removed=1 WHERE project_id=${project} AND id=${action.id}`;
-            yield* sql`DELETE FROM browser_test_rules WHERE project_id=${project} AND id=${action.id}`;
           }),
         );
         for (const token of active.values())
@@ -481,7 +495,7 @@ const make = Effect.gen(function* () {
       return { runs: [run] };
     },
     gate,
-    Effect.mapError(safeError),
+    Effect.mapError((cause) => (isAuthorizationError(cause) ? cause : safeError(cause))),
   );
   return BrowserTests.of({
     command,

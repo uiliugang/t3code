@@ -70,6 +70,7 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import {
   addPreparingComposerImages,
+  getPreparingComposerImages,
   removePreparingComposerImages,
 } from "~/components/chat/preparingComposerImages";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
@@ -325,6 +326,56 @@ it("reports a first send that stopped because the user left, and keeps the draft
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
   await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
+});
+
+it("keeps diagnostic text and preparing images when debugging cannot proceed", async () => {
+  using _environment = installFakeEnvironment([], {
+    capabilities: { runtimeDebug: true },
+    settings: { runtimeDebugEnabled: true },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    uiLanguage: "en",
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-debug-wait");
+  const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+  const local = { envMode: "local", startFromOrigin: false } as const;
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(projectRef, draftId, {
+    threadId: ThreadId.make("thread-debug-wait"),
+    ...local,
+  });
+  const launch = vi.fn(() => Effect.never);
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
+  await using _app = await openApp(`/draft/${draftId}`);
+  const debug = page.getByRole("button", { name: "Debug", exact: true });
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(debug);
+  await userEvent.fill(page.getByLabelText("Target instance (required)"), "local");
+  await userEvent.click(editor);
+  await insertText("diagnostic report");
+  const image = { id: "image", name: "shot.png", file: new File([PNG], "shot.png"), hidden: false };
+  addPreparingComposerImages(draftId, [image]);
+  try {
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText(/^Debugging accepts one model/)).toBeVisible();
+    expect(getPreparingComposerImages(draftId)).toEqual([image]);
+    await expect.element(editor).toHaveTextContent("diagnostic report");
+  } finally {
+    removePreparingComposerImages(draftId, new Set([image.id]));
+  }
+
+  const workspace = Promise.withResolvers<typeof local>();
+  trackPendingWorkspaceDefault(draftId, projectRef, local, workspace.promise);
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await userEvent.click(debug);
+  workspace.resolve(local);
+  await expect.element(page.getByText(/^Draft changed while preparing this message/)).toBeVisible();
+  expect(launch).not.toHaveBeenCalled();
+  expect(dispatchedCommands()).toEqual([]);
+  await expect.element(editor).toHaveTextContent("diagnostic report");
 });
 
 it("a waiting send follows Auto balance to another machine, but not a project switch", async () => {
