@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Recovery must verify the recorded process group before signalling it.
+import * as NodeChildProcess from "node:child_process";
 import * as Schema from "effect/Schema";
 import {
   type ProjectId,
@@ -21,8 +23,25 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { worktreeDependencyEnvironment } from "../workspace/worktreeDependencyEnvironment.ts";
+import { computeRepoKeyHash } from "./hash.ts";
 import { verificationGit } from "./git.ts";
 
+const CleanupWorktrees = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      commonDir: Schema.NonEmptyString,
+      name: Schema.NonEmptyString,
+    }),
+  ).check(Schema.isMaxLength(32)),
+);
+const decodeWorktrees = Schema.decodeUnknownEffect(CleanupWorktrees);
+const encodeWorktrees = Schema.encodeSync(CleanupWorktrees);
+const safeName = (key: string) =>
+  key === "."
+    ? "_root"
+    : /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}$/.test(key)
+      ? key
+      : "repo-" + computeRepoKeyHash(key);
 type RepoDirs = ReadonlyMap<VerificationRepoKey, string>;
 type Cleanup = {
   id: string;
@@ -39,7 +58,16 @@ export class VerificationWorkspaceMaterializer extends Context.Service<
   {
     readonly prepareCheckWorkspace: (
       manifest: VerificationCandidateManifest,
-      options: { runId: VerificationRunId; projectId: ProjectId; cwd: string },
+      options: { runId: VerificationRunId; projectId: ProjectId } & (
+        | { cwd: string }
+        | {
+            repositories: ReadonlyArray<{
+              repoKey: string;
+              cwd: string;
+              identity: { commonDir: string };
+            }>;
+          }
+      ),
     ) => Effect.Effect<
       { rootDir: string; repoDirsByKey: RepoDirs },
       VerificationError,
@@ -50,6 +78,11 @@ export class VerificationWorkspaceMaterializer extends Context.Service<
       repoDirsByKey: RepoDirs,
       check: Pick<VerificationCheckSpec, "repoKey" | "cwd">,
     ) => Effect.Effect<string, VerificationError>;
+    readonly registerServiceGroup: (
+      runId: VerificationRunId,
+      id: string,
+      pid: number,
+    ) => Effect.Effect<void, VerificationError, Scope.Scope>;
     readonly registerRunCleanups: (
       runId: VerificationRunId,
       entries: ReadonlyArray<VerificationResourceCleanupEntry>,
@@ -120,6 +153,7 @@ const make = Effect.gen(function* () {
     const resolved = yield* fs.realPath(path.join(target, cwd));
     if (
       !contains(root, target) ||
+      (check.repoKey !== null && target !== base) ||
       !contains(target, resolved) ||
       (yield* fs.stat(resolved)).type !== "Directory"
     )
@@ -151,7 +185,35 @@ const make = Effect.gen(function* () {
   const cleanup = Effect.fn("VerificationWorkspaceMaterializer.cleanup")(function* (row: Cleanup) {
     const target = row.target_path;
     if (!target) return yield* invalid;
-    if (row.kind === "git_ref") {
+    if (row.kind === "service_group") {
+      const pid = Number(target);
+      if (!Number.isSafeInteger(pid) || pid <= 1 || !/^[0-9a-f-]{36}$/.test(row.id))
+        return yield* invalid;
+      // A stale PID alone cannot identify a service after a reboot or process reuse.
+      yield* Effect.callback<void, VerificationError>((resume) => {
+        NodeChildProcess.execFile(
+          "/bin/ps",
+          ["-ww", "-p", target, "-o", "pgid=,command="],
+          { timeout: 3000 },
+          (error, stdout) => {
+            if (error && error.code !== 1) return resume(Effect.fail(failure(error)));
+            const command = stdout.trim();
+            if (
+              command.startsWith(target + " ") &&
+              command.includes(" t3-verify-" + row.id + " ")
+            ) {
+              try {
+                process.kill(-pid, "SIGKILL");
+              } catch (cause) {
+                if ((cause as NodeJS.ErrnoException).code !== "ESRCH")
+                  return resume(Effect.fail(failure(cause)));
+              }
+            }
+            resume(Effect.void);
+          },
+        );
+      });
+    } else if (row.kind === "git_ref") {
       if (!row.ref_name?.startsWith("refs/t3/verification/" + row.run_id + "/"))
         return yield* invalid;
       if (yield* fs.exists(target))
@@ -180,15 +242,32 @@ const make = Effect.gen(function* () {
             ? path.join(canonicalDir, path.basename(resolvedTarget))
             : null;
       if (!canonicalTarget) return yield* invalid;
-      if (row.kind === "temp_check_dir" && row.ref_name && (yield* fs.exists(row.ref_name))) {
-        const registered = yield* git(row.ref_name, ["worktree", "list", "--porcelain", "-z"]);
-        const lines = registered.split("\0");
-        const matched = lines.includes("worktree " + canonicalTarget)
-          ? canonicalTarget
-          : lines.includes("worktree " + resolvedTarget)
-            ? resolvedTarget
-            : null;
-        if (matched) yield* git(row.ref_name, ["worktree", "remove", "--force", matched]);
+      if (row.kind === "temp_check_dir" && row.ref_name) {
+        // Old rows store the single worktree's common directory directly.
+        const worktrees = path.isAbsolute(row.ref_name)
+          ? [{ commonDir: row.ref_name, name: null }]
+          : yield* decodeWorktrees(row.ref_name);
+        if (
+          managedExists &&
+          (yield* fs.exists(canonicalTarget)) &&
+          (yield* fs.realPath(canonicalTarget)) !== canonicalTarget
+        )
+          return yield* invalid;
+        for (const { commonDir, name } of worktrees) {
+          if (!path.isAbsolute(commonDir) || (name !== null && safeName(name) !== name))
+            return yield* invalid;
+          if (!(yield* fs.exists(commonDir))) continue;
+          const registered = (yield* git(commonDir, [
+            "worktree",
+            "list",
+            "--porcelain",
+            "-z",
+          ])).split("\0");
+          const matched = [canonicalTarget, resolvedTarget]
+            .map((root) => (name ? path.join(root, name) : root))
+            .find((dir) => registered.includes("worktree " + dir));
+          if (matched) yield* git(commonDir, ["worktree", "remove", "--force", matched]);
+        }
       }
       if (managedExists && (yield* fs.exists(canonicalTarget))) {
         const stat = yield* fs.lstat(canonicalTarget);
@@ -200,6 +279,31 @@ const make = Effect.gen(function* () {
       Effect.mapError(persistence),
     );
   }, Effect.mapError(failure));
+
+  const registerServiceGroup: VerificationWorkspaceMaterializer["Service"]["registerServiceGroup"] =
+    Effect.fn("VerificationWorkspaceMaterializer.registerServiceGroup")(function* (runId, id, pid) {
+      yield* Effect.acquireRelease(
+        Effect.gen(function* () {
+          live.add(id);
+          yield* sql`INSERT INTO verification_resource_cleanups (id,run_id,kind,target_path,created_at)
+            VALUES (${id},${runId},'service_group',${String(pid)},${DateTime.formatIso(yield* DateTime.now)})`.pipe(
+            Effect.mapError(persistence),
+            Effect.onError(() => Effect.sync(() => live.delete(id))),
+          );
+        }),
+        () =>
+          cleanup({
+            id,
+            run_id: runId,
+            kind: "service_group",
+            target_path: String(pid),
+            ref_name: null,
+          }).pipe(
+            Effect.catch(() => Effect.logWarning("Verification service cleanup deferred", { id })),
+            Effect.ensuring(Effect.sync(() => live.delete(id))),
+          ),
+      );
+    });
 
   const registerRunCleanups: VerificationWorkspaceMaterializer["Service"]["registerRunCleanups"] =
     Effect.fn("VerificationWorkspaceMaterializer.registerRunCleanups")(function* (runId, entries) {
@@ -241,7 +345,9 @@ const make = Effect.gen(function* () {
         : sql<Cleanup>`SELECT id,run_id,kind,target_path,ref_name FROM verification_resource_cleanups WHERE cleaned_at IS NULL`
     ).pipe(Effect.mapError(persistence));
     let failed: VerificationError | undefined;
-    for (const row of rows) {
+    for (const row of rows.toSorted(
+      (a, b) => Number(b.kind === "service_group") - Number(a.kind === "service_group"),
+    )) {
       if (live.has(row.id)) continue;
       const outcome = yield* Effect.result(cleanup(row));
       if (outcome._tag === "Failure") failed = outcome.failure;
@@ -254,12 +360,37 @@ const make = Effect.gen(function* () {
       manifest,
       options,
     ) {
-      const [snapshot] = manifest.repoSnapshots;
-      if (!snapshot || manifest.repoSnapshots.length !== 1)
-        return yield* new VerificationError({
-          code: "unsupported",
-          message: "Verification requires exactly one repository.",
-        });
+      const snapshots = manifest.repoSnapshots;
+      const single = snapshots.length === 1;
+      const sources =
+        "repositories" in options
+          ? options.repositories
+          : [{ repoKey: snapshots[0]?.repoKey, cwd: options.cwd, identity: null }];
+      if (
+        !snapshots.length ||
+        sources.length !== snapshots.length ||
+        new Set(snapshots.map((s) => s.repoKey)).size !== snapshots.length
+      )
+        return yield* invalid;
+      const worktrees = yield* Effect.forEach(snapshots, (snapshot) =>
+        Effect.gen(function* () {
+          const source = sources.find((binding) => binding.repoKey === snapshot.repoKey);
+          if (!source) return yield* invalid;
+          const commonDir = yield* fs.realPath(
+            path.resolve(
+              source.cwd,
+              (yield* git(source.cwd, ["rev-parse", "--git-common-dir"])).trim(),
+            ),
+          );
+          if (source.identity && commonDir !== source.identity.commonDir) return yield* invalid;
+          return { snapshot, cwd: source.cwd, commonDir, name: safeName(snapshot.repoKey) };
+        }),
+      );
+      if (
+        new Set(worktrees.map((row) => row.commonDir)).size !== worktrees.length ||
+        new Set(worktrees.map((row) => row.name.toLowerCase())).size !== worktrees.length
+      )
+        return yield* invalid;
       const env = worktreeDependencyEnvironment(yield* settings.getSettings, options.projectId);
       const id = yield* random.uuidV4();
       yield* fs.makeDirectory(parent, { recursive: true });
@@ -269,23 +400,20 @@ const make = Effect.gen(function* () {
       ])).canonicalDir;
       const rootDir = path.join(canonicalParent, id);
       // A registered worktree can outlive the executor checkout. Keep its common Git directory for removal.
-      const commonDir = yield* fs.realPath(
-        path.resolve(
-          options.cwd,
-          (yield* git(options.cwd, ["rev-parse", "--git-common-dir"])).trim(),
-        ),
-      );
+      const cleanupSpec = single
+        ? worktrees[0]!.commonDir
+        : encodeWorktrees(worktrees.map(({ commonDir, name }) => ({ commonDir, name })));
       const row = {
         id,
         run_id: options.runId,
         kind: "temp_check_dir",
         target_path: rootDir,
-        ref_name: commonDir,
+        ref_name: cleanupSpec,
       };
       yield* Effect.acquireRelease(
         Effect.gen(function* () {
           live.add(id);
-          yield* sql`INSERT INTO verification_resource_cleanups (id,run_id,kind,target_path,ref_name,created_at) VALUES (${id},${options.runId},'temp_check_dir',${rootDir},${commonDir},${DateTime.formatIso(yield* DateTime.now)})`.pipe(
+          yield* sql`INSERT INTO verification_resource_cleanups (id,run_id,kind,target_path,ref_name,created_at) VALUES (${id},${options.runId},'temp_check_dir',${rootDir},${cleanupSpec},${DateTime.formatIso(yield* DateTime.now)})`.pipe(
             Effect.mapError(persistence),
             Effect.onError(() => Effect.sync(() => live.delete(id))),
           );
@@ -299,34 +427,40 @@ const make = Effect.gen(function* () {
             Effect.ensuring(Effect.sync(() => live.delete(id))),
           ),
       );
-      yield* fs.makeDirectory(parent, { recursive: true });
-      yield* git(
-        options.cwd,
-        [
-          "-c",
-          "core.sparseCheckout=false",
-          "worktree",
-          "add",
-          "--detach",
-          rootDir,
-          snapshot.candidateCommitSha,
-        ],
-        env,
-      );
-      const tree = (yield* git(rootDir, ["write-tree"])).trim();
-      const dirty = yield* git(rootDir, ["status", "--porcelain", "-z", "--untracked-files=all"]);
-      if (tree !== snapshot.candidateTreeSha || dirty)
-        return yield* new VerificationError({
-          code: "execution",
-          reasonCode: "candidate_incomplete",
-          message: "Verification checkout differs from the candidate.",
-        });
-      return { rootDir, repoDirsByKey: new Map([[snapshot.repoKey, rootDir]]) };
+      const repoDirsByKey = new Map<string, string>();
+      if (!single) yield* fs.makeDirectory(rootDir, { mode: 0o700 });
+      for (const { snapshot, cwd, name } of worktrees) {
+        const dir = single ? rootDir : path.join(rootDir, name);
+        yield* git(
+          cwd,
+          [
+            "-c",
+            "core.sparseCheckout=false",
+            "worktree",
+            "add",
+            "--detach",
+            dir,
+            snapshot.candidateCommitSha,
+          ],
+          env,
+        );
+        const tree = (yield* git(dir, ["write-tree"])).trim();
+        const dirty = yield* git(dir, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+        if (tree !== snapshot.candidateTreeSha || dirty)
+          return yield* new VerificationError({
+            code: "execution",
+            reasonCode: "candidate_incomplete",
+            message: "Verification checkout differs from the candidate.",
+          });
+        repoDirsByKey.set(snapshot.repoKey, dir);
+      }
+      return { rootDir, repoDirsByKey };
     }, Effect.mapError(failure));
   return VerificationWorkspaceMaterializer.of({
     prepareCheckWorkspace,
     resolveCheckCwd,
     registerRunCleanups,
+    registerServiceGroup,
     reclaimPendingCleanups,
   });
 });

@@ -126,6 +126,24 @@ export const VerificationCheckSpec = Schema.Struct({
   outputGuards: Schema.optionalKey(VerificationOutputGuards),
 });
 export type VerificationCheckSpec = typeof VerificationCheckSpec.Type;
+const PortOffset = boundedInt(0, 19);
+export const VerificationManagedServiceSpec = Schema.Struct({
+  id: CheckId.check(Schema.isPattern(/^[a-zA-Z0-9_]+$/)),
+  name: VerificationCheckSpec.fields.name,
+  repoKey: VerificationRepoKey,
+  command: VerificationCheckSpec.fields.command,
+  cwd: VerificationCheckSpec.fields.cwd,
+  readiness: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("tcp"), portOffset: PortOffset }),
+    Schema.Struct({
+      type: Schema.Literal("http"),
+      portOffset: PortOffset,
+      path: NonBlankString.check(Schema.isMaxLength(1024), Schema.isPattern(/^\/(?!\/)[^\s\\#]*$/)),
+    }),
+  ]),
+  startupTimeoutSeconds: boundedInt(5, 120),
+});
+export type VerificationManagedServiceSpec = typeof VerificationManagedServiceSpec.Type;
 export const VerificationBudget = Schema.Struct({
   maxAttempts: boundedInt(1, 20),
   attemptTimeoutMinutes: boundedInt(2, 60),
@@ -164,6 +182,9 @@ export const VerificationSpec = Schema.Struct({
     Schema.isMaxLength(32),
   ),
   checks: Schema.Array(VerificationCheckSpec).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+  services: Schema.optionalKey(
+    Schema.Array(VerificationManagedServiceSpec).check(Schema.isMaxLength(4)),
+  ),
   protectedPaths: Schema.Array(VerificationRepoPathRule).check(Schema.isMaxLength(64)),
   protectBaselineTests: Schema.Boolean,
   baselineTestPresetVersion: Schema.Literal(DEFAULT_BASELINE_TEST_PRESET_VERSION),
@@ -174,6 +195,7 @@ export type VerificationSpec = typeof VerificationSpec.Type;
 
 export const VerificationCheckResult = Schema.Struct({
   checkId: CheckId,
+  repoKey: Schema.optionalKey(Schema.NullOr(VerificationRepoKey)),
   skipped: Schema.optionalKey(Schema.Literal(true)),
   passed: Schema.Boolean,
   exitCode: Schema.NullOr(Schema.Int),
@@ -324,10 +346,20 @@ export const VerificationApprovedSpec = Schema.Struct({
 export type VerificationApprovedSpec = typeof VerificationApprovedSpec.Type;
 export const VerificationInspectProjectInput = Schema.Struct({ projectId: ProjectId });
 export type VerificationInspectProjectInput = typeof VerificationInspectProjectInput.Type;
+export const VerificationInspectedRepository = Schema.Struct({
+  ...Repository,
+  defaultBranch: Schema.NullOr(TrimmedNonEmptyString),
+  checkoutRootLabel: TrimmedNonEmptyString,
+  eligible: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+});
+export type VerificationInspectedRepository = typeof VerificationInspectedRepository.Type;
 export const VerificationInspectProjectResult = Schema.Struct({
   eligible: Schema.Boolean,
   reason: Schema.NullOr(Schema.String),
   repository: Schema.NullOr(VerificationRepoTarget),
+  repositories: Schema.optionalKey(Schema.Array(VerificationInspectedRepository)),
+  ineligibleRepositories: Schema.optionalKey(Schema.Array(VerificationInspectedRepository)),
   approvedSpecs: Schema.optionalKey(Schema.Array(VerificationApprovedSpec)),
 });
 export type VerificationInspectProjectResult = typeof VerificationInspectProjectResult.Type;

@@ -1002,11 +1002,26 @@ const make = Effect.gen(function* () {
             yield* setupTracker.stageStatus(threadId, "naming", "skipped");
           }
         });
+        const verificationRoots =
+          input.verificationRun && input.workspaceStrategy.type === "worktree"
+            ? input.workspaceStrategy.repositories
+            : undefined;
+        const config = workspaceThread.workspaceConfiguration;
         const prepared = yield* workspaceProvisioner.value
           .prepare({
             threadId,
             projectId: input.projectId,
-            config: workspaceThread.workspaceConfiguration,
+            config: verificationRoots
+              ? {
+                  ...config,
+                  roots: config.roots.map((root) => ({
+                    ...root,
+                    defaultSelected: verificationRoots.some(
+                      (repo) => path.resolve(repo.path) === path.resolve(root.sourcePath),
+                    ),
+                  })),
+                }
+              : config,
             scripts: project.scripts,
             strategy: input.workspaceStrategy,
             ...(childWorktree ? { childWorktree: true } : {}),
@@ -1295,6 +1310,9 @@ const make = Effect.gen(function* () {
           .plan({
             projectId: project.id,
             repositories: input.workspaceStrategy.repositories,
+            ...(input.verificationRun && input.workspaceStrategy.repositories
+              ? { verification: true }
+              : {}),
             // Nobody is there to choose repositories for a scheduled run.
             uncapped: input.initialMessage?.scheduledTaskId !== undefined,
             discoveredOptional: input.workspaceStrategy.discoveredOptional,

@@ -1,4 +1,5 @@
 import * as Option from "effect/Option";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as Verification from "../verification/VerificationService.ts";
 import * as Approvals from "../verification/VerificationCommandApprovals.ts";
 import * as Materializer from "../verification/VerificationWorkspaceMaterializer.ts";
@@ -8,7 +9,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProjectFile from "../project/T3ProjectFileLoader.ts";
 import * as SetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as RepositoryIdentity from "../project/RepositoryIdentityResolver.ts";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -5328,21 +5329,22 @@ it.effect(
     }).pipe(Effect.provide(layer), Effect.scoped);
   },
 );
-it.live(
-  "reworks false greens in isolation, rechecks the original baseline and retires stale evidence",
-  () =>
+describe("verification execution", () => {
+  const runVerificationFixture = (combined: boolean) => () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
-      const cwd = root + "/project";
-      const agent = root + "/executor";
+      const source = root + "/project";
+      const executor = root + "/executor";
+      const cwd = combined ? source + "/api" : source;
+      const agent = combined ? executor + "/api" : executor;
       const service = yield* WorkItems.WorkItemService;
       const store = yield* VerificationStore.VerificationStore;
       const projects = yield* ProjectStore.ProjectStoreV2;
       const project = yield* projects
         .get(projectId)
         .pipe(Effect.orDie, Effect.map(Option.getOrThrow));
-      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(cwd, { recursive: true });
       yield* verificationGit(cwd, ["init"]);
       yield* fs.writeFileString(cwd + "/old.test.ts", "original");
       yield* verificationGit(cwd, ["add", "."]);
@@ -5356,6 +5358,40 @@ it.live(
         "base",
       ]);
       yield* verificationGit(cwd, ["worktree", "add", "--detach", agent, "HEAD"]);
+      if (combined) {
+        yield* verificationGit(source, ["init", "web"]);
+        yield* fs.writeFileString(source + "/web/contract", "passed");
+        yield* verificationGit(source + "/web", ["add", "."]);
+        yield* verificationGit(source + "/web", [
+          "-c",
+          "user.name=test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "-m",
+          "base",
+        ]);
+        yield* verificationGit(source + "/web", [
+          "worktree",
+          "add",
+          "--detach",
+          executor + "/web",
+          "HEAD",
+        ]);
+        yield* (yield* TaskFolderStore.TaskFolderStore).put({
+          projectId,
+          root: executor,
+          projectRoot: source,
+          anchor: source,
+          projectPath: executor,
+          projectIsWorktree: false,
+          repositories: ["web", "api"].map((name) => ({
+            name,
+            repositoryPath: source + "/" + name,
+            worktreePath: executor + "/" + name,
+          })),
+        });
+      }
       const { item } = yield* create(service);
       let current = projection(ThreadId.make("placeholder"));
       const messages: string[] = [];
@@ -5365,7 +5401,7 @@ it.live(
       const scratch = (yield* ServerConfig.ServerConfig).baseDir + "/scratch";
       yield* fs.makeDirectory(scratch, { recursive: true });
       const multi = ProjectId.make("multi");
-      const plain = ProjectId.make("plain");
+
       const scratchId = ProjectId.make("scratch");
       const dependencies = Layer.mergeAll(
         Layer.succeed(ProjectStore.ProjectStoreV2, {
@@ -5374,7 +5410,7 @@ it.live(
             Effect.succeedSome({
               ...project,
               projectId: id,
-              workspaceRoot: id === scratchId ? scratch : id === plain ? root : cwd,
+              workspaceRoot: id === scratchId ? scratch : source,
               trackedFolders: id === multi ? [{ path: agent, name: "second" }] : [],
             }),
         }),
@@ -5400,7 +5436,7 @@ it.live(
                 ...base,
                 thread: {
                   ...base.thread,
-                  worktreePath: agent,
+                  worktreePath: executor,
                   verificationRun: input.verificationRun!,
                 },
                 runs: [],
@@ -5443,7 +5479,7 @@ it.live(
                     ordinalWithinScope: 1,
                     appRunOrdinal: 1,
                     ref: CheckpointRef.make("refs/test"),
-                    status: "ready",
+                    status: combined ? "missing" : "ready",
                     files: [],
                     capturedAt: DateTime.makeUnsafe(now),
                   },
@@ -5497,20 +5533,22 @@ it.live(
       );
       yield* Effect.gen(function* () {
         const verification = yield* Verification.VerificationService;
-        assert.deepEqual(yield* verification.inspectProject({ projectId }), {
-          eligible: true,
-          reason: null,
-          repository: { repoKey: ".", repoIdentity: { kind: "local", canonicalId: cwd + "/.git" } },
-        });
-        for (const [id, reason] of [
-          [multi, "single repository"],
-          [scratchId, "Scratch"],
-          [plain, "root of a Git repository"],
-        ] as const) {
-          const result = yield* verification.inspectProject({ projectId: id });
-          assert.isFalse(result.eligible);
-          assert.isNull(result.repository);
-          assert.include(result.reason, reason);
+        const inspection = yield* verification.inspectProject({ projectId });
+        assert.isTrue(inspection.eligible);
+        if (!combined) {
+          assert.deepEqual(inspection.repository, {
+            repoKey: ".",
+            repoIdentity: { kind: "local", canonicalId: cwd + "/.git" },
+          });
+          const shared = yield* verification.inspectProject({ projectId: multi });
+          assert.isNull(shared.repository);
+          assert.lengthOf(shared.repositories!, 2);
+          for (const [id, reason] of [[scratchId, "Scratch"]] as const) {
+            const result = yield* verification.inspectProject({ projectId: id });
+            assert.isFalse(result.eligible);
+            assert.isNull(result.repository);
+            assert.include(result.reason, reason);
+          }
         }
         const settled = Effect.fn("test.settled")(function* (runId: VerificationRunId) {
           return (yield* verification.subscribeRun({ runId }).pipe(
@@ -5521,6 +5559,125 @@ it.live(
             Effect.map(Option.getOrThrow),
           )).run;
         });
+        if (combined) {
+          assert.isNull(inspection.repository);
+          const repositories = inspection.repositories!.map(({ repoKey, repoIdentity }) => ({
+            repoKey,
+            repoIdentity,
+            readOnly: repoKey === "web",
+          }));
+          assert.sameMembers(
+            repositories.map((repo) => repo.repoKey),
+            ["api", "web"],
+          );
+          const spec = {
+            ...verificationInput(item, "combined").spec,
+            repositories,
+            checks: [
+              {
+                id: "unit-api",
+                repoKey: "api",
+                command: 'test -f new.test.ts && test -n "$T3_VERIFY_PORT_API"',
+              },
+              { id: "unit-web", repoKey: "web", command: "test -f contract" },
+              {
+                id: "contract",
+                repoKey: null,
+                command: `if test -f api/drift; then echo drift > "${executor}/web/contract"; fi; cmp web/contract api/new.test.ts`,
+              },
+              {
+                id: "e2e",
+                repoKey: null,
+                command: `node -e 'fetch("http://127.0.0.1:"+process.env.T3_VERIFY_PORT_API).then(r=>r.text()).then(t=>{if(t!=="passed")process.exit(1)})'`,
+              },
+            ].map((check) => ({ ...check, name: check.id, timeoutSeconds: 10 })),
+            services: [
+              {
+                id: "api",
+                name: "API",
+                repoKey: "api",
+                command: `node -e 'require("http").createServer((_,r)=>r.end(require("fs").readFileSync("new.test.ts"))).listen(+process.env.T3_VERIFY_PORT_API,"127.0.0.1")'`,
+                readiness: { type: "http" as const, portOffset: 2, path: "/health" },
+                startupTimeoutSeconds: 10,
+              },
+            ],
+          };
+          const started = yield* verification.start({
+            commandId: command("combined"),
+            workItemId: item.id,
+            specRevision: 1,
+            spec,
+            participant,
+          });
+          const result = yield* settled(started.run.id);
+          assert.deepEqual(
+            [result.status, result.latestReasonCode, result.pauseMessage],
+            ["passed", null, null],
+          );
+          const { attempts } = yield* verification.listAttempts({ runId: result.id });
+          assert.deepEqual(
+            attempts[0]!.checks.map((c) => [c.repoKey, c.passed, c.skipped ?? false]),
+            [
+              ["api", true, false],
+              ["web", true, false],
+              [null, false, false],
+              [null, false, true],
+            ],
+          );
+          assert.include(messages[1]!, "contract");
+          assert.deepEqual(attempts[1]!.changedPaths, [{ repoKey: "api", path: "new.test.ts" }]);
+          const review = yield* service.get(item.id);
+          assert.equal(review.status, "in_review");
+          yield* fs.writeFileString(executor + "/web/contract", "edited");
+          const accept = (current: WorkItem) =>
+            service.mutate({
+              ...createInput("accept-" + current.version),
+              type: "review",
+              id: item.id,
+              expectedVersion: current.version,
+              decision: "accept",
+              note: "done",
+            });
+          const drifted = yield* Effect.flip(accept(review));
+          assert.equal(drifted.code, "invalid_state");
+          assert.include(drifted.message, "web");
+          const again = yield* verification.reverify({
+            parentRunId: result.id,
+            commandId: command("readonly"),
+          });
+          const paused = yield* settled(again.run.id);
+          assert.equal(paused.latestReasonCode, "protected_path_changed");
+          assert.deepEqual(
+            (yield* verification.listAttempts({ runId: paused.id })).attempts[0]!.violatedPaths,
+            [{ repoKey: "web", path: "contract" }],
+          );
+          yield* fs.writeFileString(executor + "/web/contract", "passed");
+          yield* fs.writeFileString(agent + "/drift", "during checks");
+          yield* verification.resume({
+            runId: paused.id,
+            expectedVersion: paused.version,
+            action: "resume",
+          });
+          const interfered = yield* settled(paused.id);
+          assert.equal(interfered.latestReasonCode, "workspace_changed");
+          assert.include(interfered.pauseMessage, "web");
+          yield* fs.remove(agent + "/drift");
+          yield* fs.writeFileString(executor + "/web/contract", "passed");
+          yield* verification.resume({
+            runId: interfered.id,
+            expectedVersion: interfered.version,
+            action: "resume",
+          });
+          const passed = yield* settled(paused.id);
+          assert.equal(passed.status, "passed");
+          assert.equal(passed.baselineBundleSha, result.baselineBundleSha);
+          assert.equal((yield* accept(yield* service.get(item.id))).item.status, "done");
+          const sql = yield* SqlClient.SqlClient;
+          assert.isEmpty(
+            yield* sql`SELECT * FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind IN ('temp_check_dir','service_group')`,
+          );
+          return;
+        }
         const spec = {
           ...verificationInput(item, "loop").spec,
           repositories: [
@@ -5686,8 +5843,23 @@ it.live(
         assert.equal(paused.consecutiveCodeFailures, 0);
         assert.equal((yield* settled(stopping.id)).status, "cancelled");
       }).pipe(Effect.provide(Verification.layer.pipe(Layer.provide(dependencies))));
-    }).pipe(Effect.provide(Layer.merge(SetupTracker.layer, setup().layer)), Effect.scoped),
-);
+    }).pipe(
+      Effect.provide(
+        TaskFolderStore.layer.pipe(
+          Layer.provideMerge(Layer.merge(SetupTracker.layer, setup().layer)),
+        ),
+      ),
+      Effect.scoped,
+    );
+  it.live(
+    "reworks false greens in isolation, rechecks the original baseline and retires stale evidence",
+    runVerificationFixture(false),
+  );
+  it.live(
+    "reworks a combined repository contract, checks a managed HTTP service and blocks read-only drift before acceptance",
+    runVerificationFixture(true),
+  );
+});
 
 it.live(
   "protects reverify thread guard, pauses provider failures without rework loops, rotates preparing resume threads, and surfaces revocable approvals",

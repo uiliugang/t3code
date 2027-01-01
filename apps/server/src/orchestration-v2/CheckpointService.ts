@@ -1902,13 +1902,14 @@ export const layer: Layer.Layer<
         );
       const result = snapshot[0];
       if (!result || result.captureIncomplete) return yield* incomplete();
-      const nested = yield* residualNestedRepositories(cwd).pipe(
+      const nested = yield* residualNestedRepositories(cwd, { restrictSymlinks: true }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.mapError(unavailable),
       );
       if (
         nested.length > 0 ||
+        (yield* hasVerificationGitlink(cwd, ["ls-files", "--stage", "-z"])) ||
         (yield* hasVerificationGitlink(cwd, ["ls-tree", "-r", "-z", result.tree]))
       )
         return yield* incomplete();
@@ -1931,6 +1932,8 @@ export const layer: Layer.Layer<
           !repositories.length ||
           repositories.length > 32 ||
           new Set(repositories.map((repo) => repo.repoKey)).size !== repositories.length ||
+          new Set(repositories.map((repo) => repo.identity.commonDir)).size !==
+            repositories.length ||
           !Number.isSafeInteger(sequence) ||
           sequence < 0 ||
           (baseline && baseline.repoSnapshots.length !== repositories.length)
@@ -2009,6 +2012,12 @@ export const layer: Layer.Layer<
           Effect.gen(function* () {
             const missing = new Map(manifest.repoSnapshots.map((repo) => [repo.repoKey, repo]));
             const drifted = new Set<string>();
+            if (
+              missing.size !== manifest.repoSnapshots.length ||
+              new Set(repositories.map((repo) => repo.identity.commonDir)).size !==
+                repositories.length
+            )
+              return yield* incomplete();
             for (const repo of repositories) {
               const expected = missing.get(repo.repoKey);
               missing.delete(repo.repoKey);

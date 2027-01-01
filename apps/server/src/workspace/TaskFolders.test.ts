@@ -130,6 +130,44 @@ const withState = <A, E>(
   return test(state).pipe(Effect.provide(layerFor(state, policy)), Effect.scoped);
 };
 
+it.live(
+  "requires every selected verification checkout and never links shared files from a plain project",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository } = yield* fixture;
+        const project = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        const web = yield* repository("shop/web");
+        const unborn = path.join(project, "unborn");
+        yield* run(project, "init", "unborn");
+        yield* fileSystem.writeFileString(path.join(project, "shared.txt"), "shared");
+        state.workspaceRoot = project;
+        state.trackedFolders = tracked(api, web, unborn);
+        const folders = yield* TaskFolders.TaskFolders;
+        const plan = (...paths: string[]) =>
+          folders.plan({
+            projectId,
+            verification: true,
+            repositories: paths.map((path) => ({ path })),
+          });
+        assert.isTrue(yield* Effect.isFailure(plan(api, unborn)));
+        const { taskFolder } = yield* folders.create({
+          plan: (yield* plan(api, web))!,
+          branch: "verify",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        assert.sameMembers(
+          taskFolder.repositories.map((repo) => repo.name),
+          ["api", "web"],
+        );
+        assert.sameMembers(yield* fileSystem.readDirectory(taskFolder.projectPath), ["api", "web"]);
+      }),
+    ),
+);
+
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>
     Effect.gen(function* () {

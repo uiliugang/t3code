@@ -269,6 +269,41 @@ it("binds checks and protection to the inspected repository and rejects unsafe c
     ).toBeNull();
 });
 
+it("round-trips approved combined checks, service commands and per-repository protections without retargeting them", () => {
+  const repositories = ["api", "web"].map((repoKey) => ({
+    repoKey,
+    readOnly: repoKey === "web",
+    repoIdentity: { kind: "local" as const, canonicalId: repoKey },
+  }));
+  const draft = verificationDefaults("Tests");
+  const check = { ...draft.checks[0]!, command: "test --all", repoKey: "web" };
+  const spec = buildVerificationSpec(repositories, {
+    ...draft,
+    checks: [check, { ...check, id: "contract", repoKey: null }],
+    services: [
+      {
+        rowKey: "row",
+        id: "api",
+        name: "API",
+        repoKey: "api",
+        command: "start",
+        readiness: { type: "tcp", portOffset: 1 },
+        startupTimeoutSeconds: 30,
+      },
+    ],
+    protectedPaths: "shared",
+    repositoryPatterns: new Map([["api", "specific"]]),
+  });
+  expect(spec?.protectedPaths).toEqual([
+    { repoKey: "api", pattern: "shared" },
+    { repoKey: "api", pattern: "specific" },
+  ]);
+  const restored = verificationDraftFromSpec(spec!);
+  expect(buildVerificationSpec(repositories, restored)).toEqual(spec);
+  expect(buildVerificationSpec([repositories[0]!], restored)).toBeNull();
+  expect(buildVerificationSpec([repositories[1]!], restored)).toBeNull();
+});
+
 it("rechecks the original evidence after a failed retry but never accepts stale, paused or superseded work", () => {
   const runId = VerificationRunId.make("passed");
   const attemptId = VerificationAttemptId.make("verified");

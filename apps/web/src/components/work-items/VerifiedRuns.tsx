@@ -17,6 +17,7 @@ import {
   verificationReason,
   verificationReview,
   verificationCheckStatus,
+  verificationRepositoryGroups,
 } from "@t3tools/client-runtime/work-item";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT, useMessages } from "gt-react";
@@ -67,7 +68,10 @@ export function VerifiedRuns({
               </p>
               {evidence.manifest.repoSnapshots.map((repo) => (
                 <p data-privacy="title" key={repo.repoKey}>
-                  <code>{repo.checkpointRef}</code>
+                  <strong>{repo.repoKey}</strong> · {gt`Baseline`}{" "}
+                  <code>{repo.baselineTreeSha.slice(0, 8)}</code> → {gt`Candidate`}{" "}
+                  <code>{repo.candidateTreeSha.slice(0, 8)}</code>
+                  <code className="block text-muted-foreground">{repo.checkpointRef}</code>
                 </p>
               ))}
             </div>
@@ -217,48 +221,59 @@ function RunDetails({
             {gt`Attempt ${{ number: attempt.sequence }}`}{" "}
             {attempt.reasonCode ? m(verificationReason[attempt.reasonCode]) : null}
           </p>
-          {attempt.checks.map((check) => (
-            <div key={check.checkId}>
-              <div className="flex flex-wrap items-center gap-2">
-                <span data-privacy="message" className="break-all">
-                  {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ??
-                    check.checkId}
-                </span>
-                <span
-                  className={
-                    check.passed
-                      ? "text-success"
-                      : check.skipped
-                        ? "text-muted-foreground"
-                        : "text-destructive"
-                  }
-                >
-                  {m(verificationCheckStatus(check))}
-                </span>
-              </div>
-              {!check.skipped ? (
-                <CheckLog environmentId={environmentId} attemptId={attempt.id} check={check} />
+          {verificationRepositoryGroups(attempt, run?.frozenSpec).map((group) => (
+            <div className="space-y-1 py-1" key={group.repoKey ?? ""}>
+              <p className="break-all font-medium" data-privacy="project">
+                {group.repoKey ?? gt`Combined root`}
+                {group.snapshot ? (
+                  <code className="ml-2 text-muted-foreground">
+                    {group.snapshot.baselineTreeSha.slice(0, 8)} →{" "}
+                    {group.snapshot.candidateTreeSha.slice(0, 8)}
+                  </code>
+                ) : null}
+              </p>
+              {group.checks.map((check) => (
+                <div key={check.checkId}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span data-privacy="message" className="break-all">
+                      {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ??
+                        check.checkId}
+                    </span>
+                    <span
+                      className={
+                        check.passed
+                          ? "text-success"
+                          : check.skipped
+                            ? "text-muted-foreground"
+                            : "text-destructive"
+                      }
+                    >
+                      {m(verificationCheckStatus(check))}
+                    </span>
+                  </div>
+                  {!check.skipped ? (
+                    <CheckLog environmentId={environmentId} attemptId={attempt.id} check={check} />
+                  ) : null}
+                </div>
+              ))}
+              {group.violatedPaths.length ? (
+                <p className="break-all text-destructive">
+                  {gt`Protected paths changed`}{" "}
+                  <span data-privacy="message">{group.violatedPaths.join(", ")}</span>
+                </p>
+              ) : null}
+              {group.changedPaths.length ? (
+                <details>
+                  <summary className="cursor-pointer">
+                    {gt`Changed paths`} ({group.changedPaths.length})
+                  </summary>
+                  <pre data-privacy="message" className="max-h-40 overflow-auto">
+                    {group.changedPaths.join("\n")}
+                  </pre>
+                </details>
               ) : null}
             </div>
           ))}
-          {attempt.violatedPaths.length ? (
-            <p className="break-all text-destructive">
-              {gt`Protected paths changed`}{" "}
-              <span data-privacy="message">
-                {attempt.violatedPaths.map((entry) => entry.path).join(", ")}
-              </span>
-            </p>
-          ) : null}
-          {attempt.changedPaths.length ? (
-            <details>
-              <summary className="cursor-pointer">
-                {gt`Changed paths`} ({attempt.changedPaths.length})
-              </summary>
-              <pre data-privacy="message" className="max-h-40 overflow-auto">
-                {attempt.changedPaths.map((entry) => entry.path).join("\n")}
-              </pre>
-            </details>
-          ) : null}
         </div>
       ))}
     </div>
