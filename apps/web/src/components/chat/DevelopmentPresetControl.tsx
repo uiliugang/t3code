@@ -1,0 +1,595 @@
+import { countPreparingComposerImages } from "./preparingComposerImages";
+import { randomUUID } from "../../lib/utils";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useGT, useMessages } from "gt-react";
+import { LayersIcon } from "lucide-react";
+import {
+  DevelopmentPresets,
+  capturePreset,
+  presetFields,
+  presetIssues,
+  presetNameIssue,
+  presetNeedsConfirmation,
+  presetProjectKey,
+  presetSelection,
+  presetAccessLabel,
+  type DevelopmentPreset,
+} from "@t3tools/client-runtime/development-presets";
+import { isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSourceControlWriteScope,
+  type EnvironmentId,
+  type ModelSelection,
+  type ProjectId,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+} from "@t3tools/contracts";
+import {
+  composerTargetKey,
+  composerDraftHasUserContent,
+  useComposerDraftStore,
+  type DraftId,
+} from "../../composerDraftStore";
+import {
+  useDevelopmentPresets,
+  developmentPresetsEnabled,
+} from "../../hooks/useDevelopmentPresets";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useClientSettings } from "../../hooks/useSettings";
+import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
+import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
+import { useComposerEffectiveSkills } from "../../hooks/useComposerEffectiveSkills";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { useProject } from "../../state/entities";
+import {
+  useEnvironment,
+  useEnvironmentProviders,
+  usePrimaryEnvironmentId,
+  useEnvironments,
+} from "../../state/environments";
+import { useEnvironmentScope, useEnvironmentSessionId } from "../../state/session";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogPopup,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogPanel,
+  DialogFooter,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
+import { Select, SelectTrigger, SelectItem, SelectPopup } from "../ui/select";
+import { Checkbox } from "../ui/checkbox";
+import { ComposerControl } from "./ComposerControl";
+import {
+  applyDraftPreset,
+  checkPresetWorkspace,
+  presetBoundContext,
+  restoreDraftPresets,
+} from "./developmentPresetDraft";
+
+interface Source {
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
+  draftId: DraftId | null;
+  selection: ModelSelection;
+  runtimeMode: RuntimeMode;
+  interactionMode: ProviderInteractionMode;
+  worktree: boolean;
+  disabled: boolean;
+  multiple: boolean;
+}
+
+export function DevelopmentPresetControl(props: Source) {
+  const [enabled] = useDevelopmentPresets();
+  const applied = useComposerDraftStore((s) =>
+    props.draftId ? s.getDraftSession(props.draftId)?.preset : undefined,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- another tab can disable the experiment while a draft is open
+  useLayoutEffect(() => {
+    if (!enabled && applied) restoreDraftPresets();
+  }, [enabled, applied]);
+  return enabled ? <PresetTrigger key={props.draftId ?? props.projectId} {...props} /> : null;
+}
+
+function PresetTrigger(props: Source) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const host = usePrimaryEnvironmentId() ?? props.environmentId;
+  const sessionId = useEnvironmentSessionId(host);
+  const owner = JSON.stringify([host, sessionId]);
+  const applied = useComposerDraftStore((s) =>
+    props.draftId ? s.getDraftSession(props.draftId)?.preset : undefined,
+  );
+  const label = props.draftId ? gt`Choose preset` : gt`Save as preset`;
+  return (
+    <>
+      <ComposerControl
+        type="button"
+        size="xs"
+        data-composer-shortcut={props.draftId ? "composer.preset" : undefined}
+        disabled={props.disabled}
+        aria-label={label}
+        title={label}
+        onClick={() => setOpen(true)}
+      >
+        <LayersIcon />
+        <span data-privacy="title" className="hidden max-w-28 truncate sm:inline">
+          {applied?.owner === owner
+            ? applied.interactionMode === "plan"
+              ? `${applied.name} · ${gt`Plan`}`
+              : applied.name
+            : props.draftId
+              ? gt`Presets`
+              : gt`Save as preset`}
+        </span>
+      </ComposerControl>
+      {open ? (
+        <Dialog open onOpenChange={setOpen}>
+          <DialogPopup>
+            {sessionId ? (
+              <PresetPicker key={owner} {...props} owner={owner} close={() => setOpen(false)} />
+            ) : (
+              <DialogHeader>
+                <DialogTitle>{label}</DialogTitle>
+                <DialogDescription>{gt`Connect to verify your identity before opening personal presets.`}</DialogDescription>
+              </DialogHeader>
+            )}
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+    </>
+  );
+}
+
+function PresetPicker(props: Source & { owner: string; close: () => void }) {
+  const gt = useGT();
+  const m = useMessages();
+  const { draftId, environmentId, projectId, selection, owner } = props;
+  const [presets, save] = useLocalStorage(
+    `t3code:development-presets:${owner}`,
+    [],
+    DevelopmentPresets,
+  );
+  const project = useProject(scopeProjectRef(environmentId, projectId));
+  const session = useComposerDraftStore((store) =>
+    draftId ? store.getDraftSession(draftId) : null,
+  );
+  const draft = useComposerDraftStore((store) =>
+    draftId ? store.getComposerDraft(draftId) : null,
+  );
+  const environments = useLogicalProjectEnvironments(
+    project,
+    false,
+    true,
+    session?.selectedProjectIds,
+  );
+  const { environments: hosts } = useEnvironments();
+  const allProviders = useEnvironmentProviders();
+  const current = allProviders
+    .get(environmentId)
+    ?.find((p) => p.instanceId === selection.instanceId);
+  const source = capturePreset({
+    id: "",
+    environmentId: session?.environmentSelection === "auto" ? null : environmentId,
+    selection,
+    model: current?.models.find((model) => model.slug === selection.model),
+    runtimeMode: props.runtimeMode,
+    interactionMode: session?.interactionMode ?? props.interactionMode,
+    workspace: session?.envMode ?? (props.worktree ? "worktree" : "local"),
+    newWorktreeBase:
+      session?.envMode === "worktree" && !session.worktreePath ? session.branch : null,
+    startFromOrigin: session?.startFromOrigin ?? false,
+  });
+  const projectKey = presetProjectKey(environmentId, projectId);
+  const visible = presets.filter((item) => item.project === null || item.project === projectKey);
+  const [editor, setEditor] = useState<{ preset: DevelopmentPreset; apply: boolean } | null>(null);
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [errors, setErrors] = useState<readonly string[]>([]);
+  const [search, setSearch] = useState("");
+  const currentRequest = useRef<object | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- late workspace reads must not write after a dialog closes or switches drafts
+  useLayoutEffect(
+    () => () => {
+      currentRequest.current = null;
+    },
+    [],
+  );
+  const preset = editor?.preset ?? source;
+  const weights = useClientSettings((s) => s.loadBalancingWeights);
+  const candidates =
+    editor && !preset.environmentId
+      ? environments
+          .filter(
+            (env) =>
+              env.projectId &&
+              hosts.some(
+                (h) => h.environmentId === env.environmentId && h.connection.phase === "connected",
+              ) &&
+              (weights[env.environmentId] ?? 50) > 0,
+          )
+          .map((e) => e.environmentId)
+      : [];
+  const balanced = useLoadBalancedEnvironment(candidates, weights);
+  const targetId =
+    preset.environmentId ??
+    (candidates.length === 1 ? candidates[0] : balanced.environmentId) ??
+    null;
+  const target = environments.find((env) => env.environmentId === targetId);
+  const ref = target?.projectId ? scopeProjectRef(target.environmentId, target.projectId) : null;
+  const destination = useProject(ref);
+  const targetSession = useEnvironmentSessionId(targetId);
+  const host = useEnvironment(targetId);
+  const config = host?.serverConfig;
+  const providers = targetId ? (allProviders.get(targetId) ?? []) : [];
+  const provider = providers.find((p) => p.instanceId === preset.instanceId);
+  const model = provider?.models.find((model) => model.slug === preset.model);
+  const skills = useComposerEffectiveSkills({
+    environmentId: targetId ?? environmentId,
+    providerStatus: provider,
+    cwd: destination?.workspaceRoot,
+    activeProjectId: destination?.id ?? null,
+    activeThreadShell: null,
+    draftId,
+    serverSettings: config?.settings,
+  });
+  const canOperate = useEnvironmentScope(targetId, AuthOrchestrationOperateScope);
+  const canWrite = useEnvironmentScope(targetId, AuthSourceControlWriteScope);
+  const issues = presetIssues(
+    preset,
+    {
+      connected: host?.connection.phase === "connected",
+      projectId: destination?.id ?? null,
+      settings: config?.settings,
+      policy: config?.managedPolicy,
+      provider,
+      skills,
+      canOperate,
+      canWrite,
+    },
+    m,
+  );
+  const bound = presetBoundContext(draft);
+  if (editor?.apply && targetId !== environmentId && bound.length)
+    issues.push(
+      gt`Remove these attachments or references before moving the draft: ${{ names: bound.join(", ") }}`,
+    );
+  if (editor?.apply && (session?.selectedProjectIds?.length || session?.checkoutPullRequest))
+    issues.push(gt`Choose a single project without a pending checkout before applying a preset.`);
+  if (editor?.apply && !targetSession)
+    issues.push(gt`Connect to verify your identity before opening personal presets.`);
+  const needsConfirmation =
+    editor?.apply &&
+    presetNeedsConfirmation(
+      props.runtimeMode,
+      preset.runtimeMode,
+      targetId !== environmentId ||
+        selection.instanceId !== preset.instanceId ||
+        (!!session?.preset &&
+          (session.preset.environmentId !== targetId ||
+            session.preset.targetSession !== targetSession ||
+            session.preset.instanceId !== preset.instanceId ||
+            presetNeedsConfirmation(session.preset.runtimeMode, preset.runtimeMode, false))),
+    );
+  const confirmation = JSON.stringify([
+    targetId,
+    targetSession,
+    target?.projectId,
+    preset.instanceId,
+    props.runtimeMode,
+    preset.runtimeMode,
+  ]);
+  const readLatest = useStableCallback(() => ({ confirmation, issues, disabled: props.disabled }));
+  const choose = (next: typeof editor) => {
+    currentRequest.current = null;
+    setConfirmed(null);
+    setEditor(next);
+    setErrors([]);
+    setSearch("");
+    setPending(false);
+  };
+  const update = (patch: Partial<DevelopmentPreset>) => {
+    if (!editor) return;
+    currentRequest.current = null;
+    setConfirmed(null);
+    setPending(false);
+    setErrors([]);
+    setEditor({ ...editor, preset: { ...preset, ...patch } });
+  };
+  const scope = (item: DevelopmentPreset) =>
+    item.project === null ? gt`Personal` : (project?.title ?? projectId);
+  const submit = async () => {
+    if (!editor || pending || props.disabled || !developmentPresetsEnabled()) return;
+    if (!editor.apply) {
+      const problem = presetNameIssue(preset, presets, m);
+      if (problem) {
+        setErrors([problem]);
+        return;
+      }
+      const item = { ...preset, name: preset.name.trim(), branch: preset.branch.trim() };
+      if (!item.model || (item.workspace === "worktree" && !item.branch)) {
+        setErrors([gt`Choose a model and complete the workspace settings.`]);
+        return;
+      }
+      save((items) => [...items.filter((old) => old.id !== item.id), item]);
+      choose(null);
+      return;
+    }
+    if (
+      !targetSession ||
+      !draftId ||
+      !session ||
+      session.promotedTo ||
+      !ref ||
+      !destination ||
+      issues.length ||
+      (needsConfirmation && confirmed !== confirmation)
+    )
+      return;
+    const request = {};
+    currentRequest.current = request;
+    setPending(true);
+    const problems = await checkPresetWorkspace(preset, ref, destination.workspaceRoot, m);
+    if (currentRequest.current !== request) return;
+    setPending(false);
+    const latest = readLatest();
+    const store = useComposerDraftStore.getState();
+    if (
+      latest.confirmation !== confirmation ||
+      latest.issues.length ||
+      latest.disabled ||
+      countPreparingComposerImages(composerTargetKey(draftId)) > 0 ||
+      store.getDraftSession(draftId) !== session ||
+      store.getComposerDraft(draftId) !== draft
+    ) {
+      setErrors([gt`The draft or target changed. Review the preset before sending.`]);
+      return;
+    }
+    if (problems.length) {
+      setErrors(problems);
+      return;
+    }
+    applyDraftPreset(
+      draftId,
+      owner,
+      ref,
+      preset,
+      presetSelection(preset, model),
+      selection,
+      props.runtimeMode,
+      targetSession,
+    );
+    props.close();
+  };
+  const title = editor?.apply
+    ? gt`Apply preset`
+    : editor
+      ? gt`Save preset`
+      : gt`Development presets`;
+  const existing = presets.find((item) => item.id === preset.id);
+  const options = presetFields(preset, environments, providers, m);
+  const blocked =
+    editor?.apply && (issues.length > 0 || (needsConfirmation && confirmed !== confirmation));
+  const hasContent = composerDraftHasUserContent(draft) || Boolean(draft?.prompt);
+  const available = skills
+    .filter(isProviderSkillUserInvocable)
+    .map((s) => s.name)
+    .filter(
+      (name) => !preset.skills.includes(name) && name.toLowerCase().includes(search.toLowerCase()),
+    );
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{title}</DialogTitle>
+        <DialogDescription data-privacy="title">
+          {existing
+            ? `${existing.name} · ${scope(existing)}`
+            : gt`Personal presets are saved on this device. Applying a preset does not send a message.`}
+        </DialogDescription>
+      </DialogHeader>
+      <DialogPanel>
+        {!editor ? (
+          <div className="grid gap-3">
+            {session?.preset && draftId ? (
+              <Button
+                variant="outline"
+                onClick={() =>
+                  choose({ apply: true, preset: { ...source, name: session.preset?.name ?? "" } })
+                }
+              >{gt`Review preset settings`}</Button>
+            ) : null}
+            {visible.map((item) => (
+              <div key={item.id} className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => choose({ preset: item, apply: !!draftId })}
+                  >
+                    <span data-privacy="title" className="truncate">
+                      {item.name}
+                    </span>
+                  </Button>
+                  <p data-privacy="project" className="truncate px-2 text-xs text-muted-foreground">
+                    {scope(item)} · {item.model}
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => choose({ preset: item, apply: false })}
+                >{gt`Edit`}</Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => save((items) => items.filter((old) => old.id !== item.id))}
+                >{gt`Delete`}</Button>
+              </div>
+            ))}
+            <Button
+              variant="outline"
+              onClick={() =>
+                choose({
+                  preset: {
+                    ...source,
+                    id: randomUUID(),
+                    ...(props.multiple ? { model: "", effort: null } : {}),
+                  },
+                  apply: false,
+                })
+              }
+            >{gt`Save current settings as a preset`}</Button>
+          </div>
+        ) : (
+          <div className="grid gap-4 text-sm">
+            {!editor.apply ? (
+              <div className="grid gap-2">
+                <label data-privacy="title">
+                  {gt`Name`}
+                  <Input
+                    value={preset.name}
+                    onChange={(event) => update({ name: event.target.value })}
+                  />
+                </label>
+                <label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={preset.project !== null}
+                    onCheckedChange={(value) => update({ project: value ? projectKey : null })}
+                  />
+                  <span data-privacy="project">{gt`Only in ${{ project: project?.title ?? projectId }}`}</span>
+                </label>
+              </div>
+            ) : null}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {options.map((field) => (
+                <div key={field.label} className="grid min-w-0 gap-1">
+                  <span className="text-xs text-muted-foreground">{field.label}</span>
+                  <Select
+                    value={field.value}
+                    onValueChange={(value) => {
+                      if (value !== null) update(field.change(value));
+                    }}
+                  >
+                    <SelectTrigger aria-label={field.label}>
+                      <span data-privacy="project" className="truncate">
+                        {field.options.find((o) => o.id === field.value)?.label ??
+                          (field.value || gt`Choose…`)}
+                      </span>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {field.options.map((option) => (
+                        <SelectItem key={option.id} value={option.id}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              ))}
+            </div>
+            {preset.workspace === "worktree" ? (
+              <label data-privacy="title">
+                {gt`Base branch`}
+                <Input value={preset.branch} onChange={(e) => update({ branch: e.target.value })} />
+              </label>
+            ) : (
+              <p className="text-xs text-muted-foreground">{gt`Base branch does not apply to the current checkout.`}</p>
+            )}
+            <div className="grid gap-2">
+              <span>{gt`Skills`}</span>
+              <div className="flex flex-wrap gap-1">
+                {preset.skills.map((name) => (
+                  <Button
+                    key={name}
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => update({ skills: preset.skills.filter((s) => s !== name) })}
+                  >
+                    {name} ×
+                  </Button>
+                ))}
+              </div>
+              <Input
+                placeholder={gt`Find skills`}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto">
+                {available.slice(0, 40).map((name) => (
+                  <Button
+                    key={name}
+                    size="xs"
+                    variant="outline"
+                    onClick={() => update({ skills: [...preset.skills, name] })}
+                  >
+                    + {name}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <label data-privacy="message">
+              {gt`Prefill prompt`}
+              <Textarea
+                rows={4}
+                value={preset.prompt}
+                onChange={(e) => update({ prompt: e.target.value })}
+              />
+            </label>
+            {editor.apply && preset.prompt ? (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span>
+                  {hasContent
+                    ? gt`Your draft will be kept. The preset prompt will be skipped.`
+                    : gt`The prompt will fill the empty draft.`}
+                </span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void navigator.clipboard.writeText(preset.prompt)}
+                >{gt`Copy prompt`}</Button>
+              </div>
+            ) : null}
+            <div className="grid gap-1 rounded-lg bg-muted p-3 text-xs">
+              <strong data-privacy="project">
+                {target?.label ?? targetId ?? gt`Automatic`} · {preset.instanceId}
+              </strong>
+              <span>
+                {props.runtimeMode} → {preset.runtimeMode}
+              </span>
+              <span>{presetAccessLabel(preset.runtimeMode, m)}</span>
+              {needsConfirmation && !issues.length ? (
+                <label className="mt-1 flex items-center gap-2">
+                  <Checkbox
+                    checked={confirmed === confirmation}
+                    onCheckedChange={(v) => setConfirmed(v ? confirmation : null)}
+                  />
+                  {gt`I approve these permissions for this draft.`}
+                </label>
+              ) : null}
+              {[...issues, ...errors].map((issue) => (
+                <p key={issue} role="alert" data-privacy="message" className="text-destructive">
+                  {issue}
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
+      </DialogPanel>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => (editor ? choose(null) : props.close())}>
+          {editor ? gt`Back` : gt`Cancel`}
+        </Button>
+        {editor ? (
+          <Button disabled={pending || blocked || props.disabled} onClick={() => void submit()}>
+            {pending ? gt`Checking…` : editor.apply ? gt`Apply` : gt`Save`}
+          </Button>
+        ) : null}
+      </DialogFooter>
+    </>
+  );
+}

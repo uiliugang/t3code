@@ -1,3 +1,4 @@
+import { MobileDevelopmentPresets } from "./MobileDevelopmentPresets";
 import { useComposerPrediction } from "./useComposerPrediction";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { Button } from "../../components/ui/Button";
@@ -1370,6 +1371,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 >
                   {compactControl}
                   {modelControl}
+                  {props.isDraft ? (
+                    <MobileDevelopmentPresets disabled={isSubmissionLocked} />
+                  ) : null}
                 </Animated.View>
                 <ComposerDictationButton
                   size={usesLargeControls ? "large" : "regular"}

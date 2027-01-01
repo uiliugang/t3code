@@ -1,4 +1,10 @@
 import {
+  AppliedPreset,
+  restorePresetText,
+  retainsPresetModel,
+} from "@t3tools/client-runtime/development-presets";
+import { isRuntimeModeAbove } from "@t3tools/contracts";
+import {
   type AttachmentAddition,
   insertInAddedOrder,
 } from "@t3tools/client-runtime/state/attachments";
@@ -551,6 +557,7 @@ export class ComposerDraftPersistenceError extends Schema.TaggedError<
 const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError);
 
 export interface ComposerDraft {
+  readonly preset?: typeof MobileDraftPreset.Type;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -666,7 +673,18 @@ const PersistedComposerContextSchema = Schema.Struct({
   records: ForwardCompatibleArray(ComposerContextRecord),
 });
 
+const MobileDraftPreset = Schema.Struct({
+  ...AppliedPreset.fields,
+  previous: Schema.Struct({
+    modelSelection: Schema.optional(ModelSelectionSchema),
+    runtimeMode: Schema.optional(RuntimeModeSchema),
+    interactionMode: Schema.optional(ProviderInteractionModeSchema),
+    workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
+    project: Schema.optional(ComposerDraftProjectSchema),
+  }),
+});
 const ComposerDraftSchema = Schema.Struct({
+  preset: Schema.optional(MobileDraftPreset),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -1940,6 +1958,46 @@ export function setComposerDraftAttachmentUpload(
   return previous !== undefined;
 }
 
+export function applyMobilePresetDraft(key: string, source: ComposerDraft, next: ComposerDraft) {
+  updateComposerDrafts((current) =>
+    current[key] === source ? withComposerDraft(current, key, next) : current,
+  );
+}
+
+export function restoreMobilePresetDrafts() {
+  updateComposerDrafts((current) => {
+    let next = current;
+    for (const [key, draft] of Object.entries(current)) {
+      if (!draft.preset) continue;
+      const { preset, ...rest } = draft;
+      const before = preset.previous;
+      const canRestore =
+        before.project?.environmentId === draft.project?.environmentId ||
+        (!draft.attachments.length &&
+          !draft.context?.records.length &&
+          !pastedSecretReferenceFiles(draft.text).length);
+      const mode = draft.runtimeMode ?? preset.runtimeMode;
+      const runtimeMode =
+        !before.runtimeMode || isRuntimeModeAbove(before.runtimeMode, mode)
+          ? "approval-required"
+          : before.runtimeMode;
+      next = withComposerDraft(next, key, {
+        ...rest,
+        ...(canRestore ? before : {}),
+        text: restorePresetText(draft.text, preset.insertedSkills),
+        ...(canRestore &&
+        before.project?.environmentId === draft.project?.environmentId &&
+        draft.modelSelection &&
+        !retainsPresetModel(preset, draft.modelSelection)
+          ? { modelSelection: draft.modelSelection }
+          : {}),
+        runtimeMode,
+        interactionMode: before.interactionMode ?? "default",
+      });
+    }
+    return next;
+  });
+}
 export function updateComposerDraftSettings(
   draftKey: string,
   settings: Partial<ComposerDraftSettingsUpdate>,
@@ -2063,6 +2121,7 @@ export function clearComposerDraftContentState(
     return current;
   }
   const {
+    preset: _preset,
     importedShareIds: _importedShareIds,
     context: _context,
     modelSelection,
@@ -2226,6 +2285,7 @@ export async function mergeComposerDraftContent(
 
 export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): boolean {
   return (
+    a.preset === b.preset &&
     a.text === b.text &&
     a.attachments === b.attachments &&
     a.context === b.context &&

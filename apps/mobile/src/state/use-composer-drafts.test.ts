@@ -202,6 +202,8 @@ import {
   subscribeComposerDraftModelReconciliation,
   clearComposerDraftsEnvironment,
   composerDraftsAtom,
+  applyMobilePresetDraft,
+  restoreMobilePresetDrafts,
   composerDraftHasUserContent,
   threadDraftEntries,
   composerCloudDraftsAtom,
@@ -364,6 +366,51 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("rejects a stale preset check and restores an unsent draft without granting access or losing manual edits", () => {
+    const environmentId = EnvironmentId.make("E1");
+    const projectId = ProjectId.make("P");
+    const instanceId = ProviderInstanceId.make("A");
+    const project = { environmentId, projectId, createdAt: "2026-01-01T00:00:00.000Z" };
+    const before = { project, text: "old", attachments: [], runtimeMode: "full-access" as const };
+    const edited = { ...before, text: "changed" };
+    appAtomRegistry.set(composerDraftsAtom, { draft: edited });
+    applyMobilePresetDraft("draft", before, { ...before, text: "replacement" });
+    expect(appAtomRegistry.get(composerDraftsAtom).draft).toEqual(edited);
+    const selection = {
+      instanceId,
+      model: "M",
+      options: [{ id: "reasoningEffort", value: "low" }],
+    };
+    applyMobilePresetDraft("draft", edited, {
+      ...edited,
+      text: "changed $K3 $K1 $K2",
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      preset: {
+        name: "review",
+        owner: "me",
+        targetSession: "session",
+        environmentId,
+        projectId,
+        instanceId,
+        model: "M",
+        effort: "high",
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        skills: ["K1", "K2"],
+        insertedSkills: ["K1", "K2"],
+        previous: { project, runtimeMode: "full-access", interactionMode: "default" },
+      },
+    });
+    restoreMobilePresetDrafts();
+    const draft = appAtomRegistry.get(composerDraftsAtom).draft;
+    expect(draft?.preset).toBeUndefined();
+    expect(draft?.text.trim()).toBe("changed $K3");
+    expect(draft?.modelSelection).toEqual(selection);
+    expect(draft?.interactionMode).toBe("default");
+    expect(draft?.runtimeMode).toBe("approval-required");
+  });
   it("finds unsent queued edits only for their own thread", () => {
     const drafts = {
       "env:thread~queued-edit~run": DRAFT,

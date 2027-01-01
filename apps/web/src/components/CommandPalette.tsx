@@ -302,6 +302,7 @@ import { CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
+import { useDevelopmentPresets } from "../hooks/useDevelopmentPresets";
 import { useComposerHandleContext } from "../composerHandleContext";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { projectHasReadyProvider } from "@t3tools/client-runtime/state/new-thread-project";
@@ -495,6 +496,8 @@ function OpenCommandPaletteDialog(props: {
     highlightClearedRef.current = true;
     setHighlightedItemValue(null);
   }
+  const [presetsEnabled] = useDevelopmentPresets();
+  const presetComposer = useComposerHandleContext();
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const privacyModeEnabled = usePrivacyModeEnabled();
   const sidebarGroupBy = useClientSettings((settings) => settings.sidebarGroupBy);
@@ -1759,6 +1762,24 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  if (
+    presetsEnabled &&
+    paletteRouteTarget?.kind === "draft" &&
+    activeDraftThread &&
+    !activeDraftThread.promotedTo
+  ) {
+    actionItems.push({
+      kind: "action",
+      value: "action:choose-preset",
+      searchTerms: ["preset", "scene", "场景"],
+      title: gt`Choose preset`,
+      shortcutCommand: "composer.preset",
+      icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        presetComposer?.current?.openControl("composer.preset");
+      },
+    });
+  }
   const promptLinkTarget = paletteRouteTarget
     ? paletteRouteTarget.kind === "server"
       ? paletteRouteTarget.threadRef

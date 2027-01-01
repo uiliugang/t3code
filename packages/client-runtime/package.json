@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./development-presets": {
+      "types": "./src/developmentPresets.ts",
+      "default": "./src/developmentPresets.ts"
+    },
     "./icon-search": {
       "types": "./src/iconSearch.ts",
       "default": "./src/iconSearch.ts"

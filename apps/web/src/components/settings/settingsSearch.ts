@@ -687,6 +687,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("streaming screen sharing privacy secrets")],
   },
   {
+    id: "development-presets",
+    title: msg("Development presets"),
+    to: "/settings/labs",
+    searchTerms: [msg("Presets")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -2436,7 +2442,12 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "remote-browsing", "meituan-integration-beta"],
+    rows: [
+      "development-presets",
+      "thread-popout-windows",
+      "remote-browsing",
+      "meituan-integration-beta",
+    ],
   },
   about: {
     title: msg("App"),
