@@ -745,6 +745,11 @@ const make = Effect.gen(function* () {
   // Ancestry and patch-equivalence proofs for immutable (repo, baseSha, headSha) commit pairs reused across automatic sweeps.
   const integratedBranchCache = new Map<string, boolean>();
   const integratedPatchesCache = new Map<string, boolean>();
+  // A worktree commit proven unintegrated at an older base SHA, rechecked incrementally when base advances.
+  const unintegratedPatchWitnessCache = new Map<
+    string,
+    { readonly baseSha: string; readonly witnessSha: string }
+  >();
   // Deleted workspace baseline ref prefixes already verified absent; transient Git failures stay out.
   const cleanedBaselineRefPrefixes = new Set<string>();
   // Deleted threads whose legacy checkpoint refs were verified absent; transient failures stay out.
@@ -2782,6 +2787,31 @@ const make = Effect.gen(function* () {
         }),
       { capacity: 256, timeToLive: () => Duration.infinity },
     );
+    const baseAdvanceInputs = new Map<
+      string,
+      { readonly repositoryCwd: string; readonly prevBaseSha: string; readonly baseSha: string }
+    >();
+    const baseAdvanceCache = yield* Cache.makeWith(
+      (key: string) =>
+        Effect.gen(function* () {
+          const { repositoryCwd, prevBaseSha, baseSha } = baseAdvanceInputs.get(key)!;
+          const ancestor = yield* git
+            .execute({
+              operation: "StorageCleanup.baseAdvance",
+              cwd: repositoryCwd,
+              args: ["merge-base", "--is-ancestor", prevBaseSha, baseSha],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.option);
+          return Option.isSome(ancestor) && ancestor.value.exitCode === 0;
+        }),
+      { capacity: 256, timeToLive: () => Duration.infinity },
+    );
+    const isBaseAdvance = (repositoryCwd: string, prevBaseSha: string, baseSha: string) => {
+      const key = `${pathKey(repositoryCwd)}\0${prevBaseSha}\0${baseSha}`;
+      baseAdvanceInputs.set(key, { repositoryCwd, prevBaseSha, baseSha });
+      return Cache.get(baseAdvanceCache, key);
+    };
     // Every worktree of a repository shares refs and config, so base commits and pull request
     // lookups resolve once per repository instead of once per worktree.
     const repositoryCommitInputs = new Map<
@@ -3155,6 +3185,22 @@ const make = Effect.gen(function* () {
         }
         return matched;
       });
+      const rememberIntegratedPatches = (cacheKey: string, matched: boolean) => {
+        integratedPatchesCache.delete(cacheKey);
+        if (integratedPatchesCache.size >= MAX_INTEGRATED_PATCHES_CACHE_ENTRIES) {
+          const oldest = integratedPatchesCache.keys().next().value;
+          if (oldest !== undefined) integratedPatchesCache.delete(oldest);
+        }
+        integratedPatchesCache.set(cacheKey, matched);
+      };
+      const rememberPatchWitness = (witnessKey: string, baseSha: string, witnessSha: string) => {
+        unintegratedPatchWitnessCache.delete(witnessKey);
+        if (unintegratedPatchWitnessCache.size >= MAX_INTEGRATED_PATCHES_CACHE_ENTRIES) {
+          const oldest = unintegratedPatchWitnessCache.keys().next().value;
+          if (oldest !== undefined) unintegratedPatchWitnessCache.delete(oldest);
+        }
+        unintegratedPatchWitnessCache.set(witnessKey, { baseSha, witnessSha });
+      };
       // A rebase or cherry-pick land rewrites SHAs; patch-equivalent commits still count.
       // Merge commits have no patch id, so `--cherry-pick` never drops them.
       const isPatchEquivalent = Effect.fnUntraced(function* (
@@ -3164,29 +3210,75 @@ const make = Effect.gen(function* () {
           | "StorageCleanup.integratedPatches"
           | "StorageCleanup.shippedThroughParentPatches",
       ) {
-        const cacheKey = `${pathKey(repositoryCwd)}\0${baseSha}\0${headSha}`;
+        const repositoryKey = pathKey(repositoryCwd);
+        const cacheKey = `${repositoryKey}\0${baseSha}\0${headSha}`;
         if (trigger !== "manual") {
           const cached = integratedPatchesCache.get(cacheKey);
           if (cached !== undefined) return cached;
         }
+        const witnessApplies =
+          trigger !== "manual" && operation === "StorageCleanup.integratedPatches";
+        const witnessKey = `${repositoryKey}\0${headSha}`;
+        const witness = witnessApplies ? unintegratedPatchWitnessCache.get(witnessKey) : undefined;
+        if (witness !== undefined && witness.baseSha !== baseSha) {
+          const advanced = yield* isBaseAdvance(repositoryCwd, witness.baseSha, baseSha);
+          if (advanced) {
+            const delta = yield* git
+              .execute({
+                operation: "StorageCleanup.integratedPatchesDelta",
+                cwd: worktreePath,
+                args: [
+                  "rev-list",
+                  "--cherry-pick",
+                  "--right-only",
+                  `${baseSha}...${witness.witnessSha}`,
+                  "--not",
+                  witness.baseSha,
+                  `${witness.witnessSha}^@`,
+                ],
+                allowNonZeroExit: true,
+                appendTruncationMarker: true,
+              })
+              .pipe(Effect.option);
+            if (
+              Option.isSome(delta) &&
+              delta.value.exitCode === 0 &&
+              !delta.value.stdoutTruncated &&
+              trimAsciiWhitespace(delta.value.stdout) === witness.witnessSha
+            ) {
+              rememberPatchWitness(witnessKey, baseSha, witness.witnessSha);
+              rememberIntegratedPatches(cacheKey, false);
+              return false;
+            }
+          }
+          unintegratedPatchWitnessCache.delete(witnessKey);
+        }
         const result = yield* git.execute({
           operation,
           cwd: worktreePath,
-          args: ["rev-list", "--cherry-pick", "--right-only", `${baseSha}...${headSha}`],
+          args: [
+            "rev-list",
+            "--cherry-pick",
+            "--right-only",
+            "--max-count=1",
+            `${baseSha}...${headSha}`,
+          ],
           allowNonZeroExit: true,
           appendTruncationMarker: true,
         });
-        const matched =
-          result.exitCode === 0 &&
-          !result.stdoutTruncated &&
-          trimAsciiWhitespace(result.stdout) === "";
+        const trimmed = trimAsciiWhitespace(result.stdout);
+        const matched = result.exitCode === 0 && !result.stdoutTruncated && trimmed === "";
         if (trigger !== "manual" && result.exitCode === 0 && !result.stdoutTruncated) {
-          integratedPatchesCache.delete(cacheKey);
-          if (integratedPatchesCache.size >= MAX_INTEGRATED_PATCHES_CACHE_ENTRIES) {
-            const oldest = integratedPatchesCache.keys().next().value;
-            if (oldest !== undefined) integratedPatchesCache.delete(oldest);
+          rememberIntegratedPatches(cacheKey, matched);
+          if (witnessApplies) {
+            if (matched) {
+              unintegratedPatchWitnessCache.delete(witnessKey);
+            } else {
+              const witnessSha = trimmed.split(/\r?\n/, 1)[0]?.trim() ?? "";
+              if (/^[0-9a-f]{40,64}$/i.test(witnessSha))
+                rememberPatchWitness(witnessKey, baseSha, witnessSha);
+            }
           }
-          integratedPatchesCache.set(cacheKey, matched);
         }
         return matched;
       });
@@ -8583,6 +8675,7 @@ const make = Effect.gen(function* () {
       remoteDefaultBranchCache.clear();
       integratedBranchCache.clear();
       integratedPatchesCache.clear();
+      unintegratedPatchWitnessCache.clear();
       cleanedBaselineRefPrefixes.clear();
       cleanedLegacyCheckpointThreads.clear();
     }
