@@ -14048,6 +14048,91 @@ it.effect(
 );
 
 it.effect(
+  "reuses sweep-level localChanges across branch and worktree cleanup and invalidates after undoStoppedRemoval",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeKeepWhen: "any-local-files",
+          worktreeUnchanged: true,
+        });
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const { repo, worktree, command, fs } = fixture;
+        yield* fs.writeFileString(`${worktree}/merged.txt`, "shipped\n");
+        yield* command(worktree, ["add", "merged.txt"]);
+        yield* command(worktree, ["commit", "-m", "feature commit"]);
+        yield* command(repo, ["merge", "--ff-only", "feature"]);
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "feature edit\n");
+        const realWorktree = yield* fs.realPath(worktree);
+        const settledAt = at(-2 * DAY_MS);
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-1"),
+            branch: "feature",
+            worktreePath: realWorktree,
+            status: "completed",
+            settledAt,
+            updatedAt: settledAt,
+          }),
+        ]);
+
+        const localChangesCwds: string[] = [];
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.localChanges") {
+              localChangesCwds.push(input.cwd);
+            }
+          }),
+        );
+
+        const firstReport = yield* fixture.service.runNow;
+        expect(firstReport.counts.failed).toBe(0);
+        expect(
+          firstReport.entries
+            .filter((entry) => entry.kind === "branch" || entry.kind === "worktree")
+            .map((entry) => [entry.kind, entry.outcome, entry.reason]),
+        ).toEqual([
+          ["branch", "kept", "Has uncommitted changes (1 file)"],
+          ["worktree", "kept", "Has uncommitted changes (1 file)"],
+        ]);
+        expect(localChangesCwds.filter((cwd) => cwd === realWorktree)).toHaveLength(1);
+
+        // Next sweep clears sweep-level state; an interrupted removal must also invalidate
+        // cleanMergedBranches's dirty reading once cleanWorktrees restores the moved files.
+        yield* command(worktree, ["checkout", "--", "tracked.txt"]);
+        const adminDir = (yield* command(worktree, [
+          "rev-parse",
+          "--absolute-git-dir",
+        ])).stdout.trim();
+        const aside = `${worktree}.removing-abc123`;
+        yield* fs.makeDirectory(aside);
+        yield* fs.rename(`${worktree}/tracked.txt`, `${aside}/tracked.txt`);
+        yield* fs.writeFileString(`${adminDir}/t3-removing`, aside);
+
+        localChangesCwds.length = 0;
+        const secondReport = yield* fixture.service.runNow;
+        expect(secondReport.counts.failed).toBe(0);
+        expect(
+          secondReport.entries
+            .filter((entry) => entry.kind === "worktree")
+            .map((entry) => entry.outcome),
+        ).toEqual(["removed"]);
+        expect(yield* fs.exists(worktree)).toBe(false);
+        expect(yield* fs.exists(aside)).toBe(false);
+        expect(
+          localChangesCwds.filter((cwd) => cwd === realWorktree).length,
+        ).toBeGreaterThanOrEqual(2);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
   "prewarms workspace worktree integration PR lookups concurrently so batch resolvers coalesce",
   () =>
     runCleanupTest(
