@@ -62,7 +62,8 @@ export function formatReworkFeedback(
   const lines = [
     `Verification failed: ${attempt.reasonCode ?? "unknown"}`,
     ...failures.map(
-      (check) => `Check ${JSON.stringify(check.checkId)}: exit ${check.exitCode ?? "none"}`,
+      (check) =>
+        `Check ${JSON.stringify(check.checkId)}${check.repoKey === undefined ? "" : " (" + (check.repoKey === null ? "combined root" : JSON.stringify(check.repoKey)) + ")"}: exit ${check.exitCode ?? "none"}`,
     ),
     ...attempt.violatedPaths
       .slice(0, 8)

@@ -5,6 +5,7 @@ import {
   type WorkItem,
   type WorkItemParticipant,
   type VerificationApprovedSpec,
+  type VerificationManagedServiceSpec,
   type VerificationRepoTarget,
   type VerificationRevokeSpecInput,
   type VerificationSpec,
@@ -104,11 +105,17 @@ export function ConfigureVerification({ environmentId, item }: Target) {
             ? gt`Checking project…`
             : gt`Configure verified run`}
       </Button>
-      {inspection?.eligible && inspection.repository ? (
+      {inspection?.ineligibleRepositories?.map((repo) => (
+        <p key={repo.repoKey} className="break-all text-muted-foreground" data-privacy="project">
+          {repo.repoKey} · {repo.reason}
+        </p>
+      ))}
+      {inspection?.eligible && (inspection.repository || inspection.repositories?.length) ? (
         <VerificationForm
           item={item}
           environmentId={environmentId}
-          repository={inspection.repository}
+          repositories={inspection.repositories ?? [inspection.repository!]}
+          supportsCombined={inspection.repositories !== undefined}
           approvedSpecs={inspection.approvedSpecs ?? []}
           onApproved={upsertApproved}
           onRevoked={removeApproved}
@@ -207,19 +214,53 @@ function NumericField({
         type="number"
         min={min}
         max={max}
-        value={value || ""}
+        value={min === 0 ? value : value || ""}
         onChange={(event) => change(Number(event.target.value))}
       />
     </label>
   );
 }
 
+function RepositorySelect({
+  repositories,
+  value,
+  disabled,
+  update,
+  combined,
+}: {
+  repositories: ReadonlyArray<VerificationRepoTarget>;
+  value: string | null;
+  disabled: boolean;
+  update: (repoKey: string | null) => void;
+  combined: boolean;
+}) {
+  const gt = useGT();
+  return (
+    <div data-privacy="project" className="min-w-0">
+      <WorkItemSelect
+        label={gt`Target repository`}
+        value={value ?? ""}
+        options={[
+          ...repositories.map(({ repoKey }) => ({ value: repoKey, label: repoKey })),
+          ...(combined ? [{ value: "", label: gt`Combined root` }] : []),
+        ]}
+        disabled={disabled}
+        onChange={(repoKey) => update(repoKey || null)}
+      />
+    </div>
+  );
+}
+
 function CheckEditor({
   check,
+  repositories,
+  disabled,
   update,
   remove,
 }: {
   check: VerificationDraft["checks"][number];
+  repositories: ReadonlyArray<VerificationRepoTarget> | undefined;
+  disabled: boolean;
   update: (patch: Partial<typeof check>) => void;
   remove: (() => void) | undefined;
 }) {
@@ -241,6 +282,15 @@ function CheckEditor({
           <Button size="sm" variant="ghost" onClick={remove}>{gt`Remove check`}</Button>
         ) : null}
       </div>
+      {repositories ? (
+        <RepositorySelect
+          repositories={repositories}
+          disabled={disabled}
+          value={check.repoKey === undefined ? (repositories[0]?.repoKey ?? null) : check.repoKey}
+          update={(repoKey) => update({ repoKey })}
+          combined
+        />
+      ) : null}
       <label className="grid gap-1">
         {gt`Command`}
         <Textarea
@@ -294,22 +344,156 @@ function CheckEditor({
   );
 }
 
+function ServiceEditor({
+  service,
+  repositories,
+  disabled,
+  update,
+  remove,
+}: {
+  service: VerificationManagedServiceSpec;
+  repositories: ReadonlyArray<VerificationRepoTarget>;
+  disabled: boolean;
+  update: (patch: Partial<VerificationManagedServiceSpec>) => void;
+  remove: () => void;
+}) {
+  const gt = useGT();
+  const { readiness } = service;
+  return (
+    <div className="space-y-2 border-l-2 border-border pl-3">
+      <div className="grid grid-cols-2 gap-2">
+        <label className="grid min-w-0 gap-1">
+          {gt`Service name`}
+          <Input
+            size="sm"
+            data-privacy="message"
+            value={service.name}
+            maxLength={200}
+            onChange={(e) => update({ name: e.target.value })}
+          />
+        </label>
+        <label className="grid min-w-0 gap-1">
+          {gt`Service ID`}
+          <Input
+            size="sm"
+            data-privacy="message"
+            value={service.id}
+            maxLength={128}
+            onChange={(e) => update({ id: e.target.value })}
+          />
+        </label>
+      </div>
+      <RepositorySelect
+        repositories={repositories}
+        value={service.repoKey}
+        disabled={disabled}
+        combined={false}
+        update={(repoKey) => {
+          if (repoKey) update({ repoKey });
+        }}
+      />
+      <label className="grid gap-1">
+        {gt`Command`}
+        <Textarea
+          size="compact"
+          data-privacy="message"
+          value={service.command}
+          maxLength={4096}
+          onChange={(e) => update({ command: e.target.value })}
+        />
+      </label>
+      <p
+        data-privacy="message"
+        className="break-all text-muted-foreground"
+      >{gt`Listen on the port in ${{ variable: "T3_VERIFY_PORT_" + service.id.toUpperCase() }}.`}</p>
+      <label className="grid gap-1">
+        {gt`Relative directory (optional)`}
+        <Input
+          size="sm"
+          data-privacy="message"
+          value={service.cwd ?? ""}
+          maxLength={512}
+          onChange={(e) => update({ cwd: e.target.value })}
+        />
+      </label>
+      <div className="flex flex-wrap items-end gap-2">
+        <WorkItemSelect
+          label={gt`Readiness probe`}
+          disabled={disabled}
+          value={readiness.type}
+          options={[
+            { value: "tcp", label: "TCP" },
+            { value: "http", label: "HTTP" },
+          ]}
+          onChange={(type) =>
+            update({
+              readiness:
+                type === "http"
+                  ? { type, path: "/", portOffset: readiness.portOffset }
+                  : { type: "tcp", portOffset: readiness.portOffset },
+            })
+          }
+        />
+        {readiness.type === "http" ? (
+          <label className="grid min-w-0 flex-1 gap-1">
+            {gt`HTTP path`}
+            <Input
+              size="sm"
+              data-privacy="message"
+              value={readiness.path}
+              onChange={(e) => update({ readiness: { ...readiness, path: e.target.value } })}
+            />
+          </label>
+        ) : null}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <NumericField
+          label={gt`Port offset (0–19)`}
+          min={0}
+          max={19}
+          value={readiness.portOffset}
+          change={(portOffset) => update({ readiness: { ...readiness, portOffset } })}
+        />
+        <NumericField
+          label={gt`Startup timeout (seconds)`}
+          min={5}
+          max={120}
+          value={service.startupTimeoutSeconds}
+          change={(startupTimeoutSeconds) => update({ startupTimeoutSeconds })}
+        />
+      </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={disabled}
+        onClick={remove}
+      >{gt`Remove service`}</Button>
+    </div>
+  );
+}
+
 function VerificationForm({
   environmentId,
   item,
-  repository,
+  repositories,
+  supportsCombined,
   approvedSpecs,
   onApproved,
   onRevoked,
 }: Target & {
-  repository: VerificationRepoTarget;
+  repositories: ReadonlyArray<VerificationRepoTarget>;
+  supportsCombined: boolean;
   approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
   onApproved: (entry: VerificationApprovedSpec) => void;
   onRevoked: (specHash: string) => void;
 }) {
   const gt = useGT();
   const defaultName = gt`Tests`;
+  const [selected, setSelected] = useState<ReadonlyArray<VerificationRepoTarget>>(() =>
+    repositories.slice(0, 32).map(({ repoKey, repoIdentity }) => ({ repoKey, repoIdentity })),
+  );
   const [draft, setDraft] = useState(() => verificationDefaults(defaultName));
+  const [scope, setScope] = useState("");
   const [approval, setApproval] = useState<{
     readonly revoke: VerificationRevokeSpecInput;
     readonly spec: VerificationSpec;
@@ -327,8 +511,10 @@ function VerificationForm({
   const canApprove = useAtomValue(rpc.verificationApproveSpec.permissionAtom(environmentId));
   const canRevoke = useAtomValue(rpc.verificationRevokeSpec.permissionAtom(environmentId));
   const canStart = useAtomValue(rpc.verificationStart.permissionAtom(environmentId));
-  const { checks, budget } = draft;
-  const spec = buildVerificationSpec(repository, draft);
+  const { checks, budget, services } = draft;
+  const disabled = busy || !!approval || !canApprove;
+  const multiple = repositories.length > 1;
+  const spec = buildVerificationSpec(selected, draft);
   const activeSpec = approval?.spec ?? spec;
   const change = (patch: Partial<VerificationDraft>) => setDraft({ ...draft, ...patch });
   const revokeEntry = async (entry: VerificationRevokeSpecInput) => {
@@ -393,13 +579,16 @@ function VerificationForm({
         canRevoke={canRevoke}
         onSelect={(entry) => {
           setDraft(verificationDraftFromSpec(entry.spec));
-          const sameRepository =
-            entry.spec.repositories.length === 1 &&
-            entry.spec.repositories[0]?.repoKey === repository.repoKey &&
-            entry.spec.repositories[0]?.repoIdentity.kind === repository.repoIdentity.kind &&
-            entry.spec.repositories[0]?.repoIdentity.canonicalId ===
-              repository.repoIdentity.canonicalId &&
-            !entry.spec.repositories[0]?.readOnly;
+          setScope("");
+          const sameRepository = entry.spec.repositories.every((target) =>
+            repositories.some(
+              (repo) =>
+                repo.repoKey === target.repoKey &&
+                repo.repoIdentity.kind === target.repoIdentity.kind &&
+                repo.repoIdentity.canonicalId === target.repoIdentity.canonicalId,
+            ),
+          );
+          if (sameRepository) setSelected(entry.spec.repositories);
           setApproval(
             sameRepository
               ? {
@@ -424,10 +613,60 @@ function VerificationForm({
         }
       />
       <fieldset disabled={busy || !!approval || !canApprove} className="min-w-0 space-y-3">
+        {multiple ? (
+          <div className="space-y-2">
+            <p className="font-medium">{gt`Target repositories`}</p>
+            {repositories.map(({ repoKey, repoIdentity }) => {
+              const target = selected.find((r) => r.repoKey === repoKey);
+              return (
+                <div key={repoKey} className="flex flex-wrap items-start gap-2">
+                  <label className="flex min-w-0 flex-1 items-start gap-2">
+                    <Checkbox
+                      checked={!!target}
+                      disabled={disabled || (!target && selected.length >= 32)}
+                      onCheckedChange={(checked) => {
+                        setSelected(
+                          checked
+                            ? [...selected, { repoKey, repoIdentity }]
+                            : selected.filter((r) => r.repoKey !== repoKey),
+                        );
+                        if (!checked && scope === repoKey) setScope("");
+                      }}
+                    />
+                    <span data-privacy="project" className="min-w-0 break-all">
+                      <strong>{repoKey}</strong>
+                      <span className="block text-muted-foreground">
+                        {repoIdentity.canonicalId}
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <Checkbox
+                      checked={!!target?.readOnly}
+                      disabled={disabled || !target}
+                      onCheckedChange={(readOnly) => {
+                        setSelected(
+                          selected.map((r) => (r.repoKey === repoKey ? { ...r, readOnly } : r)),
+                        );
+                        if (readOnly && scope === repoKey) setScope("");
+                      }}
+                    />
+                    {gt`Read only`}
+                  </label>
+                </div>
+              );
+            })}
+            {!selected.some((repo) => !repo.readOnly) ? (
+              <p role="alert">{gt`Select at least one writable repository.`}</p>
+            ) : null}
+          </div>
+        ) : null}
         {checks.map((check) => (
           <CheckEditor
             key={check.id}
             check={check}
+            disabled={disabled}
+            repositories={supportsCombined ? selected : undefined}
             update={(patch) =>
               change({
                 checks: checks.map((row) => (row.id === check.id ? { ...row, ...patch } : row)),
@@ -450,15 +689,88 @@ function VerificationForm({
             })
           }
         >{gt`Add check`}</Button>
+        {supportsCombined ? (
+          <details className="space-y-2">
+            <summary className="cursor-pointer font-medium">
+              {gt`Managed services`} ({services.length}/4)
+            </summary>
+            <p className="text-muted-foreground">{gt`Services start before the first combined check. Use a unique ID and port offset for each service.`}</p>
+            {services.map((service, index) => (
+              <ServiceEditor
+                key={service.rowKey}
+                service={service}
+                repositories={selected}
+                disabled={disabled}
+                update={(patch) =>
+                  change({
+                    services: services.map((s, i) => (i === index ? { ...s, ...patch } : s)),
+                  })
+                }
+                remove={() => change({ services: services.filter((_, i) => i !== index) })}
+              />
+            ))}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={disabled || services.length >= 4 || !selected.length}
+              onClick={() => {
+                const offset = [0, 1, 2, 3].find(
+                  (n) => !services.some((s) => s.readiness.portOffset === n),
+                )!;
+                change({
+                  services: [
+                    ...services,
+                    {
+                      rowKey: randomUUID(),
+                      id: "service_" + (offset + 1),
+                      name: gt`Service ${{ number: offset + 1 }}`,
+                      repoKey: selected[0]!.repoKey,
+                      command: "",
+                      startupTimeoutSeconds: 30,
+                      readiness: { type: "tcp", portOffset: offset },
+                    },
+                  ],
+                });
+              }}
+            >{gt`Add service`}</Button>
+          </details>
+        ) : null}
         <details className="space-y-2">
           <summary className="cursor-pointer font-medium">{gt`Protection and budget`}</summary>
+          {multiple ? (
+            <div data-privacy="project">
+              <WorkItemSelect
+                label={gt`Protect paths in`}
+                value={scope}
+                disabled={disabled}
+                options={[
+                  { value: "", label: gt`All writable repositories` },
+                  ...selected
+                    .filter((r) => !r.readOnly)
+                    .map((r) => ({ value: r.repoKey, label: r.repoKey })),
+                ]}
+                onChange={setScope}
+              />
+            </div>
+          ) : null}
           <label className="grid gap-1">
             {gt`Protected path patterns, one per line`}
             <Textarea
               data-privacy="message"
               rows={5}
-              value={draft.protectedPaths}
-              onChange={(event) => change({ protectedPaths: event.target.value })}
+              value={scope ? (draft.repositoryPatterns.get(scope) ?? "") : draft.protectedPaths}
+              onChange={(event) =>
+                change(
+                  scope
+                    ? {
+                        repositoryPatterns: new Map(draft.repositoryPatterns).set(
+                          scope,
+                          event.target.value,
+                        ),
+                      }
+                    : { protectedPaths: event.target.value },
+                )
+              }
             />
           </label>
           <label className="flex items-center gap-2">
@@ -511,7 +823,7 @@ function VerificationForm({
       {!model ? <p>{gt`Configure an available provider before assigning agents.`}</p> : null}
       <p className="rounded-md bg-warning/10 p-2 text-warning-foreground">{gt`Commands run as the host user. Only approve commands for repositories you trust.`}</p>
       {!activeSpec && checks.every((check) => check.command.trim()) ? (
-        <p role="alert">{gt`Check the names, relative directories, output limits and budget ranges.`}</p>
+        <p role="alert">{gt`Check repository targets, directories, service settings and limits. Services require a combined check.`}</p>
       ) : null}
       {error ? (
         <p role="alert" data-privacy="message" className="break-words text-destructive">

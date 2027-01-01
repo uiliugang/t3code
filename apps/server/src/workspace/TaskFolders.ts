@@ -86,6 +86,7 @@ export interface TaskFolderPlan {
   readonly trackedRepositories: ReadonlyArray<string>;
   /** The project's own `worktreeLayout.create` makes the checkouts, whichever were selected. */
   readonly laysOutFolder: boolean;
+  readonly verification?: boolean;
 }
 
 /**
@@ -149,6 +150,7 @@ export class TaskFolders extends Context.Service<
       readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
       /** For a launch nobody chooses repositories for: the default takes them all, however many. */
       readonly uncapped?: boolean | undefined;
+      readonly verification?: boolean;
       /**
        * `repositories` were picked for an agent that could not name them, so a discovered one
        * among them is skipped when it fails, as in a default selection.
@@ -767,10 +769,17 @@ const make = Effect.gen(function* () {
       (folder) => folder.git && !folder.submodule && folder.path !== projectRoot,
     );
     const layout = yield* worktreeLayout(projectRoot);
+    const requested = input.verification
+      ? input.repositories?.filter((repo) => path.resolve(repo.path) !== projectRoot)
+      : input.repositories;
+    if (input.verification && (layout || !input.repositories?.length))
+      return yield* new TaskFolderError({
+        operation: "plan",
+        detail: "Verification requires explicit repositories and an isolated layout.",
+      });
     // A project that lays its own thread folder out gets one even with nothing else to check out.
     // An explicit choice still goes through the checks below, so it is refused, not dropped.
-    if (tracked.length === 0 && (input.repositories ?? []).length === 0 && layout === null)
-      return null;
+    if (tracked.length === 0 && (requested ?? []).length === 0 && layout === null) return null;
     // A repository on another Windows drive has no place in the folder; only choosing it fails.
     const { anchor, unreachable } = layoutAnchor(
       path,
@@ -791,7 +800,7 @@ const make = Effect.gen(function* () {
     let repositories: ReadonlyArray<ProjectTrackedFolder>;
     // A repository a person named must get its worktree; only ones nobody chose are optional.
     let optionalRepositories: ReadonlyArray<string> = [];
-    if (input.repositories === undefined) {
+    if (requested === undefined) {
       // Counted after the unborn ones go, as the clients' checklist counts them.
       const eligible = yield* withCommits(reachable);
       repositories =
@@ -808,8 +817,8 @@ const make = Effect.gen(function* () {
         .map((folder) => folder.path);
     } else {
       const selected = new Map<string, ProjectTrackedFolder>();
-      for (const requested of input.repositories) {
-        const requestedPath = path.resolve(requested.path);
+      for (const selection of requested) {
+        const requestedPath = path.resolve(selection.path);
         const folder = classified.find((candidate) => candidate.path === requestedPath);
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;
@@ -818,8 +827,8 @@ const make = Effect.gen(function* () {
             operation: "plan",
             detail:
               folder === undefined
-                ? `"${requested.path}" is not a tracked folder of project "${project.title}".`
-                : `"${requested.path}" is not a Git repository, so it cannot get a worktree.`,
+                ? `"${selection.path}" is not a tracked folder of project "${project.title}".`
+                : `"${selection.path}" is not a Git repository, so it cannot get a worktree.`,
           });
         }
         if (unreachable.includes(folder.path)) {
@@ -831,7 +840,12 @@ const make = Effect.gen(function* () {
         selected.set(folder.path, folder);
       }
       repositories = yield* withCommits([...selected.values()]);
-      if (input.discoveredOptional === true)
+      if (input.verification && repositories.length !== requested.length)
+        return yield* new TaskFolderError({
+          operation: "plan",
+          detail: "The verification repository selection cannot be checked out in full.",
+        });
+      if (!input.verification && input.discoveredOptional === true)
         optionalRepositories = repositories
           .filter((folder) => folder.discovered)
           .map((folder) => folder.path);
@@ -839,7 +853,10 @@ const make = Effect.gen(function* () {
     return {
       projectId: project.projectId,
       projectRoot,
-      projectIsRepository: yield* isRepository(projectRoot),
+      projectIsRepository: input.verification
+        ? input.repositories!.some((repo) => path.resolve(repo.path) === projectRoot)
+        : yield* isRepository(projectRoot),
+      ...(input.verification ? { verification: true } : {}),
       anchor,
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       optionalRepositories,
@@ -1544,7 +1561,9 @@ const make = Effect.gen(function* () {
         // Recorded before any checkout, so an interrupted creation is still found and removed.
         yield* store.put(empty);
         if (input.onClaimed !== undefined) yield* input.onClaimed(empty, branch);
-        const layout = yield* layoutCommand(taskPlan, "create", input.projectCommands);
+        const layout = taskPlan.verification
+          ? null
+          : yield* layoutCommand(taskPlan, "create", input.projectCommands);
         if (layout !== null && "refusal" in layout) {
           return yield* new TaskFolderError({
             operation: "create",
@@ -1803,6 +1822,8 @@ const make = Effect.gen(function* () {
               },
             )
             .pipe(Effect.onExit(recordBranch(taskPlan.projectRoot)));
+        } else if (taskPlan.verification) {
+          yield* fileSystem.makeDirectory(empty.projectPath, { recursive: true });
         } else {
           yield* linkFolder(taskPlan.projectRoot, empty.projectPath, taskPlan.trackedRepositories);
         }

@@ -1673,7 +1673,7 @@ const make = Effect.gen(function* () {
         message: "Verification is outdated. Run verification only before accepting.",
       });
     }
-    const unchanged =
+    const checked =
       !run.staleReason &&
       run.hostBindings &&
       computeCandidateBundleSha(evidence.manifest.repoSnapshots) === run.verifiedBundleSha &&
@@ -1682,13 +1682,16 @@ const make = Effect.gen(function* () {
           repositories: run.hostBindings,
           manifest: evidence.manifest,
         })
-        .pipe(Effect.provideService(VcsProcess.VcsProcess, vcsProcess))).unchanged;
-    if (!unchanged) {
+        .pipe(Effect.provideService(VcsProcess.VcsProcess, vcsProcess)));
+    if (!checked || !checked.unchanged) {
       if (!run.staleReason)
         yield* markVerificationWorkspaceDrifted({ workItemId: item.id, runId: run.id });
       return yield* new WorkItemError({
         code: "invalid_state",
-        message: "Workspace changed. Run verification only before accepting.",
+        message:
+          checked && checked.driftedRepoKeys.length
+            ? `Workspace changed (${checked.driftedRepoKeys.join(", ").slice(0, 500)}). Run verification only before accepting.`
+            : "Workspace changed. Run verification only before accepting.",
       });
     }
     return {

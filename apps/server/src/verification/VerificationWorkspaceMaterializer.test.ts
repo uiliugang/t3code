@@ -2,7 +2,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProjectId, VerificationRunId } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -14,6 +18,7 @@ import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import { hasVerificationGitlink, verificationGit } from "./git.ts";
+import * as ManagedServices from "./VerificationManagedServices.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 
 import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
@@ -24,6 +29,131 @@ const layer = Materializer.layer.pipe(
   ),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "verification-test-" })),
   Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+);
+
+it.live(
+  "retires TCP service groups on interruption, failed readiness and recovery with a new materializer",
+  () =>
+    Effect.gen(function* () {
+      yield* migration;
+      const fs = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const rootDir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const runId = VerificationRunId.make("service-recovery");
+      const managed = yield* ManagedServices.make;
+      const service = {
+        id: "api",
+        name: "API",
+        repoKey: "api",
+        readiness: { type: "tcp" as const, portOffset: 1 },
+        startupTimeoutSeconds: 5,
+        command: `node -e 'require("net").createServer().listen(+process.env.T3_VERIFY_PORT_API,"127.0.0.1")'`,
+      };
+      const options = {
+        runId,
+        rootDir,
+        repoDirsByKey: new Map([["api", rootDir]]),
+        authorize: Effect.void,
+      };
+      const start = Effect.fn("test.startService")(function* (command: string) {
+        const env = {
+          ...(yield* managed.ports([service])),
+          PATH: (yield* HostProcess.Environment).PATH,
+        };
+        return yield* managed.start({
+          ...options,
+          services: [{ ...service, command }],
+          env,
+          deadline: (yield* Clock.currentTimeMillis) + 10_000,
+        });
+      });
+      for (const recover of [false, true]) {
+        const ready = yield* Deferred.make<void>();
+        const worker = yield* Effect.gen(function* () {
+          const watch = yield* start(service.command);
+          yield* Deferred.succeed(ready, undefined);
+          return yield* watch;
+        }).pipe(Effect.scoped, Effect.forkChild);
+        yield* Effect.raceFirst(Deferred.await(ready), Fiber.join(worker));
+        const [row] = yield* sql<{
+          target_path: string;
+        }>`SELECT target_path FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind='service_group'`;
+        expect(row).toBeDefined();
+        if (recover) {
+          yield* Effect.gen(function* () {
+            yield* (yield* Materializer.VerificationWorkspaceMaterializer).reclaimPendingCleanups();
+          }).pipe(Effect.provide(Layer.fresh(Materializer.layer)));
+          expect(
+            yield* sql`SELECT * FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+          ).toEqual([]);
+          expect((yield* Effect.flip(Fiber.join(worker))).reasonCode).toBe("environment_blocked");
+        } else {
+          yield* Fiber.interrupt(worker);
+        }
+        expect(() => process.kill(-Number(row!.target_path), 0)).toThrow();
+      }
+      for (const command of ["exit 2", "exec sleep 30"]) {
+        expect(
+          (yield* Effect.flip(Effect.scoped(start(command).pipe(Effect.asVoid)))).reasonCode,
+        ).toBe("environment_blocked");
+      }
+      expect(
+        yield* sql`SELECT * FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("rolls back the first verification ref when the second checkout contains a gitlink", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
+    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const repositories = yield* Effect.forEach(["api", "web"], (repoKey) =>
+      Effect.gen(function* () {
+        const cwd = root + "/" + repoKey;
+        yield* verificationGit(root, ["init", repoKey]);
+        yield* verificationGit(cwd, [
+          "-c",
+          "user.name=test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "base",
+        ]);
+        const identity = yield* resolver.inspect(cwd);
+        return {
+          repoKey,
+          cwd,
+          identity,
+          repoIdentity: { kind: "local" as const, canonicalId: identity.commonDir },
+        };
+      }),
+    );
+    const web = repositories[1]!.cwd;
+    const commit = (yield* verificationGit(web, ["rev-parse", "HEAD"])).trim();
+    yield* verificationGit(web, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      "160000," + commit + ",embedded",
+    ]);
+    yield* fs.makeDirectory(web + "/embedded");
+    const error = yield* Effect.flip(
+      checkpoints.captureVerificationManifest({
+        runId: VerificationRunId.make("combined"),
+        sequence: 1,
+        repositories,
+      }),
+    );
+    expect(error.reasonCode).toBe("candidate_incomplete");
+    for (const repo of repositories)
+      expect(
+        (yield* verificationGit(repo.cwd, ["for-each-ref", "refs/t3/verification"])).trim(),
+      ).toBe("");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live(
@@ -118,7 +248,7 @@ it.live(
             repositories: [repo, { ...repo, repoKey: "other", conversationOnly: true }],
           }),
         )).reasonCode,
-      ).toBe("checkpoint_unavailable");
+      ).toBe("candidate_incomplete");
       expect(
         (yield* verificationGit(cwd, ["for-each-ref", "--format=%(refname)", "refs/t3"]))
           .trim()

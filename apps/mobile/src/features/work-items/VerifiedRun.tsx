@@ -14,6 +14,7 @@ import {
   verificationActionLabels,
   verificationReason,
   verificationCheckStatus,
+  verificationRepositoryGroups,
 } from "@t3tools/client-runtime/work-item";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT, useMessages } from "gt-react-native";
@@ -133,40 +134,53 @@ export function VerifiedRun({
           <Button label={gt`Open execution chat`} onPress={() => openThread(threadId)} />
         ) : null}
       </View>
+      {summary.repoCount > 1 ? (
+        <Text className="text-xs text-foreground-muted">{gt`${{ count: summary.repoCount }} repositories · baseline → candidate`}</Text>
+      ) : null}
       {attempts.data?.attempts.map((attempt) => (
         <View key={attempt.id} className="gap-2 border-l-2 border-border-subtle pl-3">
           <Text className="text-sm font-t3-semibold text-foreground">
             {gt`Attempt ${{ number: attempt.sequence }}`}
             {attempt.reasonCode ? ` · ${m(verificationReason[attempt.reasonCode])}` : ""}
           </Text>
-          {attempt.checks.map((check) => (
-            <View key={check.checkId} className="gap-2">
-              <Text className="text-xs text-foreground-muted">
-                {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ?? check.checkId}{" "}
-                ·{" "}
-                <Text
-                  className={
-                    check.passed
-                      ? "text-xs font-t3-medium text-adaptive-emerald-700-300"
-                      : check.skipped
-                        ? "text-xs text-foreground-muted"
-                        : "text-xs font-t3-medium text-danger-foreground"
-                  }
-                >
-                  {m(verificationCheckStatus(check))}
-                </Text>
+          {verificationRepositoryGroups(attempt, run?.frozenSpec).map((group) => (
+            <View className="gap-1" key={group.repoKey ?? ""}>
+              <Text selectable className="text-xs font-t3-medium text-foreground">
+                {group.repoKey ?? gt`Combined root`}
+                {group.snapshot
+                  ? ` · ${group.snapshot.baselineTreeSha.slice(0, 8)} → ${group.snapshot.candidateTreeSha.slice(0, 8)}`
+                  : ""}
               </Text>
-              {!check.skipped ? (
-                <LogTail environmentId={environmentId} attemptId={attempt.id} check={check} />
+              {group.checks.map((check) => (
+                <View key={check.checkId} className="gap-2">
+                  <Text className="text-xs text-foreground-muted">
+                    {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ??
+                      check.checkId}{" "}
+                    ·{" "}
+                    <Text
+                      className={
+                        check.passed
+                          ? "text-xs font-t3-medium text-adaptive-emerald-700-300"
+                          : check.skipped
+                            ? "text-xs text-foreground-muted"
+                            : "text-xs font-t3-medium text-danger-foreground"
+                      }
+                    >
+                      {m(verificationCheckStatus(check))}
+                    </Text>
+                  </Text>
+                  {!check.skipped ? (
+                    <LogTail environmentId={environmentId} attemptId={attempt.id} check={check} />
+                  ) : null}
+                </View>
+              ))}
+              {group.violatedPaths.length ? (
+                <Text selectable className="text-xs font-t3-medium text-danger-foreground">
+                  {gt`Protected paths changed`} · {group.violatedPaths.join(", ")}
+                </Text>
               ) : null}
             </View>
           ))}
-          {attempt.violatedPaths.length ? (
-            <Text selectable className="text-xs font-t3-medium text-danger-foreground">
-              {gt`Protected paths changed`} ·{" "}
-              {attempt.violatedPaths.map((entry) => entry.path).join(", ")}
-            </Text>
-          ) : null}
         </View>
       ))}
     </View>

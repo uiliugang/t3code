@@ -29,6 +29,7 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import * as Checks from "./VerificationChecks.ts";
 import {
@@ -143,8 +144,7 @@ const make = Effect.gen(function* () {
       },
     ) {
       const entries: Materializer.VerificationResourceCleanupEntry[] = [];
-      const binding = run.hostBindings?.[0];
-      if (binding) {
+      if (run.hostBindings?.length) {
         const attempts = options.baselineOnly
           ? []
           : yield* store.listAttempts({ runId: run.id, limit: 20 });
@@ -158,34 +158,18 @@ const make = Effect.gen(function* () {
             keepRefs.add(snap.checkpointRef);
           }
         }
-        const refTarget = binding.identity.commonDir;
-        const addRef = (refName: string) => {
-          if (
-            refName.startsWith("refs/t3/verification/" + run.id + "/") &&
-            !keepRefs.has(refName)
-          ) {
-            entries.push({ kind: "git_ref", targetPath: refTarget, refName });
-          }
-        };
-        const repoHash = computeRepoKeyHash(binding.repoKey);
-        if (run.mode === "agent_loop") {
-          for (const snap of run.baselineManifest?.repoSnapshots ?? []) {
-            addRef(snap.checkpointRef);
-          }
-          addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-0`);
-        }
-        if (!options.baselineOnly) {
-          const maxSequence = Math.min(
-            run.frozenSpec.budget.maxAttempts,
-            Math.max(run.attemptCount + 1, ...attempts.map((a) => a.sequence)),
-          );
-          for (let seq = 1; seq <= maxSequence; seq++) {
-            addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-${seq}`);
-          }
-          for (const attempt of attempts) {
-            for (const snap of attempt.manifest?.repoSnapshots ?? []) {
-              addRef(snap.checkpointRef);
-            }
+        const maxSequence = options.baselineOnly
+          ? 0
+          : Math.min(
+              run.frozenSpec.budget.maxAttempts,
+              Math.max(run.attemptCount + 1, ...attempts.map((a) => a.sequence)),
+            );
+        for (const binding of run.hostBindings) {
+          const repoHash = computeRepoKeyHash(binding.repoKey);
+          for (let seq = run.mode === "agent_loop" ? 0 : 1; seq <= maxSequence; seq++) {
+            const refName = `refs/t3/verification/${run.id}/${repoHash}/attempt-${seq}`;
+            if (!keepRefs.has(refName))
+              entries.push({ kind: "git_ref", targetPath: binding.identity.commonDir, refName });
           }
         }
       }
@@ -203,6 +187,18 @@ const make = Effect.gen(function* () {
         ),
       );
     },
+  );
+  const discardUnpublishedRefs = Effect.fn("VerificationService.discardUnpublishedRefs")(
+    function* (run: Run, sequence: number) {
+      const entries = (run.hostBindings ?? []).map(({ repoKey, identity }) => ({
+        kind: "git_ref" as const,
+        targetPath: identity.commonDir,
+        refName: `refs/t3/verification/${run.id}/${computeRepoKeyHash(repoKey)}/attempt-${sequence}`,
+      }));
+      yield* workspaces.registerRunCleanups(run.id, entries);
+      yield* workspaces.reclaimPendingCleanups(run.id);
+    },
+    Effect.catch(() => Effect.logWarning("Verification ref rollback deferred")),
   );
   const cleanupSupersededRuns = Effect.fn("VerificationService.cleanupSupersededRuns")(function* (
     current: Run,
@@ -366,16 +362,25 @@ const make = Effect.gen(function* () {
       Date.parse(attempt.startedAt) + run.frozenSpec.budget.attemptTimeoutMinutes * 60000,
     );
     const remaining = deadline - (yield* Clock.currentTimeMillis);
-    if (run.status === "checking" && recovering)
+    if (run.status === "checking" && recovering) {
+      yield* discardUnpublishedRefs(run, attempt.sequence);
       return yield* finalize(run, { ...attempt, reasonCode: "crash_during_check" });
+    }
     if (run.status === "finalizing") {
       if (
         !attempt.reasonCode &&
         (!attempt.manifest || attempt.checks.length !== run.frozenSpec.checks.length)
       )
         return yield* finalize(run, { ...attempt, reasonCode: "candidate_incomplete" });
-      if (attempt.manifest && attempt.checks.length > 0 && !(yield* executor.verify(run, attempt)))
-        return yield* finalize(run, { ...attempt, reasonCode: "workspace_changed" });
+      if (attempt.manifest && attempt.checks.length > 0) {
+        const drifted = yield* executor.driftedRepositories(run, attempt);
+        if (drifted.length)
+          return yield* finalize(run, {
+            ...attempt,
+            reasonCode: "workspace_changed",
+            decisionMessage: `Workspace changed (${drifted.join(", ").slice(0, 500)}).`,
+          });
+      }
       return yield* finalize(run, attempt);
     }
     if (remaining <= 0) {
@@ -443,7 +448,10 @@ const make = Effect.gen(function* () {
         // Drain any deferred recovery cleanups before publishing the replacement baseline ref.
         yield* workspaces.reclaimPendingCleanups(run.id);
         const baseline = yield* Effect.result(
-          executor.captureBaseline(run).pipe(Effect.timeout(remaining)),
+          executor.captureBaseline(run).pipe(
+            Effect.timeout(remaining),
+            Effect.onError(() => discardUnpublishedRefs(run, 0)),
+          ),
         );
         if (baseline._tag === "Failure") {
           const interrupted = yield* Effect.result(executor.interrupt(run));
@@ -490,8 +498,12 @@ const make = Effect.gen(function* () {
         );
       }
       case "checkpoint_wait": {
+        yield* workspaces.reclaimPendingCleanups(run.id);
         const captured = yield* executor.capture(run, attempt).pipe(
           Effect.timeout(remaining),
+          Effect.onError(() =>
+            attempt.manifest ? Effect.void : discardUnpublishedRefs(run, attempt.sequence),
+          ),
           Effect.catchTags({
             TimeoutError: () =>
               Effect.fail(
@@ -617,7 +629,21 @@ const make = Effect.gen(function* () {
           parent?.staleReason === "spec_changed"
         )
           return yield* conflict;
-        yield* restore(executor.admit(item.projectId, input.spec));
+        const sources = yield* restore(executor.admit(item.projectId, input.spec));
+        if (
+          parent &&
+          (sources.length !== parent.hostBindings?.length ||
+            sources.some(
+              ({ target, identity }) =>
+                !parent.hostBindings?.some(
+                  (binding) =>
+                    binding.repoKey === target.repoKey &&
+                    binding.identity.commonDir === identity.commonDir &&
+                    binding.identity.commonDirIdentity === identity.commonDirIdentity,
+                ),
+            ))
+        )
+          return yield* conflict;
         yield* restore(checks.authorize(item.projectId, input.spec));
         const id = VerificationRunId.make(yield* random.uuidV4());
         const run = yield* items
@@ -765,7 +791,7 @@ const make = Effect.gen(function* () {
               previous?.reasonCode === "protected_path_changed" &&
               previous.manifest !== null &&
               previous.sequence < run.frozenSpec.budget.maxAttempts &&
-              (yield* restore(executor.verify(run, previous)));
+              (yield* restore(executor.driftedRepositories(run, previous))).length === 0;
             const nextStatus = reworkProtectedPath
               ? "agent_running"
               : !run.baselineManifest
@@ -852,10 +878,15 @@ const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => []));
       return yield* executor.inspectProject(projectId).pipe(
         Effect.match({
-          onSuccess: ({ repository }) => ({
-            eligible: true,
-            reason: null,
-            repository,
+          onSuccess: ({ repositories, ineligibleRepositories }) => ({
+            eligible: repositories.length > 0,
+            reason: repositories.length > 0 ? null : (ineligibleRepositories[0]?.reason ?? null),
+            repository:
+              repositories.length === 1
+                ? { repoKey: repositories[0]!.repoKey, repoIdentity: repositories[0]!.repoIdentity }
+                : null,
+            repositories,
+            ...(ineligibleRepositories.length ? { ineligibleRepositories } : {}),
             ...(approvedSpecs.length > 0 ? { approvedSpecs } : {}),
           }),
           onFailure: ({ message }) => ({
@@ -901,4 +932,6 @@ const make = Effect.gen(function* () {
     }),
   });
 });
-export const layer = Layer.effect(VerificationService, make);
+export const layer = Layer.effect(VerificationService, make).pipe(
+  Layer.provide(TaskFolderStore.layer),
+);

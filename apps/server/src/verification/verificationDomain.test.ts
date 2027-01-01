@@ -140,6 +140,53 @@ describe("verification approval and evidence", () => {
     ).toBe("pkg/api");
   });
 
+  it("preserves P0 single-checkout approvals and binds service ports, probes, commands and working directories", () => {
+    const single = {
+      ...spec,
+      repositories: [{ ...api, repoKey: "." }],
+      checks: [{ ...check, repoKey: "." }],
+      protectedPaths: [],
+    };
+    const hash = (value: VerificationSpec) =>
+      computeSpecHash({ projectId: ProjectId.make("project"), spec: value });
+    expect(hash(single)).toBe("ad900da9af33d9d615d51b5b3748ad1150b76260ee7aec16768e9e0f51853e22");
+    expect(hash({ ...single, services: [] })).toBe(hash(single));
+    const service = {
+      id: "api",
+      name: "API",
+      repoKey: "api",
+      command: "start",
+      readiness: { type: "http", portOffset: 1, path: "/health" },
+      startupTimeoutSeconds: 10,
+    } as const;
+    const combined = { ...spec, checks: [{ ...check, repoKey: null }], services: [service] };
+    expect(hash({ ...combined, services: [{ ...service, name: "Other label", cwd: "./" }] })).toBe(
+      hash(combined),
+    );
+    for (const change of [
+      { cwd: "pkg" },
+      { command: "other" },
+      { repoKey: "web" },
+      { startupTimeoutSeconds: 11 },
+      { readiness: { ...service.readiness, path: "/other" } },
+      { readiness: { ...service.readiness, portOffset: 2 } },
+    ]) {
+      expect(hash({ ...combined, services: [{ ...service, ...change }] })).not.toBe(hash(combined));
+    }
+    for (const change of [
+      { cwd: "../web" },
+      { id: "base" },
+      { repoKey: "other" },
+      { readiness: { ...service.readiness, path: "//remote" } },
+    ])
+      expect(() => hash({ ...combined, services: [{ ...service, ...change }] })).toThrow(
+        VerificationError,
+      );
+    expect(() => hash({ ...combined, services: [service, { ...service, id: "second" }] })).toThrow(
+      VerificationError,
+    );
+  });
+
   it("refuses ambiguous targets, dangling references and cwd traversal before approval", () => {
     for (const override of [
       { repositories: [api, { ...web, repoKey: "api" }] },

@@ -8,6 +8,7 @@ import {
   type VerificationRunStatus,
   type VerificationReasonCode,
   type VerificationCheckResult,
+  type VerificationAttempt,
   type VerificationBudget,
   type WorkItemVerificationSummary,
   type VerificationRunActionInput,
@@ -791,6 +792,10 @@ export function newVerificationCheck(
 export function verificationDefaults(name: string) {
   return {
     checks: [newVerificationCheck([], name)],
+    services: [] as ReadonlyArray<
+      NonNullable<VerificationSpec["services"]>[number] & { rowKey: string }
+    >,
+    repositoryPatterns: new Map<string, string>(),
     protectedPaths: DEFAULT_VERIFICATION_PROTECTED_PATHS.join("\n"),
     protectBaselineTests: true,
     requireChanges: true,
@@ -804,13 +809,28 @@ export function verificationDraftFromSpec(spec: VerificationSpec): VerificationD
       id: check.id,
       name: check.name,
       command: check.command,
-      ...(check.repoKey === null ? { repoKey: null } : {}),
+      repoKey: check.repoKey,
       cwd: check.cwd ?? "",
       timeoutSeconds: check.timeoutSeconds,
       mustContain: (check.outputGuards?.mustContain ?? []).join("\n"),
       mustNotContain: (check.outputGuards?.mustNotContain ?? []).join("\n"),
     })),
-    protectedPaths: spec.protectedPaths.map((entry) => entry.pattern).join("\n"),
+    services: (spec.services ?? []).map((service) => ({ ...service, rowKey: service.id })),
+    protectedPaths:
+      spec.repositories.length === 1
+        ? spec.protectedPaths.map((entry) => entry.pattern).join("\n")
+        : "",
+    repositoryPatterns: new Map(
+      spec.repositories.length === 1
+        ? []
+        : spec.repositories.map(({ repoKey }) => [
+            repoKey,
+            spec.protectedPaths
+              .filter((rule) => rule.repoKey === repoKey)
+              .map((rule) => rule.pattern)
+              .join("\n"),
+          ]),
+    ),
     protectBaselineTests: spec.protectBaselineTests,
     requireChanges: spec.requireChanges,
     budget: { ...spec.budget },
@@ -821,10 +841,14 @@ const literalLines = (text: string) => text.split(/\r?\n/).filter(Boolean);
 const validSpec = Schema.is(VerificationSpec);
 
 export function buildVerificationSpec(
-  repository: VerificationRepoTarget,
+  repository: VerificationRepoTarget | ReadonlyArray<VerificationRepoTarget>,
   draft: VerificationDraft,
 ): VerificationSpec | null {
-  const { repoKey } = repository;
+  const repositories = "repoKey" in repository ? [repository] : repository;
+  const keys = new Set(repositories.map((repo) => repo.repoKey));
+  if (keys.size !== repositories.length || !repositories.some((repo) => !repo.readOnly))
+    return null;
+  const repoKey = repositories[0]!.repoKey;
   const checks = draft.checks.map(
     ({
       id,
@@ -839,7 +863,7 @@ export function buildVerificationSpec(
       id,
       name: name.trim(),
       command,
-      repoKey: checkRepoKey === null ? null : repoKey,
+      repoKey: checkRepoKey === undefined ? repoKey : checkRepoKey,
       timeoutSeconds,
       ...(cwd ? { cwd } : {}),
       outputGuards: {
@@ -848,9 +872,15 @@ export function buildVerificationSpec(
       },
     }),
   );
+  const services = draft.services.map(({ rowKey: _rowKey, ...service }) => service);
   if (
+    checks.some((check) => check.repoKey !== null && !keys.has(check.repoKey)) ||
+    (services.length > 0 && !checks.some((check) => check.repoKey === null)) ||
+    services.some((service) => !keys.has(service.repoKey) || service.id.toUpperCase() === "BASE") ||
+    new Set(services.map((service) => service.id.toUpperCase())).size !== services.length ||
+    new Set(services.map((service) => service.readiness.portOffset)).size !== services.length ||
     new Set(checks.map((check) => check.id)).size !== checks.length ||
-    checks.some(
+    [...checks, ...services].some(
       ({ id, cwd }) =>
         !/^[-\w.]+$/.test(id) ||
         (cwd && (/^(?:\/|[a-z]:)|[\\\0]/i.test(cwd) || cwd.split("/").includes(".."))),
@@ -860,12 +890,57 @@ export function buildVerificationSpec(
   const spec = {
     digestVersion: 1,
     baselineTestPresetVersion: DEFAULT_BASELINE_TEST_PRESET_VERSION,
-    repositories: [repository],
+    repositories,
     checks,
-    protectedPaths: literalLines(draft.protectedPaths).map((pattern) => ({ repoKey, pattern })),
+    ...(services.length ? { services } : {}),
+    protectedPaths: repositories.flatMap(({ repoKey, readOnly }) =>
+      [
+        ...(readOnly ? [] : literalLines(draft.protectedPaths)),
+        ...literalLines(draft.repositoryPatterns.get(repoKey) ?? ""),
+      ].map((pattern) => ({ repoKey, pattern })),
+    ),
     protectBaselineTests: draft.protectBaselineTests,
     requireChanges: draft.requireChanges,
     budget: draft.budget,
   };
   return validSpec(spec) ? spec : null;
+}
+
+export function verificationRepositoryGroups(
+  attempt: VerificationAttempt,
+  spec: VerificationSpec | undefined,
+) {
+  type Group = {
+    repoKey: string | null;
+    snapshot: NonNullable<VerificationAttempt["manifest"]>["repoSnapshots"][number] | undefined;
+    changedPaths: string[];
+    violatedPaths: string[];
+    checks: VerificationCheckResult[];
+  };
+  const groups = new Map<string | null, Group>();
+  const groupFor = (repoKey: string | null) => {
+    const current = groups.get(repoKey);
+    if (current) return current;
+    const group: Group = {
+      repoKey,
+      snapshot: undefined,
+      changedPaths: [],
+      violatedPaths: [],
+      checks: [],
+    };
+    groups.set(repoKey, group);
+    return group;
+  };
+  for (const snapshot of attempt.manifest?.repoSnapshots ?? [])
+    groupFor(snapshot.repoKey).snapshot = snapshot;
+  for (const entry of attempt.changedPaths) groupFor(entry.repoKey).changedPaths.push(entry.path);
+  for (const entry of attempt.violatedPaths) groupFor(entry.repoKey).violatedPaths.push(entry.path);
+  for (const check of attempt.checks) {
+    const key =
+      check.repoKey === undefined
+        ? (spec?.checks.find((c) => c.id === check.checkId)?.repoKey ?? null)
+        : check.repoKey;
+    groupFor(key).checks.push(check);
+  }
+  return [...groups.values()];
 }
