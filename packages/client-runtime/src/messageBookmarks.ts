@@ -296,17 +296,21 @@ export class BookmarkShelf {
     if (this.scope.signal.aborted || this.connected === connected) return;
     this.connected = connected;
     if (connected) {
+      if (!this.proof) this.set({ error: null });
       void this.refresh();
       return;
     }
+    clearBookmarkJumpFor(this.host.environmentId);
     this.hideOffline();
+  }
+  get canRequest() {
+    return this.connected;
   }
   private hideOffline(error: Failure = "offline") {
     this.operation.abort();
     this.operation = new AbortController();
     this.generation++;
     this.refreshing = null;
-    clearBookmarkJumpFor(this.host.environmentId);
     if (!this.proof) {
       this.set({ status: "locked", error: "offline", busy: false });
       return;
@@ -641,6 +645,7 @@ export function bookmarkControls(
   };
   if (state.error) text(labels[state.error], true);
   else if (state.status === "offline") text(labels.offline, true);
+  if (!shelf.canRequest && state.status === "locked") return rows;
   if (state.status === "locked") {
     text(labels.welcome);
     rows.push({
@@ -655,7 +660,7 @@ export function bookmarkControls(
   } else if (state.status === "loading" && !state.items.length) {
     text(labels.loading);
   } else {
-    if (state.status === "offline") action(labels.retry, shelf.refresh);
+    if (state.status === "offline" && shelf.canRequest) action(labels.retry, shelf.refresh);
     if (state.choices.length) {
       if (state.choices.length > 1) {
         text(labels.choose);

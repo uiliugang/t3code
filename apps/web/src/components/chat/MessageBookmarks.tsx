@@ -68,7 +68,11 @@ function Connected(props: HostProps) {
   const live = useAtomValue(environmentSession.transportSessionAtom(environmentId), (r) =>
     Option.isSome(AsyncResult.getOrElse(r, () => Option.none())),
   );
-  if (!allowed) return props.children;
+  const verifying = useAtomValue(
+    environmentSession.sessionStateAtom(environmentId),
+    (r) => r.waiting || r._tag !== "Success",
+  );
+  if (!allowed || !sessionId || (live && verifying)) return props.children;
   return (
     <Active
       key={[environmentId, sessionId, props.threadId].join("/")}
@@ -329,9 +333,15 @@ export function useBookmarkJump(environmentId: EnvironmentId, threadId: ThreadId
   const live = useAtomValue(environmentSession.transportSessionAtom(environmentId), (r) =>
     Option.isSome(AsyncResult.getOrElse(r, () => Option.none())),
   );
+  const verified = useAtomValue(
+    environmentSession.sessionStateAtom(environmentId),
+    (r) => !r.waiting && r._tag === "Success",
+  );
   const jump = useSyncExternalStore(subscribeBookmarkJump, getBookmarkJump);
   if (
     !enabled ||
+    !verified ||
+    !sessionId ||
     !live ||
     !jump ||
     jump.environmentId !== environmentId ||

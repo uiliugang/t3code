@@ -65,7 +65,11 @@ function Connected(props: HostProps) {
   const { environmentId } = props;
   const sessionId = useEnvironmentSessionId(environmentId);
   const { allowed, live } = useBookmarkAccess(environmentId);
-  if (!allowed) return props.children;
+  const verifying = useAtomValue(
+    environmentSession.sessionStateAtom(environmentId),
+    (r) => r.waiting || r._tag !== "Success",
+  );
+  if (!allowed || !sessionId || (live && verifying)) return props.children;
   return (
     <Active
       key={[environmentId, sessionId, props.threadId].join("/")}

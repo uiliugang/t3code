@@ -238,7 +238,7 @@ it("keeps the owner's fields while hiding source and original actions during a d
     expect(rows).toContainEqual(expect.objectContaining({ type: "text", text: "Review" }));
     expect(rows).toContainEqual(expect.objectContaining({ type: "text", text: "first" }));
     expect(rows).toContainEqual(expect.objectContaining({ type: "text", text: "ops" }));
-    expect(actionTexts(shelf)).toContain("retry");
+    expect(actionTexts(shelf)).not.toContain("retry");
     for (const forbidden of ["preview", "jump", "copyText", "quote"])
       expect(actionTexts(shelf)).not.toContain(forbidden);
     expect(JSON.stringify(rows)).not.toContain("Private");
@@ -268,10 +268,15 @@ it("keeps the owner's fields while hiding source and original actions during a d
       "private source",
     );
     failure = true;
+    requestBookmarkJump(shelf.host.environmentId, item);
     shelf.open();
     await shelf.refresh();
     expect(shelf.snapshot()).toMatchObject({ status: "offline", focus: "", error: "offline" });
     expect(shelf.snapshot().items[0]).toMatchObject({ title: "Review", source: null });
+    expect(actionTexts(shelf)).toContain("retry");
+    expect(getBookmarkJump()?.messageId).toBe(item.source!.messageId);
+    shelf.setConnected(false);
+    expect(getBookmarkJump()).toBeNull();
     const offlineRows = bookmarkControls(shelf, shelf.snapshot(), labels);
     expect(offlineRows).toContainEqual(expect.objectContaining({ type: "input", label: "search" }));
     expect(offlineRows).toContainEqual(
