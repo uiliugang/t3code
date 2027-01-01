@@ -164,6 +164,7 @@ const applicationServerSettingsTransferPolicy = {
   removeAgentCreditsOnMerge: "portable",
   sourceControlWritingStyle: "portable",
   sourceControlWriterModelSelection: "portable",
+  modelComparisonEnabled: "portable",
   reviewGuidesEnabled: "portable",
   reviewGuideModelSelection: "portable",
   reviewGuideInstructions: "portable",

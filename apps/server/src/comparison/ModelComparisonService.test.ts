@@ -1,0 +1,110 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import { MessageId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as ServerConfig from "../config.ts";
+import migration from "../persistence/Migrations/232_ModelComparisons.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as Comparison from "./ModelComparisonService.ts";
+import { readChanges } from "./evidence.ts";
+
+const infrastructure = GitVcsDriver.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-comparison-" })),
+  Layer.provideMerge(VcsProcess.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+it.effect(
+  "pins the batch once, resolves every candidate, and only lets one client claim a failed position",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const run = (...args: string[]) => git.execute({ cwd, args, operation: "comparison.test" });
+      yield* run("init", "-b", "main");
+      yield* run("config", "user.email", "user@example.com");
+      yield* run("config", "user.name", "Test");
+      yield* fs.writeFileString(path.join(cwd, "removed"), "first\n");
+      yield* fs.writeFileString(path.join(cwd, "changed"), "before\n");
+      yield* run("add", ".");
+      yield* run("commit", "-m", "base");
+      const head = (yield* run("rev-parse", "HEAD")).stdout.trim();
+      const projectId = ProjectId.make("comparison-project");
+      const candidates = ["a", "b"].map((model) => ({
+        threadId: ThreadId.make(model),
+        messageId: MessageId.make("message-" + model),
+        selection: { instanceId: ProviderInstanceId.make("test"), model },
+      }));
+      const first = candidates[0]!.threadId;
+      const second = candidates[1]!.threadId;
+      yield* Effect.gen(function* () {
+        yield* migration;
+        const service = yield* Comparison.makeComparisonStore;
+        const batch = yield* service.insert(
+          {
+            projectId,
+            candidates,
+            task: "compare",
+            branch: "main",
+            startFromOrigin: false,
+          },
+          [{ path: cwd, commit: head }],
+        );
+        expect(batch.baselines).toEqual([{ path: cwd, commit: head }]);
+        expect((yield* service.load(second))?.id).toBe(first);
+        expect((yield* service.load(second))?.review).toBeNull();
+        yield* service.update(first, (batch) => batch, "confirmed-once");
+        yield* service.update(second, (batch) => batch, "later-confirmation");
+        const replay = yield* service
+          .update(second, (batch) => batch, "confirmed-once")
+          .pipe(Effect.result);
+        expect(replay._tag).toBe("Failure");
+        yield* service.receipt({
+          type: "receipt",
+          threadId: first,
+          attempt: 1,
+          outcome: "started",
+        });
+        yield* service.receipt({
+          type: "receipt",
+          threadId: second,
+          attempt: 1,
+          outcome: "failed",
+        });
+        const claim = service
+          .receipt({ type: "retry", threadId: second, attempt: 1 })
+          .pipe(Effect.result);
+        const results = yield* Effect.all([claim, claim], { concurrency: 2 });
+        expect(results.filter((item) => item._tag === "Success")).toHaveLength(1);
+        expect((yield* service.load(first))?.candidates[1]?.attempt).toBe(2);
+
+        yield* fs.writeFileString(path.join(cwd, "added"), "addition\n");
+        yield* run("add", "added");
+        yield* run("commit", "-m", "advance");
+        yield* fs.remove(path.join(cwd, "removed"));
+        yield* fs.writeFileString(path.join(cwd, "changed"), "after\n");
+        const changes = yield* readChanges(git, cwd, cwd, head);
+        expect(
+          changes?.files.map(({ path, kind, added, removed }) => [path, kind, added, removed]),
+        ).toEqual([
+          ["added", "A", 1, 0],
+          ["changed", "M", 1, 1],
+          ["removed", "D", 0, 1],
+        ]);
+        yield* fs.writeFileString(path.join(cwd, "untracked"), "more\n");
+        const next = yield* readChanges(git, cwd, cwd, head);
+        expect(next?.files.at(-1)).toMatchObject({ kind: "A", path: "untracked", added: 1 });
+        expect(next?.version).not.toBe(changes?.version);
+        expect((yield* run("diff", "--cached", "--name-only")).stdout).toBe("");
+        expect((yield* service.load(first))?.baselines[0]?.commit).toBe(head);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })));
+    }).pipe(Effect.scoped, Effect.provide(infrastructure)),
+);

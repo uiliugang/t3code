@@ -373,7 +373,15 @@ export const layer = Layer.effect(
                   if (carryChanges) {
                     baseRef = root.defaultBaseRef ?? "HEAD";
                   } else if (input.strategy.type === "worktree") {
-                    const perRoot = input.strategy.baseRefByRootId?.[root.id];
+                    const pins = input.strategy.pinnedCommits;
+                    const pinned = pins?.find((item) => item.path === root.sourcePath);
+                    if (pins && root.defaultSelected && !pinned) {
+                      return yield* new WorkspacePreparationError({
+                        threadId: input.threadId,
+                        detail: "Comparison baseline missing for this repository.",
+                      });
+                    }
+                    const perRoot = pinned?.commit ?? input.strategy.baseRefByRootId?.[root.id];
                     if (perRoot !== undefined) {
                       baseRef = perRoot;
                     } else if (input.strategy.sharedBaseRef !== undefined && root.defaultSelected) {

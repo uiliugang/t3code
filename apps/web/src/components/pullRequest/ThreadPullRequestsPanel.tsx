@@ -1,3 +1,5 @@
+import { comparisonCounts, useModelComparison } from "~/state/modelComparison";
+import { useRightPanelStore } from "~/rightPanelStore";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
@@ -742,6 +744,28 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
       />
     ) : null;
 
+  const { data: comparison } = useModelComparison(threadRef);
+  const counts = comparison && comparisonCounts(comparison);
+  const comparisonRow =
+    comparison && counts ? (
+      <button
+        type="button"
+        className="flex w-full shrink-0 flex-col gap-1 border-b border-border/60 px-3 py-2 text-left text-xs hover:bg-accent"
+        onClick={() => useRightPanelStore.getState().openComparison(threadRef, comparison.id)}
+      >
+        <span className="flex w-full items-center gap-2 font-medium">
+          {gt`Solution comparison`}
+          <span className="ml-auto text-muted-foreground">
+            {counts.ended}/{counts.total}
+          </span>
+          {counts.issues > 0 && (
+            <span className="text-warning">{gt`${{ count: counts.issues }} issues`}</span>
+          )}
+        </span>
+        <span className="line-clamp-2 text-muted-foreground">{comparison.task}</span>
+      </button>
+    ) : null;
+  if (comparisonRow && !linkCount && !issues.length) return comparisonRow;
   if (linkCount === 0 && issues.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
@@ -763,6 +787,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
   return (
     <PullRequestSpeedModeContext value={speedMode}>
       <div className="flex h-full min-h-0 flex-col">
+        {comparisonRow}
         {/* Threads that run a stack or a sweep link hundreds of pull requests; only the rows in
           view are mounted. */}
         <LegendList<PullRequestListLine>

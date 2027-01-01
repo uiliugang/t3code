@@ -104,6 +104,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   activeInstanceId: ProviderInstanceId;
   model: string;
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
+  comparisonEnabled?: boolean;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
@@ -388,7 +389,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     .filter(Boolean)
     .join(" · ");
 
-  const triggerText = props.triggerLabel ?? multipleLabel ?? triggerTitle;
+  const triggerText =
+    props.triggerLabel ??
+    (props.comparisonEnabled && selectedEntries && selectedEntries.length > 1
+      ? gt`${{ count: selectedEntries.length }} models`
+      : (multipleLabel ?? triggerTitle));
   const triggerTextProps = {
     className: cn(
       "min-w-0 flex-1 overflow-hidden truncate",
@@ -407,6 +412,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       workspaceCwd={preparing ? null : (props.workspaceCwd ?? null)}
       activeInstanceId={activeInstanceId}
       model={props.model}
+      comparisonEnabled={props.comparisonEnabled === true}
       {...(props.selectedModels !== undefined ? { selectedModels: props.selectedModels } : {})}
       {...(props.onToggleModel
         ? {

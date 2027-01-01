@@ -113,6 +113,9 @@ export type ThreadLaunchWorkspaceStrategy =
     }
   | {
       readonly type: "worktree";
+      readonly pinnedCommits?:
+        | ReadonlyArray<import("@t3tools/contracts").ComparisonBaseline>
+        | undefined;
       readonly baseRef: string;
       readonly sharedBaseRef?: string | undefined;
       readonly baseRefByRootId?: Readonly<Record<string, string>> | undefined;
@@ -609,7 +612,9 @@ const make = Effect.gen(function* () {
     });
     // Each repository of a plain project folder starts from its own default branch.
     if (taskPlan !== null && !taskPlan.projectIsRepository) return;
-    const { baseRef, branch } = strategy;
+    const { branch } = strategy;
+    const baseRef =
+      strategy.pinnedCommits?.find((item) => item.path === cwd)?.commit ?? strategy.baseRef;
     // Errors keep their order below: missing repository, then base ref, then branch exists or conflicts.
     const [repositoryRoot, hasBaseCommit, localBranches] = yield* Effect.all(
       [
@@ -1344,7 +1349,21 @@ const make = Effect.gen(function* () {
         const carrySourceCwd = carrySourceExists ? rawCarrySourceCwd : null;
         const missingCarrySource = rawCarrySourceCwd !== null && carrySourceCwd === null;
         const requestedBaseRef = input.workspaceStrategy.baseRef;
-        let startRef = requestedBaseRef;
+        const pins = input.workspaceStrategy.pinnedCommits;
+        const pinned = pins?.find((item) => item.path === project.workspaceRoot);
+        if (
+          pins &&
+          ((projectIsRepository && !pinned) ||
+            taskPlan?.repositories.some((repo) => !pins.some((item) => item.path === repo.path)))
+        ) {
+          return yield* new ThreadLaunchBaseRefError({
+            projectId: project.id,
+            projectTitle: project.title,
+            workspaceRoot: project.workspaceRoot,
+            baseRef: requestedBaseRef,
+          });
+        }
+        let startRef = pinned?.commit ?? requestedBaseRef;
         let baseRefName = requestedBaseRef;
         let inheritedSourceBase = carrySourceCwd !== null;
         if (carrySourceCwd !== null && projectIsRepository) {
@@ -1368,6 +1387,7 @@ const make = Effect.gen(function* () {
           inheritedSourceBase = fallback.source !== "default-fallback";
         }
         const remote =
+          !pins &&
           !carryChanges &&
           projectIsRepository &&
           (input.workspaceStrategy.startFromOrigin ?? settings.newWorktreesStartFromOrigin)
@@ -1424,6 +1444,14 @@ const make = Effect.gen(function* () {
               refName: startRef === "-" ? "@{-1}" : startRef,
             })
             .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId))));
+        if (pins && !recordedBaseResolves) {
+          return yield* new ThreadLaunchBaseRefError({
+            projectId: project.id,
+            projectTitle: project.title,
+            workspaceRoot: project.workspaceRoot,
+            baseRef: startRef,
+          });
+        }
         if (!recordedBaseResolves) {
           const remoteName =
             remote?.remoteName ??
@@ -1557,6 +1585,7 @@ const make = Effect.gen(function* () {
             : yield* taskFolders
                 .create({
                   plan: taskPlan,
+                  ...(pins ? { pinnedCommits: pins } : {}),
                   branch: branch!,
                   ...(rawCarrySourceCwd === null ? {} : { carrySourcePath: rawCarrySourceCwd }),
                   ...(carrySourceCwd === null ? {} : { carryChangesFromCwd: carrySourceCwd }),
@@ -2691,6 +2720,7 @@ const make = Effect.gen(function* () {
       if (strategy.type !== "worktree") return strategy;
       const { baseRef, plainProjectBaseRef, ...worktree } = strategy;
       const hasSelectedRepositories = (worktree.repositories?.length ?? 0) > 0;
+      if (worktree.pinnedCommits && baseRef !== undefined) return { ...worktree, baseRef };
       if (baseRef !== undefined && hasSelectedRepositories) return { ...worktree, baseRef };
       // Configured multi-root projects live at an empty neutral workspaceRoot; keep the requested
       // worktree strategy instead of falling through non-Git task-folder detection to `root`.

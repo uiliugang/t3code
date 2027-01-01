@@ -5087,6 +5087,7 @@
       }
     ]
   ],
+  "3b14d39c5094189f": "Linked items",
   "62d0b7045746d0a3": "Time and status",
   "62d95a59cfbd7766": [
     [
@@ -8004,6 +8005,7 @@
     ]
   ],
   "94518658fce7d46b": "Switch branches before publishing changes from this draft.",
+  "2736559778e665b6": "Solution comparison",
   "9455d93e2466d900": [
     [
       "count",
@@ -12164,6 +12166,10 @@
     }
   },
   "de4527462589ccca": ["No threads in ", ["project"]],
+  "9412a034e6f6fd7a": [["count"], " files changed"],
+  "85d5e261e96d9d94": "Current thread",
+  "23c871fe705976cb": "Continue this thread",
+  "53f52445ad43b433": "Review outdated",
   "de47f523169f904e": "Choose quote source",
   "de5331276861cb54": "Copy message",
   "de533f3b7a625f7b": "Model unavailable",

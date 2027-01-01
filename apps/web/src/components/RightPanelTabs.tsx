@@ -57,6 +57,7 @@ import {
   MessageSquare,
   MessagesSquare,
   Plus,
+  GitCompareArrows,
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
@@ -717,6 +718,8 @@ function surfaceTitle(
       );
     case "pull-request":
       return `#${surface.number}`;
+    case "model-comparison":
+      return resolve(msg("Solution comparison"));
     case "pull-requests":
       return resolve(msg("Linked items"));
     case "subagents":
@@ -823,6 +826,8 @@ function SurfaceIcon({
           seed={pullRequestStatusSeed}
         />
       );
+    case "model-comparison":
+      return <GitCompareArrows className="size-3 shrink-0" />;
     case "pull-requests":
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
     case "subagents":

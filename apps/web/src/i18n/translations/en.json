@@ -1587,6 +1587,8 @@
   "1513a15edb785f58": "Back to run",
   "151615723cf5ecd3": "Hold webhooks",
   "15166c1be00d83be": "Unavailable",
+  "a29b025eca79e265": "Environment error",
+  "829a550dd795943b": "Permission denied",
   "151bdbc3fd1566aa": "Add environment",
   "151f86b6dcd56244": [
     "New agent sessions can open and drive these devices. agent-device:",
@@ -3053,6 +3055,18 @@
   "260ca0b6f6e1840f": [["name"], " (unavailable)"],
   "260d3f90ee2189e8": "Code",
   "2614b8d802282577": "Read-only access",
+  "7c54c38ba5b1cca9": "Start independent review",
+  "04aa8ca9d30e6984": "Terminal permission is required for verification.",
+  "6c45a5ac46276145": "Run this shell command in each selected worktree with terminal access.",
+  "60f4715699e99332": "Verification command",
+  "9d7a7966502fe8f8": "Enter a test command",
+  "4f6f158ecd778d2f": "Send the task, baselines, candidate summaries, diffs and test logs to a separate read-only reviewer. The cost cannot be estimated.",
+  "423bf0fb5c489b8d": "Confirm",
+  "12ec81f1166f5419": "Comparison is disabled or access was revoked.",
+  "117e611dff095de8": "Comparison unavailable",
+  "9533a27c98bd38bb": "Baseline",
+  "cec1a8e0ba2d33b9": [["ended"], " of ", ["total"], " finished · ", ["issues"], " issues"],
+  "d1893a5411967a79": "Disconnected. Results may be outdated.",
   "2616f2c36598d990": [
     [
       "count",
@@ -4102,6 +4116,18 @@
   "32eb627b10b0c354": "browser preview keyboard shortcuts keystrokes overlay capture",
   "32f0bf2767460473": "Reload app",
   "32f50e2de26da758": "Version",
+  "7e95910c944a39e1": "Main agent tokens",
+  "0e01074cc43f8d7d": "Estimated cost",
+  "a873225f480b2156": "Cannot estimate",
+  "f10c729844b95fcd": "No result yet",
+  "88713255b46bb8bc": "Candidate tests",
+  "8a6589dacd71452d": "No recorded test commands",
+  "19bdc6c6225f991b": "Common verification",
+  "f99eb69afbf42648": "Not run",
+  "c99143ae28d83a1a": "Files since baseline",
+  "d5884c93f10c1b92": "Request failed",
+  "61fe1162519f1a78": "Independent review",
+  "7e7bfe2aae202131": "Not reviewed",
   "32f5b0f2424d3bef": "Could not remove ~/.ssh/config entry.",
   "32f61b4fa30d9d3e": ["Sign in at ", ["host"]],
   "32fc030f2962f0cf": "Connect to this server to check releases.",
@@ -5301,6 +5327,7 @@
   "4150fabf1c2ab1e0": "its controls",
   "41524f325a00f8b4": "No image files found.",
   "415cc4ee0699084f": "override generated commit change request pr titles descriptions branch bookmark",
+  "0950dd55638afe80": "Compare solutions, experiments, independent review",
   "416268289fa2ef0f": [["count"], "m"],
   "4163cfa6a394f351": "Zen",
   "41641060bcd240e1": ["Search is limited to ", ["count"], " characters."],
@@ -6086,6 +6113,7 @@
   "4c322a734555389a": "Smallest",
   "4c34950054e6bfaf": "Grayscale",
   "4c363d865e9f082e": "Choose a project",
+  "854f15600a9dae68": "Check the existing thread before retrying.",
   "4c37db780ca46a45": [
     [
       "count",
@@ -9887,6 +9915,7 @@
   "79ebd059191bd73e": "Composer: Mode",
   "79f4de2e5f7f5a95": "How new worktrees in this project populate git submodules.",
   "79f4f5308329d5ec": "The previous request may have started. Open its thread to check before sending again.",
+  "0c2408352fbf45df": "Failed to send message.",
   "79ff2f619fc1b4c2": [
     {
       "t": "span",
@@ -9918,6 +9947,8 @@
   "7a0519cb192a9918": "Reading…",
   "7a05b13179a956f4": "Without write access, your approval is visible but doesn't count toward required reviews.",
   "7a065a0adc81854f": "Your instructions shape commit messages and pull request titles and descriptions.",
+  "b93e47319f0d6a2e": "Automatically compare new multi-model runs. Verification and independent review only start when you confirm.",
+  "5c5af950fac1d6b6": "Multi-model comparison (experimental)",
   "7a06c344a44a1337": "Select none",
   "7a08bf5ecf7df3eb": "link peer another machine vps agents work there handoff pairing code",
   "7a0e38a775cd4e6d": "Max Mem",
@@ -13696,6 +13727,10 @@
     " - Draft"
   ],
   "aa043d5d3cbc027c": "Use suggested prompt",
+  "927ad0a1b2224336": [
+    ["count"],
+    " models selected. Sending opens a solution comparison linked to every candidate thread."
+  ],
   "aa0675d23935cd93": "Pull requests are not available for this project.",
   "aa1023c0da042671": "System Skill",
   "aa11fcec9c893353": [
@@ -13829,6 +13864,22 @@
   "abe7bfcfe2062c6d": "This host key prompt expired. Try connecting again.",
   "abf30d2b57772b3b": "Low",
   "abf353ad9fc0ef97": "Unknown",
+  "9baecc14c10381b7": "No log available",
+  "8d990d89dfc30a21": "Worktree or changes unavailable",
+  "60df5d622d3fd5de": [
+    ["added"],
+    " added · ",
+    ["modified"],
+    " modified · ",
+    ["removed"],
+    " deleted"
+  ],
+  "e54adfff78a85069": "Binary",
+  "840d0743fc3245a2": "Truncated",
+  "23c871fe705976cb": "Continue this thread",
+  "a160508b543f0e09": "Check the thread before retrying. Another run may incur duplicate charges.",
+  "6a70ba7668ca0861": "File access is required to view evidence and reviews.",
+  "1b796534b89a52d2": "Worktree unavailable",
   "abf442f5d96ccc55": "Failed to save project actions",
   "abfc2d0b78393de8": "Couldn't search the host",
   "abfca5724188e907": "Working",
@@ -14860,6 +14911,7 @@
       }
     ]
   ],
+  "b2fa95657153aa6a": [["count"], " models"],
   "b8c60be2df7aa20e": "This inline media could not be decoded.",
   "b8cdfff5c128f754": "Reject",
   "b8cf40695721fb68": "Failed to copy file path",
@@ -15309,6 +15361,8 @@
     ]
   ],
   "be8f34b3eb795bd9": "Couldn't load work. Click to retry.",
+  "170ecf47a5715f36": "Waiting for user",
+  "ac74882bc491df69": "Unconfirmed",
   "be9c037310085460": [
     "This device's sign-in to ",
     ["host"],
@@ -18107,6 +18161,7 @@
   ],
   "e0080dcb2944e8cd": ["View ", ["shortLabel"], " is currently unavailable."],
   "e00d3a5841d2ccdc": "Ask a side question while this thread keeps working.",
+  "2736559778e665b6": "Solution comparison",
   "e0148ba13fb4142d": "Comment",
   "e015c4babeb9ea41": "The file could not be fetched. The host may block browser access (CORS), or the connection may be unavailable.",
   "e0191eb096848be5": "Write Total",
@@ -19883,6 +19938,7 @@
   "f4baf8deafbb227d": "Skipped",
   "f4bdaf05eef27e2a": "Removing runtime",
   "f4c3f09d10b451b3": "The thread's environment is not available.",
+  "9eae418c862e4f2c": [["count"], " issues"],
   "f4c5cba0cd5dbb68": "Use model",
   "f4cc620c74b7b47e": "Getting code…",
   "f4d9aa786c706a35": "No SSH service detected on ports 8089 or 22.",

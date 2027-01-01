@@ -378,6 +378,7 @@ import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
+import * as ModelComparisonService from "./comparison/ModelComparisonService.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
@@ -3962,6 +3963,7 @@ const layerWsRpc = (
         const issues = yield* IssueService.IssueService;
         const threadIssues = yield* ThreadIssueService.ThreadIssueService;
         const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
+        const comparisons = yield* ModelComparisonService.ModelComparisonService;
         const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
         const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
         const deviceService = yield* DeviceService.DeviceService;
@@ -5056,6 +5058,9 @@ const layerWsRpc = (
             withPullRequestViewer(input, pullRequests.checks(input)),
           [WS_METHODS.pullRequestsActivity]: (input) =>
             withPullRequestViewer(input, openedPullRequestRead(pullRequests.activity(input))),
+          [WS_METHODS.modelComparisonCreate]: (input) => comparisons.create(input),
+          [WS_METHODS.modelComparisonGet]: (input) => comparisons.get(input),
+          [WS_METHODS.modelComparisonAct]: (input) => comparisons.act(input),
           [WS_METHODS.pullRequestsReviewGuide]: (input) =>
             withPullRequestViewer(input, reviewGuides.get(input)),
           [WS_METHODS.pullRequestsGenerateReviewGuide]: (input) =>
@@ -5966,6 +5971,7 @@ export const layer = Layer.unwrap(
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
+    const comparisons = yield* ModelComparisonService.ModelComparisonService;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerModelCatalogOption = yield* Effect.serviceOption(
@@ -6003,6 +6009,7 @@ export const layer = Layer.unwrap(
       Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues),
       Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
       OtlpEndpointCheck.layer,
+      Layer.succeed(ModelComparisonService.ModelComparisonService, comparisons),
       Layer.succeed(PullRequestReviewGuideService.PullRequestReviewGuideService, reviewGuides),
       Layer.succeed(PeerLinks.PeerLinks, peerLinks),
       ...(Option.isSome(peerModelCatalogOption)
