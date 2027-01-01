@@ -136,11 +136,6 @@ const composerAttachmentCleanupMocks = vi.hoisted(() => ({
   releaseUploads: vi.fn(async () => undefined),
 }));
 
-const presetRestoreAccess = vi.hoisted(() => ({
-  hasProject: true,
-  canOperate: true,
-}));
-
 const pickMedia = vi.hoisted(() => vi.fn());
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: pickMedia }));
 
@@ -167,16 +162,7 @@ vi.mock("./assets", () => ({ assetEnvironment: {} }));
 vi.mock("./attachments", () => ({ attachmentEnvironment: {} }));
 vi.mock("./session", () => ({
   environmentSession: { preparedConnectionValueAtom: () => Atom.make(Option.none()) },
-  readEnvironmentScope: () => presetRestoreAccess.canOperate,
 }));
-vi.mock("./projects", async () => {
-  const { Atom: MockAtom } = await import("effect/reactivity");
-  return {
-    environmentProjects: {
-      projectAtom: () => MockAtom.make(presetRestoreAccess.hasProject ? ({} as never) : null),
-    },
-  };
-});
 vi.mock("@t3tools/client-runtime/state/runtime", () => ({
   createEnvironmentRpcCommand: () => Symbol("rpc-command"),
   executeAtomQuery: () => {
@@ -417,7 +403,7 @@ describe("mobile composer drafts", () => {
         previous: { project, runtimeMode: "full-access", interactionMode: "default" },
       },
     });
-    restoreMobilePresetDrafts();
+    restoreMobilePresetDrafts(() => true);
     const draft = appAtomRegistry.get(composerDraftsAtom).draft;
     expect(draft?.preset).toBeUndefined();
     expect(draft?.text.trim()).toBe("changed $K3");
@@ -463,24 +449,16 @@ describe("mobile composer drafts", () => {
       preset,
     };
     appAtomRegistry.set(composerDraftsAtom, { draft: applied });
-    presetRestoreAccess.canOperate = false;
-    onTestFinished(() => {
-      presetRestoreAccess.canOperate = true;
-      presetRestoreAccess.hasProject = true;
+    const canAccessProject = vi.fn(() => false);
+    restoreMobilePresetDrafts(canAccessProject);
+    expect(canAccessProject).toHaveBeenCalledWith({
+      environmentId: project.environmentId,
+      projectId,
     });
-    restoreMobilePresetDrafts();
     const denied = appAtomRegistry.get(composerDraftsAtom).draft;
     expect(denied?.project?.environmentId).toBe(environmentId);
     expect(denied?.preset).toBeUndefined();
     expect(denied?.text.trim()).toBe("keep $K3");
-
-    appAtomRegistry.set(composerDraftsAtom, { draft: applied });
-    presetRestoreAccess.canOperate = true;
-    presetRestoreAccess.hasProject = false;
-    restoreMobilePresetDrafts();
-    expect(appAtomRegistry.get(composerDraftsAtom).draft?.project?.environmentId).toBe(
-      environmentId,
-    );
 
     appAtomRegistry.set(composerDraftsAtom, {
       draft: {
@@ -497,8 +475,7 @@ describe("mobile composer drafts", () => {
         },
       },
     });
-    presetRestoreAccess.hasProject = true;
-    restoreMobilePresetDrafts();
+    restoreMobilePresetDrafts(() => true);
     expect(appAtomRegistry.get(composerDraftsAtom).draft).toMatchObject({
       project,
       botSupervision: true,
@@ -551,7 +528,7 @@ describe("mobile composer drafts", () => {
       workspaceSelection: { ...workspace, worktreePath: null, branch: "main" },
     };
     updateComposerDraftSettings("draft", edits);
-    restoreMobilePresetDrafts();
+    restoreMobilePresetDrafts(() => true);
     const restored = appAtomRegistry.get(composerDraftsAtom).draft;
     expect(restored).toMatchObject({ project, ...edits });
     expect(restored?.text).toBe("keep $K3\n edited $K1");

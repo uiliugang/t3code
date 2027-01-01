@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { clearBookmarkJump } from "@t3tools/client-runtime/messageBookmarks";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentProjects } from "../../state/projects";
+import { readEnvironmentScope } from "../../state/session";
 import { restoreMobilePresetDrafts } from "../../state/use-composer-drafts";
 import {
   messageBookmarksEnabledAtom,
@@ -63,7 +67,13 @@ export function SettingsAppearanceRouteScreen() {
             value={presets === true}
             disabled={presets === null}
             onValueChange={(value) => {
-              if (!value) restoreMobilePresetDrafts();
+              if (!value) {
+                restoreMobilePresetDrafts(
+                  (ref) =>
+                    readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope) &&
+                    appAtomRegistry.get(environmentProjects.projectAtom(ref)) !== null,
+                );
+              }
               void savePreferences({ developmentPresetsEnabled: value });
             }}
           />

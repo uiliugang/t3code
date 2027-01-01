@@ -16,7 +16,6 @@ import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { getMessages, msg } from "gt-react-native";
 
 import {
-  AuthOrchestrationOperateScope,
   EnvironmentId as EnvironmentIdSchema,
   isRuntimeModeAbove,
   ModelSelection as ModelSelectionSchema,
@@ -37,6 +36,7 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ScopedProjectRef,
   type ScopedThreadRef,
   type TagId,
   type ThreadId,
@@ -116,8 +116,6 @@ import {
 import type { DraftComposerAttachment, FileBackedComposerAttachment } from "../lib/composerImages";
 import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
 import { appAtomRegistry } from "./atom-registry";
-import { environmentProjects } from "./projects";
-import { readEnvironmentScope } from "./session";
 import {
   abortComposerDraftOperations,
   abortComposerDraftOperationsWhere,
@@ -1997,7 +1995,7 @@ export function applyMobilePresetDraft(key: string, source: ComposerDraft, next:
   );
 }
 
-export function restoreMobilePresetDrafts() {
+export function restoreMobilePresetDrafts(canAccessProject: (ref: ScopedProjectRef) => boolean) {
   updateComposerDrafts((current) => {
     let next = current;
     for (const [key, draft] of Object.entries(current)) {
@@ -2011,21 +2009,15 @@ export function restoreMobilePresetDrafts() {
           interactionMode: draft.interactionMode,
           workspace: draft.workspaceSelection,
         });
-      const previousProjectRef = before.project
-        ? {
-            environmentId: before.project.environmentId,
-            projectId: before.project.projectId,
-          }
-        : null;
-      const previousProjectAvailable =
-        previousProjectRef !== null &&
-        appAtomRegistry.get(environmentProjects.projectAtom(previousProjectRef)) !== null &&
-        readEnvironmentScope(previousProjectRef.environmentId, AuthOrchestrationOperateScope);
       const canRestore =
         draft.project?.environmentId === preset.environmentId &&
         draft.project.projectId === preset.projectId &&
         (before.project?.environmentId === draft.project.environmentId ||
-          (previousProjectAvailable &&
+          (before.project !== undefined &&
+            canAccessProject({
+              environmentId: before.project.environmentId,
+              projectId: before.project.projectId,
+            }) &&
             !isRuntimeModeAbove(runtimeMode, before.runtimeMode ?? "approval-required") &&
             !draft.workspaceSelection?.worktreePath &&
             !draft.workspaceSelection?.pullRequestReference &&
