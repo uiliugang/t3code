@@ -11,7 +11,6 @@ import {
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -108,7 +107,6 @@ const make = Effect.gen(function* () {
   const internal = yield* makeIsServerInternalPath;
   const paths = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
-  const platform = yield* HostProcess.Platform;
   const vcs = yield* VcsProcess.VcsProcess;
   const processes = yield* ProcessRunner.ProcessRunner;
   const replay = yield* makeBrowserReplay;
@@ -459,8 +457,8 @@ const make = Effect.gen(function* () {
       return { ...s, rounds: [...s.rounds, round], phase: "ready" as const, notice: "" };
     }
     const result = yield* processes.run({
-      command: platform === "win32" ? "cmd.exe" : "/bin/sh",
-      args: platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command],
+      command: "/bin/sh",
+      args: ["-c", command],
       cwd: s.root,
       env: {
         ...worktreeDependencyEnvironment(current, s.projectId),

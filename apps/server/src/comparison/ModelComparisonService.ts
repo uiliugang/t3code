@@ -12,7 +12,6 @@ import {
   resolveWorkspaceCwd,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -203,7 +202,6 @@ const make = Effect.gen(function* () {
   // A server restart cannot resume a shell or a paid invocation. Never replay it on read.
   const inFlight = new Set<string>();
   const fs = yield* FileSystem.FileSystem;
-  const platform = yield* HostProcess.Platform;
   const enabled = Effect.gen(function* () {
     const current = yield* settings.getSettings;
     if (!current.modelComparisonEnabled) return yield* denied;
@@ -530,8 +528,8 @@ const make = Effect.gen(function* () {
       const current = yield* enabled;
       if (!target.worktree) return yield* missing;
       return yield* processes.run({
-        command: platform === "win32" ? "cmd.exe" : "/bin/sh",
-        args: platform === "win32" ? ["/d", "/s", "/c", check.command] : ["-c", check.command],
+        command: "/bin/sh",
+        args: ["-c", check.command],
         env: worktreeDependencyEnvironment(current, batch.projectId),
         cwd: target.worktree,
         timeout: "5 minutes",
