@@ -1,3 +1,4 @@
+import { RuntimeDebugStatus } from "./RuntimeDebugStatus";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -2180,6 +2181,15 @@ function ThreadDetailBody(
                       </Animated.View>
                     ) : null}
                   </ComposerPanels>
+                  {!composerSlotHidden &&
+                  !props.draftMode &&
+                  props.serverConfig?.settings.runtimeDebugEnabled &&
+                  props.serverConfig.environment.capabilities.runtimeDebug ? (
+                    <RuntimeDebugStatus
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
+                    />
+                  ) : null}
                   {/* Keep the dock outside ComposerPanels: that Android Animated.ScrollView does
                       not grow the measured overlay, so a dock inside it never reaches
                       contentInsetEndAdjustment and the last card hides behind it. Here its

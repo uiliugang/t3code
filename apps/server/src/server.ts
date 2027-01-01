@@ -120,6 +120,7 @@ import * as ProviderAutoUpdate from "./provider/ProviderAutoUpdate.ts";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as RuntimeDebug from "./debugging/RuntimeDebug.ts";
 import * as SelectiveUndo from "./checkpointing/SelectiveUndo.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -1344,6 +1345,20 @@ const layerMakeRoutes = Layer.mergeAll(
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
+  Layer.provide(
+    RuntimeDebug.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ProjectionStoreV2.layer,
+          ProjectStore.layer,
+          VcsProcess.layer,
+          ProcessRunner.layer,
+          layerWorkspaceFileSystem,
+          layerKnownWorkspaces,
+        ),
+      ),
+    ),
+  ),
   Layer.provide(
     ModelComparisonService.layer.pipe(
       Layer.provide(

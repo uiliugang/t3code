@@ -1,3 +1,4 @@
+import type { useRuntimeDebug } from "./RuntimeDebug";
 import { checkPresetSend } from "./developmentPresetDraft";
 import type { ServerProviderSkill } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
@@ -252,6 +253,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
+  readonly runtimeDebug: ReturnType<typeof useRuntimeDebug>;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
@@ -442,6 +444,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
+  const createDebugThread = useOrchestrationCommand(threadEnvironment.create);
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -632,6 +635,90 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
+    if (input.runtimeDebug.selected) {
+      const ctx = detachedOverride?.sendContext ?? composerRef.current?.getSendContext();
+      if (
+        !ctx ||
+        !activeThread ||
+        !activeProject ||
+        sendInFlightRef.current ||
+        !input.runtimeDebug.canSend ||
+        activePendingUserInput ||
+        pendingApprovals.length ||
+        queuedRunEdit.isEditing ||
+        isSendBusy ||
+        directAnnotation ||
+        activeEnvironmentUnavailable ||
+        !isCurrentRouteThread()
+      ) {
+        input.runtimeDebug.show();
+        return;
+      }
+      if (
+        ctx.images.length ||
+        ctx.files.length ||
+        ctx.previewAnnotations.length ||
+        ctx.reviewComments.length ||
+        ctx.threadContexts.length ||
+        ctx.environmentContexts.length ||
+        ctx.multipleModelSelections?.length ||
+        ctx.terminalContexts.some((c) => c.threadId !== activeThread.id)
+      ) {
+        toastManager.add({
+          type: "warning",
+          title: m(
+            msg(
+              "Debugging accepts one model, text and terminal excerpts from this thread. Other attachments stay in the draft.",
+            ),
+          ),
+        });
+        return;
+      }
+      if (
+        isLocalDraftThread &&
+        ((resolvedEnvMode !== "local" && !resolvedWorktreePath) ||
+          (draftThread?.selectedProjectIds?.length ?? 0) > 1)
+      ) {
+        toastManager.add({
+          type: "warning",
+          title: m(msg("Open an existing worktree or select the local checkout to debug.")),
+        });
+        return;
+      }
+      const problem = [promptAtSend, ...ctx.terminalContexts.map((c) => c.text)].join("\n").trim();
+      if (!problem || !input.runtimeDebug.validateTarget()) return;
+      const ref = scopeThreadRef(environmentId, activeThread.id);
+      const { result, draftReady, sameRoute } = await waitBeforeSend(
+        (async () => {
+          if (isLocalDraftThread) {
+            const created = await createDebugThread({
+              environmentId,
+              input: {
+                threadId: activeThread.id,
+                projectId: activeProject.id,
+                title: m(msg("Runtime debugging")),
+                modelSelection: ctx.selectedModelSelection,
+                runtimeMode,
+                interactionMode: activeThread.interactionMode,
+                branch: resolvedBranch,
+                worktreePath: resolvedWorktreePath,
+              },
+            });
+            if (created._tag === "Failure") return false;
+          }
+          return input.runtimeDebug.submit(problem, ctx.selectedModelSelection);
+        })(),
+      );
+      if (result && draftReady && sameRoute) {
+        clearComposerDraftContent(composerDraftTarget);
+        writeToEditor("");
+        if (isLocalDraftThread) {
+          markPromotedDraftThreadByRef(ref);
+          await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
+        }
+      }
+      return;
+    }
     const fork =
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&

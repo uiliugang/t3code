@@ -12,6 +12,7 @@ import {
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
+  AuthTerminalReadScope,
   type AuthEnvironmentScope,
   mcpClientScopes,
 } from "./auth.ts";
@@ -121,6 +122,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.issueTrackersConnect]: AuthSettingsWriteScope,
   [WS_METHODS.issueTrackersBindProject]: AuthSettingsWriteScope,
   // Writing a guide runs a model on this environment's providers, which reading one does not.
+  [WS_METHODS.runtimeDebugGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.runtimeDebugAct]: AuthOrchestrationOperateScope,
   [WS_METHODS.modelComparisonCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.modelComparisonAct]: AuthOrchestrationOperateScope,
   [WS_METHODS.pullRequestsGenerateReviewGuide]: AuthOrchestrationOperateScope,
@@ -236,6 +239,21 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (method === WS_METHODS.runtimeDebugGet)
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthTerminalReadScope];
+  if (method === WS_METHODS.runtimeDebugAct) {
+    const request = typeof input === "object" && input && "request" in input ? input.request : null;
+    const type = typeof request === "object" && request && "type" in request ? request.type : null;
+    return [
+      AuthOrchestrationReadScope,
+      AuthFilesystemReadScope,
+      AuthTerminalReadScope,
+      AuthOrchestrationOperateScope,
+      ...(["write", "cleanup", "confirm"].includes(String(type)) ? [AuthFilesystemWriteScope] : []),
+      ...(type === "run" ? [AuthTerminalOperateScope] : []),
+      ...(type === "preview" ? [AuthPreviewOperateScope] : []),
+    ];
+  }
   if (method === WS_METHODS.reviewSelectiveUndo)
     return [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthFilesystemWriteScope];
   if (

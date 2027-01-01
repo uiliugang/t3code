@@ -1,3 +1,4 @@
+import { useRuntimeDebug } from "./chat/RuntimeDebug";
 import { verificationTaskLink } from "@t3tools/client-runtime/work-item";
 import { useModelComparison } from "../state/modelComparison";
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
@@ -4131,7 +4132,18 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
+  const runtimeDebug = useRuntimeDebug(
+    routeThreadRef,
+    settings.runtimeDebugEnabled,
+    serverConfig?.environment.capabilities.runtimeDebug === true &&
+      !embedded &&
+      !botPage &&
+      !isProviderSubagent,
+    routeThreadKey,
+    isLocalDraftThread,
+  );
   const { onSend, captureDetachedSend } = useComposerSend({
+    runtimeDebug,
     presetSkills: timelineSkills,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
@@ -5304,6 +5316,7 @@ export default function ChatView(props: ChatViewProps) {
                                 notice
                               />
                             ) : null}
+                            {composerMounted ? runtimeDebug.controls : null}
                             {!composerMounted ? null : (
                               <ChatComposer
                                 onPromptEdit={prepareWorktreeOnEdit}

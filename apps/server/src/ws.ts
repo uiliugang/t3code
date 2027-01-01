@@ -182,6 +182,7 @@ import {
 } from "effect/http";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
+import * as RuntimeDebug from "./debugging/RuntimeDebug.ts";
 import * as SelectiveUndo from "./checkpointing/SelectiveUndo.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -3998,6 +3999,7 @@ const layerWsRpc = (
           yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
         const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
+        const runtimeDebug = yield* RuntimeDebug.RuntimeDebug;
         const selectiveUndo = yield* SelectiveUndo.SelectiveUndo;
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
@@ -5564,6 +5566,8 @@ const layerWsRpc = (
             workspaceAccess
               .validate(input, false)
               .pipe(Effect.andThen(review.getBranchCommits(input))),
+          [WS_METHODS.runtimeDebugGet]: ({ threadId }) => runtimeDebug.subscribe(threadId),
+          [WS_METHODS.runtimeDebugAct]: (input) => runtimeDebug.act(currentSessionId, input),
           [WS_METHODS.reviewSelectiveUndo]: (input) =>
             selectiveUndo.execute(currentSessionId, input),
           [WS_METHODS.reviewGetDiffFileContents]: (input) =>

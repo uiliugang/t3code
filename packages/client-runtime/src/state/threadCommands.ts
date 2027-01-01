@@ -40,6 +40,7 @@ import {
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
+  createEnvironmentRpcSubscriptionAtomFamily,
   environmentConnectionAtom,
 } from "./runtime.ts";
 import { openThreadStateChanges } from "./threads.ts";
@@ -872,6 +873,15 @@ export function createThreadEnvironmentAtoms<R, E>(
   return {
     ...commands,
     regenerateTitle,
+    runtimeDebug: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:runtime-debug",
+      tag: WS_METHODS.runtimeDebugGet,
+      idleTtlMs: 0,
+    }),
+    debugAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:runtime-debug",
+      tag: WS_METHODS.runtimeDebugAct,
+    }),
     modelComparison: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:model-comparison",
       tag: WS_METHODS.modelComparisonGet,

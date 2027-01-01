@@ -1,3 +1,9 @@
+import {
+  RuntimeDebugAction,
+  RuntimeDebugError,
+  RuntimeDebugQuery,
+  RuntimeDebugSession,
+} from "./runtimeDebug.ts";
 import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
 import * as Verification from "./verification.ts";
 import {
@@ -895,6 +901,8 @@ export const WS_METHODS = {
 
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
+  runtimeDebugGet: "runtimeDebug.get",
+  runtimeDebugAct: "runtimeDebug.act",
   reviewSelectiveUndo: "review.selectiveUndo",
   reviewGetDiffFileContents: "review.getDiffFileContents",
 
@@ -3312,6 +3320,18 @@ const WsReviewGetDiffPreviewRpc = Rpc.make(WS_METHODS.reviewGetDiffPreview, {
   error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
 });
 
+const WsRuntimeDebugGet = Rpc.make(WS_METHODS.runtimeDebugGet, {
+  payload: RuntimeDebugQuery,
+  stream: true,
+  success: Schema.NullOr(RuntimeDebugSession),
+  error: Schema.Union([RuntimeDebugError, EnvironmentAuthorizationError]),
+});
+const WsRuntimeDebugAct = Rpc.make(WS_METHODS.runtimeDebugAct, {
+  payload: RuntimeDebugAction,
+  success: Schema.Void,
+  error: Schema.Union([RuntimeDebugError, EnvironmentAuthorizationError]),
+});
+
 const WsReviewSelectiveUndoRpc = Rpc.make(WS_METHODS.reviewSelectiveUndo, {
   payload: SelectiveUndoInput,
   success: SelectiveUndoResult,
@@ -4395,6 +4415,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceCheckoutRpc,
   WsReviewGetBranchCommitsRpc,
   WsReviewGetDiffPreviewRpc,
+  WsRuntimeDebugGet,
+  WsRuntimeDebugAct,
   WsReviewSelectiveUndoRpc,
   WsReviewGetDiffFileContentsRpc,
   WsTerminalOpenRpc,

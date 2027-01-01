@@ -227,6 +227,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pullRequestsPreview]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsChecks]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsActivity]: AuthOrchestrationReadScope,
+  [WS_METHODS.runtimeDebugGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.runtimeDebugAct]: AuthOrchestrationOperateScope,
   [WS_METHODS.modelComparisonCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.modelComparisonGet]: AuthOrchestrationReadScope,
   [WS_METHODS.modelComparisonAct]: AuthOrchestrationOperateScope,

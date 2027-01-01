@@ -378,6 +378,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.workspaceCheckout]: "workspace",
   [WS_METHODS.reviewGetBranchCommits]: "review",
   [WS_METHODS.reviewGetDiffPreview]: "review",
+  [WS_METHODS.runtimeDebugGet]: "review",
+  [WS_METHODS.runtimeDebugAct]: "review",
   [WS_METHODS.reviewSelectiveUndo]: "review",
   [WS_METHODS.reviewGetDiffFileContents]: "review",
   [WS_METHODS.terminalOpen]: "terminal",
