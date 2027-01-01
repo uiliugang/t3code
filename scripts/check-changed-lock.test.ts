@@ -17,6 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import {
   collectDescendantProcessGroups,
+  makeCheckLock,
   terminateTrackedProcessGroups,
   trackDescendantProcessGroups,
   withBrowserTestLock,
@@ -57,13 +58,85 @@ it.effect("serializes independent checks and cancels waiters without releasing t
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("respects registration order when a newcomer runs before older waiters wake", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const path = yield* Path.Path;
+    const lock = path.join(directory, "checks.sqlite");
+    const started = yield* Deferred.make<void>();
+    const owner = yield* withCheckLock(
+      lock,
+      Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+    ).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+
+    const events: string[] = [];
+    const submit = Effect.fn(function* (name: string) {
+      const queued = yield* Deferred.make<void>();
+      const logger: Console.Console = Object.assign(Object.create(console), {
+        log: (message: string) => {
+          if (message.includes("waiting")) Deferred.doneUnsafe(queued, Effect.void);
+        },
+      });
+      const fiber = yield* withCheckLock(
+        lock,
+        Effect.sync(() => events.push(name)),
+      ).pipe(Effect.provideService(Console.Console, logger), Effect.forkChild);
+      yield* Deferred.await(queued);
+      return fiber;
+    });
+    const first = yield* submit("B");
+    const second = yield* submit("C");
+    yield* Fiber.interrupt(owner);
+    const newcomer = yield* submit("D");
+    yield* TestClock.adjust("3 seconds");
+    yield* Fiber.joinAll([first, second, newcomer]);
+    assert.deepStrictEqual(events, ["B", "C", "D"]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("expires only the waiter, without imposing its wait budget on execution", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const path = yield* Path.Path;
+    const lock = path.join(directory, "checks.sqlite");
+    const started = yield* Deferred.make<void>();
+    const owner = yield* withCheckLock(
+      lock,
+      Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+    ).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    const expired = yield* makeCheckLock({ waitTimeoutSeconds: 2 })(
+      lock,
+      Effect.die("expired waiter ran"),
+    ).pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust("2 seconds");
+    const failure = yield* Fiber.join(expired);
+    assert.strictEqual(failure._tag, "CheckLockTimeout");
+    assert.include(failure.message, "2.0s");
+    assert.include(failure.message, "--lock-timeout");
+    const next = yield* makeCheckLock({ waitTimeoutSeconds: 1 })(
+      lock,
+      Effect.sleep("5 seconds").pipe(Effect.as("ok")),
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust("500 millis");
+    yield* Fiber.interrupt(owner);
+    yield* TestClock.adjust("6 seconds");
+    assert.strictEqual(yield* Fiber.join(next), "ok");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("releases the check lock after failure and interruption", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const directory = yield* fs.makeTempDirectoryScoped();
     const lockPath = path.join(directory, "checks.sqlite");
-    const invalid = yield* withCheckLock(directory, Effect.void).pipe(Effect.flip);
+    const invalidLock = path.join(directory, "invalid");
+    yield* fs.makeDirectory(invalidLock);
+    const invalid = yield* withCheckLock(invalidLock, Effect.void).pipe(Effect.flip);
     assert.strictEqual(invalid._tag, "CheckLockError");
     assert.include(invalid.message, directory);
     assert.strictEqual(
@@ -81,7 +154,7 @@ it.effect("releases the check lock after failure and interruption", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.live("reclaims the lock after its owning process exits without cleanup", () =>
+it.live("reclaims the lock after the waiter and owner exit without cleanup", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -102,9 +175,31 @@ it.live("reclaims the lock after its owning process exits without cleanup", () =
     );
     const ready = yield* owner.stdout.pipe(Stream.decodeText(), Stream.runHead);
     assert.strictEqual(Option.getOrThrow(ready), "locked");
+    const lockModule = new URL("./check-changed-lock.ts", import.meta.url).href;
+    const waiter = yield* spawner.spawn(
+      ChildProcess.make(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import * as Effect from "effect/Effect";
+         import { withCheckLock } from ${JSON.stringify(lockModule)};
+         await Effect.runPromise(withCheckLock(process.argv[1], Effect.never));`,
+          lockPath,
+        ],
+        { cwd: import.meta.dirname },
+      ),
+    );
+    const waiting = yield* waiter.stdout.pipe(Stream.decodeText(), Stream.runHead);
+    assert.include(Option.getOrThrow(waiting), "waiting for repository lock");
+    yield* waiter.kill({ killSignal: "SIGKILL" });
+    yield* waiter.exitCode.pipe(Effect.exit);
     yield* owner.kill({ killSignal: "SIGKILL" });
     yield* owner.exitCode.pipe(Effect.exit);
-    assert.strictEqual(yield* withCheckLock(lockPath, Effect.succeed("passed")), "passed");
+    assert.strictEqual(
+      yield* makeCheckLock({ waitTimeoutSeconds: 2 })(lockPath, Effect.succeed("passed")),
+      "passed",
+    );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
