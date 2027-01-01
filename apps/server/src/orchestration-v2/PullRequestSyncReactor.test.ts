@@ -2283,4 +2283,192 @@ describe("PullRequestSyncReactor", () => {
         }).pipe(Effect.provide(fixture.layer));
       }),
   );
+
+  it.effect(
+    "coalesces staggered quiet pull requests on a batched host into one sweep and locks their cadence",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const fixture = yield* makeHarness({
+          threads: [
+            makeThread("one", { pullRequests: [makeLink(42, {})] }),
+            makeThread("two", { pullRequests: [makeLink(43, {})] }),
+          ],
+          batchesReads: () => true,
+        });
+
+        yield* Effect.gen(function* () {
+          const takeCalls = () =>
+            Ref.getAndSet(fixture.summaryCalls, []).pipe(
+              Effect.map((calls) => calls.map((call) => call.number).toSorted((a, b) => a - b)),
+            );
+          const reactor = yield* startAndSweep(fixture);
+          assert.deepStrictEqual(yield* takeCalls(), [42, 43]);
+
+          // Stagger #43 by 2 minutes via an explicit refresh; requested sweeps never coalesce #42.
+          yield* sweepFor(fixture, reactor, 2);
+          assert.deepStrictEqual(yield* takeCalls(), []);
+          yield* reactor.requestSync({
+            host: "github.com",
+            repository: "owner/repository",
+            number: 43,
+          });
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.deepStrictEqual(yield* takeCalls(), [43]);
+
+          // Minutes 3 and 4: neither group is due, so nothing is read.
+          yield* sweepFor(fixture, reactor, 2);
+          assert.deepStrictEqual(yield* takeCalls(), []);
+
+          // Minute 5: #42 is strictly due (5m); #43 (remaining 2m <= floor(5m/2)) rides along in
+          // the same batched sweep instead of triggering a separate request at minute 7.
+          yield* sweepAgain(fixture, reactor);
+          assert.deepStrictEqual(yield* takeCalls(), [42, 43]);
+
+          // Minutes 6-9: #43 is now locked to minute 5 (next due at minute 10), so minute 7 is quiet.
+          yield* sweepFor(fixture, reactor, 4);
+          assert.deepStrictEqual(yield* takeCalls(), []);
+
+          // Minute 10: #43 is due (5m); #42 (10m interval, remaining 5m <= floor(10m/2)) rides
+          // along so both advance to 15m / 10m locked on minute 10.
+          yield* sweepAgain(fixture, reactor);
+          assert.deepStrictEqual(yield* takeCalls(), [42, 43]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect(
+    "does not coalesce staggered pull requests on unbatched hosts or across credential fingerprints",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const unbatched = yield* makeHarness({
+          threads: [
+            makeThread("one", { pullRequests: [makeLink(42, {})] }),
+            makeThread("two", { pullRequests: [makeLink(43, {})] }),
+          ],
+          batchesReads: () => false,
+        });
+
+        yield* Effect.gen(function* () {
+          const takeCalls = () =>
+            Ref.getAndSet(unbatched.summaryCalls, []).pipe(
+              Effect.map((calls) => calls.map((call) => call.number).toSorted((a, b) => a - b)),
+            );
+          const reactor = yield* startAndSweep(unbatched);
+          assert.deepStrictEqual(yield* takeCalls(), [42, 43]);
+
+          yield* sweepFor(unbatched, reactor, 2);
+          yield* reactor.requestSync({
+            host: "github.com",
+            repository: "owner/repository",
+            number: 43,
+          });
+          yield* Queue.take(unbatched.snapshotReads);
+          yield* reactor.drain;
+          assert.deepStrictEqual(yield* takeCalls(), [43]);
+
+          // Minute 5: unbatched host reads only strictly due #42 and leaves #43 for minute 7.
+          yield* sweepFor(unbatched, reactor, 3);
+          assert.deepStrictEqual(yield* takeCalls(), [42]);
+          yield* sweepAgain(unbatched, reactor);
+          assert.deepStrictEqual(yield* takeCalls(), []);
+          yield* sweepAgain(unbatched, reactor);
+          assert.deepStrictEqual(yield* takeCalls(), [43]);
+        }).pipe(Effect.provide(unbatched.layer));
+
+        yield* TestClock.setTime(Date.parse(NOW));
+        const projectA = ProjectId.make("project-a");
+        const projectB = ProjectId.make("project-b");
+        const splitCredentials = yield* makeHarness({
+          threads: [
+            makeThread("a", { projectId: projectA, pullRequests: [makeLink(42, {})] }),
+            makeThread("b", { projectId: projectB, pullRequests: [makeLink(43, {})] }),
+          ],
+          batchesReads: () => true,
+          syncGroupIdentity: (input) =>
+            Effect.succeed({
+              credentialFingerprint: input.projectId === projectA ? "cred-a" : "cred-b",
+              pauseKey: "shared-host-pause",
+              canonicalProjectId: input.projectId,
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const takeCalls = () =>
+            Ref.getAndSet(splitCredentials.summaryCalls, []).pipe(
+              Effect.map((calls) => calls.map((call) => call.number).toSorted((a, b) => a - b)),
+            );
+          const reactor = yield* startAndSweep(splitCredentials);
+          assert.deepStrictEqual(yield* takeCalls(), [42, 43]);
+
+          yield* sweepFor(splitCredentials, reactor, 2);
+          yield* reactor.requestSync({
+            host: "github.com",
+            repository: "owner/repository",
+            number: 43,
+          });
+          yield* Queue.take(splitCredentials.snapshotReads);
+          yield* reactor.drain;
+          assert.deepStrictEqual(yield* takeCalls(), [43]);
+
+          // Minute 5: different credential fingerprint does not coalesce into cred-a's batch.
+          yield* sweepFor(splitCredentials, reactor, 3);
+          assert.deepStrictEqual(yield* takeCalls(), [42]);
+          yield* sweepFor(splitCredentials, reactor, 2);
+          assert.deepStrictEqual(yield* takeCalls(), [43]);
+        }).pipe(Effect.provide(splitCredentials.layer));
+      }),
+  );
+
+  it.effect(
+    "caps coalesced pull requests to the remaining slots of the current 25-alias batch",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const numbers = Array.from({ length: 26 }, (_, index) => index + 1);
+        const fixture = yield* makeHarness({
+          threads: numbers.map((number) =>
+            makeThread(`thread-${number}`, { pullRequests: [makeLink(number, {})] }),
+          ),
+          batchesReads: () => true,
+        });
+
+        yield* Effect.gen(function* () {
+          const takeCalls = () =>
+            Ref.getAndSet(fixture.summaryCalls, []).pipe(
+              Effect.map((calls) => calls.map((call) => call.number).toSorted((a, b) => a - b)),
+            );
+          const reactor = yield* startAndSweep(fixture);
+          assert.strictEqual((yield* takeCalls()).length, 26);
+
+          // Stagger #2..#26 by 2 minutes behind #1.
+          yield* sweepFor(fixture, reactor, 2);
+          for (const number of numbers.slice(1)) {
+            yield* reactor.requestSync({
+              host: "github.com",
+              repository: "owner/repository",
+              number,
+            });
+          }
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.strictEqual((yield* takeCalls()).length, 25);
+
+          // Minute 5: #1 is strictly due; only 24 staggered groups coalesce to fill one 25-alias
+          // batch without spilling into a second GraphQL request.
+          yield* sweepFor(fixture, reactor, 3);
+          const minuteFive = yield* takeCalls();
+          assert.strictEqual(minuteFive.length, 25);
+          assert.isTrue(minuteFive.includes(1));
+
+          // Minute 7: the 1 overflow group (#26) is read on its own due minute.
+          yield* sweepAgain(fixture, reactor);
+          assert.deepStrictEqual(yield* takeCalls(), []);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* takeCalls()).length, 1);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
 });
