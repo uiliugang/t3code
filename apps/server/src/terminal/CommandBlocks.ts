@@ -219,7 +219,11 @@ export class CommandBlocks {
       }
     }
     if (previous && code !== null && !mark.interrupted && mark.at - previous.at >= 30_000) {
-      this.lastLongCommand = { id: mark.at + "-" + mark.id, succeeded: code === 0 };
+      this.lastLongCommand = {
+        startedAt: previous.at,
+        id: mark.at + "-" + mark.id,
+        succeeded: code === 0,
+      };
     }
     return mark;
   }

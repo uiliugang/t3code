@@ -2410,7 +2410,7 @@ it.layer(
     tracker.append(0, start);
     now += 30_000;
     tracker.append(0, end + "7");
-    expect(tracker.lastLongCommand).toEqual({ id: "59999-4", succeeded: false });
+    expect(tracker.lastLongCommand).toEqual({ startedAt: 29_999, id: "59999-4", succeeded: false });
     expect(tracker.rerun(3, 4)).toBeDefined();
     tracker.input("cat\r");
     expect(tracker.rerun(3, 4)).toBeUndefined();
