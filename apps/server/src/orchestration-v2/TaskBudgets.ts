@@ -339,7 +339,7 @@ const make = Effect.gen(function* () {
     const [row] = yield* sql<{ state: string }>`
       SELECT state FROM task_budget_members JOIN task_budgets USING(root_id) WHERE thread_id = ${threadId}
     `;
-    return row && (yield* repair(decodeBudget(row.state)));
+    return row && (yield* repair(row.state));
   });
 
   // A thread delegated from a linked environment belongs to its parent's budget. This
@@ -371,7 +371,8 @@ const make = Effect.gen(function* () {
   // Pre-upgrade delegated budgets were saved without linked, so their defaults may hold the
   // executor's project defaults. Recover linked from the persisted thread, drop those inherited
   // defaults, and keep the user's explicit overrides.
-  const repair = Effect.fnUntraced(function* (budget: Budget, persist = true) {
+  const repair = Effect.fnUntraced(function* (state: string, persist = true) {
+    const budget = decodeBudget(state);
     if (budget.linked !== undefined && budget.uncertainPending !== undefined) return budget;
     let next = budget;
     if (next.linked === undefined) {
@@ -394,7 +395,7 @@ const make = Effect.gen(function* () {
           ...next,
           linked: next.linked === true,
           uncertainPending: [...(next.uncertainPending ?? [])],
-        })} WHERE root_id = ${next.view.threadId}
+        })} WHERE root_id = ${next.view.threadId} AND state = ${state}
       `;
     }
     return next;
@@ -967,7 +968,7 @@ const make = Effect.gen(function* () {
       SELECT state FROM task_budgets WHERE notice_at IS NOT NULL ORDER BY notice_at DESC LIMIT 50
     `;
     return yield* Effect.forEach(rows, ({ state }) =>
-      repair(decodeBudget(state)).pipe(Effect.map((budget) => evaluate(budget, now).view)),
+      repair(state).pipe(Effect.map((budget) => evaluate(budget, now).view)),
     );
   }, Effect.mapError(storageError));
 
@@ -1007,7 +1008,7 @@ const make = Effect.gen(function* () {
         SELECT state FROM task_budgets WHERE deadline <= ${now} ORDER BY deadline LIMIT 32
       `;
         for (const { state } of due) {
-          const before = yield* repair(decodeBudget(state), false);
+          const before = yield* repair(state, false);
           yield* save(before, before);
         }
       }),
