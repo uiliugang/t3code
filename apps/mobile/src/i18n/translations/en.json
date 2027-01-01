@@ -5485,7 +5485,7 @@
   "1076a32182269155": "Keeps edits and untracked files. Deletes ignored files, including .env.",
   "768b9a26068535b1": "Edited tracked files",
   "57b6da999c6ba69d": "Deletes untracked and ignored files, including .env.",
-  "81dd25801884bf5b": "The server checks eligible worktrees when rules change and periodically.",
+  "564671dc31afd07f": "Saving these rules doesn't start cleanup. The server applies them at the next cleanup.",
   "9e8066e5c26d6dd7": "Changes both merged branch and worktree cleanup. Remote branches are kept.",
   "898b1e4016792dcd": "Also removes unused local branches and cleanup metadata.",
   "b428374ca5bb51a1": "Only for settled or archived threads with no commits beyond the default branch.",

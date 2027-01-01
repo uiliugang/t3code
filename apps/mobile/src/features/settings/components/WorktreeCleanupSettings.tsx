@@ -171,7 +171,7 @@ export function WorktreeCleanupSettings(props: {
         separated
         footer={
           managed("worktreeCleanup") ??
-          gt`The server checks eligible worktrees when rules change and periodically.`
+          gt`Saving these rules doesn't start cleanup. The server applies them at the next cleanup.`
         }
       >
         {projectSelected ? (
