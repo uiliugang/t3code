@@ -6667,6 +6667,8 @@ describe("verification execution", () => {
           yield* Queue.take(reviewStarted);
           const active = (yield* verification.getRun({ runId })).run;
           assert.equal(active.status, "reviewing");
+          const original = yield* store.getAttempt(VerificationAttemptId.make(runId + "-1"));
+          assert.isOk(original?.reviewThreadId);
           const paused = (yield* verification.pause({
             runId,
             expectedVersion: active.version,
@@ -6681,6 +6683,10 @@ describe("verification execution", () => {
           });
           yield* Queue.take(reviewStarted);
           const reviewing = yield* verification.getRun({ runId });
+          const resumed = yield* store.getAttempt(VerificationAttemptId.make(runId + "-1"));
+          assert.isOk(resumed?.reviewThreadId);
+          assert.notEqual(resumed!.reviewThreadId, original!.reviewThreadId);
+          assert.isNull(resumed!.blindReview);
           assert.equal(
             (yield* verification.cancel({
               runId,
@@ -6690,6 +6696,34 @@ describe("verification execution", () => {
             "cancelled",
           );
           assert.equal(aborted, 2);
+          const late = yield* Effect.flip(
+            service.finishVerification({
+              workItemId: item.id,
+              runId,
+              expectedRunVersion: reviewing.run.version,
+              attempt: {
+                ...resumed!,
+                phase: "decided",
+                decision: "accept_for_review",
+                passed: true,
+                finishedAt: DateTime.formatIso(yield* DateTime.now),
+                blindReview: {
+                  verdict: "pass",
+                  summary: "Late verdict",
+                  findings: [],
+                  reviewThreadId: resumed!.reviewThreadId!,
+                  durationMs: 1,
+                },
+              },
+              status: "passed",
+            }),
+          );
+          assert.equal(late.code, "conflict");
+          assert.equal((yield* verification.getRun({ runId })).run.status, "cancelled");
+          assert.equal(
+            (yield* service.get(item.id)).submission?.verificationEvidence?.runId,
+            result.id,
+          );
           const changed = yield* verification.reverify({
             parentRunId: result.id,
             commandId: command("review-update"),
