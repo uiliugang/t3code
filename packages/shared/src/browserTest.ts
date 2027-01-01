@@ -181,10 +181,7 @@ function redactBrowserTestRun(run: BrowserTestRun): BrowserTestRun {
   };
 }
 
-function browserTestStepState(
-  run: BrowserTestRun,
-  index: number,
-): "done" | "failed" | "pending" {
+function browserTestStepState(run: BrowserTestRun, index: number): "done" | "failed" | "pending" {
   if (index < run.completed) return "done";
   if (
     index === run.completed &&
