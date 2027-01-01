@@ -12,6 +12,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
+import { CloudSession } from "../platform/capabilities.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
@@ -123,6 +124,8 @@ function makeSupervisorLayer(
   changes: Stream.Stream<ConnectionWakeups.ConnectionWakeup> = Stream.never,
   connect: ConnectionDriver.ConnectionDriver["Service"]["connect"] = () =>
     Effect.succeed(makeRelayLease()),
+  checkHost: ConnectionDriver.ConnectionDriver["Service"]["checkHost"] = () =>
+    Effect.succeed("unchecked"),
 ) {
   return Layer.mergeAll(
     Layer.succeed(
@@ -138,7 +141,7 @@ function makeSupervisorLayer(
       ConnectionDriver.ConnectionDriver.of({
         connect,
         preflight,
-        checkHost: () => Effect.succeed("unchecked"),
+        checkHost,
       }),
     ),
   );
@@ -251,6 +254,63 @@ it.effect.each(["before", "during"] as const)(
           generation: 1,
         });
     }),
+);
+
+it.effect("signing out during an adopted host check cancels it before the relay dials", () =>
+  Effect.gen(function* () {
+    const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+    const probe = yield* Deferred.make<never, ConnectionTransientError>();
+    const checking = yield* Deferred.make<void>();
+    const cancelled = yield* Deferred.make<void>();
+    let identity = Option.some({ accountId: "account-1" });
+    let dials = 0;
+    const lease = makeRelayLease();
+    const supervisor = yield* EnvironmentSupervisor.make(RELAY_ENTRY, {
+      initiallyDesired: true,
+    }).pipe(
+      Effect.provide(
+        makeSupervisorLayer(
+          makeVisibility(true).source,
+          () => Effect.succeed("silent"),
+          Stream.fromQueue(wakeups),
+          () =>
+            Effect.sync(() => {
+              dials++;
+              return { ...lease, session: { ...lease.session, probe: Deferred.await(probe) } };
+            }),
+          () =>
+            Deferred.succeed(checking, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined)),
+            ),
+        ),
+      ),
+      Effect.provideService(CloudSession, {
+        identity: Effect.sync(() => identity),
+        clerkToken: Effect.never,
+      }),
+    );
+    yield* awaitConnectedState(supervisor.state, 1);
+    yield* Queue.offer(wakeups, "application-active-probe");
+    yield* TestClock.adjust(0);
+    yield* TestClock.adjust("200 millis");
+    expect(yield* Deferred.isDone(checking)).toBe(true);
+    yield* Deferred.fail(
+      probe,
+      new ConnectionTransientError({ reason: "transport", detail: "Closed." }),
+    );
+    yield* TestClock.adjust(0);
+    expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connecting");
+    identity = Option.none();
+    yield* Queue.offer(wakeups, "credentials-changed");
+    yield* TestClock.adjust(0);
+    expect(yield* Deferred.isDone(cancelled)).toBe(true);
+    expect((yield* SubscriptionRef.get(supervisor.state)).lastFailure?.reason).toBe(
+      "session-pending",
+    );
+    yield* TestClock.adjust("1 second");
+    expect(dials).toBe(1);
+  }),
 );
 
 it.effect.each(["pinned", "independent"] as const)(

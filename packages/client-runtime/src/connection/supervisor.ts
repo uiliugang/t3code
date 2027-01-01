@@ -1404,12 +1404,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           if (ConnectionWakeups.resetsRetryBackoff(next.reason)) {
             wokeDuringSetup = true;
           }
-          if (
-            next.reason === "credentials-changed" &&
-            (setup.openingRelay || setup.routes.some(requiresCloudSession))
-          ) {
-            yield* logManagedRelayAccountChange;
-            return false;
+          if (next.reason === "credentials-changed") {
+            // A replacement may be adopted while it is still checking the host, before planning routes.
+            const routes = setup.routes.length === 0 ? yield* currentRoutes : setup.routes;
+            if (setup.openingRelay || routes.some(requiresCloudSession)) {
+              yield* logManagedRelayAccountChange;
+              return false;
+            }
           }
           if (next.reason === "credentials-loaded" && setup.missedAccount) return true;
           break;
