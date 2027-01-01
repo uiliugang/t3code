@@ -116,6 +116,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.issueTrackersConnect]: AuthSettingsWriteScope,
   [WS_METHODS.issueTrackersBindProject]: AuthSettingsWriteScope,
   // Writing a guide runs a model on this environment's providers, which reading one does not.
+  [WS_METHODS.modelComparisonCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.modelComparisonAct]: AuthOrchestrationOperateScope,
   [WS_METHODS.pullRequestsGenerateReviewGuide]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadPredictMessage]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsCreateFromThread]: AuthOrchestrationOperateScope,
@@ -229,6 +231,31 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.modelComparisonGet &&
+    typeof input === "object" &&
+    input !== null &&
+    "evidence" in input &&
+    input.evidence
+  ) {
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
+  }
+  if (
+    method === WS_METHODS.modelComparisonAct &&
+    typeof input === "object" &&
+    input !== null &&
+    "type" in input
+  ) {
+    return [
+      AuthOrchestrationOperateScope,
+      AuthOrchestrationReadScope,
+      AuthFilesystemReadScope,
+      ...(input.type === "verify" ? [AuthTerminalOperateScope] : []),
+    ];
+  }
+  if (method === WS_METHODS.modelComparisonCreate) {
+    return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthFilesystemReadScope];
+  }
   if (
     method === WS_METHODS.verificationStart ||
     method === WS_METHODS.verificationReverify ||

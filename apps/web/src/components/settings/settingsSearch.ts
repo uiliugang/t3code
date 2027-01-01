@@ -2026,6 +2026,13 @@ const SETTINGS_ROWS = [
     scope: "project-defaults",
   },
   {
+    id: "model-comparison",
+    title: msg("Multi-model comparison (experimental)"),
+    to: "/settings/diffs",
+    searchTerms: [msg("Compare solutions, experiments, independent review")],
+    environmentOnly: true,
+  },
+  {
     id: "review-guides",
     title: msg("Review guides (beta)"),
     to: "/settings/diffs",

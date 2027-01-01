@@ -106,6 +106,8 @@ export function draftSendState(routeKey: string) {
  */
 export async function startFanoutThread(input: {
   readonly retryKey: string;
+  readonly threadId?: ThreadId;
+  readonly onFailure?: (uncertain: boolean, reason: string) => void;
   readonly model: string;
   readonly uncertainSubmissions: Map<string, ThreadId>;
   readonly start: (threadId: ThreadId) => Promise<AtomCommandResult<unknown, unknown>>;
@@ -114,7 +116,7 @@ export async function startFanoutThread(input: {
   const m = await getMessages();
   const { retryKey, uncertainSubmissions } = input;
   const uncertainThreadId = uncertainSubmissions.get(retryKey);
-  const targetThreadId = uncertainThreadId ?? newThreadId();
+  const targetThreadId = uncertainThreadId ?? input.threadId ?? newThreadId();
   let requestMayHaveStarted = false;
   try {
     if (uncertainThreadId) {
@@ -141,6 +143,10 @@ export async function startFanoutThread(input: {
       uncertainSubmissions.set(retryKey, targetThreadId);
     }
     const retainedThreadId = uncertainSubmissions.get(retryKey);
+    input.onFailure?.(
+      retainedThreadId !== undefined,
+      thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
+    );
     const failureToastId = toastManager.add(
       stackedThreadToast({
         type: "error",

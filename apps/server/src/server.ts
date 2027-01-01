@@ -105,6 +105,7 @@ import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as SourceControlRepositoryReviewers from "./persistence/SourceControlRepositoryReviewers.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
+import * as ModelComparisonService from "./comparison/ModelComparisonService.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
@@ -1331,6 +1332,19 @@ const layerMakeRoutes = Layer.mergeAll(
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
+  Layer.provide(
+    ModelComparisonService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ProjectionStoreV2.layer,
+          GitVcsDriver.layer,
+          layerTaskFolders,
+          ManagedProjectFolders.layer.pipe(Layer.provide(layerGitWorkflow)),
+          ProcessRunner.layer,
+        ),
+      ),
+    ),
+  ),
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),

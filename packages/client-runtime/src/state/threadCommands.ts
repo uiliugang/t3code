@@ -39,6 +39,7 @@ import {
   createAtomCommandScheduler,
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
   environmentConnectionAtom,
 } from "./runtime.ts";
 import { openThreadStateChanges } from "./threads.ts";
@@ -871,6 +872,22 @@ export function createThreadEnvironmentAtoms<R, E>(
   return {
     ...commands,
     regenerateTitle,
+    modelComparison: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:model-comparison",
+      tag: WS_METHODS.modelComparisonGet,
+      staleTimeMs: 2000,
+      idleTtlMs: 5000,
+      refreshIntervalMs: 4000,
+      isFinal: (value) => value === null,
+    }),
+    createModelComparison: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:model-comparison:create",
+      tag: WS_METHODS.modelComparisonCreate,
+    }),
+    actOnModelComparison: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:model-comparison:act",
+      tag: WS_METHODS.modelComparisonAct,
+    }),
     rowActionsAtom,
     mcpSignedInAtom,
     snapshotAtom: optimistic.snapshotAtom,

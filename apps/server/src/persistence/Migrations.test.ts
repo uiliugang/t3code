@@ -867,7 +867,7 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "upgrades from 227 to 231 with shared-session indexes, launch notices, verification runs and silent_when_no_op",
+    "upgrades from 227 to 232 with shared-session indexes, launch notices, verification runs, silent_when_no_op and model comparisons",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -877,6 +877,7 @@ describe("runMigrations", () => {
           [229, "LaunchNotices"],
           [230, "VerificationRuns"],
           [231, "ScheduledTaskSilentWhenNoOp"],
+          [232, "ModelComparisons"],
         ]);
         const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql

@@ -75,6 +75,7 @@ export function ComposerControlsBar(props: {
   onAddProvider: (() => void) | undefined;
   providerCatalogPending: boolean;
   isSendBusy: boolean;
+  comparisonEnabled?: boolean;
   multipleModelsEnabled: boolean;
   multipleModelSelections: ChatComposerProps["multipleModelSelections"];
   onMultipleModelSelectionsChange: ChatComposerProps["onMultipleModelSelectionsChange"];
@@ -120,6 +121,7 @@ export function ComposerControlsBar(props: {
     onAddProvider,
     providerCatalogPending,
     isSendBusy,
+    comparisonEnabled,
     multipleModelsEnabled,
     multipleModelSelections,
     onMultipleModelSelectionsChange,
@@ -202,6 +204,7 @@ export function ComposerControlsBar(props: {
       // The trigger grows away from this edge when its model or effort label changes.
       popupAlign={composerControlsCollapsed ? "start" : "end"}
       disabled={providerCatalogPending || isSendBusy}
+      comparisonEnabled={comparisonEnabled === true}
       multipleModelsEnabled={multipleModelsEnabled}
       multipleModelSelections={multipleModelSelections}
       onMultipleModelSelectionsChange={onMultipleModelSelectionsChange}

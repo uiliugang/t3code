@@ -29,6 +29,8 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 
 import { useEnvironmentServerConfig, useThreadShell } from "../../state/entities";
+import { threadEnvironment } from "../../state/threads";
+import { useEnvironmentQuery } from "../../state/query";
 import { useReconciledThreadPullRequests } from "../../state/pull-request-observations";
 import { useEnvironmentScope } from "../../state/session";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
@@ -147,6 +149,14 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
   const openPullRequest = useOpenPullRequest({ context: thread ?? undefined });
   const { gitStatus, gitOperationLabel, onPull, onRunAction } = props;
   const config = useEnvironmentServerConfig(EnvironmentId.make(String(environmentId)));
+  const comparison = useEnvironmentQuery(
+    threadRef && config?.settings.modelComparisonEnabled
+      ? threadEnvironment.modelComparison({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId, evidence: false },
+        })
+      : null,
+  );
   const pullRequestsEnabled =
     gitStatus?.sourceControlProvider?.kind !== "meituan" ||
     isMeituanServiceEnabled(config?.settings, "sourceControl");
@@ -339,6 +349,7 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
     currentBranchLabel,
     isRepo,
     linkedPullRequests,
+    hasComparison: !!comparison.data,
     openAllLinkedPullRequests,
     openGitInspector,
     openLinkedPullRequest,
@@ -437,6 +448,16 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
       link.snapshot?.state === "open" && link.snapshot.reviewDecision === "changes-requested",
   );
   const linkedPrItems: AppBarMenuItem[] = [
+    ...(model.hasComparison
+      ? [
+          {
+            id: "model-comparison",
+            title: gt`Solution comparison`,
+            icon: "rectangle.split.2x1",
+            onPress: model.openAllLinkedPullRequests,
+          },
+        ]
+      : []),
     ...linkedPrPlan.inline.map((line) => ({
       id: `git-linked-pr-${threadPullRequestKeyOf(line.link)}`,
       title: linkedPullRequestMenuTitle(line.link),

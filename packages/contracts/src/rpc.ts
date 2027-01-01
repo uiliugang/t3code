@@ -442,6 +442,13 @@ import {
   GuestShareCreateResult,
   GuestShareListResult,
 } from "./guestShare.ts";
+import {
+  ComparisonAction,
+  ComparisonCreate,
+  ComparisonQuery,
+  ModelComparison,
+  ModelComparisonError,
+} from "./modelComparison.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
@@ -1103,6 +1110,9 @@ export const WS_METHODS = {
   pullRequestsPreview: "pullRequests.preview",
   pullRequestsChecks: "pullRequests.checks",
   pullRequestsActivity: "pullRequests.activity",
+  modelComparisonCreate: "modelComparison.create",
+  modelComparisonGet: "modelComparison.get",
+  modelComparisonAct: "modelComparison.act",
   pullRequestsReviewGuide: "pullRequests.reviewGuide",
   pullRequestsGenerateReviewGuide: "pullRequests.generateReviewGuide",
   threadPredictMessage: "thread.predictMessage",
@@ -2254,6 +2264,24 @@ const WsPullRequestsActivityRpc = Rpc.make(WS_METHODS.pullRequestsActivity, {
   payload: PullRequestRef,
   success: PullRequestActivity,
   error: PullRequestRpcError,
+});
+
+const WsModelComparisonCreateRpc = Rpc.make(WS_METHODS.modelComparisonCreate, {
+  payload: ComparisonCreate,
+  success: ModelComparison,
+  error: Schema.Union([ModelComparisonError, EnvironmentAuthorizationError]),
+});
+
+const WsModelComparisonGetRpc = Rpc.make(WS_METHODS.modelComparisonGet, {
+  payload: ComparisonQuery,
+  success: Schema.NullOr(ModelComparison),
+  error: Schema.Union([ModelComparisonError, EnvironmentAuthorizationError]),
+});
+
+const WsModelComparisonActRpc = Rpc.make(WS_METHODS.modelComparisonAct, {
+  payload: ComparisonAction,
+  success: Schema.Void,
+  error: Schema.Union([ModelComparisonError, EnvironmentAuthorizationError]),
 });
 
 const WsPullRequestsReviewGuideRpc = Rpc.make(WS_METHODS.pullRequestsReviewGuide, {
@@ -4172,6 +4200,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsPullRequestsPreviewRpc,
   WsPullRequestsChecksRpc,
   WsPullRequestsActivityRpc,
+  WsModelComparisonCreateRpc,
+  WsModelComparisonGetRpc,
+  WsModelComparisonActRpc,
   WsPullRequestsReviewGuideRpc,
   WsPullRequestsGenerateReviewGuideRpc,
   WsThreadPredictMessageRpc,

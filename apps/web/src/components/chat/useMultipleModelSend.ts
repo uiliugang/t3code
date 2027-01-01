@@ -3,6 +3,8 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
   type EnvironmentId,
+  CommandId,
+  type ModelComparison,
   type ModelSelection,
   type RuntimeMode,
   type ThreadId,
@@ -15,7 +17,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
-import { newMessageId } from "~/lib/utils";
+import { newMessageId, newThreadId } from "~/lib/utils";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import {
   type ComposerThreadTarget,
@@ -31,6 +33,9 @@ import { applyDraftBotSupervision } from "../../lib/botSupervisionUpdates";
 import { applyDraftScratchTags } from "../../lib/draftScratchTags";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -52,6 +57,12 @@ import {
   startFanoutThread,
 } from "./chatViewSend";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
+
+// Only a restored set of failed selections can resume a batch. Picking models again starts a fresh one.
+const retryBatches = new WeakMap<
+  ReadonlyArray<ModelSelection>,
+  { key: string; batch: ModelComparison }
+>();
 
 interface MultipleModelSendInput {
   readonly environmentId: EnvironmentId;
@@ -91,6 +102,12 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     setThreadError,
   } = input;
   const navigate = useNavigate();
+  const createComparison = useAtomCommand(threadEnvironment.createModelComparison, {
+    reportFailure: false,
+  });
+  const comparisonAction = useAtomCommand(threadEnvironment.actOnModelComparison, {
+    reportFailure: false,
+  });
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -133,6 +150,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
   }) => {
     const { attachments: attachmentsSnapshot } = sendSnapshot;
     const failedSelections: ModelSelection[] = [];
+    let recovery: { key: string; batch: ModelComparison } | null = null;
     let clearedDraft = false;
     let releasedComposer = false;
     let canRestoreDraft = () => false;
@@ -154,6 +172,82 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         : undefined;
       const draftBotSupervision = draftSession?.botSupervision;
       const draftInitialScratchTagIds = draftSession?.initialScratchTagIds;
+      const key = JSON.stringify([
+        environmentId,
+        project.id,
+        branch,
+        startFromOrigin,
+        worktreeRepositories,
+        sendSnapshot.messageText,
+        context?.records.map((record) => record.contextId),
+        attachmentsSnapshot.map((attachment) => attachment.id),
+      ]);
+      const submitted = appAtomRegistry.get(fanoutSelectionsAtom);
+      const restored = submitted ? retryBatches.get(submitted) : undefined;
+      const isEnabled = () =>
+        appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))
+          ?.modelComparisonEnabled === true;
+      const retrying = isEnabled() && restored?.key === key;
+      let comparison: ModelComparison | null = retrying ? restored.batch : null;
+      const owner = scopeThreadRef(environmentId, threadId);
+      const retryKeyFor = (target: MultipleModelTarget) =>
+        JSON.stringify([
+          routeThreadKey,
+          target.selection.instanceId,
+          target.selection.model,
+          sendSnapshot.messageText,
+          context?.records.map((record) => record.contextId) ?? [],
+        ]);
+      if (
+        isEnabled() &&
+        !retrying &&
+        targets.length >= 2 &&
+        !targets.some((target) => uncertainSubmissionsRef.current.has(retryKeyFor(target)))
+      ) {
+        const created = await createComparison({
+          environmentId,
+          input: {
+            projectId: project.id,
+            task: sendSnapshot.messageText || title,
+            branch,
+            startFromOrigin,
+            ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
+            candidates: targets.map((target) => ({
+              threadId: newThreadId(),
+              messageId: newMessageId(),
+              selection: target.selection,
+            })),
+          },
+        });
+        if (created._tag === "Failure") throw squashAtomCommandFailure(created);
+        comparison = created.value;
+        if (
+          draftChangedDuringPreparation() ||
+          submitted !== appAtomRegistry.get(fanoutSelectionsAtom) ||
+          !isEnabled()
+        ) {
+          await Promise.all(
+            comparison.candidates.map((candidate) =>
+              comparisonAction({
+                environmentId,
+                input: {
+                  type: "receipt",
+                  threadId: candidate.threadId,
+                  attempt: candidate.attempt,
+                  outcome: "failed",
+                },
+              }),
+            ),
+          );
+          throw new Error(
+            t("Draft changed while preparing this message. Review it and send again."),
+          );
+        }
+        if (currentRouteThreadKeyRef.current === routeThreadKey)
+          useRightPanelStore.getState().openComparison(owner, comparison.id);
+      }
+      const batch = comparison;
+      const failedIds = new Set<ThreadId>();
       clearComposerDraftContent(composerDraftTarget);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
@@ -173,15 +267,36 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       setThreadError(threadId, null);
       const starts = Promise.all(
         targets.map(async (target) => {
+          const retryKey = retryKeyFor(target);
+          const candidate = batch?.candidates.find(
+            (item) =>
+              item.selection.instanceId === target.selection.instanceId &&
+              item.selection.model === target.selection.model,
+          );
+          const attempt = (candidate?.attempt ?? 0) + (retrying ? 1 : 0);
+          const uncertain = uncertainSubmissionsRef.current.has(retryKey);
+          if (candidate && retrying && !uncertain) {
+            const claim = await comparisonAction({
+              environmentId,
+              input: { type: "retry", threadId: candidate.threadId, attempt: candidate.attempt },
+            });
+            if (claim._tag === "Failure") {
+              failedSelections.push(target.selection);
+              setThreadError(
+                threadId,
+                thrownErrorMessage(squashAtomCommandFailure(claim), m) ??
+                  m(msg("Check the existing thread before retrying.")),
+              );
+              return;
+            }
+          }
+          let reason = "";
           const started = await startFanoutThread({
-            retryKey: JSON.stringify([
-              routeThreadKey,
-              target.selection.instanceId,
-              target.selection.model,
-              sendSnapshot.messageText,
-              // Context IDs survive draft restoration and attachment re-uploads.
-              context?.records.map((record) => record.contextId) ?? [],
-            ]),
+            retryKey,
+            ...(candidate ? { threadId: candidate.threadId } : {}),
+            onFailure: (_, message) => {
+              reason = message;
+            },
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
             start: async (targetThreadId) => {
@@ -211,8 +326,11 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 environmentId,
                 input: {
                   threadId: targetThreadId,
+                  ...(candidate
+                    ? { commandId: CommandId.make(`comparison:${candidate.threadId}:${attempt}`) }
+                    : {}),
                   message: {
-                    messageId: newMessageId(),
+                    messageId: candidate?.messageId ?? newMessageId(),
                     role: "user",
                     attachments,
                     ...withMessageContext({
@@ -239,7 +357,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                       projectCwd: project.workspaceRoot,
                       baseBranch: branch,
                       requireWorktree: true,
-                      startFromOrigin,
+                      startFromOrigin: batch ? false : startFromOrigin,
+                      ...(batch ? { pinnedCommits: batch.baselines } : {}),
                       ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
                     },
                     runSetupScript: true,
@@ -267,6 +386,23 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
               }),
           });
+          if (candidate && !uncertain) {
+            if (!started) failedIds.add(candidate.threadId);
+            await comparisonAction({
+              environmentId,
+              input: {
+                type: "receipt",
+                threadId: candidate.threadId,
+                attempt,
+                outcome: started
+                  ? "started"
+                  : uncertainSubmissionsRef.current.has(retryKey)
+                    ? "uncertain"
+                    : "failed",
+                ...(reason ? { reason: reason.slice(0, 1024) } : {}),
+              },
+            });
+          }
           if (started) startedCount += 1;
           else failedSelections.push(target.selection);
         }),
@@ -275,6 +411,28 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       resetLocalDispatch();
       releasedComposer = true;
       await starts;
+      if (batch && failedSelections.length) {
+        if (
+          !retrying &&
+          failedIds.size === targets.length &&
+          targets.every((target) => !uncertainSubmissionsRef.current.has(retryKeyFor(target)))
+        ) {
+          useRightPanelStore.getState().closeSurface(owner, `model-comparison:${batch.id}`);
+        } else {
+          recovery = {
+            key,
+            batch: {
+              ...batch,
+              candidates: batch.candidates.map((candidate) =>
+                retrying && failedIds.has(candidate.threadId)
+                  ? { ...candidate, attempt: candidate.attempt + 1 }
+                  : candidate,
+              ),
+            },
+          };
+        }
+      }
+
       if (startedCount > 0) {
         toastManager.add(
           stackedThreadToast({
@@ -293,6 +451,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       setThreadError(threadId, thrownErrorMessage(error, m) ?? m(msg("Failed to send messages.")));
     }
     const restoreFailedDraft = () => {
+      if (recovery) retryBatches.set(failedSelections, recovery);
       appAtomRegistry.set(fanoutSelectionsAtom, failedSelections);
       if (clearedDraft) {
         restoreComposerDraft(composerDraftTarget, sendSnapshot);

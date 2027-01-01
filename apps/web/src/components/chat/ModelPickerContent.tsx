@@ -497,6 +497,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   activeInstanceId: ProviderInstanceId;
   model: string;
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
+  comparisonEnabled?: boolean;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
@@ -1482,6 +1483,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     notice={model.notice}
                     jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                     disabledReason={disabledReason}
+                    onToggleModel={props.comparisonEnabled ? onToggleModel : undefined}
                     onToggleFavorite={toggleFavorite}
                   />
                 );

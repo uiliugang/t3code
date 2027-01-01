@@ -70,6 +70,9 @@ const DevicePanel = lazyPanel(async () => ({
   default: (await import("../device/DevicePanel")).DevicePanel,
 }));
 const FilePreviewPanel = lazyPanel(() => import("../files/FilePreviewPanel"));
+const ModelComparisonPanel = lazy(() =>
+  trackRequiredChunkLoad(() => import("./ModelComparisonPanel")),
+);
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 
 type RightPanelTerminalProps = Omit<
@@ -312,6 +315,16 @@ export function RightPanelSurfaceContent(props: {
         />
       );
     }
+    case "model-comparison":
+      return visible ? (
+        <Suspense fallback={null}>
+          <ModelComparisonPanel
+            key={surface.id}
+            threadRef={threadRef}
+            comparisonId={surface.comparisonId}
+          />
+        </Suspense>
+      ) : null;
     case "pull-requests":
       return <ThreadPullRequestsPanel threadRef={threadRef} />;
     case "subagents":

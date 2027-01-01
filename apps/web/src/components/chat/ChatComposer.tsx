@@ -3606,6 +3606,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onAddProvider={canAddProvider ? openAddProvider : undefined}
         providerCatalogPending={providerCatalogPending}
         isSendBusy={isSendBusy}
+        comparisonEnabled={settings.modelComparisonEnabled}
         multipleModelsEnabled={routeKind === "draft" && supportsMultipleModels}
         multipleModelSelections={multipleModelSelections}
         onMultipleModelSelectionsChange={handleMultipleModelSelectionsChangeStable}
@@ -5701,6 +5702,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   onReplace={replaceKey}
                 />
               </div>
+            ) : null}
+            {routeKind === "draft" &&
+            settings.modelComparisonEnabled &&
+            multipleModelSelections &&
+            multipleModelSelections.length >= 2 ? (
+              <p className="px-3 pb-2 text-xs text-muted-foreground" role="status">
+                {gt`${{ count: multipleModelSelections.length }} models selected. Sending opens a solution comparison linked to every candidate thread.`}
+              </p>
             ) : null}
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}

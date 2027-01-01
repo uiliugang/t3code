@@ -207,6 +207,7 @@ interface StartThreadBootstrap {
     readonly title: string;
   };
   readonly prepareWorktree?: {
+    readonly pinnedCommits?: ReadonlyArray<import("@t3tools/contracts").ComparisonBaseline>;
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
     readonly baseBranch?: string;
@@ -987,6 +988,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       prepareWorktree !== undefined
         ? {
             type: "worktree" as const,
+            ...(prepareWorktree.pinnedCommits
+              ? { pinnedCommits: prepareWorktree.pinnedCommits }
+              : {}),
             ...(prepareWorktree.baseBranch === undefined
               ? {}
               : { baseRef: prepareWorktree.baseBranch }),

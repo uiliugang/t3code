@@ -161,6 +161,7 @@ export class TaskFolders extends Context.Service<
      */
     readonly create: (input: {
       readonly plan: TaskFolderPlan;
+      readonly pinnedCommits?: ReadonlyArray<import("@t3tools/contracts").ComparisonBaseline>;
       readonly branch: string;
       /** Where the project folder's branch starts; unused when it is not a repository. */
       readonly projectStart: { readonly refName: string; readonly baseRefName: string };
@@ -1294,6 +1295,7 @@ const make = Effect.gen(function* () {
       readonly childWorktree?: boolean;
       readonly carryChangesFromCwd?: string;
       readonly missingCarrySourcePath?: string;
+      readonly pinnedCommit?: string | undefined;
       readonly inheritedSourceBranch?: string | null;
     },
     recordBranch: <A, E>(exit: Exit.Exit<A, E>) => Effect.Effect<void>,
@@ -1330,8 +1332,9 @@ const make = Effect.gen(function* () {
               ),
           })
         : null;
-    const start =
-      options.carryChangesFromCwd !== undefined
+    const start = options.pinnedCommit
+      ? { refName: options.pinnedCommit, baseRefName: baseBranch ?? options.pinnedCommit }
+      : options.carryChangesFromCwd !== undefined
         ? {
             refName: (yield* git.resolveCommit({
               cwd: options.carryChangesFromCwd,
@@ -1549,6 +1552,12 @@ const make = Effect.gen(function* () {
           return yield* new TaskFolderError({
             operation: "create",
             detail: layoutRefusedDetail(layout.refusal),
+          });
+        }
+        if (layout !== null && input.pinnedCommits) {
+          return yield* new TaskFolderError({
+            operation: "create",
+            detail: "Custom worktree layout cannot guarantee pinned comparison commits.",
           });
         }
         if (layout !== null) {
@@ -1846,6 +1855,9 @@ const make = Effect.gen(function* () {
                       input.startFromOrigin,
                       baseBranch,
                       {
+                        pinnedCommit: input.pinnedCommits?.find(
+                          (item) => item.path === repository.path,
+                        )?.commit,
                         ...(input.childWorktree === undefined
                           ? {}
                           : { childWorktree: input.childWorktree }),

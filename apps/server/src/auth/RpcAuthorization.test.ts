@@ -59,6 +59,27 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
   });
+  it("protects comparison evidence, independent reviews and shell verification separately", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.modelComparisonGet)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(clientRpcRequiredScopes(WS_METHODS.modelComparisonGet, { evidence: true })).toEqual([
+      AuthOrchestrationReadScope,
+      AuthFilesystemReadScope,
+    ]);
+    const scopes = [
+      AuthOrchestrationOperateScope,
+      AuthOrchestrationReadScope,
+      AuthFilesystemReadScope,
+    ];
+    expect(clientRpcRequiredScopes(WS_METHODS.modelComparisonAct, { type: "review" })).toEqual(
+      scopes,
+    );
+    expect(clientRpcRequiredScopes(WS_METHODS.modelComparisonAct, { type: "verify" })).toEqual([
+      ...scopes,
+      AuthTerminalOperateScope,
+    ]);
+  });
   it("reserves approvals for terminal operators and requires both scopes to run checks", () => {
     for (const method of [
       WS_METHODS.verificationStart,

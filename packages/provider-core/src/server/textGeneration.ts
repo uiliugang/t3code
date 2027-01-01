@@ -147,6 +147,7 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  readonly runStructured?: import("./textGenerationOperations.ts").Runner;
   readonly generateWorkItemDraft: (input: {
     cwd: string;
     context: string;

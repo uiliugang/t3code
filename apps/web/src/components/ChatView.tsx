@@ -1,3 +1,4 @@
+import { useModelComparison } from "../state/modelComparison";
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import { resolveWorkspaceCwd, resolveWorkspaceSummaryBinding } from "@t3tools/contracts";
 import {
@@ -2804,7 +2805,9 @@ export default function ChatView(props: ChatViewProps) {
   const visiblePullRequestCount = visiblePullRequests.length;
   const pullRequestsSurfaceAvailable =
     isServerThread && supportsThreadPullRequests && visiblePullRequestCount > 0;
+  const comparison = useModelComparison(isServerThread ? activeThreadRef : null);
   const linkedItemsSurfaceAvailable =
+    comparison.data !== null ||
     pullRequestsSurfaceAvailable ||
     (isServerThread && (activeThreadShell?.issues?.length ?? 0) > 0);
   const { eligible: projectedSubagents, rolledBackOnlyChildThreadIds } =

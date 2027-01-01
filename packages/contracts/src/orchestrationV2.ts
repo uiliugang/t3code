@@ -68,6 +68,7 @@ import {
   OrchestrationGetTurnDiffInput,
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
+import { ComparisonBaseline } from "./modelComparison.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   DelegatedTaskAttachedLocalDiff,
@@ -1012,6 +1013,7 @@ export type OrchestrationV2RunBackgroundWorkCancelled =
   typeof OrchestrationV2RunBackgroundWorkCancelled.Type;
 
 const WorktreeLaunchStrategy = Schema.Struct({
+  pinnedCommits: Schema.optional(Schema.Array(ComparisonBaseline).check(Schema.isMaxLength(32))),
   type: Schema.Literal("worktree"),
   baseRef: GitRefName,
   sharedBaseRef: Schema.optional(GitRefName),
