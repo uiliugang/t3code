@@ -14971,6 +14971,189 @@ it.effect(
 );
 
 it.effect(
+  "reuses synchronizeMergedBase remote head fetch across post-merge sweeps and sibling-project merge notifications",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        let allowPeriodicSweep = true;
+        const fixture = yield* cleanupFixture().pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const bareUpstream = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-sync-bare-" }),
+        );
+        yield* fixture.command(bareUpstream, ["init", "--bare", "-b", "main"]);
+        yield* fixture.command(fixture.repo, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/owner/repo.git",
+        ]);
+        yield* fixture.command(fixture.repo, [
+          "config",
+          `url.${bareUpstream}.insteadOf`,
+          "https://github.com/owner/repo.git",
+        ]);
+        yield* fixture.command(fixture.repo, ["push", "-u", "origin", "main"]);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
+        const nonGitSibling = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-sync-sibling-" }),
+        );
+        fixture.setProjectRoots([fixture.repo, nonGitSibling]);
+        fixture.setPullRequestListResult(mergedPullRequestList([]));
+
+        let mainBranchesCalls = 0;
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.mainBranches") {
+              mainBranchesCalls += 1;
+            }
+          }),
+        );
+
+        const sweepQueue = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        const mergeQueue = yield* Queue.unbounded<{
+          readonly event: PullRequestService.PullRequestMergeEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        let sweepCounter = 0;
+        const triggerSweep = Effect.gen(function* () {
+          sweepCounter += 1;
+          const delivered = yield* Deferred.make<void>();
+          const id = `event:sync-main-heads-${sweepCounter}`;
+          yield* Queue.offer(sweepQueue, {
+            event: {
+              id: EventId.make(id),
+              type: "thread.deleted",
+              threadId: ThreadId.make(id),
+              occurredAt: at(0),
+              payload: shell({ id: ThreadId.make(id) }),
+            } as unknown as OrchestrationV2DomainEvent,
+            delivered,
+          });
+          yield* Deferred.await(delivered);
+          yield* fixture.service.drain;
+        });
+        const emitMerge = (event: PullRequestService.PullRequestMergeEvent) =>
+          Effect.gen(function* () {
+            const delivered = yield* Deferred.make<void>();
+            yield* Queue.offer(mergeQueue, { event, delivered });
+            yield* Deferred.await(delivered);
+          });
+
+        yield* fixture.activate(
+          Stream.fromQueue(sweepQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+          Stream.fromQueue(mergeQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        allowPeriodicSweep = false;
+        expect(mainBranchesCalls).toBe(1);
+
+        // Advance bare upstream main to simulate a merged pull request landing on the remote.
+        const remotePusher = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-sync-pusher-" }),
+        );
+        yield* fixture.command(remotePusher, ["clone", bareUpstream, "."]);
+        yield* fixture.command(remotePusher, ["config", "user.email", "cleanup@example.test"]);
+        yield* fixture.command(remotePusher, ["config", "user.name", "Cleanup test"]);
+        yield* fixture.fs.writeFileString(`${remotePusher}/merged-101.txt`, "landed\n");
+        yield* fixture.command(remotePusher, ["add", "."]);
+        yield* fixture.command(remotePusher, ["commit", "-m", "merge pr 101"]);
+        yield* fixture.command(remotePusher, ["push", "origin", "main"]);
+
+        // Emit the merge on project-1 followed by a duplicate sibling notification on non-Git project-2.
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000);
+        yield* emitMerge({
+          projectId: ProjectId.make("project-1"),
+          repository: "owner/repo",
+          url: "https://github.com/owner/repo/pull/101",
+          number: 101,
+          baseBranch: "main",
+          headBranch: "other-branch",
+          mergedAt: DateTime.formatIso(at(0)),
+        });
+        yield* emitMerge({
+          projectId: ProjectId.make("project-2"),
+          repository: "owner/repo",
+          url: "https://github.com/owner/repo/pull/101",
+          number: 101,
+          baseBranch: "main",
+          headBranch: "other-branch",
+          mergedAt: DateTime.formatIso(at(0)),
+        });
+        yield* fixture.service.drain;
+        // Post-merge sweep reuses synchronizeMergedBase's freshly fetched origin/main without ls-remote.
+        expect(mainBranchesCalls).toBe(1);
+
+        // A different pull request on the sibling project invalidates the seeded entry within TTL.
+        yield* TestClock.setTime(NOW_MS + 20 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000 + 30_000);
+        yield* emitMerge({
+          projectId: ProjectId.make("project-2"),
+          repository: "owner/repo",
+          url: "https://github.com/owner/repo/pull/102",
+          number: 102,
+          baseBranch: "main",
+          headBranch: "other-branch-2",
+          mergedAt: DateTime.formatIso(at(0)),
+        });
+        yield* fixture.service.drain;
+        yield* TestClock.setTime(NOW_MS + 30 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 10 * 60_000 + 45_000);
+        yield* triggerSweep;
+        expect(mainBranchesCalls).toBe(2);
+
+        // When the repo also has a local master branch, synchronizeMergedBase does not seed the cache
+        // so cleanMergedBranches still runs ls-remote to inspect both main and master.
+        yield* fixture.command(fixture.repo, ["branch", "master", "main"]);
+        yield* TestClock.setTime(NOW_MS + 40 * 60_000);
+        yield* emitMerge({
+          projectId: ProjectId.make("project-1"),
+          repository: "owner/repo",
+          url: "https://github.com/owner/repo/pull/103",
+          number: 103,
+          baseBranch: "main",
+          headBranch: "other-branch-3",
+          mergedAt: DateTime.formatIso(at(0)),
+        });
+        yield* fixture.service.drain;
+        expect(mainBranchesCalls).toBe(3);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
   "deduplicates matching merge notifications from subscribeMerges and thread.pull-request-link-updated",
   () =>
     runCleanupTest(

@@ -729,10 +729,13 @@ const make = Effect.gen(function* () {
       readonly projectId: ProjectId;
       readonly defaultHead: string | undefined;
       readonly remoteHeads: ReadonlyMap<string, string | null>;
+      readonly seededByMergeKey: string | null;
       readonly checkedAt: number;
       readonly expiresAt: number;
     }
   >();
+  const mergeRepositoryEventKey = (canonicalKey: string | null, number: number): string | null =>
+    canonicalKey === null ? null : `${canonicalKey}\0${number}`;
   // Remote HEAD symref lookups reused across automatic sweeps when refs/remotes/<remote>/HEAD is absent.
   const remoteDefaultBranchCache = new Map<
     string,
@@ -6523,6 +6526,7 @@ const make = Effect.gen(function* () {
                     projectId: project.id,
                     defaultHead,
                     remoteHeads,
+                    seededByMergeKey: null,
                     checkedAt: now,
                     expiresAt: now + REMOTE_MAIN_HEADS_CACHE_TTL_MS,
                   });
@@ -9029,6 +9033,7 @@ const make = Effect.gen(function* () {
     function* (merge: MergedBase, now: number) {
       const mergedBranch = merge.headBranch?.trim() || null;
       const mergedCanonicalKey = canonicalMergeRepositoryKey(merge.url);
+      const mergeRepoEventKey = mergeRepositoryEventKey(mergedCanonicalKey, merge.number);
       recordRecentMergeFingerprintGuard({
         common: null,
         realCommon: null,
@@ -9140,9 +9145,10 @@ const make = Effect.gen(function* () {
         }
         for (const [key, entry] of remoteMainHeadsCache) {
           if (
-            entry.projectId === merge.projectId ||
-            entry.canonicalKey === null ||
-            entry.canonicalKey === mergedCanonicalKey
+            (entry.projectId === merge.projectId ||
+              entry.canonicalKey === null ||
+              entry.canonicalKey === mergedCanonicalKey) &&
+            !(mergeRepoEventKey !== null && entry.seededByMergeKey === mergeRepoEventKey)
           ) {
             remoteMainHeadsCache.delete(key);
           }
@@ -9205,9 +9211,10 @@ const make = Effect.gen(function* () {
       }
       for (const [key, entry] of remoteMainHeadsCache) {
         if (
-          matchesCommon(entry.common) ||
-          entry.projectId === merge.projectId ||
-          (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)
+          (matchesCommon(entry.common) ||
+            entry.projectId === merge.projectId ||
+            (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)) &&
+          !(mergeRepoEventKey !== null && entry.seededByMergeKey === mergeRepoEventKey)
         ) {
           remoteMainHeadsCache.delete(key);
         }
@@ -9304,20 +9311,86 @@ const make = Effect.gen(function* () {
       const key = `${common}\0${repository}\0${merge.number}\0${branch}`;
       if (synchronizedMerges.has(key)) return;
       yield* git.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch: branch });
+      const fetchedAt = yield* Clock.currentTimeMillis;
       const realCommon = yield* fs
         .realPath(common)
         .pipe(Effect.orElseSucceed(() => path.resolve(common)));
+      const mergedCanonicalKey = canonicalMergeRepositoryKey(merge.url);
       recordRecentMergeFingerprintGuard({
         common,
         realCommon,
-        canonicalKey: canonicalMergeRepositoryKey(merge.url),
+        canonicalKey: mergedCanonicalKey,
         projectId: merge.projectId,
-        now: yield* Clock.currentTimeMillis,
+        now: fetchedAt,
       });
       const target = (yield* git.resolveCommit({
         cwd,
         revision: `refs/remotes/${remote}/${branch}`,
       })).commitSha;
+      const normalizedTarget = target.trim().toLowerCase();
+      if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(normalizedTarget)) {
+        // Reuse this fresh fetch in the immediately following post-merge sweep unless the repo
+        // also tracks the other default branch name locally (where ls-remote inspects both).
+        const otherBranch = branch === "main" ? "master" : "main";
+        const remoteHeadRef = `refs/remotes/${remote}/HEAD`;
+        const otherRemoteRef = `refs/remotes/${remote}/${otherBranch}`;
+        const otherLocalRef = `refs/heads/${otherBranch}`;
+        const localProbe = yield* git
+          .execute({
+            operation: "StorageCleanup.synchronizeMergedBase",
+            cwd,
+            args: [
+              "for-each-ref",
+              "--format=%(refname)%00%(symref)",
+              remoteHeadRef,
+              otherRemoteRef,
+              otherLocalRef,
+            ],
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.option);
+        if (
+          Option.isSome(localProbe) &&
+          localProbe.value.exitCode === 0 &&
+          !localProbe.value.stdoutTruncated
+        ) {
+          let hasOtherBranch = false;
+          let defaultHead: string | undefined;
+          const remoteHeadPrefix = `refs/remotes/${remote}/`;
+          for (const line of localProbe.value.stdout.split(/\r?\n/)) {
+            if (line.length === 0) continue;
+            const sep = line.indexOf("\0");
+            const refname = sep === -1 ? line : line.slice(0, sep);
+            const symref = sep === -1 ? "" : line.slice(sep + 1);
+            if (refname === otherRemoteRef || refname === otherLocalRef) {
+              hasOtherBranch = true;
+              break;
+            }
+            if (refname === remoteHeadRef && symref.startsWith(remoteHeadPrefix)) {
+              const candidate = symref.slice(remoteHeadPrefix.length).trim();
+              if (candidate.length > 0) defaultHead = candidate;
+            }
+          }
+          if (!hasOtherBranch) {
+            const remoteHeadsKey = `${pathKey(common)}\0${remote}`;
+            remoteMainHeadsCache.delete(remoteHeadsKey);
+            if (remoteMainHeadsCache.size >= MAX_REMOTE_MAIN_HEADS_CACHE_ENTRIES) {
+              const oldest = remoteMainHeadsCache.keys().next().value;
+              if (oldest !== undefined) remoteMainHeadsCache.delete(oldest);
+            }
+            remoteMainHeadsCache.set(remoteHeadsKey, {
+              common,
+              canonicalKey: mergedCanonicalKey,
+              projectId: merge.projectId,
+              defaultHead,
+              remoteHeads: new Map([[branch, normalizedTarget]]),
+              seededByMergeKey: mergeRepositoryEventKey(mergedCanonicalKey, merge.number),
+              checkedAt: fetchedAt,
+              expiresAt: fetchedAt + REMOTE_MAIN_HEADS_CACHE_TTL_MS,
+            });
+          }
+        }
+      }
       const result = yield* withWorkspaceLease(
         before.checkout ?? cwd,
         Effect.gen(function* () {
