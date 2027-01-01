@@ -571,19 +571,20 @@ export function IncidentCenter({
         ) : (
           data.incidents.map((i) => {
             const r = i.rounds.at(-1);
-            const status = r?.recurrence
-              ? gt`Recurred`
-              : r?.report.pr?.state === "merged" && !r.deployment
-                ? gt`Merged, awaiting deployment`
-                : r?.gap
-                  ? gt`Needs verification`
-                  : r?.passedAt
-                    ? gt`Observation passed`
-                    : r?.observedFrom != null
-                      ? gt`Observing`
-                      : r?.report.pr?.state === "merged"
-                        ? gt`Merged, awaiting deployment`
-                        : decisions[i.decision];
+            const status =
+              r?.gap && (!r.pending || r.pending === "unverified")
+                ? gt`Needs verification`
+                : r?.recurrence
+                  ? gt`Recurred`
+                  : r?.report.pr?.state === "merged" && !r.deployment
+                    ? gt`Merged, awaiting deployment`
+                    : r?.passedAt
+                      ? gt`Observation passed`
+                      : r?.observedFrom != null
+                        ? gt`Observing`
+                        : r?.report.pr?.state === "merged"
+                          ? gt`Merged, awaiting deployment`
+                          : decisions[i.decision];
             return (
               <div
                 key={i.key}

@@ -60,7 +60,7 @@ export function BookmarkHostView(props: HostProps) {
   if (!enabled) return props.children;
   return <Connected {...props} />;
 }
-type ActiveProps = HostProps & { sessionId: string | null; live: boolean };
+type ActiveProps = HostProps & { sessionId: string; live: boolean; verifying: boolean };
 function Connected(props: HostProps) {
   const { environmentId } = props;
   const sessionId = useEnvironmentSessionId(environmentId);
@@ -72,13 +72,14 @@ function Connected(props: HostProps) {
     environmentSession.sessionStateAtom(environmentId),
     (r) => r.waiting || r._tag !== "Success",
   );
-  if (!allowed || !sessionId || (live && verifying)) return props.children;
+  if (!allowed || !sessionId) return props.children;
   return (
     <Active
       key={[environmentId, sessionId, props.threadId].join("/")}
       {...props}
       sessionId={sessionId}
-      live={live}
+      live={live && !verifying}
+      verifying={live && verifying}
     />
   );
 }
@@ -178,6 +179,7 @@ function Active(props: ActiveProps) {
     shelf.close();
     standalone?.();
   };
+  if (props.verifying) return props.children;
   const rows = state.open ? bookmarkControls(shelf, state, labels) : [];
   return (
     <ShelfContext value={shelf}>

@@ -713,6 +713,17 @@ it.effect(
           passedAt,
           recurrence: { id: "late-v2", at: recentAt, build },
         });
+        yield* fs.writeFileString(
+          file,
+          yield* encode({ ...policy, grants: policy.grants.map((g) => ({ ...g, manage: false })) }),
+        );
+        yield* TestClock.adjust("15 minutes");
+        expect(yield* roundOf(site)).toMatchObject({
+          gap: "unverified",
+          observedFrom: null,
+          passedAt: null,
+          recurrence: { id: "late-v2", at: recentAt, build },
+        });
         const [row] = yield* sql<{ count: number }>`
           SELECT json_extract(state,'$.incidents[0].count') AS count
           FROM developer_incident_state WHERE environment=${environment}`;

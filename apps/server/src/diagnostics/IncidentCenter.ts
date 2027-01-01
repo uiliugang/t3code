@@ -77,6 +77,17 @@ type Caller = {
 };
 type Scan = typeof IncidentScan.Type;
 
+function unverified(item: IncidentSummary, round: IncidentRound) {
+  return latest(item, {
+    ...round,
+    ...(round.report.pr?.state === "merged" && !round.deployment
+      ? { pending: "unverified" as const }
+      : {}),
+    gap: "unverified",
+    observedFrom: null,
+    passedAt: null,
+  });
+}
 function scanned(state: State, scan: Scan): State {
   return {
     ...state,
@@ -85,7 +96,9 @@ function scanned(state: State, scan: Scan): State {
         ? state.incidents
         : state.incidents.map((item) => {
             const round = item.rounds.at(-1);
-            if (!round || round.recurrence || !round.deployment) return item;
+            if (!round) return item;
+            if (scan.status === "revoked") return unverified(item, round);
+            if (round.recurrence || !round.deployment) return item;
             return latest(item, { ...round, gap: "coverage", observedFrom: null, passedAt: null });
           }),
     scans: [scan, ...state.scans.slice(0, 95)],
@@ -384,15 +397,7 @@ const make = Effect.gen(function* () {
     const rights = yield* access(round.author);
     const config = rights?.config;
     if (!rights?.pullRequests || !config || config.target.repository !== round.target.repository) {
-      return latest(item, {
-        ...round,
-        ...(round.report.pr?.state === "merged" && !round.deployment
-          ? { pending: "unverified" as const }
-          : {}),
-        gap: "unverified",
-        observedFrom: null,
-        passedAt: null,
-      });
+      return unverified(item, round);
     }
     const current =
       (round.report.pr?.state === "merged" &&
@@ -406,7 +411,8 @@ const make = Effect.gen(function* () {
             yield* repair.invoke(config, { environment, key: item.key, round, action: "status" }),
           );
     const pr = current.report.pr;
-    if (pr?.state !== "merged" || current.recurrence) return latest(item, current);
+    if (current.recurrence) return latest(item, { ...current, gap: null });
+    if (pr?.state !== "merged") return latest(item, current);
     // A merge receipt can arrive after the first failure on the new build.
     const sinceDeployment =
       !current.deployment && startedAt >= (pr.mergedAt ?? Infinity)
