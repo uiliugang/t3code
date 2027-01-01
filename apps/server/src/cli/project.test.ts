@@ -94,6 +94,11 @@ const makeConfig = (baseDir: string) =>
     } satisfies ServerConfig.ServerConfig["Service"];
   });
 
+const layerProjectPersistence = ServerSettings.layer.pipe(
+  Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+  Layer.provideMerge(SqlitePersistence.layerConfig),
+);
+
 const withProjectService = <A, E>(
   baseDir: string,
   use: (projects: ProjectService.ProjectService["Service"]) => Effect.Effect<A, E>,
@@ -106,12 +111,7 @@ const withProjectService = <A, E>(
       Layer.provideMerge(ProjectFaviconResolver.layer),
       Layer.provideMerge(T3ProjectFileLoader.layer),
       Layer.provideMerge(WorkspacePaths.layer),
-      Layer.provideMerge(
-        ServerSettings.layer.pipe(
-          Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
-        ),
-      ),
-      Layer.provideMerge(SqlitePersistence.layerConfig),
+      Layer.provideMerge(layerProjectPersistence),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Layer.provide(ServerConfig.layer(config)),
       Layer.provide(Layer.succeed(References.MinimumLogLevel, config.logLevel)),
@@ -396,7 +396,7 @@ const makeThreadPersistenceLayer = Effect.fn("ProjectCliTest.makeThreadPersisten
       ProjectionStore.layer,
       EventStore.layer,
     ).pipe(
-      Layer.provideMerge(SqlitePersistence.layerConfig),
+      Layer.provideMerge(layerProjectPersistence),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Layer.provide(ServerConfig.layer(config)),
       Layer.provide(Layer.succeed(References.MinimumLogLevel, config.logLevel)),
