@@ -466,6 +466,14 @@ interface RememberedPrLookupValue {
   readonly value: string | null;
 }
 
+interface PrefetchedPrLookupReads {
+  readonly stateScope: string;
+  readonly epoch: number;
+  readonly providerQuerySeq: number;
+  readonly branchRef: string | null;
+  readonly remoteUrls: Map<string, RememberedPrLookupValue> | undefined;
+}
+
 // Inherited by fibers forked inside one lookup (including prLookupCache loaders), so it is
 // closed and cleared when the lookup ends and bypassed if invalidateStatus bumps the epoch.
 interface SharedPrLookupGitReads {
@@ -2276,14 +2284,23 @@ export const make = Effect.gen(function* () {
     cwd: string,
     handoff:
       | (Pick<SharedPrLookupGitReads, "configValues" | "remoteUrls"> & {
-          readonly prefetchedRemoteUrls?: Map<string, RememberedPrLookupValue>;
-          readonly prefetchedProviderQuerySeq?: number;
+          readonly prefetched?: Pick<
+            PrefetchedPrLookupReads,
+            "stateScope" | "epoch" | "providerQuerySeq" | "remoteUrls"
+          >;
         })
       | undefined,
     freshGitState = false,
     useRememberedGitState = false,
   ) =>
     Effect.flatMap(resolvePrLookupStateScopeUncached(cwd), (stateScope) => {
+      const epoch = prLookupEpoch(cwd, stateScope);
+      const effectiveHandoff =
+        handoff?.prefetched !== undefined &&
+        (handoff.prefetched.stateScope !== stateScope || handoff.prefetched.epoch !== epoch)
+          ? undefined
+          : handoff;
+      const prefetched = effectiveHandoff?.prefetched;
       const shared: SharedPrLookupGitReads = {
         open: true,
         queriedProvider: false,
@@ -2292,12 +2309,12 @@ export const make = Effect.gen(function* () {
         useRememberedGitState,
         cwd,
         stateScope,
-        epoch: prLookupEpoch(cwd, stateScope),
+        epoch,
         remotes: undefined,
-        configValues: handoff?.configValues ?? new Map(),
-        remoteUrls: handoff?.remoteUrls ?? new Map(),
-        prefetchedRemoteUrls: handoff?.prefetchedRemoteUrls,
-        prefetchedProviderQuerySeq: handoff?.prefetchedProviderQuerySeq,
+        configValues: effectiveHandoff?.configValues ?? new Map(),
+        remoteUrls: effectiveHandoff?.remoteUrls ?? new Map(),
+        prefetchedRemoteUrls: prefetched?.remoteUrls,
+        prefetchedProviderQuerySeq: prefetched?.providerQuerySeq,
         remoteTrackingRemotesByBranch: new Map(),
         targetsRemotes: new Map(),
       };
@@ -2311,6 +2328,7 @@ export const make = Effect.gen(function* () {
             shared.remotes = undefined;
             shared.configValues.clear();
             shared.remoteUrls.clear();
+            shared.prefetchedRemoteUrls?.clear();
             shared.remoteTrackingRemotesByBranch.clear();
             shared.targetsRemotes.clear();
           }),
@@ -6034,8 +6052,7 @@ export const make = Effect.gen(function* () {
     options: {
       readonly freshGitState: boolean;
       readonly refresh?: boolean;
-      readonly prefetchedRemoteUrls?: Map<string, RememberedPrLookupValue> | undefined;
-      readonly prefetchedProviderQuerySeq?: number | undefined;
+      readonly prefetched?: PrefetchedPrLookupReads | undefined;
     },
   ) => {
     const withBypass = <X, Y, Z>(inner: Effect.Effect<X, Y, Z>) =>
@@ -6045,16 +6062,19 @@ export const make = Effect.gen(function* () {
     if (!options.freshGitState) {
       return withRecentLocalStatusGitReads(withBypass(effect), cacheCwd, true);
     }
+    const prefetched = options.prefetched;
     const handoff =
-      options.prefetchedRemoteUrls === undefined
+      prefetched === undefined
         ? undefined
         : {
             configValues: new Map<string, RememberedPrLookupValue>(),
-            remoteUrls: options.prefetchedRemoteUrls,
-            prefetchedRemoteUrls: options.prefetchedRemoteUrls,
-            ...(options.prefetchedProviderQuerySeq === undefined
-              ? {}
-              : { prefetchedProviderQuerySeq: options.prefetchedProviderQuerySeq }),
+            remoteUrls: prefetched.remoteUrls ?? new Map<string, RememberedPrLookupValue>(),
+            prefetched: {
+              stateScope: prefetched.stateScope,
+              epoch: prefetched.epoch,
+              providerQuerySeq: prefetched.providerQuerySeq,
+              remoteUrls: prefetched.remoteUrls,
+            },
           };
     return openPrLookupGitReads(withBypass(effect), cacheCwd, handoff, true);
   };
@@ -6068,9 +6088,7 @@ export const make = Effect.gen(function* () {
       readonly retryFailure?: boolean | undefined;
       readonly freshGitState: boolean;
       readonly includeHeadRepository?: boolean | undefined;
-      readonly prefetchedBranchRef?: string | null | undefined;
-      readonly prefetchedRemoteUrls?: Map<string, RememberedPrLookupValue> | undefined;
-      readonly prefetchedProviderQuerySeq?: number | undefined;
+      readonly prefetched?: PrefetchedPrLookupReads | undefined;
     },
   ) {
     const remember = <E>(key: string, read: Effect.Effect<string | null, E>) =>
@@ -6087,9 +6105,17 @@ export const make = Effect.gen(function* () {
     if (firstRemoteName === undefined) return null;
     const defaultRemoteName = remoteNames.includes("origin") ? "origin" : firstRemoteName;
     const readBranchIdentity = Effect.gen(function* () {
+      const shared = yield* prLookupGitReads;
+      const prefetchedBranchRef =
+        options.prefetched !== undefined &&
+        isActivePrLookupGitReads(shared, cacheCwd) &&
+        shared.stateScope === options.prefetched.stateScope &&
+        shared.epoch === options.prefetched.epoch
+          ? options.prefetched.branchRef
+          : undefined;
       const branchRef =
-        options.prefetchedBranchRef !== undefined
-          ? options.prefetchedBranchRef
+        prefetchedBranchRef !== undefined
+          ? prefetchedBranchRef
           : yield* readPrLookupBranchRef(cacheCwd, branch, options.freshGitState);
       const expectedRefName = `refs/heads/${branch}`;
       const exactBranch = (branchRef ?? "")
@@ -6434,17 +6460,20 @@ export const make = Effect.gen(function* () {
               ),
           ).pipe(Effect.map((entries) => new Map(entries)))
         : undefined;
+    const prefetched: PrefetchedPrLookupReads | undefined = prefetchedReadsCurrent()
+      ? {
+          stateScope: fingerprintRead.stateScope,
+          epoch: fingerprintRead.epoch,
+          providerQuerySeq: fingerprintRead.providerQuerySeq,
+          branchRef: fingerprintRead.branchRef,
+          remoteUrls: prefetchedRemoteUrls,
+        }
+      : undefined;
     const confirmed = yield* lookupBranchPullRequest(cacheCwd, branch, {
       refresh: false,
       freshGitState: true,
       includeHeadRepository: options?.includeHeadRepository,
-      ...(prefetchedReadsCurrent()
-        ? {
-            prefetchedBranchRef: fingerprintRead.branchRef,
-            prefetchedProviderQuerySeq: fingerprintRead.providerQuerySeq,
-            ...(prefetchedRemoteUrls === undefined ? {} : { prefetchedRemoteUrls }),
-          }
-        : {}),
+      ...(prefetched === undefined ? {} : { prefetched }),
     });
     settledPrLookupByBranchKey.delete(settledKey);
     if (confirmed !== null && confirmed.state !== "open") {

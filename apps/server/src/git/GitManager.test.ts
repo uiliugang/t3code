@@ -1829,6 +1829,57 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect(
+    "re-reads the branch ref when a settled branch PR confirmation is invalidated during git remote",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const branch = "feature/settled-remote-invalidated";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        const merged: FakeChangeRequest = {
+          number: 1,
+          title: "Settled",
+          url: "https://github.com/pingdotgg/codething-mvp/pull/1",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "merged",
+          updatedAt: "2026-04-07T15:00:00Z",
+        };
+        const reached = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let remoteSpawns = 0;
+        const { manager, providerCalls } = yield* makeManager({
+          gitSpawnGate: {
+            matches: (args) => {
+              if (args.length !== 1 || args[0] !== "remote") return false;
+              remoteSpawns += 1;
+              return remoteSpawns === 2;
+            },
+            reached,
+            release,
+            beforeSpawn: true,
+          },
+          providerScenario: { prListSequence: [[merged], [merged]] },
+        });
+        const { tracer, spanCount } = makeRoutineSpanRecorder();
+        const lookup = yield* manager
+          .branchPullRequest({ cwd: repoDir, branch })
+          .pipe(Effect.withTracer(tracer), Effect.forkChild);
+        yield* Deferred.await(reached);
+        yield* manager.invalidateStatus(repoDir);
+        yield* Deferred.succeed(release, undefined);
+        expect((yield* Fiber.join(lookup))?.state).toBe("merged");
+        expect(listed(providerCalls)).toHaveLength(2);
+        expect(spanCount("GitManager.branchPullRequest.branchRef")).toBe(2);
+        expect(spanCount("GitManager.readRemoteUrl")).toBe(3);
+      }),
+  );
+
   it.effect("re-reads git identity for a settled branch PR confirmation that needs a retry", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
