@@ -430,8 +430,7 @@ export function IncidentCenter({
   const target = data.target;
   const retry =
     !active ||
-    (!active.syncFailed &&
-      !["unknown", "running", "approval"].includes(active.report.session) &&
+    (!["unknown", "running", "approval"].includes(active.report.session) &&
       (!active.report.pr || active.report.pr.state === "closed" || !!active.recurrence));
   return (
     <SettingsSection

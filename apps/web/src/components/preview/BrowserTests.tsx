@@ -66,6 +66,7 @@ type Props = {
   tabId: string | null;
   url: string;
   deepLinkRunId?: string | undefined;
+  readOnly?: boolean | undefined;
   onDismiss?: (() => void) | undefined;
 };
 type Recording = NonNullable<BrowserTestResult["recording"]>;
@@ -183,6 +184,7 @@ export function ProjectTests({
   tabId,
   url,
   deepLinkRunId,
+  readOnly = false,
   onDismiss,
 }: Props & {
   send: (
@@ -930,7 +932,7 @@ export function ProjectTests({
                       ))}
                     </div>
                   </div>
-                ) : (
+                ) : deepLinkRunId ? null : (
                   <>
                     <Button
                       variant="outline"
@@ -1028,7 +1030,7 @@ export function ProjectTests({
                         )}
                       </pre>
                       <div className="flex flex-wrap gap-2">
-                        {["queued", "running"].includes(r.status) ? (
+                        {readOnly ? null : ["queued", "running"].includes(r.status) ? (
                           <Button
                             size="sm"
                             variant="outline"
@@ -1283,6 +1285,9 @@ function BrowserTestResultLinkDialog({
   runId: string;
 }) {
   const navigate = useNavigate();
+  const enabled = useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId))?.settings
+    .browserTestsEnabled;
+  const permitted = useAtomValue(previewEnvironment.tests.permissionAtom(threadRef.environmentId));
   const workspace = useAtomValue(environmentThreadShells.threadWorkspaceAtom(threadRef));
   const projectId = workspace?.projectId;
   const project = useProject(
@@ -1292,7 +1297,8 @@ function BrowserTestResultLinkDialog({
   if (!projectId) return null;
   return (
     <ProjectTests
-      key={runId}
+      key={JSON.stringify([runId, enabled, permitted])}
+      readOnly={!enabled || !permitted}
       threadRef={threadRef}
       tabId={null}
       url=""

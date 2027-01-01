@@ -208,10 +208,13 @@ it("opens the linked result with its failure evidence after loading it again", a
       tabId={null}
       url=""
       deepLinkRunId="run-1"
+      readOnly
     />,
   );
   void screen;
   await expect.element(page.getByText(/Actual: light/)).toBeVisible();
+  expect(page.getByRole("button", { name: "Retry original version" }).query()).toBeNull();
+  expect(page.getByRole("button", { name: "New test" }).query()).toBeNull();
   expect(actions).toEqual([{ kind: "list", runId: "run-1" }]);
 });
 

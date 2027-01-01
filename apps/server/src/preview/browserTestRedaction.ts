@@ -89,7 +89,7 @@ const sanitizeAddress = (
     return current;
   }
   const placeholders: string[] = [];
-  const marked = current.replace(placeholderPattern, (match) => {
+  const marked = current.replace(parameterPattern, (match) => {
     placeholders.push(match);
     return `__T3P${placeholders.length - 1}__`;
   });

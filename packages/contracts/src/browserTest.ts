@@ -51,6 +51,31 @@ export const BrowserTestRule = Schema.Struct({
   retry: Schema.Boolean,
 });
 export type BrowserTestRule = typeof BrowserTestRule.Type;
+export const BrowserTestLogLimit = 16;
+const BrowserTestLogMaxBytes = 1024;
+export const BrowserTestLog = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("navigation"),
+    status: Schema.Literals(["1xx", "2xx", "3xx", "4xx", "5xx", "failed"]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("console"),
+    level: Schema.Literals(["debug", "info", "log", "warn", "error", "other"]),
+  }),
+  Schema.Struct({ kind: Schema.Literal("exception") }),
+  Schema.Struct({
+    kind: Schema.Literal("operation"),
+    outcome: Schema.Literals(["ok", "assertion", "action", "environment", "blocked", "unknown"]),
+  }),
+]);
+const BrowserTestLogs = Schema.Array(BrowserTestLog).check(
+  Schema.isMaxLength(BrowserTestLogLimit),
+  Schema.makeFilter(
+    (logs: ReadonlyArray<typeof BrowserTestLog.Type>) =>
+      JSON.stringify(logs).length <= BrowserTestLogMaxBytes ||
+      "Browser test logs exceed the size limit.",
+  ),
+);
 export const BrowserTestRun = Schema.Struct({
   runId: Id,
   test: BrowserTestVersion,
@@ -86,6 +111,7 @@ export const BrowserTestRun = Schema.Struct({
   completed: Schema.Number,
   page: Field,
   actual: Schema.optionalKey(Field),
+  logs: Schema.optionalKey(BrowserTestLogs),
 });
 export type BrowserTestRun = typeof BrowserTestRun.Type;
 export const BrowserTestCommand = Schema.Struct({

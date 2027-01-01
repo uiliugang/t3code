@@ -1,3 +1,6 @@
+import { BrowserTestLog, BrowserTestLogLimit } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type {
   BrowserTestDraft,
   BrowserTestRun,
@@ -150,6 +153,19 @@ function browserTestParameterDisplay(
   );
 }
 
+type RunLog = NonNullable<BrowserTestRun["logs"]>[number];
+const decodeRunLog = Schema.decodeUnknownOption(BrowserTestLog);
+const cleanRunLogs = (logs: ReadonlyArray<RunLog>) =>
+  logs.slice(-BrowserTestLogLimit).flatMap((entry) => Option.toArray(decodeRunLog(entry)));
+const runLogLabel = (log: RunLog) =>
+  log.kind === "navigation"
+    ? `navigation ${log.status}`
+    : log.kind === "console"
+      ? `console ${log.level}`
+      : log.kind === "exception"
+        ? "exception"
+        : `operation ${log.outcome}`;
+
 const isSensitiveStep = (step: BrowserTestStep) =>
   sensitiveField.test(step.target) ||
   sensitiveValue.test(step.target) ||
@@ -178,6 +194,7 @@ function redactBrowserTestRun(run: BrowserTestRun): BrowserTestRun {
     reason: run.reason === "Mismatch." ? run.reason : redactValue(failureStep, run.reason),
     page: runSensitive ? run.origin : recordedAddress(run.page).slice(0, 2048),
     ...(run.actual === undefined ? {} : { actual: redactValue(failureStep, run.actual) }),
+    ...(run.logs === undefined ? {} : { logs: cleanRunLogs(run.logs) }),
   };
 }
 
@@ -195,6 +212,7 @@ function browserTestStepState(run: BrowserTestRun, index: number): "done" | "fai
 export function browserTestReport(run: BrowserTestRun, environment: string, link?: string) {
   const safe = redactBrowserTestRun(run);
   const parameters = safe.parameters;
+  const logs = safe.logs ?? [];
   const runSensitive =
     run.test.parameters.some((parameter) => parameter.kind === "secret") ||
     run.test.steps.some(isSensitiveStep);
@@ -237,8 +255,13 @@ export function browserTestReport(run: BrowserTestRun, environment: string, link
     safe.actual !== undefined ? `Actual: ${safe.actual}` : "",
     safe.page,
     safe.reason,
+    logs.length
+      ? ["Logs (redacted):", ...logs.map((log) => `  ${runLogLabel(log)}`)].join("\n")
+      : "No redacted log records were captured for this run; earlier runs and raw logs cannot be reliably redacted.",
     link ? `Result: ${link}` : "",
-    "Screenshot and console omitted because they may contain credentials.",
+    logs.length
+      ? "Screenshot omitted because raw images cannot be reliably redacted."
+      : "Screenshot and console omitted because they may contain credentials.",
   ]
     .filter(Boolean)
     .join("\n");

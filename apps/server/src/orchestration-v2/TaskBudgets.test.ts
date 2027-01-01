@@ -591,7 +591,6 @@ it.effect(
       const legacy = JSON.parse(legacyRow!.state) as Record<string, unknown>;
       delete legacy.linked;
       delete legacy.uncertainPending;
-      yield* sql`UPDATE task_budgets SET state = ${JSON.stringify(legacy)} WHERE root_id = ${root}`;
       yield* sql`
         INSERT INTO orchestration_v2_projection_threads
           (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
@@ -606,12 +605,15 @@ it.effect(
             },
           })})
       `;
-      const repaired = yield* read(budgets);
-      assert.isUndefined(repaired.defaults.tokens);
-      assert.isUndefined(repaired.currentDefaults.tokens);
-      assert.equal(repaired.overrides.tokens, 400);
-      assert.equal(repaired.used.tokens, 50);
-      assert.equal(repaired.status, "open");
+      for (const prior of [legacy, { ...legacy, linked: false }]) {
+        yield* sql`UPDATE task_budgets SET state = ${JSON.stringify(prior)} WHERE root_id = ${root}`;
+        const repaired = yield* read(budgets);
+        assert.isUndefined(repaired.defaults.tokens);
+        assert.isUndefined(repaired.currentDefaults.tokens);
+        assert.equal(repaired.overrides.tokens, 400);
+        assert.equal(repaired.used.tokens, 50);
+        assert.equal(repaired.status, "open");
+      }
       const b = request("legacy-b");
       assert.isNull(yield* budgets.begin(b.admission));
       yield* budgets.record([b.report(400), b.done]);

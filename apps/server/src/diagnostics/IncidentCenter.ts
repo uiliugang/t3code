@@ -136,7 +136,7 @@ function reported(
   if (
     !report ||
     (priorSession === "completed" && report.session !== "completed") ||
-    (["denied", "failed", "cancelled"].includes(priorSession) &&
+    (!["unknown", "running", "approval"].includes(priorSession) &&
       ["unknown", "running", "approval"].includes(report.session)) ||
     (prior && prior.number !== report.pr?.number) ||
     (prior?.state === "merged" &&

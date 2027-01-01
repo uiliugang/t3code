@@ -375,7 +375,8 @@ const make = Effect.gen(function* () {
     const budget = decodeBudget(state);
     if (budget.linked !== undefined && budget.uncertainPending !== undefined) return budget;
     let next = budget;
-    if (next.linked === undefined) {
+    // The previous decoder also wrote missing linked flags back as false.
+    if (next.linked !== true) {
       const linked = yield* isLinkedDelegated(next.view.threadId);
       next = linked
         ? {

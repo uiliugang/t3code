@@ -1,18 +1,63 @@
-import type { BrowserTestRun, BrowserTestStep } from "@t3tools/contracts";
+import { BrowserTestLogLimit, type BrowserTestRun, type BrowserTestStep } from "@t3tools/contracts";
 import {
   interpolateTest,
   recordedAddress,
   sensitiveValue,
   sensitiveField,
 } from "@t3tools/shared/browserTest";
-import type { Browser, Locator } from "playwright-core";
+import type { Browser, Locator, Request } from "playwright-core";
 import {
   browserTestStepSensitive,
   isSensitiveBrowserTest,
   sanitizeBrowserTestDefinition,
 } from "./browserTestRedaction.ts";
 
-type Progress = Pick<BrowserTestRun, "build" | "page" | "status" | "reason" | "actual">;
+type Log = NonNullable<BrowserTestRun["logs"]>[number];
+type Progress = Pick<BrowserTestRun, "build" | "page" | "status" | "reason" | "actual"> & {
+  logs: ReadonlyArray<Log>;
+};
+const navigationStatus = (status: number): Extract<Log, { kind: "navigation" }>["status"] =>
+  status >= 500
+    ? "5xx"
+    : status >= 400
+      ? "4xx"
+      : status >= 300
+        ? "3xx"
+        : status >= 200
+          ? "2xx"
+          : status >= 100
+            ? "1xx"
+            : "failed";
+const consoleLevel = (type: string): Extract<Log, { kind: "console" }>["level"] =>
+  type === "error"
+    ? "error"
+    : type === "warning" || type === "warn"
+      ? "warn"
+      : type === "info"
+        ? "info"
+        : type === "debug" || type === "verbose"
+          ? "debug"
+          : type === "log"
+            ? "log"
+            : "other";
+const operationOutcome = (
+  status: Progress["status"],
+): Extract<Log, { kind: "operation" }>["outcome"] => {
+  switch (status) {
+    case "running":
+    case "passed":
+    case "unchecked":
+      return "ok";
+    case "assertion":
+    case "action":
+    case "environment":
+    case "blocked":
+    case "unknown":
+      return status;
+    default:
+      return "unknown";
+  }
+};
 
 export async function replayPage(
   browser: Browser,
@@ -35,12 +80,41 @@ export async function replayPage(
   let build = "";
   let blocked = "";
   let unavailable = "";
-  const result = (status: Progress["status"], reason = "", actual?: string): Progress => ({
-    build,
-    status,
-    reason,
-    page: sensitive ? run.origin : recordedAddress(page.url()).slice(0, 2048),
-    ...(actual === undefined ? {} : { actual: redact(actual) }),
+  const logs: Log[] = [];
+  const record = (entry: Log) => {
+    logs.push(entry);
+    if (logs.length > BrowserTestLogLimit) logs.shift();
+  };
+  const result = (status: Progress["status"], reason = "", actual?: string): Progress => {
+    record({ kind: "operation", outcome: operationOutcome(status) });
+    return {
+      build,
+      status,
+      reason,
+      page: sensitive ? run.origin : recordedAddress(page.url()).slice(0, 2048),
+      ...(actual === undefined ? {} : { actual: redact(actual) }),
+      logs: logs.slice(),
+    };
+  };
+  const mainNavigation = (request: Request) => {
+    try {
+      return request.isNavigationRequest() && request.frame() === page.mainFrame();
+    } catch {
+      return false;
+    }
+  };
+  page.on("console", (message) => {
+    record({ kind: "console", level: consoleLevel(message.type()) });
+  });
+  page.on("pageerror", () => {
+    record({ kind: "exception" });
+  });
+  page.on("response", (response) => {
+    if (mainNavigation(response.request()))
+      record({ kind: "navigation", status: navigationStatus(response.status()) });
+  });
+  page.on("requestfailed", (request) => {
+    if (mainNavigation(request)) record({ kind: "navigation", status: "failed" });
   });
   const healthy = () =>
     blocked

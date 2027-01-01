@@ -5,7 +5,7 @@ import { chromium } from "playwright-core";
 import { expect, it } from "vite-plus/test";
 import { beginTestRecording } from "./BrowserTestRecorder.ts";
 import { replayPage } from "./BrowserTestReplay.ts";
-import { exportBrowserTest } from "@t3tools/shared/browserTest";
+import { browserTestReport, exportBrowserTest } from "@t3tools/shared/browserTest";
 
 it("records only the selected page, masks credentials and checks the actual value after a real reload", async () => {
   let persistent = true;
@@ -22,7 +22,8 @@ it("records only the selected page, masks credentials and checks the actual valu
  <input id="note" oninput="document.querySelector('#echo').textContent=this.value">
  <div id="echo"></div>
  <input id="pass" type="password"><button id="send" onclick="fetch('/submit')">Submit</button>
- <script>if(${persistent})document.querySelector("select").value=localStorage.getItem('theme')||'light'</script>`);
+ <script>if(${persistent})document.querySelector("select").value=localStorage.getItem('theme')||'light'</script>
+ <script>console.log("raw page text fake-credential"); console.error("console error fake-credential"); throw new Error("page error fake-credential")</script>`);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -88,7 +89,49 @@ it("records only the selected page, masks credentials and checks the actual valu
           ? { status: "running", build: "H1" }
           : { status: "assertion", actual: "light", build: "H2" },
       );
+      expect(result.logs).toEqual(
+        expect.arrayContaining([
+          { kind: "navigation", status: "2xx" },
+          { kind: "console", level: "log" },
+          { kind: "console", level: "error" },
+          { kind: "exception" },
+          { kind: "operation", outcome: keep ? "ok" : "assertion" },
+        ]),
+      );
+      expect(result.logs.length).toBeLessThanOrEqual(16);
+      expect(JSON.stringify(result.logs)).not.toContain("fake-credential");
+      expect(JSON.stringify(result.logs)).not.toContain("raw page text");
+      if (!keep) {
+        const report = browserTestReport({ ...run, ...result, completed: 2 }, "test");
+        expect(report).toContain("Logs (redacted):");
+        expect(report).toContain("navigation 2xx");
+        expect(report).toContain("console error");
+        expect(report).toContain("exception");
+        expect(report).toContain("operation assertion");
+        expect(report).toContain(
+          "Screenshot omitted because raw images cannot be reliably redacted.",
+        );
+        expect(report).not.toContain("fake-credential");
+        expect(report).not.toContain("raw page text");
+      }
     }
+    const legacy = browserTestReport(run, "test");
+    expect(legacy).not.toContain("Logs (redacted):");
+    expect(legacy).toContain("No redacted log records were captured for this run");
+    expect(legacy).toContain(
+      "Screenshot and console omitted because they may contain credentials.",
+    );
+    const bounded = browserTestReport(
+      {
+        ...run,
+        logs: Array.from({ length: 20 }, () => ({
+          kind: "console" as const,
+          level: "log" as const,
+        })),
+      },
+      "test",
+    );
+    expect(bounded.split("\n").filter((line) => line.trim() === "console log")).toHaveLength(16);
     const stale = await replayPage(browser, { ...run, requested: "H1" }, {});
     expect((await stale()).status).toBe("blocked");
     const redirected = await replayPage(browser, run, {});
@@ -116,12 +159,19 @@ it("records only the selected page, masks credentials and checks the actual valu
     const sensitiveStep = await replayPage(browser, sensitive, { token: secret, pw: secret });
     const opened = await sensitiveStep();
     expect(opened).toMatchObject({ status: "running", page: origin });
+    expect(opened.logs).toEqual(expect.arrayContaining([{ kind: "navigation", status: "2xx" }]));
     expect(JSON.stringify(opened)).not.toContain(secret);
     expect((await sensitiveStep(sensitive.test.steps[0])).status).toBe("running");
     expect((await sensitiveStep(sensitive.test.steps[1])).status).toBe("running");
     const failed = await sensitiveStep(sensitive.test.steps[2]);
     expect(failed).toMatchObject({ status: "assertion", actual: "[redacted]", page: origin });
+    expect(failed.logs).toEqual(
+      expect.arrayContaining([{ kind: "operation", outcome: "assertion" }]),
+    );
     expect(JSON.stringify(failed)).not.toContain(secret);
+    const sensitiveReport = browserTestReport({ ...sensitive, ...failed, completed: 2 }, "test");
+    expect(sensitiveReport).toContain("Logs (redacted):");
+    expect(sensitiveReport).not.toContain(secret);
   } finally {
     await browser.close();
     server.close();
