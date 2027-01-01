@@ -5537,8 +5537,8 @@ it.live(
               timeoutSeconds: 10,
               command: `touch artifact; case "$(cat new.test.ts)" in
                   cancel) echo running; exec sleep 30 ;;
-                  blocked) exit 127 ;;
-                  drift) echo changed > "${agent}/new.test.ts"; echo OK ;;
+                  blocked) echo BEFORE; head -c 40000 /dev/zero; exit 127 ;;
+                  drift) echo changed > "${agent}/new.test.ts"; echo AFTER; head -c 40000 /dev/zero; echo OK ;;
                   passed) echo OK ;;
                   *) echo '0 tests验证🚀'; head -c 2300000 /dev/zero; echo OK ;;
                 esac`,
@@ -5606,6 +5606,16 @@ it.live(
         const blocked = yield* settled(retry.run.id);
         assert.equal(blocked.latestReasonCode, "environment_blocked");
         assert.equal(blocked.consecutiveCodeFailures, 0);
+        const [before] = (yield* verification.listAttempts({ runId: blocked.id })).attempts;
+        const oldLog = {
+          attemptId: before!.id,
+          checkId: "test",
+          logId: before!.checks[0]!.logId!,
+          limit: 16384,
+        };
+        const beforePage = yield* verification.getAttemptLog(oldLog);
+        assert.isTrue(beforePage.text.startsWith("BEFORE"));
+        assert.equal(beforePage.nextOffset, 16384);
         yield* fs.writeFileString(agent + "/new.test.ts", "drift");
         yield* verification.resume({
           runId: blocked.id,
@@ -5614,6 +5624,17 @@ it.live(
         });
         const drift = yield* settled(blocked.id);
         assert.equal(drift.latestReasonCode, "workspace_changed");
+        const [after] = (yield* verification.listAttempts({ runId: drift.id })).attempts;
+        assert.equal(after!.id, before!.id);
+        const nextLog = { ...oldLog, logId: after!.checks[0]!.logId! };
+        assert.isString(oldLog.logId);
+        assert.isString(nextLog.logId);
+        assert.notEqual(nextLog.logId, oldLog.logId);
+        const stalePage = yield* Effect.flip(
+          verification.getAttemptLog({ ...oldLog, offset: beforePage.nextOffset! }),
+        );
+        assert.equal(stalePage.code, "conflict");
+        assert.isTrue((yield* verification.getAttemptLog(nextLog)).text.startsWith("AFTER"));
         const cancelled = yield* verification.cancel({
           runId: drift.id,
           expectedVersion: drift.version,

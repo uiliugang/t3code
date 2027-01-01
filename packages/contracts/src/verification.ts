@@ -180,6 +180,8 @@ export const VerificationCheckResult = Schema.Struct({
   timedOut: Schema.Boolean,
   outputGuardFailed: Schema.Boolean,
   durationMs: NonNegativeInt,
+  // Older hosts have no id. Null means this execution could not publish a file.
+  logId: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isUUID()))),
   logTail: Schema.String.check(Schema.isMaxLength(4096)),
 });
 export type VerificationCheckResult = typeof VerificationCheckResult.Type;
@@ -344,6 +346,7 @@ export type VerificationListAttemptsResult = typeof VerificationListAttemptsResu
 export const VerificationGetAttemptLogInput = Schema.Struct({
   attemptId: VerificationAttemptId,
   checkId: CheckId,
+  logId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
   offset: Schema.optionalKey(NonNegativeInt),
   limit: Schema.optionalKey(boundedInt(1, 65536)),
 });

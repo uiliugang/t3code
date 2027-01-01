@@ -1,5 +1,5 @@
 import { isLinkedThreadWorking, linkedThreadFailure } from "@t3tools/client-runtime/linked-thread";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef, VerificationThreadOrigin } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { EyeIcon, PlugIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
@@ -89,7 +89,14 @@ export function LinkedThread(props: {
   /** Whether it is showing; the stream runs only while it is. */
   readonly visible: boolean;
   /** What sits above the timeline on the main screen; a tab already names the thread. */
-  readonly renderHeader?: (title: string) => ReactNode;
+  readonly renderHeader?: (
+    title: string,
+    task: {
+      readonly verificationRun: VerificationThreadOrigin;
+      readonly connecting: boolean;
+      readonly connect: () => Promise<boolean>;
+    } | null,
+  ) => ReactNode;
   /** Connect once without being asked; what it cannot do alone is left to the button. */
   readonly autoConnect?: boolean;
 }) {
@@ -198,6 +205,14 @@ export function LinkedThread(props: {
           { title: projection?.thread.title || surface.title },
           gt`Thread on ${{ label }}`,
         ),
+        panelRef === null && projection?.thread.verificationRun
+          ? {
+              verificationRun: projection.thread.verificationRun,
+              connecting,
+              connect: async () =>
+                (await connection.connect({ stayOnPage: true })).type === "connected",
+            }
+          : null,
       )}
       {projection === null ? (
         <>

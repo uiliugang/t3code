@@ -14,6 +14,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -37,6 +38,10 @@ const blocked = (cause?: unknown) =>
 const invalidLog = new VerificationError({
   code: "invalid_request",
   message: "Invalid verification log path.",
+});
+const replacedLog = new VerificationError({
+  code: "conflict",
+  message: "The verification log has changed. Refresh the run.",
 });
 const maxLog = 2 * 1024 * 1024;
 const headSize = 4096;
@@ -88,6 +93,7 @@ export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const host = yield* HostProcess.Environment;
+  const random = yield* SecureRandom.SecureRandom;
   const settings = yield* ServerSettings.ServerSettingsService;
   const runner = yield* ProcessRunner.ProcessRunner;
   const approvals = yield* Approvals.VerificationCommandApprovals;
@@ -129,15 +135,33 @@ export const make = Effect.gen(function* () {
     return file;
   }, Effect.mapError(blocked));
   const getAttemptLog = Effect.fn("VerificationChecks.getAttemptLog")(
-    function* ({ attemptId, checkId, offset = 0, limit = 65536 }: VerificationGetAttemptLogInput) {
+    function* ({
+      attemptId,
+      checkId,
+      logId,
+      offset = 0,
+      limit = 65536,
+    }: VerificationGetAttemptLogInput) {
       const attempt = yield* store.getAttempt(attemptId);
       if (
         !attempt ||
         !(yield* store.getRun(attempt.runId))?.frozenSpec.checks.some((c) => c.id === checkId)
       )
         return yield* invalidLog;
+      const check = attempt.checks.find((entry) => entry.checkId === checkId);
+      if (logId !== undefined && (!check || (check.logId ?? attempt.startedAt) !== logId))
+        return yield* replacedLog;
+      if (check?.logId === null)
+        return { text: offset === 0 ? check.logTail : "", nextOffset: null };
       const file = yield* logPath(attempt, checkId, false);
       const handle = yield* fs.open(file);
+      // Resume clears checks before replacing the file by rename. Fence the open on both
+      // sides so the handle cannot point at a newer execution of the same attempt.
+      if (logId !== undefined) {
+        const current = yield* store.getAttempt(attemptId);
+        const latest = current?.checks.find((entry) => entry.checkId === checkId);
+        if (!latest || (latest.logId ?? current?.startedAt) !== logId) return yield* replacedLog;
+      }
       const size = Number((yield* handle.stat).size);
       if (size > maxLog) return yield* invalidLog;
       if (offset >= size) return { text: "", nextOffset: null };
@@ -203,16 +227,19 @@ export const make = Effect.gen(function* () {
             passed: false,
             exitCode: null,
             timedOut: true,
+            logId: null,
             outputGuardFailed: false,
             durationMs: 0,
             logTail: "",
           });
           continue;
         }
+        let logId: string | null = null;
         const writeLog = Effect.gen(function* () {
           const temp = yield* fs.makeTempFile({ directory: path.dirname(file) });
           yield* fs.writeFile(temp, output.bytes());
           yield* fs.rename(temp, file);
+          logId = yield* random.uuidV4();
         });
         const result = yield* runner
           .run({
@@ -266,6 +293,7 @@ export const make = Effect.gen(function* () {
           timedOut: result.timedOut,
           outputGuardFailed,
           durationMs: Math.max(0, (yield* Clock.currentTimeMillis) - start),
+          logId,
           logTail: output.bytes().subarray(-32768).toString().slice(-4096),
         });
       }
