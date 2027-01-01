@@ -1,13 +1,12 @@
+import { buildTagEditorScopePatch } from "@t3tools/client-runtime/state/tags";
 import {
   computeCompatibleEnvironmentIds,
   type TagBoundRepositoryOption,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
-  normalizeTagDraftScopeDefault,
   normalizeTagIconName,
   resolveTagDraftScopeDefault,
-  TrimmedNonEmptyString,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectIconColor,
@@ -194,7 +193,7 @@ export function TagEditDialog({
     readonly name: string;
     readonly color: ProjectIconColor;
     readonly icon: TagIconName | null;
-    readonly draftScopeDefault: TagDraftScopeDefault | null;
+    readonly draftScopeDefault?: TagDraftScopeDefault | null;
   }) => void;
 }) {
   const gt = useGT();
@@ -210,7 +209,9 @@ export function TagEditDialog({
     initialDefault.rememberLastSelection ?? false,
   );
   const [selectionCleared, setSelectionCleared] = useState(false);
-  const lastSelection = selectionCleared ? undefined : initialDefault.lastSelection;
+  const registry = useMergedTagRegistry();
+  const currentTag = tag && (registry.tagsById.get(tag.id) ?? tag);
+  const lastSelection = selectionCleared ? undefined : currentTag?.draftScopeDefault?.lastSelection;
   const [preferredEnvironmentId, setPreferredEnvironmentId] = useState<EnvironmentId | null>(
     initialDefault.preferredEnvironmentId ?? null,
   );
@@ -267,36 +268,22 @@ export function TagEditDialog({
       })),
     activeSelectedRepoKeys,
   );
-  const buildDraftScopeDefault = (): TagDraftScopeDefault | null => {
-    const preferences = {
-      ...(preferredEnvironmentId === null ? {} : { preferredEnvironmentId }),
-      ...(rememberLastSelection ? { rememberLastSelection } : {}),
-      ...(lastSelection
-        ? {
-            lastSelection:
-              defaultMode === "scratch" ? { ...lastSelection, repositoryKeys: [] } : lastSelection,
-          }
-        : {}),
-    };
-    if (defaultMode === "scratch") {
-      return normalizeTagDraftScopeDefault({ mode: "scratch", ...preferences });
-    }
-    const repositoryKeys = (rememberLastSelection ? defaultRepoKeys : activeSelectedRepoKeys).map(
-      (key) => TrimmedNonEmptyString.make(key),
-    );
-    if (defaultMode === "repositories") {
-      return normalizeTagDraftScopeDefault({
-        mode: "repositories",
-        ...preferences,
-        repositoryKeys,
-      });
-    }
-    return normalizeTagDraftScopeDefault({
-      mode: defaultMode,
-      ...preferences,
-      ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
+  const save = () =>
+    onSave({
+      name: trimmedName,
+      color,
+      icon,
+      ...buildTagEditorScopePatch({
+        initial: initialDefault,
+        mode: defaultMode,
+        preferredEnvironmentId,
+        rememberLastSelection,
+        repositoryKeys: defaultRepoKeys,
+        activeRepositoryKeys: activeSelectedRepoKeys,
+        lastSelection,
+        selectionCleared,
+      }),
     });
-  };
   const requiresRepositories =
     !rememberLastSelection && defaultMode === "repositories" && activeSelectedRepoKeys.length === 0;
   const canSave = !saving && trimmedName.length > 0 && !requiresRepositories;
@@ -382,12 +369,7 @@ export function TagEditDialog({
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.nativeEvent.isComposing && canSave) {
                     event.preventDefault();
-                    onSave({
-                      name: trimmedName,
-                      color,
-                      icon,
-                      draftScopeDefault: buildDraftScopeDefault(),
-                    });
+                    save();
                   }
                 }}
                 placeholder={gt`e.g. T3code`}
@@ -815,18 +797,7 @@ export function TagEditDialog({
           >
             <T>Cancel</T>
           </Button>
-          <Button
-            type="button"
-            disabled={!canSave}
-            onClick={() =>
-              onSave({
-                name: trimmedName,
-                color,
-                icon,
-                draftScopeDefault: buildDraftScopeDefault(),
-              })
-            }
-          >
+          <Button type="button" disabled={!canSave} onClick={save}>
             {tag ? gt`Save` : gt`Create`}
           </Button>
         </DialogFooter>

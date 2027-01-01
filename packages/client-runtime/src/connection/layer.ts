@@ -361,15 +361,14 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
   });
   const layerResolver = ConnectionResolver.layer.pipe(Layer.provide(layerBridgeHostGateway));
   const layerDriver = ConnectionDriver.layer.pipe(
+    Layer.provide(Layer.mergeAll(layerResolver, RpcSession.layer(options))),
+  );
+  const layerRegistry = EnvironmentRegistry.layer.pipe(
+    Layer.provide(layerDriver),
     Layer.provide(
-      Layer.mergeAll(
-        layerResolver,
-        RpcSession.layer(options),
-        Layer.succeed(ConnectionDriver.ConnectionRouteOrder, options.routeOrder ?? "responsive"),
-      ),
+      Layer.succeed(ConnectionDriver.ConnectionRouteOrder, options.routeOrder ?? "responsive"),
     ),
   );
-  const layerRegistry = EnvironmentRegistry.layer.pipe(Layer.provide(layerDriver));
   const layerOnboarding = ConnectionOnboarding.layer.pipe(
     Layer.provide(layerRegistry),
     Layer.provide(layerBridgeHostGateway),
@@ -438,7 +437,9 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
     Layer.provideMerge(layerConnectionServices),
     Layer.provideMerge(
       RemoteEnvironmentAuthorization.layerWithOptions(
-        options.directWebSocketHeaders === true ? { directWebSocketHeaders: true } : {},
+        options.directWebSocketHeaders === undefined
+          ? {}
+          : { directWebSocketHeaders: options.directWebSocketHeaders },
       ),
     ),
   );

@@ -439,12 +439,21 @@ export interface ManagedRelayClientLayerOptions {
   readonly clientId: RelayPublicClientId;
   readonly accessTokenStore?: ManagedRelayAccessTokenStore;
   readonly additionalRelays?: () => ReadonlyArray<AdditionalRelay>;
+  readonly rememberEnvironmentSource?: (
+    accountId: string,
+    environmentId: EnvironmentId,
+    source: string,
+  ) => Effect.Effect<void, Error>;
 }
 
 export class ManagedRelayClient extends Context.Service<
   ManagedRelayClient,
   {
     readonly relayUrl: string;
+    readonly environmentSource?: (
+      accountId: string,
+      environmentId: EnvironmentId,
+    ) => string | undefined;
     readonly canReuseEnvironmentToken?: (
       accountId: string,
       environmentId: EnvironmentId,
@@ -1300,6 +1309,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
   let generation = 0;
   const directories = new Map<string, RelayDirectory>();
   const preferred = new Map<string, RelaySource>();
+  const connected = new Map<string, string>();
   const locks = new Map<EnvironmentId, Semaphore.Semaphore>();
   const sourceKey = (source: RelaySource, accountId: string) =>
     JSON.stringify([source.client.relayUrl, source.auth?.accountId ?? accountId]);
@@ -1424,6 +1434,14 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
   return ManagedRelayClient.of({
     ...primary,
     discoverEnvironments,
+    environmentSource: (accountId, id) => {
+      // Status probes can change the preferred route without moving the live session.
+      const last = connected.get(routeKey(accountId, id));
+      if (last) return last;
+      const directory = directories.get(accountId);
+      const listed = sources.filter((source) => directory?.get(source)?.has(id));
+      return listed.length === 1 ? sourceKey(listed[0]!, accountId) : undefined;
+    },
     canReuseEnvironmentToken: (accountId, environmentId, relaySource) =>
       sources.some(
         (source) =>
@@ -1473,8 +1491,25 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
               failure ??= unavailable("connect relay environment");
               continue;
             }
-            preferred.set(routeKey(accountId, id), source);
-            return { ...result.success, relaySource: sourceKey(source, accountId) };
+            const key = routeKey(accountId, id);
+            preferred.set(key, source);
+            const relaySource = sourceKey(source, accountId);
+            if (connected.get(key) !== relaySource) {
+              if (options.rememberEnvironmentSource) {
+                yield* options.rememberEnvironmentSource(accountId, id, relaySource).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ManagedRelayRequestFailedError({
+                        action: "connect relay environment",
+                        cause,
+                      }),
+                  ),
+                );
+              }
+              if (started !== generation) return yield* unavailable("connect relay environment");
+              connected.set(key, relaySource);
+            }
+            return { ...result.success, relaySource };
           }
           return yield* Effect.fail(failure ?? unavailable("connect relay environment"));
         }),
@@ -1484,6 +1519,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       generation++;
       directories.clear();
       preferred.clear();
+      connected.clear();
       yield* Effect.forEach(sources, (source) => source.client.resetTokenCache, { discard: true });
     }),
   });

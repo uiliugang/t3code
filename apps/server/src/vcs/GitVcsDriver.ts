@@ -4045,13 +4045,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   const RECENT_REFLOG_MAX_REFS = 256;
   const RECENT_REFLOG_MAX_CHARS = 16_000;
   const REFLOG_NAME_META_PATTERN = /[*?[\]]/;
-  // Refs whose reflog files changed since the turn started; a null result falls back to the
-  // whole namespace because an unknown layout or race cannot safely narrow the set.
-  const listRecentlyModifiedReflogPatterns = Effect.fnUntraced(function* (
-    cwd: string,
-    namespace: "refs/remotes" | "refs/heads",
-    capturedAt: string,
-  ) {
+  const resolveReflogScanContext = Effect.fnUntraced(function* (cwd: string, capturedAt: string) {
     const capturedAtSeconds = Number(capturedAt);
     if (!Number.isFinite(capturedAtSeconds) || capturedAtSeconds <= 0) return null;
     // Commit timestamps can come from another machine's clock; a future capturedAt would leave
@@ -4075,6 +4069,18 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     const gitCommonDir =
       commonDirText === null ? gitDir : path.resolve(gitDir, commonDirText.trim());
     if (yield* fileSystem.exists(path.join(gitCommonDir, "reftable"))) return null;
+    return { gitCommonDir, isLinkedWorktree: commonDirText !== null, minMtimeMs };
+  });
+  // Refs whose reflog files changed since the turn started; a null result falls back to the
+  // whole namespace because an unknown layout or race cannot safely narrow the set.
+  const listRecentlyModifiedReflogPatterns = Effect.fnUntraced(function* (
+    cwd: string,
+    namespace: "refs/remotes" | "refs/heads",
+    capturedAt: string,
+  ) {
+    const scanContext = yield* resolveReflogScanContext(cwd, capturedAt);
+    if (scanContext === null) return null;
+    const { gitCommonDir, minMtimeMs } = scanContext;
     const logsDir = path.join(gitCommonDir, "logs");
     const logsDirInfo = yield* fileSystem.lstat(logsDir);
     if (logsDirInfo.type !== "Directory") return null;
@@ -4137,6 +4143,84 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     });
     yield* visit(namespaceDir, []);
     return aborted ? null : recentRefs.toSorted();
+  });
+
+  // `git log --walk-reflogs --all` enumerates every ref and merges every worktree's HEAD reflog,
+  // which slows down quadratically with the ref count; a detached HEAD can only hold local
+  // creation evidence in a HEAD reflog modified since the turn. A null result falls back to
+  // --all with refs/* excluded.
+  const listRecentlyModifiedWorktreeHeadRefs = Effect.fnUntraced(function* (
+    cwd: string,
+    capturedAt: string,
+  ) {
+    const scanContext = yield* resolveReflogScanContext(cwd, capturedAt);
+    if (scanContext === null) return null;
+    const { gitCommonDir, isLinkedWorktree, minMtimeMs } = scanContext;
+    const recentHeads: Array<string> = [];
+    let totalChars = 0;
+    let aborted = false;
+    const addRecentHead = (ref: string) => {
+      totalChars += ref.length;
+      if (recentHeads.length >= RECENT_REFLOG_MAX_REFS || totalChars > RECENT_REFLOG_MAX_CHARS) {
+        aborted = true;
+        return;
+      }
+      recentHeads.push(ref);
+    };
+    const readHeadLog = (cwdHead: string) =>
+      fileSystem
+        .lstat(cwdHead)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    const mainHead = yield* readHeadLog(path.join(gitCommonDir, "logs", "HEAD"));
+    if (mainHead !== null) {
+      if (mainHead.type !== "File" || Option.isNone(mainHead.mtime)) return null;
+      if (mainHead.mtime.value.getTime() >= minMtimeMs) {
+        addRecentHead(isLinkedWorktree ? "main-worktree/HEAD" : "HEAD");
+      }
+    }
+    const worktreesDir = path.join(gitCommonDir, "worktrees");
+    const worktreesInfo = yield* fileSystem
+      .lstat(worktreesDir)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (worktreesInfo !== null) {
+      if (worktreesInfo.type !== "Directory") return null;
+      const entries = yield* fileSystem.readDirectory(worktreesDir);
+      yield* Effect.forEach(
+        entries,
+        (entry) =>
+          Effect.gen(function* () {
+            if (aborted) return;
+            if (
+              entry.includes("\uFFFD") ||
+              /\s/.test(entry) ||
+              entry.includes("/") ||
+              REFLOG_NAME_META_PATTERN.test(entry)
+            ) {
+              aborted = true;
+              return;
+            }
+            const entryPath = path.join(worktreesDir, entry);
+            const info = yield* fileSystem
+              .lstat(entryPath)
+              .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+            if (info === null || aborted) return;
+            if (info.type !== "Directory") {
+              aborted = true;
+              return;
+            }
+            const head = yield* readHeadLog(path.join(entryPath, "logs", "HEAD"));
+            if (head === null || aborted) return;
+            if (head.type !== "File" || Option.isNone(head.mtime)) {
+              aborted = true;
+              return;
+            }
+            if (head.mtime.value.getTime() < minMtimeMs) return;
+            addRecentHead(`worktrees/${entry}/HEAD`);
+          }),
+        { concurrency: REFLOG_SCAN_CONCURRENCY, discard: true },
+      );
+    }
+    return aborted ? null : recentHeads.toSorted();
   });
 
   const checkpoints: VcsDriver.VcsCheckpointOps = {
@@ -5200,12 +5284,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           )).filter((commit) => candidates.has(commit)),
         );
         if (fetched.size === 0) return fetched;
-        // Fetching another branch can deliver a commit that was made here and pushed. Every
-        // worktree's HEAD reflog is read, since a detached HEAD may have moved off the commit
-        // it made; --all with refs/* excluded yields exactly those HEADs.
+        // Fetching another branch can deliver a commit that was made here and pushed. A detached
+        // HEAD may have moved off the commit it made, so recent HEAD reflogs across worktrees are
+        // read; --all with refs/* excluded yields every HEAD when their mtimes are unusable.
         const local = yield* listRefsContaining(fetched, "refs/heads");
+        const recentHeads = yield* listRecentlyModifiedWorktreeHeadRefs(input.cwd, capturedAt).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const headRevisionArgs = recentHeads === null ? ["--exclude=refs/*", "--all"] : [];
+        const headRefs = recentHeads ?? [];
+        const localRevisionArgs = [...headRevisionArgs, ...local.revisionArgs];
+        const localRefs = [...headRefs, ...local.refs];
+        if (localRevisionArgs.length === 0 && localRefs.length === 0) return fetched;
         const createdHere = new Set(
-          (yield* walkReflogs(["--exclude=refs/*", "--all", ...local.revisionArgs], local.refs))
+          (yield* walkReflogs(localRevisionArgs, localRefs))
             .filter(isLocalReflogCreation)
             .map((entry) => entry.commit),
         );

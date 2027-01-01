@@ -1052,13 +1052,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           environments={pickerEnvironments}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
-          onSubmit={async ({ name, color, icon, draftScopeDefault }) => {
+          onSubmit={async (input) => {
             const res = await updateTag({
               id: editingTag.id,
-              name,
-              color,
-              icon,
-              draftScopeDefault,
+              ...input,
             });
             return res._tag === "Success";
           }}

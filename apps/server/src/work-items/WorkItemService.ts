@@ -928,7 +928,6 @@ const make = Effect.gen(function* () {
   const watchBotLaunchedWorkItemThread = Effect.fnUntraced(function* (
     callerThreadId: ThreadId,
     threadId: ThreadId,
-    respectExcluded: boolean,
   ) {
     const currentSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (
@@ -939,7 +938,8 @@ const make = Effect.gen(function* () {
       yield* watchBotLaunchedThreadInSettings({
         settingsService: settings,
         threadId,
-        respectExcluded,
+        // A fresh execution has a new thread ID. An exclusion can only predate an outbox replay.
+        respectExcluded: true,
       });
     }
   });
@@ -1025,11 +1025,7 @@ const make = Effect.gen(function* () {
                       ? null
                       : yield* threads.getThreadShell(ThreadId.make(row.caller_thread_id));
                   if (caller !== null && execution.sideChatOf === undefined) {
-                    yield* watchBotLaunchedWorkItemThread(
-                      caller.id,
-                      execution.threadId,
-                      execution.status === "recovering",
-                    );
+                    yield* watchBotLaunchedWorkItemThread(caller.id, execution.threadId);
                   }
                   const result = yield* Effect.result(
                     row.caller_thread_id !== null && caller === null

@@ -2949,13 +2949,23 @@ it.effect.each(["local", "mixed", "exit", "non-UTF-8 refs", "pruned ref"] as con
               );
             }
             if (!input.args.includes("--walk-reflogs")) return liveProcess.run(input);
+            const readsWorktreeHeads = (input.stdin ?? "")
+              .split("\n")
+              .some(
+                (ref) =>
+                  ref === "HEAD" || ref === "main-worktree/HEAD" || ref.startsWith("worktrees/"),
+              );
             const scope = input.args.includes("--all")
               ? `worktree HEADs${input.args.includes("--branches") ? " and --branches" : ""}`
               : input.args.includes("--remotes")
                 ? "--remotes"
-                : input.args.includes("--stdin")
-                  ? "refs"
-                  : "HEAD";
+                : input.args.includes("--branches")
+                  ? "worktree HEADs and --branches"
+                  : readsWorktreeHeads
+                    ? "worktree HEADs"
+                    : input.args.includes("--stdin")
+                      ? "refs"
+                      : "HEAD";
             reflogScopes.push(scope);
             if (scope === "HEAD") {
               assert.isAtLeast(input.timeoutMs ?? 0, 5_000);
@@ -3165,6 +3175,23 @@ it.effect("checkpoint authorship scans only recently modified remote reflogs", (
     const toCheckpointRef = CheckpointRef.make("refs/t3/checkpoints/recent/to");
     yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
 
+    const worktreesRoot = yield* fs.makeTempDirectoryScoped({
+      prefix: "t3-checkpoint-recent-worktrees-",
+    });
+    const staleWorktree = path.join(worktreesRoot, "stale");
+    const activeWorktree = path.join(worktreesRoot, "active");
+    yield* git(["worktree", "add", staleWorktree, "-b", "stale"]);
+    yield* fs.utimes(
+      path.join(cwd, ".git", "worktrees", "stale", "logs", "HEAD"),
+      1_700_000_000,
+      1_700_000_000,
+    );
+    yield* git(["worktree", "add", "--detach", activeWorktree, "HEAD"]);
+    yield* fs.writeFileString(path.join(activeWorktree, "active.txt"), "active\n");
+    yield* git(["-C", activeWorktree, "add", "active.txt"]);
+    yield* git(["-C", activeWorktree, "commit", "-m", "active"]);
+    const active = (yield* git(["-C", activeWorktree, "rev-parse", "HEAD"])).stdout.trim();
+
     yield* fs.writeFileString(path.join(cwd, "imported.txt"), "upstream\n");
     yield* git(["add", "."]);
     const tree = (yield* git(["write-tree"])).stdout.trim();
@@ -3172,7 +3199,7 @@ it.effect("checkpoint authorship scans only recently modified remote reflogs", (
       "commit-tree",
       tree,
       "-p",
-      "HEAD",
+      active,
       "-m",
       "upstream",
     ])).stdout.trim();
@@ -3183,6 +3210,14 @@ it.effect("checkpoint authorship scans only recently modified remote reflogs", (
       "fetch origin: fast-forward",
       "refs/remotes/origin/main",
       imported,
+    ]);
+    yield* git([
+      "update-ref",
+      "--create-reflog",
+      "-m",
+      "fetch origin: storing head",
+      "refs/remotes/origin/active",
+      active,
     ]);
     yield* git([
       "update-ref",
@@ -3208,6 +3243,10 @@ it.effect("checkpoint authorship scans only recently modified remote reflogs", (
     });
 
     const refScans: Array<ReadonlyArray<string>> = [];
+    const reflogWalks: Array<{
+      readonly args: ReadonlyArray<string>;
+      readonly refs: ReadonlyArray<string>;
+    }> = [];
     const queryDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
       Effect.provideService(VcsProcess.VcsProcess, {
         run: (input) => {
@@ -3217,13 +3256,19 @@ it.effect("checkpoint authorship scans only recently modified remote reflogs", (
           ) {
             refScans.push(input.args);
           }
+          if (input.args.includes("--walk-reflogs")) {
+            reflogWalks.push({
+              args: input.args,
+              refs: (input.stdin ?? "").split("\n").filter((ref) => ref !== ""),
+            });
+          }
           return liveProcess.run(input);
         },
       }),
     );
     assert.deepEqual(
       yield* queryDriver.checkpoints.listAuthoredPaths({ cwd, fromCheckpointRef, toCheckpointRef }),
-      new Set(["local.txt"]),
+      new Set(["active.txt", "local.txt"]),
     );
     const remoteScans = refScans.filter((args) =>
       args.some((arg) => arg.startsWith("refs/remotes")),
@@ -3231,8 +3276,14 @@ it.effect("checkpoint authorship scans only recently modified remote reflogs", (
     assert.equal(remoteScans.length, 1);
     assert.deepEqual(
       remoteScans[0]!.filter((arg) => arg.startsWith("refs/")),
-      ["refs/remotes/origin/main"],
+      ["refs/remotes/origin/active", "refs/remotes/origin/main"],
     );
+    assert.isNotEmpty(reflogWalks);
+    for (const { args } of reflogWalks) assert.notInclude(args, "--all");
+    const walkedRefs = reflogWalks.flatMap(({ refs }) => refs);
+    assert.include(walkedRefs, "HEAD");
+    assert.include(walkedRefs, "worktrees/active/HEAD");
+    assert.notInclude(walkedRefs, "worktrees/stale/HEAD");
 
     refScans.length = 0;
     const quietCwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-quiet-reflogs-" });

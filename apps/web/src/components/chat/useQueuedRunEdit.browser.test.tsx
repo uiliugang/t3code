@@ -496,6 +496,7 @@ describe("useQueuedRunEdit", () => {
         environmentId: THREAD_A.environmentId,
         input: { threadId: THREAD_A.threadId, runId: RUN },
       });
+      await act(() => requireHook(hook).cancelEdit());
     },
   );
 
@@ -607,6 +608,7 @@ describe("useQueuedRunEdit", () => {
     expect(
       useComposerDraftStore.getState().getComposerDraft(requireHook(hook).draftTarget)?.prompt,
     ).toBe("changed");
+    await act(() => requireHook(hook).cancelEdit());
   });
 
   it("moves a changed edit into the thread draft when its run starts while the user is away", async () => {
@@ -622,6 +624,35 @@ describe("useQueuedRunEdit", () => {
   });
 
   const RUN_2 = RunId.make("run-2");
+  it("keeps a changed edit separate through a switch attempt and a remote start", async () => {
+    const { hook } = setup();
+    appAtomRegistry.set(mocks.threadRuns(runsKey(THREAD_A)), [
+      { id: RUN, status: "queued" },
+      { id: RUN_2, status: "queued" },
+    ]);
+    useComposerDraftStore.getState().setPrompt(THREAD_A, "other work");
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    const second = {
+      runId: RUN_2,
+      messageId: MessageId.make("message-2"),
+      text: "second",
+      attachments: [],
+    };
+    await act(() => requireHook(hook).beginEdit(second));
+    await beginChangedEdit(hook);
+    const edit = requireHook(hook);
+    await act(() => edit.beginEdit(second));
+    expect(requireHook(hook).editingRunId).toBe(RUN);
+    await act(() => setRuns(THREAD_A, "running"));
+    expect(requireHook(hook).detached).toBe(true);
+    await act(() => edit.saveEdit(savedContent("changed"), () => {}));
+    expect(mocks.editQueuedRun).not.toHaveBeenCalled();
+    expect(useComposerDraftStore.getState().getComposerDraft(edit.draftTarget)?.prompt).toBe(
+      "changed",
+    );
+    await act(() => requireHook(hook).cancelEdit());
+    expect(promptOf(THREAD_A)).toBe("other work");
+  });
   type MidSave = {
     readonly hook: { current: HookResult | null };
     readonly screen: Awaited<ReturnType<typeof render>>;
@@ -658,9 +689,10 @@ describe("useQueuedRunEdit", () => {
       act: cancel,
     },
     {
-      during: "the user edits another queued message",
-      editingRunId: RUN_2,
+      during: "the user attempts to edit another queued message",
+      editingRunId: null,
       threadPrompt: "",
+      errors: [null],
       act: ({ hook }: MidSave) =>
         act(() =>
           requireHook(hook).beginEdit({
@@ -709,6 +741,7 @@ describe("useQueuedRunEdit", () => {
     );
     expect(requireHook(hook).editingRunId).toBe(scenario.editingRunId);
     expect(promptOf(THREAD_A)).toBe(scenario.threadPrompt);
+    await act(() => requireHook(hook).cancelEdit());
   });
 });
 

@@ -46,7 +46,7 @@ import { connectionRouteId, connectionRoutes } from "../../src/connection/routes
 import * as EnvironmentSupervisor from "../../src/connection/supervisor.ts";
 import * as Persistence from "../../src/platform/persistence.ts";
 import { nudgeReconnectDuringUpdateRestart } from "../../src/state/server.ts";
-import { FakeWebSocket, type FakeHost } from "../FakeHost.ts";
+import { FakeWebSocket, type FakeHost, type HostEndpointBehavior } from "../FakeHost.ts";
 import { doStep, expectStep } from "./Actors.ts";
 import { createHostStore, type ClientStoryState, type HostRef, type StoryStep } from "./Runner.ts";
 
@@ -111,6 +111,8 @@ export const Connection = {
       readonly httpDelay?: Duration.Input | null;
       readonly socketOpenDelay?: Duration.Input | null;
       readonly failSocketOpen?: boolean;
+      readonly headerSockets?: HostEndpointBehavior["headerSockets"];
+      readonly socketOpenSilent?: boolean;
       readonly suppressPong?: boolean;
       readonly httpSilent?: boolean;
       readonly socketSilent?: boolean;

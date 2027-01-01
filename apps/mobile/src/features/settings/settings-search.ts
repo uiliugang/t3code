@@ -394,6 +394,16 @@ const SETTINGS_SEARCH_TERMS = {
     "submodules",
     "start from remote",
   ],
+  SettingsDiffs: [
+    msg("Diffs"),
+    msg("Ignore whitespace"),
+    msg("Collapse files by default"),
+    msg("Diff colors"),
+    msg("Red & green"),
+    msg("Blue & orange"),
+    msg({ context: "settings search keyword" })`colorblind`,
+    msg({ context: "settings search keyword" })`review`,
+  ],
   SettingsEnvironmentMaintenance: [
     msg({ context: "settings search keyword" })`updates`,
     msg({ context: "settings search keyword" })`restart`,

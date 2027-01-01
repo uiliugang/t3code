@@ -182,6 +182,9 @@ export interface Preferences {
   readonly markdownFontSize?: number;
   readonly codeFontSize?: number | null;
   readonly codeWordBreak?: boolean;
+  readonly diffIgnoreWhitespace?: boolean;
+  readonly diffFilesCollapsed?: boolean;
+  readonly diffColorScheme?: "red-green" | "blue-orange";
   readonly usageLimitsShowUsed?: boolean;
   readonly mathRenderingEnabled?: boolean;
   readonly apkAutoUpdateEnabled?: boolean;
@@ -326,6 +329,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     markdownFontSize?: number;
     codeFontSize?: number | null;
     codeWordBreak?: boolean;
+    diffIgnoreWhitespace?: boolean;
+    diffFilesCollapsed?: boolean;
+    diffColorScheme?: NonNullable<Preferences["diffColorScheme"]>;
     usageLimitsShowUsed?: boolean;
     mathRenderingEnabled?: boolean;
     apkAutoUpdateEnabled?: boolean;
@@ -488,6 +494,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.codeFontSize = parsed.codeFontSize;
   }
   if (typeof parsed.codeWordBreak === "boolean") preferences.codeWordBreak = parsed.codeWordBreak;
+  if (typeof parsed.diffIgnoreWhitespace === "boolean")
+    preferences.diffIgnoreWhitespace = parsed.diffIgnoreWhitespace;
+  if (typeof parsed.diffFilesCollapsed === "boolean")
+    preferences.diffFilesCollapsed = parsed.diffFilesCollapsed;
+  if (parsed.diffColorScheme === "red-green" || parsed.diffColorScheme === "blue-orange")
+    preferences.diffColorScheme = parsed.diffColorScheme;
   if (typeof parsed.usageLimitsShowUsed === "boolean")
     preferences.usageLimitsShowUsed = parsed.usageLimitsShowUsed;
   if (typeof parsed.mathRenderingEnabled === "boolean")

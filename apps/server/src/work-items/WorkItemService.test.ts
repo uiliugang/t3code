@@ -4869,6 +4869,19 @@ it.effect("records Bot-launched provenance and watches started work item threads
     assert.equal(botLaunch?.initialMessage?.senderThreadId, botThreadId);
     assert.include((yield* settings.getSettings).botWatchedThreadIds, botExecution.threadId);
 
+    // A restart can replay the launch after the execution was saved but before outbox deletion.
+    const sql = yield* SqlClient.SqlClient;
+    yield* settings.updateBotSupervisionLists(() => ({
+      botWatchedThreadIds: [],
+      botExcludedThreadIds: [botExecution.threadId],
+    }));
+    yield* sql`INSERT INTO work_item_outbox (execution_id, work_item_id, effect_type, command_id, caller_thread_id)
+      VALUES (${botExecution.id}, ${botCreate.item.id}, 'launch', ${`work-item:${botExecution.id}:launch`}, ${botThreadId})`;
+    yield* service.drain();
+    const afterReplay = yield* settings.getSettings;
+    assert.include(afterReplay.botExcludedThreadIds, botExecution.threadId);
+    assert.notInclude(afterReplay.botWatchedThreadIds, botExecution.threadId);
+
     // 2. Bot lane caller: also watched.
     const laneCreate = yield* create(service, "watch-lane-create");
     const laneStarted = yield* service.mutate(
@@ -5722,6 +5735,7 @@ it.live(
       let nextTurnStatus: "completed" | "failed" | "interrupted" = "failed";
       let failSetupOnce = true;
       let stuckStop = false;
+      let onInterrupt: (() => void) | undefined;
       let touchProtectedOnce = false;
       let failCheckpointOnce = false;
       let addLiveAnswerOnce = false;
@@ -5872,16 +5886,32 @@ it.live(
               run: current.runs.find((r) => r.id === input.runId) ?? null,
               timedOut: stuckStop,
             }),
-          interruptThread: (input) =>
-            Effect.succeed(
+          interruptThread: (input) => {
+            onInterrupt?.();
+            onInterrupt = undefined;
+            const target = current.runs.find((r) => r.id === input.runId);
+            if (!target && input.runId)
+              return Effect.fail(
+                new ThreadManagement.ThreadManagementRunNotFoundError({
+                  threadId: input.threadId,
+                  runId: input.runId,
+                }),
+              );
+            if (target?.status === "completed")
+              return Effect.succeed({
+                type: "already_terminal" as const,
+                run: { ...target, status: "completed" as const },
+              });
+            return Effect.succeed(
               stuckStop
                 ? {
                     type: "interrupt_requested" as const,
-                    run: current.runs.find((r) => r.id === input.runId) ?? current.runs[0]!,
+                    run: target ?? current.runs[0]!,
                     dispatch: { sequence: 1, storedEvents: [] },
                   }
                 : { type: "no_active_run" as const },
-            ),
+            );
+          },
           forceStopThread: () => Effect.succeed({ status: "releasing" } as never),
           stopDelegatedTasks: () => Effect.void,
         }),
@@ -5963,6 +5993,7 @@ it.live(
         });
         const passed = yield* settled(prepPaused.id);
         assert.equal(passed.status, "passed");
+        assert.isNull((yield* store.getAttempt(passed.verifiedAttemptId!))?.decisionMessage);
         assert.equal(sentMessageIds.length, 2);
         assert.isTrue(sentMessageIds[1]!.endsWith(":r1"));
         assert.equal(launchedThreadIds.length, 2);
@@ -6114,8 +6145,9 @@ it.live(
         });
         assert.equal(rotCancelled.run.status, "cancelled");
         assert.equal(rotCancelled.run.latestReasonCode, "cancelled");
+        assert.isNull(rotCancelled.run.pauseMessage);
 
-        // Active delegated subagent holds stop in stopping even when parent run is already terminal.
+        // The parent can finish and delegate between reading the projection and interrupting it.
         const subItem = (yield* create(service, "delegated-stop")).item;
         const subRun = yield* service.beginVerification({
           ...verificationInput(subItem, "delegated-stop"),
@@ -6156,6 +6188,15 @@ it.live(
               completionDelivery: null,
             } as never,
           ],
+        };
+        const delegated = current;
+        current = {
+          ...current,
+          runs: [{ ...completedParent, status: "running" }],
+          subagents: [],
+        };
+        onInterrupt = () => {
+          current = delegated;
         };
         const subRunning = yield* store.transitionRun({
           runId: subRun.id,

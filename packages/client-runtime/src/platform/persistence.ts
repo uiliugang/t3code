@@ -67,6 +67,10 @@ export class ConnectionTargetStore extends Context.Service<
     /** Environments dropped with `connectOnly` and not registered again since. */
     readonly listUnlisted: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly listPinned: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
+    readonly listLastConnectedRoutes: Effect.Effect<
+      ReadonlyMap<EnvironmentId, string>,
+      ConnectionPersistenceError
+    >;
   }
 >()("@t3tools/client-runtime/platform/persistence/ConnectionTargetStore") {}
 
@@ -87,6 +91,11 @@ export class ConnectionRegistrationStore extends Context.Service<
     readonly setRoutes: (
       environmentId: EnvironmentId,
       routes: ReadonlyArray<PersistedConnectionTarget>,
+      options?: { readonly resetLastConnectedRoute?: boolean },
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
+    readonly setLastConnectedRoute: (
+      environmentId: EnvironmentId,
+      routeId: string,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     /**
      * `connectOnly` drops just the T3 Connect routes. It is decided on the stored routes, so one

@@ -624,7 +624,13 @@ export const make = Effect.gen(function* () {
               !group.some((thread) => pendingBackfill.has(thread.id));
             if (hasNoLinkedBranchPr) {
               const headInfo = yield* readBranchHeadFingerprint(cwd, first.branch);
-              headFingerprint = headInfo?.fingerprint ?? null;
+              // Repointing origin at a fork can leave every local and tracking ref unchanged.
+              const identity = resolvedProject.repositoryIdentity;
+              const origin = identity?.origin?.canonicalKey;
+              headFingerprint =
+                headInfo === null
+                  ? null
+                  : [identity?.canonicalKey, origin, headInfo.fingerprint].join("\0");
               if (
                 request.bypassNoPrHeadCache !== true &&
                 headInfo !== null &&

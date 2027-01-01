@@ -65,6 +65,7 @@ const harness = vi.hoisted(() => ({
   tagRegistry: undefined as MergedTagRegistry | undefined,
   readNewThreadProject: vi.fn((project: EnvironmentProject) => project),
   setProject: vi.fn(),
+  prepareTriageMove: vi.fn(),
   setComposerDraftInitialScratchTagIds: vi.fn(),
   openScratch: vi.fn(),
   createProject: vi.fn(),
@@ -87,6 +88,7 @@ const harness = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   Platform: { OS: harness.platform },
   Keyboard: { dismiss: vi.fn() },
+  BackHandler: { addEventListener: () => ({ remove: vi.fn() }) },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: (props: {
@@ -223,6 +225,8 @@ vi.mock("../../state/use-atom-command", () => ({
 vi.mock("../../state/use-composer-drafts", () => ({
   createNewTaskDraft: vi.fn(() => "new-task:created"),
   retargetSavedNewTaskDraft: vi.fn(),
+  waitForComposerDraftsLoaded: () => Promise.resolve(),
+  getComposerDraftSnapshot: () => harness.routeDraft,
   setComposerDraftInitialScratchTagIds: (...args: unknown[]) =>
     harness.setComposerDraftInitialScratchTagIds(...args),
   useComposerDraft: (key: string | null) =>
@@ -268,6 +272,7 @@ vi.mock("./new-task-flow-provider", () => ({
     isScratchDraft: harness.isScratchDraft,
     hasSecuredKeys: harness.hasSecuredKeys,
     setProject: harness.setProject,
+    prepareTriageMove: harness.prepareTriageMove,
   }),
 }));
 
@@ -381,6 +386,61 @@ it("cancels the No project draft retarget when another project is picked", async
   expect(harness.selectDetail.mock.calls).toEqual(appDraftSelection);
 });
 
+it("waits for the chosen machine's triage session before moving live or recovered drafts", async () => {
+  const remote = { ...regular, environmentId: secondEnvironmentId };
+  harness.routeDraft = {
+    text: "[triage-playbook.md](/local/triage-playbook.md)",
+    attachments: [],
+    project: { environmentId, projectId: regular.id },
+  };
+  using _cleanup = {
+    [Symbol.dispose]() {
+      harness.routeDraft = { text: "", attachments: [], project: undefined };
+    },
+  };
+  harness.readNewThreadProject.mockReturnValue(remote);
+  using screen = renderWithSavedDraft();
+  const apply = vi.fn();
+  const pending = Promise.withResolvers<() => void>();
+  harness.prepareTriageMove.mockReturnValueOnce(pending.promise);
+  await act(async () => screen.row("app").click());
+  expect(harness.prepareTriageMove).toHaveBeenCalledWith(
+    "existing-draft",
+    secondEnvironmentId,
+    expect.any(Function),
+  );
+  expect(retargetSavedNewTaskDraft).not.toHaveBeenCalled();
+  await act(async () => pending.resolve(apply));
+  expect(harness.selectDetail).toHaveBeenCalledWith({
+    name: "Thread",
+    params: {
+      draft: {
+        environmentId: secondEnvironmentId,
+        projectId: regular.id,
+        draftId: "existing-draft",
+      },
+    },
+  });
+  expect(apply).toHaveBeenCalledOnce();
+
+  act(() => screen.root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
+  harness.setProject.mockClear();
+  harness.navigation.goBack.mockClear();
+  harness.prepareTriageMove.mockResolvedValueOnce(null);
+  await act(async () => screen.row("app").click());
+  expect(harness.setProject).not.toHaveBeenCalled();
+  expect(harness.navigation.goBack).not.toHaveBeenCalled();
+  const previous = Promise.withResolvers<() => void>();
+  harness.prepareTriageMove.mockReturnValueOnce(previous.promise);
+  act(() => screen.row("app").click());
+  harness.readNewThreadProject.mockReturnValue(regular);
+  await act(async () => screen.row("app").click());
+  await act(async () => previous.resolve(apply));
+  expect(harness.setProject.mock.calls).toEqual([[regular]]);
+  expect(harness.navigation.goBack).toHaveBeenCalledOnce();
+  expect(apply).toHaveBeenCalledOnce();
+});
+
 function renderProjectPicker(options?: {
   readonly projects?: readonly EnvironmentProject[];
   readonly multiRepositoryWorkspaces?: boolean;
@@ -467,7 +527,7 @@ if (harness.platform === "android") {
     const synchronized = Promise.withResolvers<EnvironmentProject>();
     harness.createProject
       .mockReturnValueOnce(response.promise)
-      .mockResolvedValue({ _tag: "Success" });
+      .mockResolvedValue({ _tag: "Success", value: { id: combinedProject.id } });
     harness.waitForProject.mockReturnValue(synchronized.promise);
     select();
     const confirm = () => screen.button("Create workspace and continue")!.click();

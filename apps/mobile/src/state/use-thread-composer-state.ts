@@ -127,6 +127,7 @@ import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
 import { mobilePreferencesAtom } from "./preferences";
 import { environmentThreadDetails } from "./threads";
 import {
+  canSaveQueuedRunEdit,
   endQueuedRunEdit,
   getQueuedRunEdit,
   isQueuedRunEditSaving,
@@ -136,6 +137,7 @@ import {
   resolveQueuedEditPayload,
   startQueuedRunEditSave,
   useQueuedRunEdit,
+  useQueuedRunEditSaving,
 } from "./queued-run-edit";
 import { msg, useLocale, useMessages, plural, part, type M } from "gt-react-native";
 import { setPendingConnectionError } from "./use-remote-environment-registry";
@@ -270,8 +272,6 @@ export function useThreadComposerState(input: {
     label: "edit queued message",
     reportFailure: false,
   });
-  const [isSavingQueuedEdit, setIsSavingQueuedEdit] = useState(false);
-  const savingQueuedEditRef = useRef(false);
   const startingSideChatRef = useRef(false);
 
   const selectedThreadKey = selectedThreadShell
@@ -355,6 +355,7 @@ export function useThreadComposerState(input: {
       : environmentThreadDetails.queueWorkflowAtom(selectedThreadDetailRef),
   );
   const queuedRunEdit = useQueuedRunEdit(selectedThreadKey);
+  const isSavingQueuedEdit = useQueuedRunEditSaving(selectedThreadKey);
   const composerDraftKey =
     selectedThreadKey === null
       ? null
@@ -513,7 +514,12 @@ export function useThreadComposerState(input: {
     : null;
 
   const cancelQueuedRunEdit = () => {
-    if (selectedThreadKey === null || savingQueuedEditRef.current) return;
+    if (
+      selectedThreadKey === null ||
+      isQueuedRunEditSaving(selectedThreadKey) ||
+      getQueuedRunEdit(selectedThreadKey) !== queuedRunEdit
+    )
+      return;
     endQueuedRunEdit(selectedThreadKey);
   };
 
@@ -524,10 +530,10 @@ export function useThreadComposerState(input: {
 
   const saveQueuedRunEdit = async () => {
     const thread = selectedThreadShell;
-    if (!thread || savingQueuedEditRef.current) return;
+    if (!thread || isSavingQueuedEdit) return;
     const threadKey = scopedThreadKey(thread.environmentId, thread.id);
     const edit = getQueuedRunEdit(threadKey);
-    if (edit === null) return;
+    if (edit === null || !canSaveQueuedRunEdit(threadKey, edit)) return;
     const draftKey = queuedEditDraftKey(threadKey, edit.runId);
     if (hasComposerDraftOperations(draftKey)) {
       Dialog.alert(
@@ -564,8 +570,17 @@ export function useThreadComposerState(input: {
     }
     const finishSave = startQueuedRunEditSave(threadKey);
     if (finishSave === null) return;
-    savingQueuedEditRef.current = true;
-    setIsSavingQueuedEdit(true);
+    // Native input accepted just before the editor locked can arrive during the upload.
+    const draftChanged = () => {
+      const current = getComposerDraftSnapshot(draftKey);
+      return (
+        getQueuedRunEdit(threadKey) !== edit ||
+        current.text !== draft.text ||
+        current.modelSelection !== draft.modelSelection ||
+        current.attachments.length !== draft.attachments.length ||
+        current.attachments.some(({ id }, index) => id !== draft.attachments[index]?.id)
+      );
+    };
     const capabilities = selectedEnvironmentRuntime?.serverConfig?.environment.capabilities;
     const prepared = await settlePromise(() =>
       Effect.runPromise(
@@ -579,9 +594,7 @@ export function useThreadComposerState(input: {
       ),
     );
     if (AsyncResult.isFailure(prepared)) {
-      savingQueuedEditRef.current = false;
-      setIsSavingQueuedEdit(false);
-      finishSave(false);
+      if (!finishSave(false)) return;
       const error = squashAtomCommandFailure(prepared);
       Dialog.alert(
         m(msg("Could not save the queued message")),
@@ -589,9 +602,11 @@ export function useThreadComposerState(input: {
       );
       return;
     }
-    if (prepared.value.status !== "ready") {
-      savingQueuedEditRef.current = false;
-      setIsSavingQueuedEdit(false);
+    if (
+      prepared.value.status !== "ready" ||
+      !canSaveQueuedRunEdit(threadKey, edit) ||
+      draftChanged()
+    ) {
       finishSave(false);
       return;
     }
@@ -617,8 +632,6 @@ export function useThreadComposerState(input: {
         },
       },
     });
-    savingQueuedEditRef.current = false;
-    setIsSavingQueuedEdit(false);
     if (result._tag !== "Success") {
       // The run left the queue during the save; its exit already told the composer what happened.
       if (!finishSave(false)) return;
@@ -628,7 +641,10 @@ export function useThreadComposerState(input: {
       );
       return;
     }
-    // False when the edit was cancelled or begun again meanwhile; its draft is the newer edit's.
+    if (draftChanged()) {
+      finishSave(false);
+      return;
+    }
     if (finishSave(true)) {
       clearComposerDraft(draftKey, {
         deferAttachmentCleanup: true,
@@ -660,7 +676,9 @@ export function useThreadComposerState(input: {
     }
 
     const editKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
-    if (getQueuedRunEdit(editKey) !== null) {
+    // An old Save callback must never submit the restored thread draft as a new message.
+    if (getQueuedRunEdit(editKey) !== queuedRunEdit) return null;
+    if (queuedRunEdit !== null) {
       await saveQueuedRunEdit();
       return null;
     }

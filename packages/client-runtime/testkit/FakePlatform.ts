@@ -31,6 +31,7 @@ import {
   type PersistedConnectionTarget,
 } from "../src/connection/model.ts";
 import * as ConnectionProfileStore from "../src/connection/profileStore.ts";
+import { connectionRouteId } from "../src/connection/routes.ts";
 import { routesWithoutConnect } from "../src/platform/storageDocument.ts";
 import {
   makePullRequestRoutingPermissions,
@@ -60,6 +61,8 @@ export interface InMemoryStorage {
   readonly disabledEnvs: Set<EnvironmentId>;
   readonly removedEnvs: Set<EnvironmentId>;
   readonly pinnedEnvs: Set<EnvironmentId>;
+  readonly lastConnectedRoutes: Map<EnvironmentId, string>;
+  onLastConnectedRouteSaved?: (environmentId: EnvironmentId, routeId: string) => void;
   readonly profiles: Map<string, ConnectionProfile>;
   readonly credentials: Map<string, ConnectionCredential>;
   readonly dpopTokens: Map<EnvironmentId, TokenStore.RemoteDpopAccessToken>;
@@ -144,6 +147,16 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
   const removedEnvs = new Set<EnvironmentId>();
   const unlistedEnvs = new Set<EnvironmentId>();
   const pinnedEnvs = new Set<EnvironmentId>();
+  const lastConnectedRoutes = new Map<EnvironmentId, string>();
+  const retainConnectedRoute = (
+    environmentId: EnvironmentId,
+    routes: ReadonlyArray<PersistedConnectionTarget>,
+  ) => {
+    const remembered = lastConnectedRoutes.get(environmentId);
+    if (!routes.some((target) => connectionRouteId(target) === remembered)) {
+      lastConnectedRoutes.delete(environmentId);
+    }
+  };
   const profiles = new Map<string, ConnectionProfile>();
   const credentials = new Map<string, ConnectionCredential>();
   const dpopTokens = new Map<EnvironmentId, TokenStore.RemoteDpopAccessToken>();
@@ -169,6 +182,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
     disabledEnvs,
     removedEnvs,
     pinnedEnvs,
+    lastConnectedRoutes,
     profiles,
     credentials,
     dpopTokens,
@@ -199,6 +213,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
           listRemoved: Effect.sync(() => Array.from(removedEnvs)),
           listUnlisted: Effect.sync(() => Array.from(unlistedEnvs)),
           listPinned: Effect.sync(() => Array.from(pinnedEnvs)),
+          listLastConnectedRoutes: Effect.sync(() => new Map(lastConnectedRoutes)),
         }),
       );
 
@@ -233,6 +248,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
                 }
               }
               targetsByEnv.set(environmentId, [...routes]);
+              lastConnectedRoutes.delete(environmentId);
               removedEnvs.delete(environmentId);
               unlistedEnvs.delete(environmentId);
               if ("profile" in registration && registration.profile !== undefined) {
@@ -251,7 +267,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             },
           ),
           setRoutes: Effect.fn("InMemoryRegistrationStore.setRoutes")(
-            function* (environmentId, routes) {
+            function* (environmentId, routes, options) {
               if (storage.beforeSetRoutes !== undefined) {
                 yield* storage.beforeSetRoutes(environmentId, routes);
               }
@@ -277,8 +293,17 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
                 }
               }
               targetsByEnv.set(environmentId, [...routes]);
+              retainConnectedRoute(environmentId, options?.resetLastConnectedRoute ? [] : routes);
             },
           ),
+          setLastConnectedRoute: (environmentId, routeId) =>
+            Effect.sync(() => {
+              const routes = targetsByEnv.get(environmentId) ?? [];
+              if (routes.some((target) => connectionRouteId(target) === routeId)) {
+                lastConnectedRoutes.set(environmentId, routeId);
+                storage.onLastConnectedRouteSaved?.(environmentId, routeId);
+              }
+            }),
           remove: Effect.fn("InMemoryRegistrationStore.remove")(function* (environmentId, options) {
             if (storage.beforeRegistrationRemove !== undefined) {
               yield* storage.beforeRegistrationRemove(environmentId);
@@ -299,6 +324,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
                 credentials.delete(prev.connectionId);
               }
             }
+            retainConnectedRoute(environmentId, kept);
             if (kept.length > 0) {
               targetsByEnv.set(environmentId, [...kept]);
               dpopTokens.delete(environmentId);

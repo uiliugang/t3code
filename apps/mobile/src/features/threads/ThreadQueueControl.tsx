@@ -3,6 +3,7 @@ import { type StaticScreenProps, useNavigation } from "@react-navigation/native"
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  finishQueuedEditMessage,
   makeQueuedRunsAtom,
   queuedRunEditBlockedReason,
 } from "@t3tools/client-runtime/queued-run-edit";
@@ -55,7 +56,14 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { useEnvironmentScope } from "../../state/session";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { beginQueuedRunEdit, useQueuedRunEdit } from "../../state/queued-run-edit";
+import {
+  beginQueuedRunEdit,
+  queuedEditDraftKey,
+  queuedRunEditChanged,
+  useQueuedRunEdit,
+  useQueuedRunEditSaving,
+} from "../../state/queued-run-edit";
+import { useComposerDraft } from "../../state/use-composer-drafts";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -157,10 +165,18 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const workspaceMissing = useMissingWorkspace(threadShell) !== null;
   const threadKey = scopedThreadKey(target.environmentId, target.threadId);
   const editing = useQueuedRunEdit(threadKey);
+  const saving = useQueuedRunEditSaving(threadKey);
+  const draft = useComposerDraft(editing && queuedEditDraftKey(threadKey, editing.runId));
+  const queuedRuns = workflow?.queuedRuns ?? [];
   const pendingRequests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(target));
   const editBlockedReason = queuedRunEditBlockedReason(
     {
       openQuestionCount: pendingRequests?.userInputs.length ?? 0,
+      detached: editing?.detached === true,
+      otherEditChanged:
+        editing !== null &&
+        queuedRuns.some(({ run }) => run.id !== editing.runId) &&
+        queuedRunEditChanged(editing, draft),
     },
     m,
   );
@@ -180,7 +196,6 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const busyRunId = busyAction?.runId ?? null;
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const busyRef = useRef(false);
-  const queuedRuns = workflow?.queuedRuns ?? [];
   const canOperate = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const movesFor = (index: number) => (canOperate ? queuedRunMoves(queuedRuns, index, m) : []);
 
@@ -199,7 +214,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     const index = queuedRuns.findIndex(({ run }) => run.id === runId);
     if (index < 0) return;
     if (action === "edit") {
-      if (editBlockedReason !== null) return;
+      if (editBlockedReason !== null || saving) return;
       const entry = queuedRuns[index]!;
       void Haptics.selectionAsync();
       const followsThreadSelection = entry.message?.followsThreadSelection === true;
@@ -223,7 +238,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         inheritedParentTagIds: thread?.inheritedTagIds,
         threadToolOverrides: thread?.toolOverrides ?? threadShell?.source?.toolOverrides ?? null,
       });
-      beginQueuedRunEdit(
+      const opened = beginQueuedRunEdit(
         threadKey,
         {
           runId,
@@ -245,7 +260,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         (name) =>
           findUserInvocableProviderSkill(skills, name, { caseInsensitive: true }) !== undefined,
       );
-      navigation.goBack();
+      if (opened) navigation.goBack();
+      else Dialog.alert(m(finishQueuedEditMessage));
       return;
     }
     const beforeRunId = movesFor(index).find(({ id }) => id === action)?.beforeRunId;
@@ -351,7 +367,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             !queuedRuns[index]!.stopBlocksPromotion &&
             (!queuedRuns[index]!.startsOwnTurn || workflow?.promoteSkipsCompaction === true),
           canSendNow: !workspaceMissing && workflow?.canSendNow === true,
-          editBlocked: editBlockedReason !== null,
+          editBlocked: editBlockedReason !== null || saving,
           isEditing: editing?.runId === run.id,
           isGuestMessage: context?.guest !== undefined,
           text,

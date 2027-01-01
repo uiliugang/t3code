@@ -442,11 +442,6 @@ export const make = Effect.gen(function* () {
             (r) => r.id === run.executorRunId && ACTIVE_THREAD_RUN_STATUSES.has(r.status),
           )
         : undefined) ?? projection.runs.findLast((r) => ACTIVE_THREAD_RUN_STATUSES.has(r.status));
-    const hasDelegated =
-      (projection.subagents ?? []).some(subagentHoldsCompletion) ||
-      (projection.providerThreads ?? []).some((thread) =>
-        backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
-      );
     const baseMessageId = messageFor(run, run.attemptCount + 1);
     const targetRunId =
       activeRun?.id ??
@@ -457,21 +452,24 @@ export const make = Effect.gen(function* () {
               r.userMessageId === baseMessageId || r.userMessageId.startsWith(baseMessageId + ":r"),
           )?.id
         : undefined);
-    if (!targetRunId && !hasDelegated) return;
+    if (!targetRunId && !hasActiveProjectionWork(projection)) return;
     const commandId = CommandId.make("verification:stop:" + (targetRunId ?? run.id));
-    const outcome = targetRunId
-      ? yield* threads
-          .interruptThread({
-            projectId,
-            threadId,
-            runId: targetRunId,
-            followRestart: true,
-            commandId,
-          })
-          .pipe(Effect.provideService(VerificationDispatchRun, run.id))
-      : ({ type: "no_active_run" } as const);
+    if (targetRunId) {
+      yield* threads
+        .interruptThread({
+          projectId,
+          threadId,
+          runId: targetRunId,
+          followRestart: true,
+          commandId,
+        })
+        .pipe(
+          Effect.provideService(VerificationDispatchRun, run.id),
+          Effect.catchTags({ ThreadManagementRunNotFoundError: () => Effect.void }),
+        );
+    }
     yield* threads.stopDelegatedTasks({ threadId, commandId });
-    if (outcome.type !== "interrupt_requested" && !hasDelegated) return;
+    // A parent can finish and leave delegated work between the first read and the interrupt.
     const waited = targetRunId
       ? yield* threads
           .waitForThread({

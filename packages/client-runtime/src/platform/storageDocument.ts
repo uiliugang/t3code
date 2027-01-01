@@ -9,7 +9,7 @@ import {
   ConnectionProfile,
 } from "../connection/catalog.ts";
 import { type ConnectionTarget, PersistedConnectionTarget } from "../connection/model.ts";
-import { RELAY_ROUTE_ID, routesAfterRemoving } from "../connection/routes.ts";
+import { RELAY_ROUTE_ID, connectionRouteId, routesAfterRemoving } from "../connection/routes.ts";
 import * as TokenStore from "../authorization/tokenStore.ts";
 import { StoredPullRequestRoutingPermission } from "../connection/pullRequestRoutingPermissions.ts";
 
@@ -18,6 +18,11 @@ export const StoredConnectionCredential = Schema.Struct({
   credential: ConnectionCredential,
 });
 export type StoredConnectionCredential = typeof StoredConnectionCredential.Type;
+
+const StoredLastConnectedRoute = Schema.Struct({
+  environmentId: EnvironmentId,
+  routeId: Schema.String,
+});
 
 export const ConnectionCatalogDocument = Schema.Struct({
   schemaVersion: Schema.Literal(1),
@@ -39,6 +44,7 @@ export const ConnectionCatalogDocument = Schema.Struct({
   pinnedEnvironmentIds: Schema.Array(EnvironmentId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  lastConnectedRoutes: Schema.optionalKey(Schema.Array(StoredLastConnectedRoute)),
 });
 export type ConnectionCatalogDocument = typeof ConnectionCatalogDocument.Type;
 
@@ -109,6 +115,45 @@ export function catalogRoutes(
   return document.targets.filter((target) => target.environmentId === environmentId);
 }
 
+export function lastConnectedRoutesFromCatalog(
+  document: ConnectionCatalogDocument,
+): ReadonlyMap<EnvironmentId, string> {
+  return new Map(
+    (document.lastConnectedRoutes ?? []).map(({ environmentId, routeId }) => [
+      environmentId,
+      routeId,
+    ]),
+  );
+}
+
+export function setLastConnectedRouteInCatalog(
+  document: ConnectionCatalogDocument,
+  environmentId: EnvironmentId,
+  routeId: string,
+): ConnectionCatalogDocument {
+  const existing = document.lastConnectedRoutes ?? [];
+  if (
+    existing.some((entry) => entry.environmentId === environmentId && entry.routeId === routeId)
+  ) {
+    return document;
+  }
+  // A different tab may already have removed this route.
+  if (
+    !document.targets.some(
+      (target) => target.environmentId === environmentId && connectionRouteId(target) === routeId,
+    )
+  ) {
+    return document;
+  }
+  return {
+    ...document,
+    lastConnectedRoutes: replaceCatalogValue(existing, (entry) => entry.environmentId, {
+      environmentId,
+      routeId,
+    }),
+  };
+}
+
 /**
  * Records owned by a dropped route go with it; the environment keeps its
  * position in the catalog. An empty list leaves the environment's other records
@@ -118,6 +163,7 @@ export function setRoutesInCatalog(
   document: ConnectionCatalogDocument,
   environmentId: EnvironmentId,
   routes: ReadonlyArray<PersistedConnectionTarget>,
+  options?: { readonly resetLastConnectedRoute?: boolean },
 ): ConnectionCatalogDocument {
   const kept = new Set(routes.map(routeKey));
   const dropped = catalogRoutes(document, environmentId).filter(
@@ -130,9 +176,16 @@ export function setRoutesInCatalog(
       ? others.length
       : document.targets.slice(0, firstIndex).filter((t) => t.environmentId !== environmentId)
           .length;
+  const lastConnectedRoutes = document.lastConnectedRoutes?.filter(
+    (entry) =>
+      entry.environmentId !== environmentId ||
+      (!options?.resetLastConnectedRoute &&
+        routes.some((route) => connectionRouteId(route) === entry.routeId)),
+  );
   return {
     ...removeRouteMetadata(document, dropped),
     targets: [...others.slice(0, insertAt), ...routes, ...others.slice(insertAt)],
+    ...(lastConnectedRoutes === undefined ? {} : { lastConnectedRoutes }),
   };
 }
 
@@ -142,7 +195,9 @@ export function registerConnectionInCatalog(
   routes: ReadonlyArray<PersistedConnectionTarget> = [registration.target],
 ): ConnectionCatalogDocument {
   const environmentId = registration.target.environmentId;
-  const routed = setRoutesInCatalog(document, environmentId, routes);
+  const routed = setRoutesInCatalog(document, environmentId, routes, {
+    resetLastConnectedRoute: true,
+  });
   const next = { ...routed };
   for (const key of ["removedEnvironmentIds", "unlistedEnvironmentIds"] as const) {
     const ids = routed[key];

@@ -29,6 +29,14 @@ import {
   ConnectionTransientError,
 } from "./model.ts";
 
+// A missing identity before an attempt captures one can mean sign-in is still loading.
+export function sessionPendingError(): ConnectionTransientError {
+  return new ConnectionTransientError({
+    reason: "session-pending",
+    ...translatableDetail(msg("Waiting for the T3 Connect sign-in to load.")),
+  });
+}
+
 export function profileMissingError(connectionId: string): ConnectionBlockedError {
   return new ConnectionBlockedError({
     reason: "configuration",

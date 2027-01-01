@@ -7,6 +7,8 @@ import { parseReviewInlineComments, relocateDraftReviewComments } from "./review
 import { setComposerDraftContext, setComposerDraftText } from "../../state/use-composer-drafts";
 import { getCachedNativeReviewDiffData } from "./nativeReviewDiffAdapter";
 import { getCachedReviewParsedDiff } from "./reviewState";
+import { diffIgnoreWhitespaceAtom } from "../../state/diff-preferences";
+import { withoutWhitespaceChanges } from "./reviewWhitespace";
 import {
   applyReviewDiffMetadata,
   buildReviewParsedDiff,
@@ -151,34 +153,35 @@ function formatHeaderDiffSummary(
 
 const EMPTY_REVIEW_FILES: ReadonlyArray<ReviewRenderableFile> = [];
 
-export function useReviewDiffData(input: {
+interface ReviewFileDataInput {
   readonly threadKey: string | null;
   readonly environmentId: EnvironmentId | undefined;
   readonly cwd: string | null;
   readonly repositoryTarget?: ThreadRepositoryTarget | undefined;
   readonly selectedSection: ReviewSectionItem | null;
-  readonly draftMessage: string;
-  readonly draftContext: OrchestrationMessageContext | undefined;
-  /** Keeps one file visible even when test files are hidden. */
-  readonly includePath?: string | undefined;
   /** Shows one folder of a turn's patch; `folders` lists every folder, NUL-separated. */
   readonly repositoryFilter: { readonly folder: string; readonly folders: string } | null;
-}) {
-  const { draftMessage, draftContext, selectedSection, threadKey } = input;
+}
+
+export function useReviewFileData(input: ReviewFileDataInput, hideTestFiles: boolean) {
+  const { selectedSection, threadKey } = input;
   const messages = useMessages();
   const locale = useLocale();
-  const selectedSectionId = selectedSection?.id ?? null;
   const source = selectedSection?.source;
   const lazySource = source?.truncated && source.files ? source : null;
-  const sectionDiff: ReviewParsedDiff = lazySource
-    ? { kind: "empty" }
-    : getCachedReviewParsedDiff({
-        threadKey,
-        sectionId: selectedSection?.id ?? null,
-        diff: selectedSection?.diff,
-        resolve: messages,
-        locale,
-      });
+  const sectionDiff = useMemo<ReviewParsedDiff>(
+    () =>
+      lazySource
+        ? { kind: "empty" }
+        : getCachedReviewParsedDiff({
+            threadKey,
+            sectionId: selectedSection?.id ?? null,
+            diff: selectedSection?.diff,
+            resolve: messages,
+            locale,
+          }),
+    [lazySource, threadKey, selectedSection?.id, selectedSection?.diff, messages, locale],
+  );
   const repositoryFolder = input.repositoryFilter?.folder ?? null;
   const repositoryFolders = input.repositoryFilter?.folders ?? "";
   const previewDiff = useMemo(
@@ -205,8 +208,6 @@ export function useReviewDiffData(input: {
   const readsGroups =
     useEnvironmentServerConfig(environmentId ?? null)?.environment.capabilities.reviewFileGroups ===
     true;
-  const hideTestFilesPreference = useHideTestFilesPreference();
-  const { hideTestFiles } = hideTestFilesPreference;
   const lazyFiles = lazySource?.files;
   const seedIndices = useMemo(
     () => shownPatchIndices(lazyFiles ?? [], hideTestFiles, null),
@@ -324,9 +325,41 @@ export function useReviewDiffData(input: {
       notice: null,
     };
   }, [lazySource, previewDiff, selectedSection, patches, messages, locale]);
+  const ignoreWhitespace = useAtomValue(diffIgnoreWhitespaceAtom);
+  const displayDiff = useMemo(
+    () => (ignoreWhitespace ? withoutWhitespaceChanges(parsedDiff) : parsedDiff),
+    [ignoreWhitespace, parsedDiff],
+  );
+  return {
+    displayDiff,
+    parsedDiff,
+    sectionDiff,
+    ignoreWhitespace,
+    loadVisibleFile,
+    isPending: patches.some((patch) => patch?._tag === "Initial" || patch?.waiting),
+  };
+}
+
+export function useReviewDiffData(
+  input: ReviewFileDataInput & {
+    readonly draftMessage: string;
+    readonly draftContext: OrchestrationMessageContext | undefined;
+    /** Keeps one file visible even when test files are hidden. */
+    readonly includePath?: string | undefined;
+  },
+) {
+  const { draftMessage, draftContext, selectedSection, threadKey } = input;
+  const selectedSectionId = selectedSection?.id ?? null;
+  const messages = useMessages();
+  const locale = useLocale();
+  const hideTestFilesPreference = useHideTestFilesPreference();
+  const { hideTestFiles } = hideTestFilesPreference;
+  const { displayDiff, parsedDiff, sectionDiff, ignoreWhitespace, loadVisibleFile, isPending } =
+    useReviewFileData(input, hideTestFiles);
   const headerDiffSummary = useMemo(
-    () => formatHeaderDiffSummary(parsedDiff, selectedSection?.files),
-    [parsedDiff, selectedSection?.files],
+    () =>
+      formatHeaderDiffSummary(displayDiff, ignoreWhitespace ? undefined : selectedSection?.files),
+    [displayDiff, ignoreWhitespace, selectedSection?.files],
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queued comments live in the composer draft; a refreshed diff moves the lines they quote, so their chip, range and excerpt follow
   useEffect(() => {
@@ -351,8 +384,8 @@ export function useReviewDiffData(input: {
     );
   }, [inlineReviewComments, selectedSectionId]);
   const shownDiff = useMemo(
-    () => filterPullRequestTestFiles(parsedDiff, hideTestFiles, input.includePath),
-    [parsedDiff, hideTestFiles, input.includePath],
+    () => filterPullRequestTestFiles(displayDiff, hideTestFiles, input.includePath),
+    [displayDiff, hideTestFiles, input.includePath],
   );
   const fileFilter = {
     ...hideTestFilesPreference,
@@ -385,7 +418,7 @@ export function useReviewDiffData(input: {
 
   return {
     parsedDiff: fileFilter.parsed,
-    allFiles: parsedDiff.kind === "files" ? parsedDiff.files : EMPTY_REVIEW_FILES,
+    allFiles: displayDiff.kind === "files" ? displayDiff.files : EMPTY_REVIEW_FILES,
     fileFilter,
     /** The section's files before the repository filter. */
     sectionFiles:
@@ -395,7 +428,7 @@ export function useReviewDiffData(input: {
           ? parsedDiff.files
           : NO_REVIEW_FILES,
     loadVisibleFile,
-    isPending: patches.some((patch) => patch?._tag === "Initial" || patch?.waiting),
+    isPending,
     headerDiffSummary,
     nativeReviewDiffData,
     pendingReviewCommentCount,

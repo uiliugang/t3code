@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -27,6 +27,21 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 const noRequests = Atom.make([]);
 
+// An approval can finish while the user is typing in another Android dialog.
+function reportBrowsingError(message: string) {
+  if (!isAppActive()) return;
+  if (!Dialog.isPresenting()) {
+    Dialog.alert(message);
+    return;
+  }
+  const unsubscribe = Dialog.subscribe(() => {
+    if (Dialog.isPresenting()) return;
+    unsubscribe();
+    // Let the dismissed dialog's action open its next prompt first.
+    queueMicrotask(() => reportBrowsingError(message));
+  });
+}
+
 function useBrowsingDecision() {
   const gt = useGT();
   const registry = useContext(RegistryContext);
@@ -44,7 +59,9 @@ function useBrowsingDecision() {
       const signed = await sign(session);
       if (!isAppActive()) return;
       if (signed._tag === "Failure") {
-        Dialog.alert(gt`Could not confirm the change. Check the session in connection details.`);
+        reportBrowsingError(
+          gt`Could not confirm the change. Check the session in connection details.`,
+        );
         return;
       }
       input = { action, id, code, proof: signed.value };
@@ -57,6 +74,7 @@ function useBrowsingDecision() {
     if (
       !access ||
       access === "needs-dpop" ||
+      (session.phase === "pending" && session.expiresAt <= Date.now()) ||
       current._tag !== "Success" ||
       !canApproveBrowsing(current.value, access.approver) ||
       !current.value.sessions.some(
@@ -64,16 +82,18 @@ function useBrowsingDecision() {
           item.id === session.id && item.phase === session.phase && item.code === session.code,
       )
     ) {
-      Dialog.alert(gt`This browsing session is no longer available.`);
+      reportBrowsingError(gt`This browsing session is no longer available.`);
       return;
     }
     const reply = await send({ environmentId, input });
     registry.refresh(query);
     if (!isAppActive()) return;
     if (reply._tag === "Failure") {
-      Dialog.alert(gt`Could not confirm the change. Check the session in connection details.`);
+      reportBrowsingError(
+        gt`Could not confirm the change. Check the session in connection details.`,
+      );
     } else if (reply.value.error) {
-      Dialog.alert(gt`This browsing session is no longer available.`);
+      reportBrowsingError(gt`This browsing session is no longer available.`);
     }
   };
   return (
@@ -96,7 +116,7 @@ function useBrowsingDecision() {
       });
       return;
     }
-    Dialog.verifyCode({
+    return Dialog.verifyCode({
       title: gt`Remote browsing request`,
       code,
       message: gt`Match the code on ${{ device }} before ${{ time }}. All tabs in this session can use the network on ${{ environment: label }} to visit public and internal sites without further approval. Access ends when the last tab closes or the computers disconnect.`,
@@ -111,27 +131,29 @@ function useBrowsingDecision() {
 export function RemoteBrowsingCoordinator() {
   const active = useAppActive();
   const requests = useAtomValue(active ? pendingBrowsingRequests : noRequests);
+  const busy = useSyncExternalStore(Dialog.subscribe, Dialog.isPresenting);
   const review = useBrowsingDecision();
   const showing = useRef(false);
   const shown = useRef(new Map<string, number>());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one native alert at a time across hosts, including when a poll repeats a deferred request
   useEffect(() => {
-    if (showing.current || !active) return;
+    if (showing.current || !active || busy) return;
     const now = Date.now();
     for (const [id, expiresAt] of shown.current) {
       if (expiresAt <= now) shown.current.delete(id);
     }
     for (const { environmentId, label, session } of requests) {
       const key = JSON.stringify([environmentId, session.id]);
-      if (shown.current.has(key)) continue;
-      shown.current.set(key, now + 60_000);
-      showing.current = true;
-      review(environmentId, label, session, () => {
+      if (session.expiresAt <= now || shown.current.has(key)) continue;
+      const presented = review(environmentId, label, session, () => {
         showing.current = false;
       });
+      if (!presented) return;
+      shown.current.set(key, session.expiresAt);
+      showing.current = true;
       break;
     }
-  }, [active, requests, review]);
+  }, [active, busy, requests, review]);
   return null;
 }
 
@@ -199,7 +221,7 @@ export function RemoteBrowsingDetails({ environmentId }: { environmentId: Enviro
             onPress={() => {
               void tryCopyTextWithHaptic(state.key).then((ok) => {
                 setCopied(ok ? state.key : null);
-                if (!ok) Dialog.alert(gt`Could not copy the key.`);
+                if (!ok) reportBrowsingError(gt`Could not copy the key.`);
               });
             }}
           />

@@ -24,6 +24,15 @@ export function alert(...args: Parameters<typeof Alert.alert>): void {
   Alert.alert(...args);
 }
 
+// Native alerts manage their own presentation outside the shared Android host.
+export function subscribe(_listener: () => void) {
+  return () => {};
+}
+
+export function isPresenting() {
+  return false;
+}
+
 export function verifyCode({
   title,
   code,
@@ -32,8 +41,9 @@ export function verifyCode({
   reject,
   approve,
   onDismiss,
-}: CodeVerificationRequest): void {
+}: CodeVerificationRequest): boolean {
   Alert.alert(title, `${code}\n\n${message}`, [later, reject, approve], { onDismiss });
+  return true;
 }
 
 export function choose(title: string, choices: readonly AlertButton[]): void {

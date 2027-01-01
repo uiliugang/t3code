@@ -56,9 +56,11 @@ export function Button(props: ButtonProps) {
     props.accessibilityLabel && props.accessibilityLabel !== props.label
       ? props.accessibilityLabel
       : undefined;
+  // Keep the Compose host attached to the same parent when disabled opacity changes during navigation.
   return (
     <View
       accessible={false}
+      collapsable={false}
       style={[
         props.fullWidth ? { width: "100%" } : { alignSelf: "flex-start" },
         props.disabled && { opacity: 0.5 },

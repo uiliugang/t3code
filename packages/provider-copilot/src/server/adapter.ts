@@ -222,12 +222,11 @@ interface CopilotStepUsage {
   readonly cachedInputTokens: number;
   readonly outputTokens: number;
   readonly reasoningOutputTokens: number;
-  readonly maxTokens: number | undefined;
-  readonly updatedAt: DateTime.Utc;
 }
 
 interface ActiveTurn {
   readonly input: ProviderAdapter.ProviderAdapterTurnInput;
+  switchedModel?: ModelSelection;
   /** The id Copilot echoes on this turn's prompt, or the event that woke the agent. */
   nativeTurnId: string;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
@@ -327,7 +326,7 @@ interface ThreadState {
   readonly shells: Map<string, BackgroundShell>;
   /** Keeps its report time, so a turn that republishes it does not pass it off as new. */
   context:
-    | { readonly usedTokens: number; readonly maxTokens: number; readonly updatedAt: string }
+    | { readonly usedTokens: number; readonly maxTokens: number | null; readonly updatedAt: string }
     | undefined;
 }
 
@@ -683,9 +682,8 @@ function copilotSdkGenerationDurationMs(
 function liveTokenUsage(
   state: ThreadState,
   turn: ActiveTurn,
-  models: ReadonlyArray<CopilotModel>,
 ): OrchestrationV2ProviderTurn["tokenUsage"] {
-  if (turn.compacting) return state.context;
+  if (turn.compacting || state.context === undefined) return state.context;
   const liveGeneration = readLiveTurnGenerationMetrics(turn.generation);
   const turnOutputTokens = turn.usage?.outputTokens ?? 0;
   if (turnOutputTokens === 0 && liveGeneration === undefined) return state.context;
@@ -699,44 +697,11 @@ function liveTokenUsage(
           outputTokens: step.outputTokens,
           reasoningOutputTokens: Math.min(step.outputTokens, step.reasoningOutputTokens),
         };
-  const stepUpdatedAt = step === undefined ? undefined : DateTime.formatIso(step.updatedAt);
-  if (state.context !== undefined) {
-    if (
-      step !== undefined &&
-      stepUpdatedAt !== undefined &&
-      Date.parse(stepUpdatedAt) > Date.parse(state.context.updatedAt)
-    ) {
-      return {
-        usedTokens: step.inputTokens + step.outputTokens,
-        maxTokens:
-          step.maxTokens ??
-          state.context.maxTokens ??
-          positiveInteger(copilotContextWindow(turn.input.modelSelection, models)) ??
-          null,
-        ...stepFields,
-        ...(turnOutputTokens > 0 ? { turnOutputTokens } : {}),
-        ...(liveGeneration === undefined ? {} : liveGeneration),
-        updatedAt: stepUpdatedAt,
-      };
-    }
-    return {
-      ...state.context,
-      ...stepFields,
-      ...(turnOutputTokens > 0 ? { turnOutputTokens } : {}),
-      ...(liveGeneration === undefined ? {} : liveGeneration),
-    };
-  }
-  if (step === undefined || stepUpdatedAt === undefined) return undefined;
   return {
-    usedTokens: step.inputTokens + step.outputTokens,
-    maxTokens:
-      step.maxTokens ??
-      positiveInteger(copilotContextWindow(turn.input.modelSelection, models)) ??
-      null,
+    ...state.context,
     ...stepFields,
     ...(turnOutputTokens > 0 ? { turnOutputTokens } : {}),
     ...(liveGeneration === undefined ? {} : liveGeneration),
-    updatedAt: stepUpdatedAt,
   };
 }
 
@@ -879,7 +844,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         const now = yield* DateTime.now;
         const { usage } = turn;
         const settled = status !== "running";
-        const tokenUsage = liveTokenUsage(state, turn, options.getModels?.() ?? []);
+        const tokenUsage = liveTokenUsage(state, turn);
         const generation = settled ? readTurnGenerationMetrics(turn.generation) : undefined;
         const cachedInputTokens =
           usage === undefined ? 0 : Math.min(usage.inputTokens, usage.cacheReadTokens);
@@ -1561,10 +1526,26 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         { id, data }: CopilotEventOf<"session.model_change">,
       ) {
         const reason = MODEL_CHANGE_REASONS[data.cause ?? ""];
-        const { modelSelection, threadId } = turn.input;
+        const { threadId } = turn.input;
+        const modelSelection = turn.switchedModel ?? turn.input.modelSelection;
         const from = copilotModel(modelSelection);
         if (reason === undefined || data.newModel === from) return;
         state.applied.model = "";
+        turn.switchedModel = {
+          instanceId: modelSelection.instanceId,
+          model: data.newModel,
+          ...(data.contextTier
+            ? { options: [{ id: "contextWindow", value: data.contextTier }] }
+            : {}),
+        };
+        if (state.context) {
+          state.context = {
+            ...state.context,
+            maxTokens:
+              copilotContextWindow(turn.switchedModel, options.getModels?.() ?? listedModels) ??
+              null,
+          };
+        }
         yield* emit({
           type: "thread_model_selection.updated",
           driver: COPILOT_PROVIDER,
@@ -1758,9 +1739,23 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 cachedInputTokens: cacheReadTokens,
                 outputTokens,
                 reasoningOutputTokens: reasoningTokens,
-                maxTokens: positiveInteger(data.maxPromptTokens),
-                updatedAt: yield* DateTime.now,
               };
+              if (inputTokens + outputTokens > 0) {
+                state.context = {
+                  usedTokens: inputTokens + outputTokens,
+                  maxTokens:
+                    positiveInteger(data.maxPromptTokens) ??
+                    state.context?.maxTokens ??
+                    positiveInteger(
+                      copilotContextWindow(
+                        turn.switchedModel ?? turn.input.modelSelection,
+                        options.getModels?.() ?? listedModels,
+                      ),
+                    ) ??
+                    null,
+                  updatedAt: DateTime.formatIso(yield* DateTime.now),
+                };
+              }
               const measuredMs = closeGenerationStep(
                 turn.generation,
                 turn.generation.stepEndMs ?? Number.NaN,
@@ -1797,7 +1792,10 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             if (compaction === undefined) return;
             turn.compaction = undefined;
             const { success, outcome } = event.data;
-            if (success) state.context = undefined;
+            if (success) {
+              state.context = undefined;
+              turn.lastStepUsage = undefined;
+            }
             return yield* projection.emitCompaction(
               turn.lane,
               compaction,
@@ -2871,8 +2869,16 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             reason: "init_suppress_attachments",
           });
         }
+        const previousModel = state.applied.model;
         const session = yield* load(state, turnInput.modelSelection, turnInput.runtimePolicy);
         yield* applySettings(state, session, turnInput.modelSelection, turnInput.runtimePolicy);
+        if (state.context && previousModel !== state.applied.model) {
+          // The conversation carries over, but the previous model's prompt budget does not.
+          state.context = {
+            ...state.context,
+            maxTokens: copilotContextWindow(turnInput.modelSelection, yield* readModels) ?? null,
+          };
+        }
         const prompt =
           adopts || compacting || suppressInit
             ? undefined

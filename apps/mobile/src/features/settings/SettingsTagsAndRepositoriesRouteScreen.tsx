@@ -291,14 +291,11 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
     readonly name: string;
     readonly color: ProjectIconColor;
     readonly icon: TagIconName | null;
-    readonly draftScopeDefault: TagDraftScopeDefault | null;
+    readonly draftScopeDefault?: TagDraftScopeDefault | null;
   }): Promise<boolean> => {
     const result = await createTag({
-      name: input.name,
-      color: input.color,
-      icon: input.icon,
+      ...input,
       sortOrder: tagRegistry.tags.length,
-      draftScopeDefault: input.draftScopeDefault,
     });
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {

@@ -680,6 +680,8 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       yield* writeSkill(path.join(plugin, "skills"), "review", "# Review");
       yield* fs.makeDirectory(path.join(plugin, ".claude-plugin"), { recursive: true });
       yield* fs.writeFileString(manifestPath, '{"name":"demo-tools"}');
+      const modifiedAt = 1_767_225_600;
+      yield* fs.utimes(manifestPath, modifiedAt, modifiedAt);
       let manifestReads = 0;
       const countingFs = FileSystem.FileSystem.of({
         ...fs,
@@ -703,22 +705,32 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       );
       assert.equal(manifestReads, 1);
 
+      const replacement = `${manifestPath}.new`;
+      yield* fs.writeFileString(replacement, '{"name":"next-tools"}');
+      yield* fs.utimes(replacement, modifiedAt, modifiedAt);
+      yield* fs.rename(replacement, manifestPath);
+      assert.deepEqual(
+        (yield* discover()).map((skill) => skill.name),
+        ["next-tools:review"],
+      );
+      assert.equal(manifestReads, 2);
+
       yield* writeSkill(path.join(plugin, "tools"), "new-skill", "# New");
       yield* fs.writeFileString(manifestPath, '{"name":"renamed-tools","skills":["./tools"]}');
       assert.deepEqual(
         (yield* discover()).map((skill) => skill.name),
         ["renamed-tools:new-skill", "renamed-tools:review"],
       );
-      assert.equal(manifestReads, 2);
+      assert.equal(manifestReads, 3);
       assert.deepEqual(
         (yield* discover()).map((skill) => skill.name),
         ["renamed-tools:new-skill", "renamed-tools:review"],
       );
-      assert.equal(manifestReads, 2);
+      assert.equal(manifestReads, 3);
 
       yield* fs.remove(manifestPath);
       assert.deepEqual(yield* discover(), []);
-      assert.equal(manifestReads, 2);
+      assert.equal(manifestReads, 3);
     }),
   );
 

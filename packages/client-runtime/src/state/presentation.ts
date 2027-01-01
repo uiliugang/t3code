@@ -85,7 +85,13 @@ function sameConnection(
   left: EnvironmentConnectionPresentation,
   right: EnvironmentConnectionPresentation,
 ): boolean {
-  return left.phase === right.phase && left.error === right.error && left.traceId === right.traceId;
+  return (
+    left.phase === right.phase &&
+    left.error === right.error &&
+    left.traceId === right.traceId &&
+    left.waitingForBridgeHost === right.waitingForBridgeHost &&
+    left.awaitingApproval === right.awaitingApproval
+  );
 }
 
 function sameRouteIds(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
@@ -287,6 +293,8 @@ export interface EnvironmentConnectionSummary {
   readonly isEnabled: boolean;
   readonly isPinned: boolean;
   readonly connectionState: EnvironmentConnectionPhase;
+  readonly waitingForBridgeHost?: string;
+  readonly awaitingApproval?: true;
   readonly connectionError: string | null;
   /** `connectionError` as marked text; display sites resolve it with `resolveMarkedText`. */
   readonly i18nConnectionError?: MarkedText;
@@ -310,6 +318,10 @@ export function projectEnvironmentConnectionSummary(
     isEnabled: environment.entry.enabled,
     isPinned: environment.entry.pinned === true,
     connectionState: environment.connection.phase,
+    ...(environment.connection.waitingForBridgeHost !== undefined
+      ? { waitingForBridgeHost: environment.connection.waitingForBridgeHost }
+      : {}),
+    ...(environment.connection.awaitingApproval ? { awaitingApproval: true } : {}),
     connectionError: environment.connection.error,
     ...(environment.connection.i18nError === undefined
       ? {}
@@ -380,6 +392,8 @@ export function createEnvironmentSummaryAtoms(input: {
         previous.isEnabled === next.isEnabled &&
         previous.isPinned === next.isPinned &&
         previous.connectionState === next.connectionState &&
+        previous.waitingForBridgeHost === next.waitingForBridgeHost &&
+        previous.awaitingApproval === next.awaitingApproval &&
         previous.connectionError === next.connectionError &&
         previous.connectionErrorTraceId === next.connectionErrorTraceId &&
         previous.isExpectedOffline === next.isExpectedOffline

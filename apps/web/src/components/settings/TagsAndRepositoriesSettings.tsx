@@ -200,17 +200,14 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     readonly name: string;
     readonly color: ProjectIconColor;
     readonly icon: TagIconName | null;
-    readonly draftScopeDefault: TagDraftScopeDefault | null;
+    readonly draftScopeDefault?: TagDraftScopeDefault | null;
   }) => {
     setSaving(true);
     const editing = dialogState.tag;
     if (editing) {
       const result = await updateTag({
         id: editing.id,
-        name: input.name,
-        color: input.color,
-        icon: input.icon,
-        draftScopeDefault: input.draftScopeDefault,
+        ...input,
       });
       setSaving(false);
       if (result._tag === "Success") {
@@ -222,11 +219,8 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     }
     const maxSort = tagRegistry.tags.reduce((max, tag) => Math.max(max, tag.sortOrder), -1);
     const result = await createTag({
-      name: input.name,
-      color: input.color,
-      icon: input.icon,
+      ...input,
       sortOrder: maxSort + 1,
-      draftScopeDefault: input.draftScopeDefault,
     });
     setSaving(false);
     if (result._tag === "Success") {

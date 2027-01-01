@@ -619,6 +619,7 @@ const clientOf = (environmentId: EnvironmentId) =>
   }) as unknown as WsRpcProtocolClient;
 
 const session: Omit<EnvironmentConnectionLease["session"], "client"> = {
+  socketOpened: Effect.void,
   initialConfig: Effect.sync(serverConfig),
   subscribeServerConfig: subscribeConfig,
   ready: Effect.void,
