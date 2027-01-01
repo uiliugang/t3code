@@ -9,8 +9,8 @@ import {
   type VerificationRun,
   type VerificationRunStatus,
   type VerificationReasonCode,
-  type VerificationCheckResult,
   type VerificationAttempt,
+  type VerificationCheckResult,
   type VerificationBudget,
   type WorkItemVerificationSummary,
   type VerificationRunActionInput,
@@ -207,12 +207,14 @@ export function deliveryStages(
 
 export function canManageMeituanRelease(
   provider: IssueProvider,
-  summary?: Pick<DeliverySummary, "progress" | "releaseSkipped">,
+  summary?: Pick<DeliverySummary, "progress" | "releaseSkipped"> &
+    Partial<Pick<DeliverySummary, "synced">>,
 ): boolean {
   return (
     provider === "meituan" &&
     summary !== undefined &&
     summary.releaseSkipped !== true &&
+    summary.synced !== true &&
     (summary.progress === "awaiting_plan" ||
       summary.progress === "awaiting_release" ||
       summary.progress === "partially_released")
@@ -404,7 +406,7 @@ export function mergeRequirementEntries(
             createdAt: issue.createdAt,
             updatedAt: issue.updatedAt,
             group:
-              item && workItemBlockedByVerification(item)
+              item && workItemNeedsDeliveryAcceptance(item)
                 ? "active"
                 : requirementGroup(issue.stateCategory, summary),
             summary,
@@ -419,7 +421,7 @@ export function mergeRequirementEntries(
   const query = options.query?.trim().toLowerCase() ?? "";
   for (const item of items) {
     const group =
-      item.deliverySummary && workItemBlockedByVerification(item)
+      item.deliverySummary && workItemNeedsDeliveryAcceptance(item)
         ? "active"
         : requirementGroup(item.status, item.deliverySummary);
     if (
@@ -660,6 +662,20 @@ export const verificationReason = {
   cancelled: msg("Stopped"),
 } satisfies Record<VerificationReasonCode, string>;
 
+export function verificationLogTarget(
+  environmentId: EnvironmentId,
+  attempt: Pick<VerificationAttempt, "id" | "startedAt">,
+  check: Pick<VerificationCheckResult, "checkId" | "logId">,
+) {
+  // Resume reuses the attempt id. Older hosts reset startedAt but have no per-file id.
+  const input = {
+    attemptId: attempt.id,
+    checkId: check.checkId,
+    logId: check.logId ?? attempt.startedAt,
+  };
+  return { environmentId, input, key: JSON.stringify([environmentId, input]) };
+}
+
 export function verificationCheckStatus(check: VerificationCheckResult) {
   if (check.skipped) return msg("Skipped");
   if (check.timedOut) return msg("Timed out");
@@ -707,6 +723,10 @@ export function workItemBlockedByVerification(item: {
     verificationActive(item.verification?.status) ||
     (item.status === "in_review" && verifiedSubmission)
   );
+}
+
+export function workItemNeedsDeliveryAcceptance(item: WorkItem | WorkItemSummary) {
+  return item.deliveryAcceptanceRequired === true || workItemBlockedByVerification(item);
 }
 
 export function verificationReview(item: WorkItem) {

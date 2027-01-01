@@ -4,8 +4,6 @@ import {
   type EnvironmentId,
   type ThreadId,
   type WorkItemVerificationSummary,
-  type VerificationAttemptId,
-  type VerificationCheckResult,
 } from "@t3tools/contracts";
 import {
   verificationBadge,
@@ -15,6 +13,7 @@ import {
   verificationReason,
   verificationCheckStatus,
   verificationRepositoryGroups,
+  verificationLogTarget,
 } from "@t3tools/client-runtime/work-item";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT, useMessages } from "gt-react-native";
@@ -151,29 +150,30 @@ export function VerifiedRun({
                   ? ` · ${group.snapshot.baselineTreeSha.slice(0, 8)} → ${group.snapshot.candidateTreeSha.slice(0, 8)}`
                   : ""}
               </Text>
-              {group.checks.map((check) => (
-                <View key={check.checkId} className="gap-2">
-                  <Text className="text-xs text-foreground-muted">
-                    {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ??
-                      check.checkId}{" "}
-                    ·{" "}
-                    <Text
-                      className={
-                        check.passed
-                          ? "text-xs font-t3-medium text-adaptive-emerald-700-300"
-                          : check.skipped
-                            ? "text-xs text-foreground-muted"
-                            : "text-xs font-t3-medium text-danger-foreground"
-                      }
-                    >
-                      {m(verificationCheckStatus(check))}
+              {group.checks.map((check) => {
+                const log = verificationLogTarget(environmentId, attempt, check);
+                return (
+                  <View key={log.key} className="gap-2">
+                    <Text className="text-xs text-foreground-muted">
+                      {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ??
+                        check.checkId}{" "}
+                      ·{" "}
+                      <Text
+                        className={
+                          check.passed
+                            ? "text-xs font-t3-medium text-adaptive-emerald-700-300"
+                            : check.skipped
+                              ? "text-xs text-foreground-muted"
+                              : "text-xs font-t3-medium text-danger-foreground"
+                        }
+                      >
+                        {m(verificationCheckStatus(check))}
+                      </Text>
                     </Text>
-                  </Text>
-                  {!check.skipped ? (
-                    <LogTail environmentId={environmentId} attemptId={attempt.id} check={check} />
-                  ) : null}
-                </View>
-              ))}
+                    {!check.skipped ? <LogTail target={log} tail={check.logTail} /> : null}
+                  </View>
+                );
+              })}
               {group.violatedPaths.length ? (
                 <Text selectable className="text-xs font-t3-medium text-danger-foreground">
                   {gt`Protected paths changed`} · {group.violatedPaths.join(", ")}
@@ -188,13 +188,11 @@ export function VerifiedRun({
 }
 
 function LogTail({
-  environmentId,
-  attemptId,
-  check,
+  target,
+  tail,
 }: {
-  environmentId: EnvironmentId;
-  attemptId: VerificationAttemptId;
-  check: VerificationCheckResult;
+  target: ReturnType<typeof verificationLogTarget>;
+  tail: string;
 }) {
   const gt = useGT();
   const [pages, setPages] = useState<number[] | null>(null);
@@ -202,8 +200,8 @@ function LogTail({
   const log = useEnvironmentQuery(
     offset !== undefined
       ? rpc.verificationLog({
-          environmentId,
-          input: { attemptId, checkId: check.checkId, offset, limit: 4096 },
+          environmentId: target.environmentId,
+          input: { ...target.input, offset, limit: 4096 },
         })
       : null,
   );
@@ -213,7 +211,7 @@ function LogTail({
       <View className="self-start">
         <Button
           label={pages ? gt`Hide log` : gt`Show log tail`}
-          onPress={() => setPages(pages ? null : check.logTail ? [] : [0])}
+          onPress={() => setPages(pages ? null : tail ? [] : [0])}
         />
       </View>
       {pages ? (
@@ -225,7 +223,7 @@ function LogTail({
             />
           ) : null}
           <Text selectable className="font-mono text-xs text-foreground">
-            {offset === undefined ? check.logTail : (log.data?.text ?? log.error)}
+            {offset === undefined ? tail : (log.data?.text ?? log.error)}
           </Text>
           {log.error && !log.data ? <Button label={gt`Retry`} onPress={log.refresh} /> : null}
           {next != null && offset !== undefined && next > offset ? (

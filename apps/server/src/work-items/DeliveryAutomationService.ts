@@ -36,7 +36,7 @@ import { MeituanOidcService } from "../meituan/MeituanOidcService.ts";
 import { resolveBotModelSelection } from "../assistant/BotService.ts";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { executionIsActive, verificationBlock } from "./decide.ts";
-import { decideDelivery, isReleaseSkipped } from "./deliveryDecision.ts";
+import { canManageAcceptedRelease, decideDelivery, isReleaseSkipped } from "./deliveryDecision.ts";
 
 const decodeItemJson = Schema.decodeEffect(Schema.fromJsonString(WorkItem));
 const encodeSourceJson = Schema.encodeEffect(Schema.fromJsonString(IssueSource));
@@ -571,7 +571,7 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             const item = yield* items.get(input.id);
             const delivery = item.delivery;
-            const blocked = verificationBlock(item, "start");
+            const blocked = verificationBlock(item, "create_mcm");
             if (blocked) return yield* blocked;
             if (item.archived)
               return yield* new WorkItemError({
@@ -593,7 +593,7 @@ export const layer = Layer.effect(
                 code: "invalid_state",
                 message: "Enable the Meituan requirements integration first.",
               });
-            if (item.status === "done")
+            if (item.status === "done" && !canManageAcceptedRelease(item))
               return yield* new WorkItemError({
                 code: "invalid_state",
                 message: "This task is already complete.",
@@ -740,7 +740,16 @@ export const layer = Layer.effect(
                 });
               command = yield* decodeCommandJson(saved[0].payload_json);
             }
-            yield* items.mutate(command);
+            if (
+              command.type !== "start" ||
+              command.deliveryRevision !== scope.revision ||
+              command.id !== item.id
+            )
+              return yield* new WorkItemError({
+                code: "invalid_state",
+                message: "The MCM plan action does not match the delivery scope.",
+              });
+            yield* items.startMcmPlan(command);
             let current = yield* items.get(item.id);
             if (current.delivery?.scope.revision === scope.revision && current.delivery.syncError) {
               current = yield* items.recordDelivery(current.id, current.version, {

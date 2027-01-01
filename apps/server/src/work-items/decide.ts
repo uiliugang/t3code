@@ -26,7 +26,7 @@ export function verificationBlocksCompletion(
 
 export function verificationBlock(
   item: WorkItem,
-  action: WorkItemCommandInput["type"] | "bot_todo",
+  action: WorkItemCommandInput["type"] | "bot_todo" | "create_mcm",
   active = verificationActive(item),
 ) {
   const requiresUnverifiedTask = [
@@ -36,6 +36,7 @@ export function verificationBlock(
     "link_issue",
     "start_delivery",
     "skip_release",
+    "create_mcm",
     "bot_todo",
   ].includes(action);
   if (
@@ -45,6 +46,11 @@ export function verificationBlock(
     return new WorkItemError({
       code: "invalid_state",
       message: "Stop verification and wait for cleanup before changing this task.",
+    });
+  if (item.deliveryAcceptanceRequired && (action === "skip_release" || action === "create_mcm"))
+    return new WorkItemError({
+      code: "invalid_state",
+      message: "Accept the revised submission before releasing this delivery.",
     });
   if (requiresUnverifiedTask && verificationBlocksCompletion(item, active))
     return new WorkItemError({
@@ -60,6 +66,7 @@ export function decideWorkItem(input: {
   now: string;
   executions?: ReadonlyArray<WorkItemExecution>;
   verificationActive?: boolean;
+  authorizedAcceptedRelease?: boolean;
   verifiedBundleSha?: string | undefined;
 }): WorkItem {
   const { item, command, now } = input;
@@ -96,7 +103,8 @@ export function decideWorkItem(input: {
       if (item.delivery === undefined) return invalid("Link an external issue first.");
       if (item.delivery.issue.provider !== "meituan")
         return invalid("Skipping release is only available for ONES deliveries.");
-      if (item.status === "done") return invalid("This task is already complete.");
+      if (item.status === "done" && !input.authorizedAcceptedRelease)
+        return invalid("This task is already complete.");
       if (command.scopeRevision !== item.delivery.scope.revision)
         return invalid("Skip release for the current delivery scope.");
       if (item.delivery.scope.confirmedRevision !== item.delivery.scope.revision)
@@ -361,11 +369,11 @@ export function decideWorkItem(input: {
         invalid("Release was skipped for this delivery.");
       if (command.specRevision !== item.specRevision)
         invalid("Start from the current requirements version.");
-      if (item.status === "done") invalid("Reopen this task before starting another agent.");
+      if (item.status === "done" && !input.authorizedAcceptedRelease)
+        invalid("Reopen this task before starting another agent.");
       return {
         ...item,
-        status: "in_progress",
-        submission: null,
+        ...(item.status === "done" ? {} : { status: "in_progress" as const, submission: null }),
         executions: [...item.executions, ...(input.executions ?? [])],
         version: item.version + 1,
         updatedAt: now,
@@ -490,6 +498,10 @@ export function decideWorkItem(input: {
                 }
               : submission,
         reviewFeedback: command.decision === "changes" ? command.note : "",
+        ...(item.delivery &&
+        ((evidence && command.decision === "changes") || item.deliveryAcceptanceRequired)
+          ? { deliveryAcceptanceRequired: command.decision === "changes" }
+          : {}),
         version: item.version + 1,
         updatedAt: now,
       };
