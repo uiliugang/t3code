@@ -134,7 +134,7 @@ const make = Effect.gen(function* () {
       : update;
     return yield* changed(next);
   });
-  const registerRunArtifactsCleanup = Effect.fn("VerificationService.registerRunArtifactsCleanup")(
+  const enqueueRunArtifactsCleanup = Effect.fn("VerificationService.enqueueRunArtifactsCleanup")(
     function* (
       run: Run,
       options: {
@@ -178,14 +178,21 @@ const make = Effect.gen(function* () {
       }
       if (entries.length === 0) return;
       yield* workspaces.registerRunCleanups(run.id, entries);
-      yield* workspaces.reclaimPendingCleanups(run.id).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Verification artifact cleanup deferred", {
-            runId: run.id,
-            code: error.code,
-          }),
-        ),
-      );
+    },
+  );
+  const reclaimRunArtifacts = (run: Run) =>
+    workspaces.reclaimPendingCleanups(run.id).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Verification artifact cleanup deferred", {
+          runId: run.id,
+          code: error.code,
+        }),
+      ),
+    );
+  const registerRunArtifactsCleanup = Effect.fn("VerificationService.registerRunArtifactsCleanup")(
+    function* (run: Run, options: Parameters<typeof enqueueRunArtifactsCleanup>[1]) {
+      yield* enqueueRunArtifactsCleanup(run, options);
+      yield* reclaimRunArtifacts(run);
     },
   );
   const discardUnpublishedRefs = Effect.fn("VerificationService.discardUnpublishedRefs")(
@@ -254,7 +261,7 @@ const make = Effect.gen(function* () {
               });
             }
           }
-          return yield* store.transitionRun({
+          const stopped = yield* store.transitionRun({
             runId: run.id,
             expectedVersion: run.version,
             expectedStatus: run.status,
@@ -268,6 +275,8 @@ const make = Effect.gen(function* () {
               endedAt,
             },
           });
+          yield* enqueueRunArtifactsCleanup(stopped, {});
+          return stopped;
         }),
       )
       .pipe(
@@ -283,7 +292,7 @@ const make = Effect.gen(function* () {
       );
     yield* changed(cancelled);
     if (cancelled.parentRunId) yield* PubSub.publish(updates, cancelled.parentRunId);
-    yield* registerRunArtifactsCleanup(cancelled, {}).pipe(Effect.ignore);
+    yield* reclaimRunArtifacts(cancelled);
     return cancelled;
   });
   const finalize = Effect.fn("VerificationService.finalize")(function* (

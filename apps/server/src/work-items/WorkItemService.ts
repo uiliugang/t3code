@@ -50,6 +50,9 @@ import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import { verificationTaskFolderPaths } from "../verification/verificationTaskFolder.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -326,6 +329,8 @@ const summarizeDelivery = (item: Pick<WorkItem, "executions">, delivery: WorkIte
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const verificationStore = yield* VerificationStore.VerificationStore;
+  const taskFolders = yield* TaskFolderStore.TaskFolderStore;
+  const verificationPath = yield* Path.Path;
   const checkpoints = yield* Checkpoints.CheckpointServiceV2;
   const vcsProcess = yield* VcsProcess.VcsProcess;
   const verificationStops = yield* PubSub.unbounded<VerificationRunId>();
@@ -1646,6 +1651,27 @@ const make = Effect.gen(function* () {
         });
     }, verificationTransaction);
 
+  const taskFolderUnchanged = Effect.fn("WorkItemService.taskFolderUnchanged")(
+    function* (run: VerificationStore.StoredRun) {
+      const bindings = run.hostBindings;
+      const first = bindings?.[0];
+      if (!first || !bindings) return false;
+      const folder = yield* taskFolders.findContaining(first.cwd);
+      if (!folder) return true;
+      if (folder.projectId !== run.projectId) return false;
+      const paths = yield* verificationTaskFolderPaths(folder).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, verificationPath),
+      );
+      return (
+        paths !== null &&
+        paths.length === bindings.length &&
+        bindings.every((binding) => paths.includes(binding.cwd))
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const verifyForAcceptance = Effect.fn("WorkItemService.verifyForAcceptance")(function* (
     input: Extract<WorkItemCommandInput, { type: "review" }>,
   ) {
@@ -1684,6 +1710,7 @@ const make = Effect.gen(function* () {
       !run.staleReason &&
       run.hostBindings &&
       computeCandidateBundleSha(evidence.manifest.repoSnapshots) === run.verifiedBundleSha &&
+      (yield* taskFolderUnchanged(run)) &&
       (yield* checkpoints
         .verifyVerificationManifest({
           repositories: run.hostBindings,
@@ -2481,5 +2508,5 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(WorkItemService, make).pipe(
-  Layer.provide(VerificationStore.layer),
+  Layer.provide(Layer.merge(VerificationStore.layer, TaskFolderStore.layer)),
 );

@@ -1,3 +1,4 @@
+import { verificationTaskFolderPaths } from "./verificationTaskFolder.ts";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import { residualNestedRepositories } from "../workspace/residualDirectories.ts";
@@ -291,25 +292,12 @@ export const make = Effect.gen(function* () {
       (yield* fs.realPath(folder.projectPath)) !== (yield* fs.realPath(thread.worktreePath))
     )
       return yield* failure("executor_interfered");
-    if (!folder.projectIsWorktree) {
-      const root = yield* fs.realPath(folder.projectPath);
-      const nested = yield* residualNestedRepositories(root, { restrictSymlinks: true }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.provideService(Path.Path, path),
-      );
-      const recorded = yield* Effect.forEach(folder.repositories, (r) =>
-        fs.realPath(r.worktreePath),
-      );
-      if (
-        nested.some((dir) => !recorded.includes(dir)) ||
-        (yield* fs.exists(path.join(root, ".git")))
-      )
-        return yield* failure("candidate_incomplete");
-    }
-    return [
-      ...(folder.projectIsWorktree ? [folder.projectPath] : []),
-      ...folder.repositories.map((r) => r.worktreePath),
-    ];
+    const paths = yield* verificationTaskFolderPaths(folder).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
+    if (!paths) return yield* failure("candidate_incomplete");
+    return paths;
   }, Effect.mapError(blocked));
 
   const assertCheckouts = Effect.fn("VerificationExecutor.assertCheckouts")(

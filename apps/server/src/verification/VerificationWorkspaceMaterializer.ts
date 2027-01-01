@@ -308,9 +308,11 @@ const make = Effect.gen(function* () {
   const registerRunCleanups: VerificationWorkspaceMaterializer["Service"]["registerRunCleanups"] =
     Effect.fn("VerificationWorkspaceMaterializer.registerRunCleanups")(function* (runId, entries) {
       if (!entries.length) return;
-      const baseReal = yield* fs
-        .realPath(config.baseDir)
-        .pipe(Effect.orElseSucceed(() => path.resolve(config.baseDir)));
+      const baseReal = entries.some((entry) => entry.kind === "log_dir")
+        ? yield* fs
+            .realPath(config.baseDir)
+            .pipe(Effect.orElseSucceed(() => path.resolve(config.baseDir)))
+        : path.resolve(config.baseDir);
       const now = DateTime.formatIso(yield* DateTime.now);
       for (const entry of entries) {
         const targetPath =

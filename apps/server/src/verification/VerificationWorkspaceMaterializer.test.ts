@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, VerificationRunId } from "@t3tools/contracts";
+import { ProjectId, VerificationError, VerificationRunId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
@@ -67,6 +67,34 @@ it.live(
           deadline: (yield* Clock.currentTimeMillis) + 10_000,
         });
       });
+      const revoked = yield* Effect.flip(
+        Effect.scoped(
+          managed
+            .start({
+              ...options,
+              services: [service],
+              env: {
+                ...(yield* managed.ports([service])),
+                PATH: (yield* HostProcess.Environment).PATH,
+              },
+              deadline: (yield* Clock.currentTimeMillis) + 10_000,
+              authorize: Effect.gen(function* () {
+                const groups =
+                  yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind='service_group'`.pipe(
+                    Effect.orDie,
+                  );
+                if (groups.length)
+                  return yield* new VerificationError({
+                    code: "approval_required",
+                    reasonCode: "approval_revoked",
+                    message: "Approval revoked during registration.",
+                  });
+              }),
+            })
+            .pipe(Effect.asVoid),
+        ),
+      );
+      expect(revoked.reasonCode).toBe("approval_revoked");
       for (const recover of [false, true]) {
         const ready = yield* Deferred.make<void>();
         const worker = yield* Effect.gen(function* () {

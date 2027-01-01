@@ -5809,7 +5809,7 @@ describe("verification execution", () => {
                 name: "API",
                 repoKey: "api",
                 command: `node -e 'require("http").createServer((_,r)=>r.end(require("fs").readFileSync("new.test.ts"))).listen(+process.env.T3_VERIFY_PORT_API,"127.0.0.1")'`,
-                readiness: { type: "http" as const, portOffset: 2, path: "/health" },
+                readiness: { type: "http" as const, portOffset: 2, path: "/健康" },
                 startupTimeoutSeconds: 10,
               },
             ],
@@ -5883,6 +5883,16 @@ describe("verification execution", () => {
           const passed = yield* settled(paused.id);
           assert.equal(passed.status, "passed");
           assert.equal(passed.baselineBundleSha, result.baselineBundleSha);
+          yield* verificationGit(executor, ["init", "unexpected"]);
+          const extraRepo = yield* Effect.flip(accept(yield* service.get(item.id)));
+          assert.equal(extraRepo.code, "invalid_state");
+          assert.include(extraRepo.message, "verification only");
+          yield* fs.remove(executor + "/unexpected", { recursive: true });
+          const clean = yield* verification.reverify({
+            parentRunId: passed.id,
+            commandId: command("clean"),
+          });
+          assert.equal((yield* settled(clean.run.id)).status, "passed");
           assert.equal((yield* accept(yield* service.get(item.id))).item.status, "done");
           const sql = yield* SqlClient.SqlClient;
           assert.isEmpty(

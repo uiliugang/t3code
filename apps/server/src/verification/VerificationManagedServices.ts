@@ -64,7 +64,10 @@ const probe = (service: VerificationManagedServiceSpec, port: number) =>
         socket.destroy();
       });
     }
-    const request = NodeHttp.get({ host, port, path: readiness.path, agent: false }, (response) => {
+    const path = readiness.path.replace(/[^!-~]+/gu, (part) =>
+      encodeURIComponent(part.toWellFormed()),
+    );
+    const request = NodeHttp.get({ host, port, path, agent: false }, (response) => {
       response.destroy();
       finish(
         response.statusCode !== undefined &&
@@ -128,7 +131,8 @@ export const make = Effect.gen(function* () {
       yield* input.authorize;
       const now = yield* Clock.currentTimeMillis;
       if (now >= input.deadline) return yield* blocked();
-      deadlines.push(Math.min(input.deadline, now + service.startupTimeoutSeconds * 1000));
+      const deadline = Math.min(input.deadline, now + service.startupTimeoutSeconds * 1000);
+      deadlines.push(deadline);
       const child = yield* Effect.acquireRelease(
         Effect.try({
           try: () => {
@@ -165,6 +169,8 @@ export const make = Effect.gen(function* () {
       );
       if (!child.pid) return yield* blocked();
       yield* materializer.registerServiceGroup(input.runId, id, child.pid);
+      yield* input.authorize;
+      if ((yield* Clock.currentTimeMillis) >= deadline) return yield* blocked();
       child.stdin.write("start\n");
     }
     const watch = Deferred.await(exited);
