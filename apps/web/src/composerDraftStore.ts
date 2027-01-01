@@ -74,6 +74,7 @@ import {
   type AttachmentAddition,
   insertInAddedOrder,
 } from "@t3tools/client-runtime/state/attachments";
+import { createDraftSaveReporter } from "@t3tools/client-runtime/state/draft-save";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
 import { readThreadPreviewState } from "./previewStateStore";
 import {
@@ -113,6 +114,7 @@ import {
 import { create } from "zustand";
 import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 import { useShallow } from "zustand/react/shallow";
+import { getMessages, msg } from "gt-react";
 import { draftModelSelectionApplies } from "./lib/chatThreadActions";
 import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage";
 import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
@@ -229,18 +231,12 @@ function mergeComposerDraftStates(
   };
 }
 
-function serializeComposerDraftState(value: StorageValue<ComposerPersistState>): string | null {
+function serializeComposerDraftState(value: StorageValue<ComposerPersistState>): string {
   if (!("capturedState" in value.state)) {
     return JSON.stringify({ state: value.state, version: value.version });
   }
   const baseline = composerDraftLastWrite?.local ?? composerDraftLoadedState;
-  let stored;
-  try {
-    stored = baseline ? readStoredComposerDraftState() : null;
-  } catch {
-    // A failed read can hide drafts saved by other tabs. Retry the merge on the next flush.
-    return null;
-  }
+  const stored = baseline ? readStoredComposerDraftState() : null;
   const local = partializeComposerDraftStoreState(value.state.capturedState, baseline, stored);
   const { draftsByThreadKey, sendingDraftsByThreadKey } = value.state.capturedState;
   // While only the uploading message is saved, its clear stays pending for what replaces it.
@@ -259,6 +255,23 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   return text;
 }
 
+const reportDraftSave = createDraftSaveReporter(async (signal) => {
+  // The toast host imports this store, so load it only on failure.
+  const [m, { toastManager }] = await Promise.all([getMessages(), import("./components/ui/toast")]);
+  if (signal.aborted) return;
+  const id = toastManager.add({
+    type: "error",
+    title: m(msg("Draft not saved")),
+    description: m(msg("Storage may be full. Copy your text before you reload or close T3 Code.")),
+    timeout: 0,
+    data: { hideCopyButton: true },
+  });
+  signal.addEventListener("abort", () => toastManager.close(id), { once: true });
+});
+
+// Attachment verification drops pictures that do not fit and schedules a text-only save.
+let verifyingAttachments = false;
+let latestSave = 0;
 const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
   {
     getItem: (name) => {
@@ -278,11 +291,26 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
           confirmWrittenAttachments(composerDraftLastWrite.merged);
         }
-        if (typeof window !== "undefined") {
-          void window.desktopBridge?.flushLocalStorage?.().catch(() => undefined);
+        const flush =
+          typeof window === "undefined" ? undefined : window.desktopBridge?.flushLocalStorage?.();
+        if (flush) {
+          const save = latestSave;
+          void flush.then(
+            () => {
+              if (save === latestSave) reportDraftSave(true);
+            },
+            () => {
+              if (save === latestSave) reportDraftSave(false);
+            },
+          );
+        } else {
+          reportDraftSave(true);
         }
+        return true;
       } catch {
         // Leave composerDraftLastWrite unchanged so attachment verification detects failed writes.
+        if (!verifyingAttachments) reportDraftSave(false);
+        return false;
       }
     },
     removeItem: (name) => {
@@ -297,7 +325,16 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
       composerDraftClearedKeys.clear();
     },
   },
-  serializeComposerDraftState,
+  (value) => {
+    latestSave += 1;
+    try {
+      return serializeComposerDraftState(value);
+    } catch {
+      // A failed read can hide drafts saved by other tabs. Retry the merge on the next flush.
+      if (!verifyingAttachments) reportDraftSave(false);
+      return null;
+    }
+  },
   COMPOSER_PERSIST_DEBOUNCE_MS,
 );
 
@@ -2940,10 +2977,13 @@ function verifyPersistedAttachments(
 ): boolean {
   let saved: ReadonlyArray<PersistedComposerImageAttachment> = [];
   let deferred = false;
+  verifyingAttachments = true;
   try {
-    deferred = !composerDebouncedStorage.flush();
+    deferred = composerDebouncedStorage.flush() === "deferred";
     if (!deferred) saved = readPersistedAttachmentsFromStorage(threadKey);
-  } catch {}
+  } finally {
+    verifyingAttachments = false;
+  }
   set((state) => {
     const current = state.draftsByThreadKey[threadKey];
     if (!current) {

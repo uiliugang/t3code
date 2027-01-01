@@ -8,6 +8,7 @@ import {
   type AttachmentAddition,
   insertInAddedOrder,
 } from "@t3tools/client-runtime/state/attachments";
+import { createDraftSaveReporter } from "@t3tools/client-runtime/state/draft-save";
 import { type ModelOptionMemory } from "@t3tools/client-runtime/model-option-memory";
 import { useAtomValue } from "@effect/atom-react";
 import type { AssistantCitation } from "@t3tools/contracts";
@@ -541,6 +542,7 @@ function draftWithInsertedContext(
   return withReferencedContextFiles(draft, text, context);
 }
 
+// Native errors and decoder diagnostics can include the draft text. Callers log these errors.
 export class ComposerDraftPersistenceError extends Schema.TaggedError<
   ComposerDraftPersistenceError,
   { readonly brand: unique symbol }
@@ -548,7 +550,6 @@ export class ComposerDraftPersistenceError extends Schema.TaggedError<
   operation: Schema.Literals(["open", "read", "decode", "encode", "write", "hydrate"]),
   directory: Schema.String,
   fileName: Schema.String,
-  cause: Schema.Defect(),
 }) {
   override get message(): string {
     return `Composer draft persistence operation ${this.operation} failed for ${this.directory}/${this.fileName}.`;
@@ -823,11 +824,20 @@ let loadPromise: Promise<void> | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistRetryNeeded = false;
 const persistenceQueue = new SerializedAsyncQueue();
+const reportDraftSave = createDraftSaveReporter(async (signal) => {
+  const [m, Dialog] = await Promise.all([getMessages(), import("../components/ui/Dialog")]);
+  if (signal.aborted) return;
+  Dialog.alert(
+    m(msg("Draft not saved")),
+    m(msg("Storage may be full. Copy your text before you close T3 Code.")),
+  );
+});
 
 export function resetComposerDraftsLoadState(): void {
   loadPromise = null;
   appAtomRegistry.set(composerDraftsLoadedAtom, false);
   persistRetryNeeded = false;
+  reportDraftSave(true);
 }
 
 function isImageDraftAttachment(attachment: DraftComposerAttachment): boolean {
@@ -1098,12 +1108,11 @@ async function loadPersistedComposerState(): Promise<
     const raw = await file.text();
     operation = "decode";
     return decodePersistedComposerState(JSON.parse(raw) as unknown);
-  } catch (cause) {
+  } catch {
     throw new ComposerDraftPersistenceError({
       operation,
       directory: COMPOSER_DRAFTS_DIRECTORY,
       fileName: COMPOSER_DRAFTS_FILE,
-      cause,
     });
   }
 }
@@ -1152,14 +1161,17 @@ async function writePersistedComposerState(
     const encoded = JSON.stringify(document);
     operation = "write";
     await writeFileAtomically(file, encoded);
-  } catch (cause) {
+  } catch {
+    persistRetryNeeded = true;
+    reportDraftSave(false);
     throw new ComposerDraftPersistenceError({
       operation,
       directory: COMPOSER_DRAFTS_DIRECTORY,
       fileName: COMPOSER_DRAFTS_FILE,
-      cause,
     });
   }
+  persistRetryNeeded = false;
+  reportDraftSave(true);
 }
 
 /** Propagates write failures so callers can decide whether to restart. */
@@ -1175,17 +1187,12 @@ export async function flushComposerDrafts(): Promise<void> {
       if (persistTimer !== null) clearTimeout(persistTimer);
       persistTimer = null;
       persistRetryNeeded = false;
-      try {
-        await persistenceQueue.run(() =>
-          writePersistedComposerState(
-            appAtomRegistry.get(composerDraftsAtom),
-            appAtomRegistry.get(stickyComposerModelSelectionAtom),
-          ),
-        );
-      } catch (error) {
-        persistRetryNeeded = true;
-        throw error;
-      }
+      await persistenceQueue.run(() =>
+        writePersistedComposerState(
+          appAtomRegistry.get(composerDraftsAtom),
+          appAtomRegistry.get(stickyComposerModelSelectionAtom),
+        ),
+      );
     }
     // Draining includes fired debounce writes still awaiting hydration inside the queue.
     await persistenceQueue.run(() => Promise.resolve());
@@ -1414,11 +1421,10 @@ export function schedulePersistComposerState(): void {
           appAtomRegistry.get(composerDraftsAtom),
           appAtomRegistry.get(stickyComposerModelSelectionAtom),
         );
-        persistRetryNeeded = false;
-      } catch (error) {
-        // Failed debounces leave no timer; final flush must retry after reading persisted ownership.
+      } catch {
+        // Hydration can fail before the write starts. A final flush must still retry it.
         persistRetryNeeded = true;
-        console.warn("[composer-drafts] failed to persist drafts", error);
+        reportDraftSave(false);
       }
     });
   }, PERSIST_DEBOUNCE_MS);
@@ -1464,16 +1470,10 @@ export function ensureComposerDraftsLoaded(): void {
   loadPromise = loading;
   void loading.catch((cause) => {
     if (loadPromise === loading) loadPromise = null;
+    if (persistTimer !== null || persistRetryNeeded) reportDraftSave(false);
     console.warn(
       "[composer-drafts] failed to hydrate drafts",
-      isComposerDraftPersistenceError(cause)
-        ? cause
-        : new ComposerDraftPersistenceError({
-            operation: "hydrate",
-            directory: COMPOSER_DRAFTS_DIRECTORY,
-            fileName: COMPOSER_DRAFTS_FILE,
-            cause,
-          }),
+      isComposerDraftPersistenceError(cause) ? cause.operation : "hydrate",
     );
   });
 }

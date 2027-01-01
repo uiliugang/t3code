@@ -5,6 +5,7 @@ import {
   VerificationSpec,
   type EnvironmentId,
   type VerificationThreadOrigin,
+  type VerificationInspectProjectResult,
   type VerificationRepoTarget,
   type VerificationRun,
   type VerificationRunStatus,
@@ -627,6 +628,22 @@ export function verificationTaskLink(
   return thread?.verificationRun && supportsVerifiedRuns(capabilities)
     ? { detailEnvironmentId: thread.environmentId, workItemId: thread.verificationRun.workItemId }
     : null;
+}
+
+export function matchingApprovedVerificationSpecs(inspection: VerificationInspectProjectResult) {
+  const { repository, approvedSpecs } = inspection;
+  if (!inspection.eligible || !repository || !approvedSpecs) return [];
+  return approvedSpecs
+    .filter(({ spec }) => {
+      const [target] = spec.repositories;
+      return (
+        spec.repositories.length === 1 &&
+        target?.repoKey === repository.repoKey &&
+        target.repoIdentity.kind === repository.repoIdentity.kind &&
+        target.repoIdentity.canonicalId === repository.repoIdentity.canonicalId
+      );
+    })
+    .sort((a, b) => Date.parse(b.approvedAt) - Date.parse(a.approvedAt));
 }
 
 export const verificationStatus = {

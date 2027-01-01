@@ -59,6 +59,9 @@ import {
 } from "../diffs/nativeReviewDiffSurface";
 import { NATIVE_REVIEW_DIFF_CONTENT_WIDTH } from "./nativeReviewDiffAdapter";
 import { useAppearanceCodeSurface } from "../settings/appearance/useAppearanceCodeSurface";
+import { useAtomValue } from "@effect/atom-react";
+import { diffFilesCollapsedAtom } from "../../state/diff-preferences";
+import { useDiffColorOverrides } from "../diffs/useDiffColorOverrides";
 import { useReviewDiffData } from "./useReviewDiffData";
 import { useReviewDiffPrewarming } from "./useReviewDiffPrewarming";
 import { useReviewFileVisibility } from "./reviewFileVisibility";
@@ -359,6 +362,7 @@ const ReviewFileNavigatorRow = function ReviewFileNavigatorRow(props: {
   readonly onSelectFile: (fileId: string | null) => void;
 }) {
   const { file, selected, onSelectFile } = props;
+  const colors = useDiffColorOverrides();
   const handlePress = () => {
     onSelectFile(selected ? null : file.id);
   };
@@ -378,12 +382,18 @@ const ReviewFileNavigatorRow = function ReviewFileNavigatorRow(props: {
       {file.additions > 0 || file.deletions > 0 ? (
         <View className="mt-1 flex-row gap-2">
           {file.additions > 0 ? (
-            <Text className="text-2xs font-t3-bold text-adaptive-emerald-700-300">
+            <Text
+              className="text-2xs font-t3-bold text-adaptive-emerald-700-300"
+              style={colors && { color: colors.addText }}
+            >
               +{formatDiffCount(file.additions)}
             </Text>
           ) : null}
           {file.deletions > 0 ? (
-            <Text className="text-2xs font-t3-bold text-adaptive-rose-700-300">
+            <Text
+              className="text-2xs font-t3-bold text-adaptive-rose-700-300"
+              style={colors && { color: colors.deleteText }}
+            >
               −{formatDiffCount(file.deletions)}
             </Text>
           ) : null}
@@ -609,6 +619,8 @@ export function ReviewSheet(props: ReviewSheetProps) {
   const reviewFiles = parsedDiff.kind === "files" ? parsedDiff.files : [];
   // Hidden files keep their viewed and expanded state for when they are shown again.
   const fileVisibility = useReviewFileVisibility({
+    startsFolded: useAtomValue(diffFilesCollapsedAtom),
+    openedPath: initialFilePath,
     threadKey: reviewCache.threadKey,
     sectionId: selectedSection?.id ?? null,
     files: allFiles,

@@ -98,6 +98,8 @@ export interface ReviewRenderableFile {
   readonly noEOFCRAdditions?: boolean;
   readonly noEOFCRDeletions?: boolean;
   readonly rows: ReadonlyArray<ReviewRenderableRow>;
+  /** Hidden only when drawing; draft indices and excerpts refer to the original rows. */
+  readonly hiddenRowIds?: ReadonlySet<string>;
 }
 
 export type ReviewFilePreviewState =

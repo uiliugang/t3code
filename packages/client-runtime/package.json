@@ -816,6 +816,10 @@
       "types": "./src/state/composerDispatch.ts",
       "default": "./src/state/composerDispatch.ts"
     },
+    "./state/draft-save": {
+      "types": "./src/state/draftSave.ts",
+      "default": "./src/state/draftSave.ts"
+    },
     "./state/context-window": {
       "types": "./src/state/contextWindow.ts",
       "default": "./src/state/contextWindow.ts"

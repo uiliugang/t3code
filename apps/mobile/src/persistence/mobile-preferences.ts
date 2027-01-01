@@ -188,6 +188,9 @@ export interface Preferences {
   readonly messageBookmarksEnabled?: boolean;
   readonly developmentPresetsEnabled?: boolean;
   readonly developmentPresets?: typeof PresetsByOwner.Type;
+  readonly diffIgnoreWhitespace?: boolean;
+  readonly diffFilesCollapsed?: boolean;
+  readonly diffColorScheme?: "red-green" | "blue-orange";
   readonly usageLimitsShowUsed?: boolean;
   readonly mathRenderingEnabled?: boolean;
   readonly apkAutoUpdateEnabled?: boolean;
@@ -335,6 +338,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     messageBookmarksEnabled?: boolean;
     developmentPresetsEnabled?: boolean;
     developmentPresets?: typeof PresetsByOwner.Type;
+    diffIgnoreWhitespace?: boolean;
+    diffFilesCollapsed?: boolean;
+    diffColorScheme?: NonNullable<Preferences["diffColorScheme"]>;
     usageLimitsShowUsed?: boolean;
     mathRenderingEnabled?: boolean;
     apkAutoUpdateEnabled?: boolean;
@@ -503,6 +509,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.developmentPresetsEnabled = parsed.developmentPresetsEnabled;
   if (isPresetCollection(parsed.developmentPresets))
     preferences.developmentPresets = parsed.developmentPresets;
+  if (typeof parsed.diffIgnoreWhitespace === "boolean")
+    preferences.diffIgnoreWhitespace = parsed.diffIgnoreWhitespace;
+  if (typeof parsed.diffFilesCollapsed === "boolean")
+    preferences.diffFilesCollapsed = parsed.diffFilesCollapsed;
+  if (parsed.diffColorScheme === "red-green" || parsed.diffColorScheme === "blue-orange")
+    preferences.diffColorScheme = parsed.diffColorScheme;
   if (typeof parsed.usageLimitsShowUsed === "boolean")
     preferences.usageLimitsShowUsed = parsed.usageLimitsShowUsed;
   if (typeof parsed.mathRenderingEnabled === "boolean")

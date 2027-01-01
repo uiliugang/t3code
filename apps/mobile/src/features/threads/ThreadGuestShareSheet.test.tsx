@@ -1,4 +1,11 @@
-import { EnvironmentId, GuestShareId, ThreadId, type ThreadGuestShare } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  GuestShareCreateError,
+  GuestShareId,
+  ThreadId,
+  type ThreadGuestShare,
+} from "@t3tools/contracts";
+import * as Exit from "effect/Exit";
 import * as DateTime from "effect/DateTime";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -80,6 +87,41 @@ vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => nul
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: () => true }));
 
 import { ThreadGuestShareSheet } from "./ThreadGuestShareSheet";
+
+it("only confirms the displayed HTTPS tunnel and asks again after failover", async () => {
+  const threadId = ThreadId.make("thread");
+  const environmentId = EnvironmentId.make("test");
+  const offer = (availableHttpsTunnel: string) =>
+    Exit.fail(new GuestShareCreateError({ reason: "direct_unavailable", availableHttpsTunnel }));
+  created.command
+    .mockResolvedValueOnce(offer("env.t3.test"))
+    .mockResolvedValueOnce(offer("personal.example.org"));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(() =>
+      root.render(<ThreadGuestShareSheet route={{ params: { environmentId, threadId } }} />),
+    );
+    const click = () => container.querySelector("button")!.click();
+    await act(click);
+    expect(created.command).toHaveBeenCalledExactlyOnceWith({ environmentId, input: { threadId } });
+    expect(container.textContent).toContain("env.t3.test");
+    expect(container.textContent).toContain("without end-to-end encryption");
+    await act(click);
+    expect(created.command).toHaveBeenLastCalledWith({
+      environmentId,
+      input: { threadId, confirmedHttpsTunnel: "env.t3.test" },
+    });
+    expect(created.command).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("personal.example.org");
+    expect(container.textContent).toContain("Create HTTPS link");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+    created.command.mockReset();
+  }
+});
 
 it.each(["expired", "stopped", "redeemed"] as const)(
   "hides a created link after it is %s, while keeping it through projection catch-up",

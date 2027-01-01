@@ -15807,6 +15807,7 @@
   "c00775d498d71156": "Preview access is unavailable for this client.",
   "c014d27805c34e8e": ["assigned ", ["person"]],
   "c01765f188188dcf": "Failed to create pairing URL.",
+  "c0397fa1652367e5": "Storage may be full. Copy your text before you reload or close T3 Code.",
   "c041f453eaaa51e6": "Waiting on your decision above before continuing.",
   "c046472a4d7893f5": "change the update track on that machine",
   "c048b6296e3ff6f9": "waiting",
@@ -16466,6 +16467,12 @@
   "c7b97f0636ba5228": "base directory folder browser path home",
   "c7ba21a985fdc9c2": "Preview: Zoom Out",
   "c7ba48a2a49be332": "Failed to copy guest link to the clipboard.",
+  "b5a47d958dea5dce": [
+    "Guests will connect through ",
+    ["tunnel"],
+    " over HTTPS without end-to-end encryption. The tunnel provider can read the shared conversation."
+  ],
+  "43a270e05b1c5b64": "Create HTTPS link",
   "c7cec4c4386e7d75": "Searching the ACP Registry.",
   "c7d523a8080278d1": "Usage providers",
   "c7dc53543ebb1c74": [
@@ -19600,6 +19607,7 @@
   "eaa3e59bdbab5a0c": "Mo",
   "eab3518a87ea573f": [["name"], " settings"],
   "eab3fd75efb1fbee": "Could not revoke bridge token",
+  "eab743bce3abce63": "Draft not saved",
   "eac65cde738ddd07": "Enable Workflows in Automations settings for this server to start using automated runs.",
   "eacca1311c486942": [["name"], " download"],
   "ead08e66b5cca9e2": [
@@ -20746,6 +20754,8 @@
       }
     ]
   ],
+  "6e59470144096bff": "This message is no longer queued. Copy your changes before discarding the edit.",
+  "b13c63b71d95f74c": "Save or cancel the current edit to edit another message",
   "f938bb483eb3d189": "restarts last",
   "f93922a9de93c2fb": "working",
   "f94319fca2418e41": [

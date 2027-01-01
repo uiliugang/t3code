@@ -6,6 +6,7 @@ import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import { resolveWorkspaceCwd, resolveWorkspaceSummaryBinding } from "@t3tools/contracts";
 import {
   Bot,
+  TriangleAlert,
   Globe2,
   TerminalSquare,
   Files,
@@ -29,7 +30,10 @@ import {
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
-import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
+import {
+  detachedQueuedEditMessage,
+  queuedRunEditBlockedReason,
+} from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
 import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
@@ -3644,6 +3648,21 @@ export default function ChatView(props: ChatViewProps) {
     deriveProviderExtensionStatuses(serverProjection),
   );
   const composerBannerItems = (() => {
+    const editItems: ComposerBannerStackItem[] = queuedRunEdit.detached
+      ? [
+          {
+            id: "detached-queued-edit",
+            variant: "warning",
+            icon: <TriangleAlert aria-hidden />,
+            title: messages(detachedQueuedEditMessage),
+            actions: (
+              <Button size="xs" variant="ghost" onClick={queuedRunEdit.cancelEdit}>
+                {gt`Discard`}
+              </Button>
+            ),
+          },
+        ]
+      : [];
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3712,6 +3731,7 @@ export default function ChatView(props: ChatViewProps) {
       : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
+        ...editItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -3725,6 +3745,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
+      ...editItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -4374,7 +4395,11 @@ export default function ChatView(props: ChatViewProps) {
           editingRunId={queuedRunEdit.editingRunId}
           workspaceMissing={missingWorkspace !== null}
           editBlockedReason={queuedRunEditBlockedReason(
-            { openQuestionCount: pendingUserInputs.length },
+            {
+              openQuestionCount: pendingUserInputs.length,
+              otherEditChanged: queuedRunEdit.hasChanges || queuedRunEdit.isSaving,
+              detached: queuedRunEdit.detached,
+            },
             messages,
           )}
           onEditQueuedRun={queuedRunEdit.beginEdit}
@@ -5394,7 +5419,10 @@ export default function ChatView(props: ChatViewProps) {
                                 sendDisabledReason={
                                   !canOperateThread
                                     ? gt`This connection cannot change threads.`
-                                    : ((missingWorkspace && !queuedRunEdit.isEditing
+                                    : ((queuedRunEdit.detached && pendingUserInputs.length === 0
+                                        ? messages(detachedQueuedEditMessage)
+                                        : null) ??
+                                      (missingWorkspace && !queuedRunEdit.isEditing
                                         ? gt`Workspace folder missing`
                                         : null) ??
                                       threadHandoffSendBlockReason(activeThreadShell, messages) ??

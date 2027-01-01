@@ -6,6 +6,8 @@ import { useLocale, useMessages } from "gt-react-native";
 import { useContext, useLayoutEffect, useMemo, useState } from "react";
 
 import { composerPullRequests } from "../../state/pull-requests";
+import { diffIgnoreWhitespaceAtom } from "../../state/diff-preferences";
+import { withoutWhitespaceChanges } from "../review/reviewWhitespace";
 import { useEnvironmentQuery } from "../../state/query";
 import { usePullToRefresh } from "../../state/use-pull-to-refresh";
 import {
@@ -212,13 +214,18 @@ export function usePullRequestDiff(
   );
   // The server says whether a withheld file can be read alone; GitHub may refuse the whole diff.
   const withheldFilesReadable = pages[0]?.result.withheldFilesReadable === true;
-  const parsed = withWithheldFiles(
+  const loaded = withWithheldFiles(
     pagesParsed,
     loads,
     withheldFilesReadable,
     key,
     messages,
     locale,
+  );
+  const ignoreWhitespace = useAtomValue(diffIgnoreWhitespaceAtom);
+  const parsed = useMemo(
+    () => (ignoreWhitespace ? withoutWhitespaceChanges(loaded) : loaded),
+    [ignoreWhitespace, loaded],
   );
   const patch = useMemo(() => pages.map((page) => page.result.patch).join("\n"), [pages]);
   const nextCursor = pages.at(-1)?.result.nextCursor ?? null;

@@ -1993,6 +1993,7 @@ function UnifiedRequirementBoard({
                 disabled={!canOperate || busy || Boolean(detail.error)}
                 busy={busy}
                 run={run}
+                refresh={detail.refresh}
                 onBack={back}
               />
             ) : (
