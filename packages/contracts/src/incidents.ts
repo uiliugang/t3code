@@ -99,6 +99,7 @@ export const IncidentRound = Schema.Struct({
   report: IncidentReport,
   syncFailed: Schema.Boolean,
   deployment: Schema.NullOr(Schema.Struct({ at: Timestamp, build: IncidentCommit })),
+  pending: Schema.optionalKey(Schema.Literals(["unknown-build", "excluded", "unverified"])),
   observedFrom: Schema.NullOr(Timestamp),
   passedAt: Schema.NullOr(Timestamp),
   gap: Schema.NullOr(Schema.Literals(["coverage", "mixed", "rollback", "unverified"])),

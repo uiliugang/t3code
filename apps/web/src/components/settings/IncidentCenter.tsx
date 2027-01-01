@@ -235,6 +235,11 @@ function Session({
     rollback: gt`Build excludes the fix`,
     unverified: gt`Build or access unverified`,
   };
+  const pending = {
+    "unknown-build": gt`Unknown build`,
+    excluded: gt`Build excludes the fix`,
+    unverified: gt`Build or access unverified`,
+  };
   const prStates = {
     open: gt`Open`,
     closed: gt`Closed without merging`,
@@ -285,7 +290,11 @@ function Session({
           {gt`Deployed build`} · {round.deployment.build} · {time(round.deployment.at)}
         </p>
       )}
-      {round.gap && <p className="text-warning-foreground">{gaps[round.gap]}</p>}
+      {round.pending ? (
+        <p className="text-warning-foreground">{pending[round.pending]}</p>
+      ) : (
+        round.gap && <p className="text-warning-foreground">{gaps[round.gap]}</p>
+      )}
       {round.observedFrom !== null && (
         <p>
           {gt`Observation started`} · {time(round.observedFrom)} · {time(round.passedAt)}
@@ -367,6 +376,11 @@ export function IncidentCenter({
     denied: gt`Access denied`,
     review: gt`Needs verification`,
     started: gt`Repair requested`,
+  };
+  const pending = {
+    "unknown-build": gt`Unknown build`,
+    excluded: gt`Build excludes the fix`,
+    unverified: gt`Build or access unverified`,
   };
   const active = item?.rounds.at(-1);
   const target = data.target;
@@ -559,15 +573,17 @@ export function IncidentCenter({
             const r = i.rounds.at(-1);
             const status = r?.recurrence
               ? gt`Recurred`
-              : r?.gap
-                ? gt`Needs verification`
-                : r?.passedAt
-                  ? gt`Observation passed`
-                  : r?.observedFrom != null
-                    ? gt`Observing`
-                    : r?.report.pr?.state === "merged"
-                      ? gt`Merged, awaiting deployment`
-                      : decisions[i.decision];
+              : r?.report.pr?.state === "merged" && !r.deployment
+                ? gt`Merged, awaiting deployment`
+                : r?.gap
+                  ? gt`Needs verification`
+                  : r?.passedAt
+                    ? gt`Observation passed`
+                    : r?.observedFrom != null
+                      ? gt`Observing`
+                      : r?.report.pr?.state === "merged"
+                        ? gt`Merged, awaiting deployment`
+                        : decisions[i.decision];
             return (
               <div
                 key={i.key}
@@ -581,7 +597,9 @@ export function IncidentCenter({
                     {time(i.first)} – {time(i.last)} · {i.versions.join(", ")}
                   </div>
                   <p>
-                    {status} · {r?.report.pr ? "#" + r.report.pr.number : r?.id}
+                    {status}
+                    {r?.pending ? <> · {pending[r.pending]}</> : null} ·{" "}
+                    {r?.report.pr ? "#" + r.report.pr.number : r?.id}
                   </p>
                 </div>
                 <Button

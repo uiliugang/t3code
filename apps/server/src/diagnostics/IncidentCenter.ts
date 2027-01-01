@@ -32,6 +32,7 @@ import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as IncidentLog from "./IncidentLog.ts";
 import * as IncidentRepair from "./IncidentRepair.ts";
 import {
+  DEFAULT_OBSERVATION_MS,
   IncidentPolicy,
   observe,
   permissions,
@@ -178,7 +179,13 @@ const make = Effect.gen(function* () {
         id,
         row.scopes.filter((s) => !scopes || scopes.includes(s)),
       );
-      return rights ? { ...rights, config: rights.repository ? policy.repair : undefined } : null;
+      return rights
+        ? {
+            ...rights,
+            config: rights.repository ? policy.repair : undefined,
+            observationMs: policy.observationMs ?? DEFAULT_OBSERVATION_MS,
+          }
+        : null;
     },
     Effect.orElseSucceed(() => null),
   );
@@ -391,7 +398,7 @@ const make = Effect.gen(function* () {
             yield* repair.invoke(config, { environment, key: item.key, round, action: "status" }),
           );
     const pr = current.report.pr;
-    if (pr?.state !== "merged" || !pr.merge || current.recurrence) return latest(item, current);
+    if (pr?.state !== "merged" || current.recurrence) return latest(item, current);
     // A merge receipt can arrive after the first failure on the new build.
     const sinceDeployment =
       !current.deployment && startedAt >= (pr.mergedAt ?? Infinity)
@@ -405,7 +412,7 @@ const make = Effect.gen(function* () {
     const builds = new Set([runtime, ...sinceDeployment.map((e) => e.build)]);
     const contains = new Map<string, boolean | null>();
     for (const build of builds) {
-      if (build) contains.set(build, yield* repair.contains(config, pr.merge, build));
+      if (build && pr.merge) contains.set(build, yield* repair.contains(config, pr.merge, build));
     }
     return latest(
       item,
@@ -416,7 +423,13 @@ const make = Effect.gen(function* () {
         contains,
         events: sinceDeployment,
         now: scan.until,
-        completeFrom: scan.status === "complete" ? scan.from : null,
+        completeFrom:
+          scan.status === "complete"
+            ? scan.from
+            : scan.status === "restart" && startedAt <= scan.until
+              ? startedAt
+              : null,
+        windowMs: rights.observationMs,
       }),
     );
   });
@@ -439,7 +452,7 @@ const make = Effect.gen(function* () {
       until: now,
       manual,
       status:
-        missed || rows.length > 1000 || now < from || now - from > interval * 2
+        missed || rows.length > 1000 || now < from || now - Math.max(startedAt, from) > interval * 2
           ? "partial"
           : from < startedAt
             ? "restart"

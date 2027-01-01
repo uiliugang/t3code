@@ -384,3 +384,337 @@ it("requires a merged ancestor in this runtime and continuous coverage, excludes
     ids: ["11", "12"],
   });
 });
+
+it("keeps merged repairs pending until the running build contains the merge and uses the configured observation window", () => {
+  const merge = "c".repeat(40);
+  const build = "b".repeat(40);
+  const unknown = "e".repeat(40);
+  const prior: IncidentRound = {
+    target,
+    id: "round",
+    author: manager.sessionId,
+    started: 0,
+    report: {
+      ...report,
+      session: "completed",
+      pr: { number: 1, state: "merged", mergedAt: 5, merge },
+    },
+    syncFailed: false,
+    matches: 3,
+    rule: null,
+    observedFrom: null,
+    passedAt: null,
+    gap: null,
+    deployment: null,
+    recurrence: null,
+  };
+  const start = 10;
+  const hour = 3_600_000;
+  const proof = {
+    runtime: build,
+    startedAt: start,
+    now: start + hour,
+    completeFrom: start,
+    single: true,
+    events: [],
+    contains: new Map<string, boolean | null>([
+      [build, true],
+      [target.base, false],
+      [unknown, null],
+    ]),
+    windowMs: hour,
+  };
+  expect(
+    observe(
+      {
+        ...prior,
+        report: { ...prior.report, pr: { number: 1, state: "merged", mergedAt: 5, merge: null } },
+      },
+      proof,
+    ),
+  ).toMatchObject({
+    deployment: null,
+    gap: "unverified",
+    pending: "unverified",
+    observedFrom: null,
+    passedAt: null,
+  });
+  expect(observe(prior, { ...proof, runtime: target.base })).toMatchObject({
+    deployment: null,
+    gap: null,
+    pending: "excluded",
+    observedFrom: null,
+    passedAt: null,
+  });
+  expect(observe(prior, { ...proof, runtime: unknown })).toMatchObject({
+    deployment: null,
+    gap: "unverified",
+    pending: "unverified",
+  });
+  expect(observe(prior, { ...proof, runtime: null })).toMatchObject({
+    deployment: null,
+    gap: "unverified",
+    pending: "unknown-build",
+  });
+  const deployed = observe(prior, { ...proof, now: start });
+  expect(deployed).toMatchObject({
+    deployment: { at: start, build },
+    gap: null,
+    observedFrom: start,
+    passedAt: null,
+  });
+  expect("pending" in deployed).toBe(false);
+  expect(observe(deployed, { ...proof, now: start + hour - 1 }).passedAt).toBeNull();
+  const passed = observe(deployed, { ...proof, now: start + hour });
+  expect(passed.passedAt).toBe(start + hour);
+  const oldEvent = {
+    id: "old",
+    at: start + 600_000,
+    site: rule.site,
+    version: "1",
+    build: target.base,
+    trace: null,
+  };
+  expect(observe(passed, { ...proof, now: start + hour + 1, events: [oldEvent] })).toMatchObject({
+    gap: "mixed",
+    observedFrom: null,
+    passedAt: null,
+  });
+  expect(
+    observe(passed, { ...proof, now: start + hour + 1, events: [{ ...oldEvent, build: null }] }),
+  ).toMatchObject({ gap: "unverified", observedFrom: null, passedAt: null });
+  expect(observe(passed, { ...proof, now: start + hour + 1, runtime: target.base })).toMatchObject({
+    deployment: { at: start, build },
+    gap: "rollback",
+    observedFrom: null,
+    passedAt: null,
+  });
+  expect(observe(passed, { ...proof, single: false })).toMatchObject({
+    gap: "mixed",
+    passedAt: null,
+  });
+  const lateOld = { ...oldEvent, id: "late-old", at: start - 1 };
+  expect(observe(passed, { ...proof, now: start + hour + 1, events: [lateOld] })).toEqual(passed);
+  const recurrence = { ...oldEvent, id: "recurrence", at: start + 600_000, build };
+  expect(observe(deployed, { ...proof, now: start + 700_000, events: [recurrence] })).toMatchObject(
+    {
+      deployment: { at: start, build },
+      observedFrom: start,
+      passedAt: null,
+      recurrence: { id: "recurrence", at: start + 600_000, build },
+    },
+  );
+  expect(
+    observe(passed, { ...proof, now: start + hour + 1000, events: [recurrence] }),
+  ).toMatchObject({
+    observedFrom: start,
+    passedAt: start + hour,
+    recurrence: { id: "recurrence", at: start + 600_000, build },
+  });
+  const current = { ...rule, enabledAt: 0, id: "1", author: manager.sessionId, recurrence: true };
+  expect(
+    ruleWindow(current, [recurrence, { ...recurrence, id: "next", at: recurrence.at + 1 }], {
+      ...passed,
+      recurrence,
+    }),
+  ).toMatchObject({ ids: ["recurrence", "next"] });
+});
+
+it.effect(
+  "restarts observation at the confirmed build, honors the configured observation window and keeps late old-build evidence out of the result",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const file = dir + "/policy.json";
+      const sessions = yield* AuthSessions.AuthSessionRepository;
+      yield* sessions.create({
+        ...manager,
+        subject: "paired",
+        method: "bearer-access-token",
+        issuedAt: yield* DateTime.now,
+        expiresAt: DateTime.add(yield* DateTime.now, { days: 2 }),
+        client: {
+          deviceType: "desktop",
+          ipAddress: null,
+          label: null,
+          userAgent: null,
+          os: null,
+          browser: null,
+        },
+      });
+      const build = "b".repeat(40);
+      const merge = "c".repeat(40);
+      const policy = {
+        environment,
+        observationMs: 3_600_000,
+        grants: [
+          {
+            session: manager.sessionId,
+            manage: true,
+            repository: true,
+            repair: true,
+            pullRequests: true,
+          },
+        ],
+        repair: { target, runner: "/approved/broker", checkout: "/approved/t3" },
+      };
+      yield* fs.writeFileString(file, yield* encode(policy));
+      const result = (code: number, stdout: string) => ({
+        code: ChildProcessSpawner.ExitCode(code),
+        stdout,
+        stderr: "",
+        timedOut: false,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        stdoutInvalidUtf8: false,
+        stderrInvalidUtf8: false,
+      });
+      const layerFor = (runtime: string) =>
+        IncidentCenter.layer.pipe(
+          Layer.provide(ServerConfig.layerTest(dir, dir)),
+          Layer.provide(
+            Layer.succeed(HostProcess.Environment, {
+              T3CODE_INCIDENT_POLICY: file,
+              T3CODE_INCIDENT_BUILD: runtime,
+              T3CODE_INCIDENT_SINGLE_INSTANCE: "1",
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+              getEnvironmentId: Effect.succeed(environment),
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: (input) => {
+                if (input.command === "git") {
+                  if (input.args.includes("remote")) {
+                    return Effect.sync(() => result(0, target.repository));
+                  }
+                  if (input.args.includes("rev-parse")) {
+                    return Effect.sync(() => result(0, target.base));
+                  }
+                  if (input.args.includes("--is-ancestor")) {
+                    return Effect.sync(() => result(input.args.at(-1) === build ? 0 : 1, ""));
+                  }
+                  return Effect.sync(() => result(0, ""));
+                }
+                const stdin = input.stdin ?? "";
+                if (input.args[0] === "start") {
+                  const field = (name: string) =>
+                    new RegExp(`"${name}":"([^"]+)"`).exec(stdin)?.[1] ?? "";
+                  return Clock.currentTimeMillis.pipe(
+                    Effect.map((now) =>
+                      result(
+                        0,
+                        JSON.stringify({
+                          environment: field("environment"),
+                          incident: field("incident"),
+                          session: field("session"),
+                          target,
+                          report: {
+                            session: "completed",
+                            tests: "passed",
+                            revision: null,
+                            pr: { number: 1, state: "merged", mergedAt: now, merge },
+                          },
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                return Effect.sync(() => result(0, ""));
+              },
+            }),
+          ),
+        );
+      yield* Effect.gen(function* () {
+        const center = yield* IncidentCenter.IncidentCenter;
+        const roundOf = (key: string) =>
+          center
+            .read(manager, { session: manager.sessionId, key })
+            .pipe(
+              Effect.map((snapshot) => snapshot?.incidents.find((i) => i.key === key)?.rounds[0]),
+            );
+        yield* center.change(manager, { type: "toggle", enabled: true });
+        yield* IncidentLog.record(site).pipe(Effect.withSpan("timer"));
+        yield* center.change(manager, { type: "scan" });
+        yield* center.change(manager, manual);
+        yield* center.change(manager, { type: "scan" });
+        expect(yield* roundOf(site)).toMatchObject({
+          deployment: null,
+          pending: "excluded",
+          gap: null,
+          observedFrom: null,
+          passedAt: null,
+        });
+      }).pipe(Effect.provide(layerFor(target.base)));
+      const switchedAt = yield* Clock.currentTimeMillis;
+      yield* TestClock.adjust("15 minutes");
+      yield* Effect.gen(function* () {
+        const center = yield* IncidentCenter.IncidentCenter;
+        const sql = yield* SqlClient.SqlClient;
+        const roundOf = (key: string) =>
+          center
+            .read(manager, { session: manager.sessionId, key })
+            .pipe(
+              Effect.map((snapshot) => snapshot?.incidents.find((i) => i.key === key)?.rounds[0]),
+            );
+        yield* center.change(manager, { type: "scan" });
+        const started = yield* roundOf(site);
+        expect(started).toMatchObject({
+          deployment: { at: switchedAt + 15 * 60_000, build },
+          gap: null,
+          observedFrom: switchedAt + 15 * 60_000,
+          passedAt: null,
+        });
+        expect(started?.pending).toBeUndefined();
+        for (let i = 0; i < 3; i++) {
+          yield* TestClock.adjust("15 minutes");
+          yield* center.change(manager, { type: "scan" });
+          expect((yield* roundOf(site))?.passedAt).toBeNull();
+        }
+        yield* TestClock.adjust("15 minutes");
+        yield* center.change(manager, { type: "scan" });
+        const passedAt = switchedAt + 75 * 60_000;
+        expect(yield* roundOf(site)).toMatchObject({
+          observedFrom: switchedAt + 15 * 60_000,
+          passedAt,
+        });
+        const insert = (id: string, at: number, eventBuild: string) =>
+          Effect.gen(function* () {
+            const event = { id, at, site, version: "1", build: eventBuild, trace: null };
+            yield* sql`INSERT INTO developer_runtime_log(environment,id,incident,occurred,event) VALUES(${environment},${id},${site},${at},${yield* encode(event).pipe(Effect.orDie)})`;
+          });
+        const oldAt = switchedAt + 10 * 60_000;
+        yield* insert("late-old", oldAt, target.base);
+        yield* center.change(manager, { type: "scan" });
+        yield* center.change(manager, { type: "scan" });
+        const afterOld = yield* roundOf(site);
+        expect(afterOld).toMatchObject({ passedAt, recurrence: null });
+        expect(afterOld?.recurrence).toBeNull();
+        const recentAt = switchedAt + 20 * 60_000;
+        yield* insert("late-v2", recentAt, build);
+        yield* center.change(manager, { type: "scan" });
+        const recurred = yield* roundOf(site);
+        expect(recurred).toMatchObject({
+          deployment: { at: switchedAt + 15 * 60_000, build },
+          observedFrom: switchedAt + 15 * 60_000,
+          passedAt,
+          recurrence: { id: "late-v2", at: recentAt, build },
+        });
+        const [row] = yield* sql<{ count: number }>`
+          SELECT json_extract(state,'$.incidents[0].count') AS count
+          FROM developer_incident_state WHERE environment=${environment}`;
+        expect(row?.count).toBe(3);
+      }).pipe(Effect.provide(layerFor(build)));
+    }).pipe(
+      Effect.provide(
+        AuthSessions.layer.pipe(
+          Layer.provideMerge(Sqlite.layerMemory),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);

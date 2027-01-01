@@ -18,6 +18,9 @@ import * as Schema from "effect/Schema";
 
 export const IncidentPolicy = Schema.Struct({
   environment: Schema.String,
+  observationMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: 7 * 86_400_000 })),
+  ),
   grants: Schema.Array(
     Schema.Struct({
       session: AuthSessionId,
@@ -46,6 +49,7 @@ export const IncidentPolicy = Schema.Struct({
 });
 export type IncidentPolicy = typeof IncidentPolicy.Type;
 export type RepairConfig = NonNullable<IncidentPolicy["repair"]>;
+export const DEFAULT_OBSERVATION_MS = 86_400_000;
 
 export function permissions(
   policy: IncidentPolicy,
@@ -106,6 +110,12 @@ export function ruleWindow(
   };
 }
 
+function withoutPending(round: IncidentRound): IncidentRound {
+  if (round.pending === undefined) return round;
+  const { pending: _pending, ...rest } = round;
+  return rest;
+}
+
 export function observe(
   round: IncidentRound,
   input: {
@@ -116,33 +126,64 @@ export function observe(
     single: boolean;
     events: readonly IncidentEvent[];
     contains: ReadonlyMap<string, boolean | null>;
+    windowMs?: number;
   },
 ): IncidentRound {
   const pr = round.report.pr;
-  if (pr?.state !== "merged" || !pr.merge || pr.mergedAt === null || round.recurrence) return round;
+  if (pr?.state !== "merged") return round;
+  if (!pr.merge || pr.mergedAt === null) {
+    if (round.recurrence) return round;
+    return {
+      ...round,
+      gap: round.gap ?? "unverified",
+      observedFrom: null,
+      passedAt: null,
+      pending: "unverified",
+    };
+  }
+  if (round.recurrence) return round;
   const { runtime, startedAt, now, contains, single, completeFrom } = input;
-  const included = runtime ? contains.get(runtime) : null;
-  const eligible = included && startedAt >= pr.mergedAt && startedAt <= now;
+  const windowMs = input.windowMs ?? DEFAULT_OBSERVATION_MS;
+  const included = runtime ? (contains.get(runtime) ?? null) : null;
+  const eligible = included === true && startedAt >= pr.mergedAt && startedAt <= now;
   const deployment =
-    round.deployment ?? (runtime && eligible ? { build: runtime, at: startedAt } : null);
-  const events = deployment ? input.events.filter((e) => e.at >= deployment.at && e.at <= now) : [];
-  const recurrence = events.find((e) => e.build && contains.get(e.build)) ?? null;
-  if (recurrence) return { ...round, deployment, recurrence };
+    round.deployment ?? (eligible && runtime ? { build: runtime, at: startedAt } : null);
+  if (!deployment) {
+    const pending =
+      runtime === null ? "unknown-build" : included === false ? "excluded" : "unverified";
+    return {
+      ...round,
+      deployment: null,
+      gap: pending === "excluded" ? null : "unverified",
+      observedFrom: null,
+      passedAt: null,
+      pending,
+    };
+  }
+  const events = input.events.filter((e) => e.at >= deployment.at && e.at <= now);
+  const recurrence = events.find((e) => e.build && contains.get(e.build) === true) ?? null;
+  if (recurrence) return { ...withoutPending(round), deployment, recurrence };
   const gap = !single
     ? "mixed"
     : included === false
       ? "rollback"
       : !eligible || events.some((e) => !e.build || contains.get(e.build) == null)
         ? "unverified"
-        : events.some((e) => e.build && !contains.get(e.build))
+        : events.some((e) => e.build && contains.get(e.build) === false)
           ? "mixed"
           : completeFrom === null
             ? "coverage"
             : null;
-  if (!deployment || gap || completeFrom === null) {
-    return { ...round, deployment, gap, observedFrom: null, passedAt: null };
+  if (gap || completeFrom === null) {
+    return {
+      ...withoutPending(round),
+      deployment,
+      gap: gap ?? "coverage",
+      observedFrom: null,
+      passedAt: null,
+    };
   }
   const observedFrom = Math.max(deployment.at, startedAt, round.observedFrom ?? completeFrom);
-  const passedAt = now - observedFrom >= 86_400_000 ? (round.passedAt ?? now) : null;
-  return { ...round, deployment, observedFrom, passedAt, gap: null };
+  const passedAt = now - observedFrom >= windowMs ? (round.passedAt ?? now) : null;
+  return { ...withoutPending(round), deployment, observedFrom, passedAt, gap: null };
 }
