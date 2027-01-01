@@ -466,11 +466,21 @@ interface RememberedPrLookupValue {
   readonly value: string | null;
 }
 
+interface PrefetchedPrLookupReads {
+  readonly stateScope: string;
+  readonly epoch: number;
+  readonly providerQuerySeq: number;
+  readonly branchRef: string | null;
+  readonly remoteUrls: Map<string, RememberedPrLookupValue> | undefined;
+}
+
 // Inherited by fibers forked inside one lookup (including prLookupCache loaders), so it is
 // closed and cleared when the lookup ends and bypassed if invalidateStatus bumps the epoch.
 interface SharedPrLookupGitReads {
   open: boolean;
   queriedProvider: boolean;
+  // A prLookupCache hit also sets queriedProvider; only a host call in this scope sets this.
+  providerQueriedInScope: boolean;
   readonly freshGitState: boolean;
   readonly useRememberedGitState: boolean;
   readonly cwd: string;
@@ -479,6 +489,9 @@ interface SharedPrLookupGitReads {
   remotes: ReadonlyArray<string> | undefined;
   readonly configValues: Map<string, RememberedPrLookupValue>;
   readonly remoteUrls: Map<string, RememberedPrLookupValue>;
+  // Remote URLs read fresh for this confirmation, reusable until this scope calls the host.
+  readonly prefetchedRemoteUrls: Map<string, RememberedPrLookupValue> | undefined;
+  readonly prefetchedProviderQuerySeq: number | undefined;
   readonly remoteTrackingRemotesByBranch: Map<string, ReadonlyArray<string>>;
   readonly targetsRemotes: Map<string, boolean>;
 }
@@ -521,6 +534,27 @@ function findBranchRemoteConfigValue(stdout: string, key: string): string | null
     value = trimmed.length > 0 ? trimmed : null;
   }
   return value;
+}
+
+const REMOTE_URL_CONFIG_KEY_PATTERN = /^remote\.(.+)\.url$/;
+
+function parseRemoteUrlsByRemote(stdout: string): Map<string, Array<string>> {
+  const urlsByRemote = new Map<string, Array<string>>();
+  for (const entry of stdout.split("\0")) {
+    if (entry.length === 0) continue;
+    const newlineIndex = entry.indexOf("\n");
+    const key = newlineIndex === -1 ? entry : entry.slice(0, newlineIndex);
+    const remoteName = REMOTE_URL_CONFIG_KEY_PATTERN.exec(key)?.[1];
+    if (remoteName === undefined) continue;
+    const value = newlineIndex === -1 ? "" : entry.slice(newlineIndex + 1);
+    const urls = urlsByRemote.get(remoteName);
+    if (urls === undefined) {
+      urlsByRemote.set(remoteName, [value]);
+    } else {
+      urls.push(value);
+    }
+  }
+  return urlsByRemote;
 }
 
 function findRefLine(raw: string, refName: string): string | null {
@@ -2248,22 +2282,39 @@ export const make = Effect.gen(function* () {
   const openPrLookupGitReads = <A, E, R>(
     effect: Effect.Effect<A, E, R>,
     cwd: string,
-    handoff: Pick<SharedPrLookupGitReads, "configValues" | "remoteUrls"> | undefined,
+    handoff:
+      | (Pick<SharedPrLookupGitReads, "configValues" | "remoteUrls"> & {
+          readonly prefetched?: Pick<
+            PrefetchedPrLookupReads,
+            "stateScope" | "epoch" | "providerQuerySeq" | "remoteUrls"
+          >;
+        })
+      | undefined,
     freshGitState = false,
     useRememberedGitState = false,
   ) =>
     Effect.flatMap(resolvePrLookupStateScopeUncached(cwd), (stateScope) => {
+      const epoch = prLookupEpoch(cwd, stateScope);
+      const effectiveHandoff =
+        handoff?.prefetched !== undefined &&
+        (handoff.prefetched.stateScope !== stateScope || handoff.prefetched.epoch !== epoch)
+          ? undefined
+          : handoff;
+      const prefetched = effectiveHandoff?.prefetched;
       const shared: SharedPrLookupGitReads = {
         open: true,
         queriedProvider: false,
+        providerQueriedInScope: false,
         freshGitState,
         useRememberedGitState,
         cwd,
         stateScope,
-        epoch: prLookupEpoch(cwd, stateScope),
+        epoch,
         remotes: undefined,
-        configValues: handoff?.configValues ?? new Map(),
-        remoteUrls: handoff?.remoteUrls ?? new Map(),
+        configValues: effectiveHandoff?.configValues ?? new Map(),
+        remoteUrls: effectiveHandoff?.remoteUrls ?? new Map(),
+        prefetchedRemoteUrls: prefetched?.remoteUrls,
+        prefetchedProviderQuerySeq: prefetched?.providerQuerySeq,
         remoteTrackingRemotesByBranch: new Map(),
         targetsRemotes: new Map(),
       };
@@ -2273,9 +2324,11 @@ export const make = Effect.gen(function* () {
           Effect.sync(() => {
             shared.open = false;
             shared.queriedProvider = false;
+            shared.providerQueriedInScope = false;
             shared.remotes = undefined;
             shared.configValues.clear();
             shared.remoteUrls.clear();
+            shared.prefetchedRemoteUrls?.clear();
             shared.remoteTrackingRemotesByBranch.clear();
             shared.targetsRemotes.clear();
           }),
@@ -2837,6 +2890,7 @@ export const make = Effect.gen(function* () {
       }),
     );
   const freshUnpublishedEntriesByReads = new WeakMap<object, WeakSet<object>>();
+  let nextPrLookupProviderQuerySeq = 0;
   const prLookupCache = yield* Cache.makeWith(
     (key: string) => {
       const [
@@ -2877,6 +2931,7 @@ export const make = Effect.gen(function* () {
               headContext,
               headSha: null as string | null,
               queriedProvider: false,
+              providerQuerySeq: 0,
               unpublished: false,
               ttlMs: undefined,
               stale: false,
@@ -2893,6 +2948,7 @@ export const make = Effect.gen(function* () {
               headContext,
               headSha: null as string | null,
               queriedProvider: false,
+              providerQuerySeq: 0,
               unpublished: true,
               ttlMs: undefined,
               stale: false,
@@ -2911,12 +2967,14 @@ export const make = Effect.gen(function* () {
           const shared = yield* prLookupGitReads;
           if (isActivePrLookupGitReads(shared, cwd)) {
             shared.queriedProvider = true;
+            shared.providerQueriedInScope = true;
           }
           const { latest, headSha, ttlMs, stale } = yield* findLatestPrForHeadContextWithTtl(
             cwd,
             headContext,
             details.defaultBranch,
           );
+          const providerQuerySeq = ++nextPrLookupProviderQuerySeq;
           if (latest !== null && !stale) yield* noteLookupState(latest);
           if (!stale) yield* trackBranchKeys(headContext.headBranch);
           return {
@@ -2924,6 +2982,7 @@ export const make = Effect.gen(function* () {
             headContext,
             headSha,
             queriedProvider: true,
+            providerQuerySeq,
             unpublished: false,
             ttlMs,
             stale,
@@ -2960,19 +3019,29 @@ export const make = Effect.gen(function* () {
   );
   const getPrLookup = (key: string) =>
     detachStackFrame(
-      Cache.get(prLookupCache, key).pipe(
-        Effect.tap((entry) =>
-          entry.queriedProvider
-            ? Effect.flatMap(prLookupGitReads, (shared) =>
-                Effect.sync(() => {
-                  if (shared !== null && isActivePrLookupGitReads(shared, shared.cwd)) {
-                    shared.queriedProvider = true;
-                  }
-                }),
-              )
-            : Effect.void,
-        ),
-      ),
+      Effect.suspend(() => {
+        const beforeSeq = nextPrLookupProviderQuerySeq;
+        return Cache.get(prLookupCache, key).pipe(
+          Effect.tap((entry) =>
+            entry.queriedProvider
+              ? Effect.flatMap(prLookupGitReads, (shared) =>
+                  Effect.sync(() => {
+                    if (shared !== null && isActivePrLookupGitReads(shared, shared.cwd)) {
+                      shared.queriedProvider = true;
+                      if (
+                        entry.providerQuerySeq > beforeSeq ||
+                        (shared.prefetchedProviderQuerySeq !== undefined &&
+                          entry.providerQuerySeq > shared.prefetchedProviderQuerySeq)
+                      ) {
+                        shared.providerQueriedInScope = true;
+                      }
+                    }
+                  }),
+                )
+              : Effect.void,
+          ),
+        );
+      }),
     );
   const commitPullRequestRemoteRefsCache = yield* Cache.makeWith(
     (key: string) =>
@@ -3524,6 +3593,7 @@ export const make = Effect.gen(function* () {
       const reads: SharedPrLookupGitReads = {
         open: true,
         queriedProvider: false,
+        providerQueriedInScope: false,
         freshGitState: false,
         useRememberedGitState: false,
         cwd,
@@ -3532,6 +3602,8 @@ export const make = Effect.gen(function* () {
         remotes: undefined,
         configValues: new Map(),
         remoteUrls: new Map(),
+        prefetchedRemoteUrls: undefined,
+        prefetchedProviderQuerySeq: undefined,
         remoteTrackingRemotesByBranch: new Map(),
         targetsRemotes: new Map(),
       };
@@ -5858,7 +5930,13 @@ export const make = Effect.gen(function* () {
               `remoteUrl\u0000${remoteName}`,
               fresh,
               readRemoteUrl(cwd, remoteName),
-              () => (canReuseMemo(shared) ? shared.remoteUrls.get(remoteName) : undefined),
+              () => {
+                if (shared === null || !isActivePrLookupGitReads(shared, cwd)) return undefined;
+                if (!shared.queriedProvider) return shared.remoteUrls.get(remoteName);
+                return shared.providerQueriedInScope
+                  ? undefined
+                  : shared.prefetchedRemoteUrls?.get(remoteName);
+              },
             ),
           ).pipe(
             Effect.orElseSucceed(() => null),
@@ -5934,36 +6012,71 @@ export const make = Effect.gen(function* () {
     const line = findRefLine(allLocalBranchRefs, refName);
     return line === null ? "" : `${line}\n`;
   });
-  const readSettledPrLookupFingerprint = (cacheCwd: string, branch: string) =>
-    Effect.all(
+  const readSettledPrLookupFingerprint = Effect.fnUntraced(function* (
+    cacheCwd: string,
+    branch: string,
+  ) {
+    const stateScope = yield* resolvePrLookupStateScope(cacheCwd);
+    const epoch = prLookupEpoch(cacheCwd, stateScope);
+    const providerQuerySeq = nextPrLookupProviderQuerySeq;
+    const remoteUrlsReadAtMs = yield* Clock.currentTimeMillis;
+    const [branchRef, remoteUrls] = yield* Effect.all(
       [
         readPrLookupBranchRef(cacheCwd, branch, true),
-        gitCore
-          .execute({
-            operation: "GitManager.branchPullRequest.remoteUrls",
-            cwd: cacheCwd,
-            args: ["config", "--get-regexp", "^remote\\..*\\.url$"],
-            allowNonZeroExit: true,
-            routine: true,
-          })
-          .pipe(Effect.map((result) => result.stdout)),
+        gitCore.execute({
+          operation: "GitManager.branchPullRequest.remoteUrls",
+          cwd: cacheCwd,
+          args: ["config", "-z", "--get-regexp", "^remote\\..*\\.url$"],
+          allowNonZeroExit: true,
+          routine: true,
+        }),
       ],
       { concurrency: "unbounded" },
-    ).pipe(Effect.map((parts) => parts.join("\u0000")));
+    );
+    return {
+      fingerprint: [branchRef, remoteUrls.stdout].join("\u0000"),
+      branchRef,
+      remoteUrlsOutput: remoteUrls.stdout,
+      remoteUrlsOk: remoteUrls.exitCode <= 1 && !remoteUrls.stdoutTruncated,
+      remoteUrlsReadAtMs,
+      stateScope,
+      epoch,
+      providerQuerySeq,
+    };
+  });
   // A fresh identity check, which confirms terminal results, must read git itself.
   const withBranchPullRequestGitReads = <A, E, R>(
     effect: Effect.Effect<A, E, R>,
     cacheCwd: string,
     _branch: string,
-    options: { readonly freshGitState: boolean; readonly refresh?: boolean },
+    options: {
+      readonly freshGitState: boolean;
+      readonly refresh?: boolean;
+      readonly prefetched?: PrefetchedPrLookupReads | undefined;
+    },
   ) => {
     const withBypass = <X, Y, Z>(inner: Effect.Effect<X, Y, Z>) =>
       options.refresh === true
         ? Effect.provideService(inner, bypassBranchPullRequestCache, true)
         : inner;
-    return options.freshGitState
-      ? withPrLookupGitReads(withBypass(effect), cacheCwd, true)
-      : withRecentLocalStatusGitReads(withBypass(effect), cacheCwd, true);
+    if (!options.freshGitState) {
+      return withRecentLocalStatusGitReads(withBypass(effect), cacheCwd, true);
+    }
+    const prefetched = options.prefetched;
+    const handoff =
+      prefetched === undefined
+        ? undefined
+        : {
+            configValues: new Map<string, RememberedPrLookupValue>(),
+            remoteUrls: prefetched.remoteUrls ?? new Map<string, RememberedPrLookupValue>(),
+            prefetched: {
+              stateScope: prefetched.stateScope,
+              epoch: prefetched.epoch,
+              providerQuerySeq: prefetched.providerQuerySeq,
+              remoteUrls: prefetched.remoteUrls,
+            },
+          };
+    return openPrLookupGitReads(withBypass(effect), cacheCwd, handoff, true);
   };
   const lookupBranchPullRequest = Effect.fn("lookupBranchPullRequest", {
     attributes: routineSpan,
@@ -5975,6 +6088,7 @@ export const make = Effect.gen(function* () {
       readonly retryFailure?: boolean | undefined;
       readonly freshGitState: boolean;
       readonly includeHeadRepository?: boolean | undefined;
+      readonly prefetched?: PrefetchedPrLookupReads | undefined;
     },
   ) {
     const remember = <E>(key: string, read: Effect.Effect<string | null, E>) =>
@@ -5989,97 +6103,120 @@ export const make = Effect.gen(function* () {
     const remoteNames = parseRemoteNames(remotes ?? "");
     const [firstRemoteName] = remoteNames;
     if (firstRemoteName === undefined) return null;
-    const branchRef = yield* readPrLookupBranchRef(cacheCwd, branch, options.freshGitState);
-    const expectedRefName = `refs/heads/${branch}`;
-    const exactBranch = (branchRef ?? "")
-      .split("\n")
-      .find((line) => line.split("\u0000", 1)[0] === expectedRefName);
-    const [
-      refName = "",
-      savedUpstream = "",
-      savedRemoteName = "",
-      savedRemoteRef = "",
-      localBranchOid = "",
-    ] = exactBranch?.split("\u0000") ?? [];
-    const localBranchExists = refName.length > 0;
-    let upstreamRef: string | null = null;
-    let remoteName: string | null = null;
-    let remoteTrackingOid = "";
-    if (savedUpstream.length > 0) {
-      if (savedRemoteName.length === 0 || savedRemoteRef.length === 0) {
-        return yield* new GitManagerError({
-          operation: "branchPullRequest",
-          cwd: cacheCwd,
-          detail: `Saved upstream for ${branch} is incomplete.`,
-        });
-      }
-      remoteName = publishedRemoteName(savedRemoteName);
-      if (remoteName !== null) {
-        const upstreamBranch = savedRemoteRef.replace(/^refs\/heads\//, "");
-        upstreamRef = `${remoteName}/${upstreamBranch}`;
-      }
-    } else if (!localBranchExists) {
-      const allRemoteTrackingRefOids = yield* readAllRemoteTrackingRefOids(
-        cacheCwd,
-        options.freshGitState,
-      );
-      let matchingRemoteNames: ReadonlyArray<string>;
-      let fallbackTrackingOid = "";
-      if (allRemoteTrackingRefOids !== null) {
-        matchingRemoteNames =
-          allRemoteTrackingRefOids.length === 0
-            ? []
-            : remoteNames.filter(
-                (candidate) =>
-                  findRefOid(allRemoteTrackingRefOids, `refs/remotes/${candidate}/${branch}`) !==
-                  undefined,
-              );
-      } else {
-        const trackingRemotes = yield* remember(
-          `trackingRemotes\u0000${branch}`,
-          trackingRemotesForBranch(cacheCwd, remoteNames, branch, {
-            operation: "GitManager.branchPullRequest.remoteTrackingRefs",
-            routine: true,
-          }).pipe(
-            Effect.map((entries) =>
-              entries.map((entry) => `${entry.name}\u0000${entry.oid}`).join("\n"),
-            ),
-          ),
+    const defaultRemoteName = remoteNames.includes("origin") ? "origin" : firstRemoteName;
+    const readBranchIdentity = Effect.gen(function* () {
+      const shared = yield* prLookupGitReads;
+      const prefetchedBranchRef =
+        options.prefetched !== undefined &&
+        isActivePrLookupGitReads(shared, cacheCwd) &&
+        shared.stateScope === options.prefetched.stateScope &&
+        shared.epoch === options.prefetched.epoch
+          ? options.prefetched.branchRef
+          : undefined;
+      const branchRef =
+        prefetchedBranchRef !== undefined
+          ? prefetchedBranchRef
+          : yield* readPrLookupBranchRef(cacheCwd, branch, options.freshGitState);
+      const expectedRefName = `refs/heads/${branch}`;
+      const exactBranch = (branchRef ?? "")
+        .split("\n")
+        .find((line) => line.split("\u0000", 1)[0] === expectedRefName);
+      const [
+        refName = "",
+        savedUpstream = "",
+        savedRemoteName = "",
+        savedRemoteRef = "",
+        localBranchOid = "",
+      ] = exactBranch?.split("\u0000") ?? [];
+      const localBranchExists = refName.length > 0;
+      let upstreamRef: string | null = null;
+      let remoteName: string | null = null;
+      let remoteTrackingOid = "";
+      if (savedUpstream.length > 0) {
+        if (savedRemoteName.length === 0 || savedRemoteRef.length === 0) {
+          return yield* new GitManagerError({
+            operation: "branchPullRequest",
+            cwd: cacheCwd,
+            detail: `Saved upstream for ${branch} is incomplete.`,
+          });
+        }
+        remoteName = publishedRemoteName(savedRemoteName);
+        if (remoteName !== null) {
+          const upstreamBranch = savedRemoteRef.replace(/^refs\/heads\//, "");
+          upstreamRef = `${remoteName}/${upstreamBranch}`;
+        }
+      } else if (!localBranchExists) {
+        const allRemoteTrackingRefOids = yield* readAllRemoteTrackingRefOids(
+          cacheCwd,
+          options.freshGitState,
         );
-        const matchingRemoteEntries = (trackingRemotes ?? "")
-          .split("\n")
-          .filter((line) => line.length > 0)
-          .map((line) => {
-            const [name = "", oid = ""] = line.split("\u0000");
-            return { name, oid };
-          })
-          .filter((entry) => entry.name.length > 0);
-        matchingRemoteNames = matchingRemoteEntries.map((entry) => entry.name);
-        if (matchingRemoteEntries.length === 1) {
-          fallbackTrackingOid = matchingRemoteEntries[0]!.oid;
+        let matchingRemoteNames: ReadonlyArray<string>;
+        let fallbackTrackingOid = "";
+        if (allRemoteTrackingRefOids !== null) {
+          matchingRemoteNames =
+            allRemoteTrackingRefOids.length === 0
+              ? []
+              : remoteNames.filter(
+                  (candidate) =>
+                    findRefOid(allRemoteTrackingRefOids, `refs/remotes/${candidate}/${branch}`) !==
+                    undefined,
+                );
+        } else {
+          const trackingRemotes = yield* remember(
+            `trackingRemotes\u0000${branch}`,
+            trackingRemotesForBranch(cacheCwd, remoteNames, branch, {
+              operation: "GitManager.branchPullRequest.remoteTrackingRefs",
+              routine: true,
+            }).pipe(
+              Effect.map((entries) =>
+                entries.map((entry) => `${entry.name}\u0000${entry.oid}`).join("\n"),
+              ),
+            ),
+          );
+          const matchingRemoteEntries = (trackingRemotes ?? "")
+            .split("\n")
+            .filter((line) => line.length > 0)
+            .map((line) => {
+              const [name = "", oid = ""] = line.split("\u0000");
+              return { name, oid };
+            })
+            .filter((entry) => entry.name.length > 0);
+          matchingRemoteNames = matchingRemoteEntries.map((entry) => entry.name);
+          if (matchingRemoteEntries.length === 1) {
+            fallbackTrackingOid = matchingRemoteEntries[0]!.oid;
+          }
+        }
+        if (matchingRemoteNames.length > 1) {
+          return yield* new GitManagerError({
+            operation: "branchPullRequest",
+            cwd: cacheCwd,
+            detail: `Multiple remotes track ${branch}. Its pull request is ambiguous.`,
+          });
+        }
+        remoteName = matchingRemoteNames[0] ?? null;
+        if (remoteName !== null) {
+          upstreamRef = `${remoteName}/${branch}`;
+          remoteTrackingOid =
+            allRemoteTrackingRefOids !== null
+              ? (findRefOid(allRemoteTrackingRefOids, `refs/remotes/${remoteName}/${branch}`) ?? "")
+              : fallbackTrackingOid;
         }
       }
-      if (matchingRemoteNames.length > 1) {
-        return yield* new GitManagerError({
-          operation: "branchPullRequest",
-          cwd: cacheCwd,
-          detail: `Multiple remotes track ${branch}. Its pull request is ambiguous.`,
-        });
-      }
-      remoteName = matchingRemoteNames[0] ?? null;
-      if (remoteName !== null) {
-        upstreamRef = `${remoteName}/${branch}`;
-        remoteTrackingOid =
-          allRemoteTrackingRefOids !== null
-            ? (findRefOid(allRemoteTrackingRefOids, `refs/remotes/${remoteName}/${branch}`) ?? "")
-            : fallbackTrackingOid;
-      }
-    }
-    const defaultRemoteName = remoteNames.includes("origin") ? "origin" : firstRemoteName;
-    const defaultBranch = yield* remember(
-      `defaultBranch\u0000${defaultRemoteName}`,
-      gitCore.resolveDefaultBranchName(cacheCwd, defaultRemoteName),
-    ).pipe(Effect.orElseSucceed(() => null));
+      return { upstreamRef, remoteName, remoteTrackingOid, localBranchExists, localBranchOid };
+    });
+    const [
+      { upstreamRef, remoteName, remoteTrackingOid, localBranchExists, localBranchOid },
+      defaultBranch,
+    ] = yield* Effect.all(
+      [
+        readBranchIdentity,
+        remember(
+          `defaultBranch\u0000${defaultRemoteName}`,
+          gitCore.resolveDefaultBranchName(cacheCwd, defaultRemoteName),
+        ).pipe(Effect.orElseSucceed(() => null)),
+      ],
+      { concurrency: "unbounded" },
+    );
     const lookupCacheDetails = {
       branch,
       upstreamRef,
@@ -6299,19 +6436,44 @@ export const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const settled = settledPrLookupByBranchKey.get(settledKey);
     // Read before any fresh lookup, so a change made during it forces another one.
-    const fingerprint = yield* readSettledPrLookupFingerprint(cacheCwd, branch);
+    const fingerprintRead = yield* readSettledPrLookupFingerprint(cacheCwd, branch);
     if (
       settled !== undefined &&
       settled.url === pullRequest.url &&
-      settled.fingerprint === fingerprint &&
+      settled.fingerprint === fingerprintRead.fingerprint &&
       now - settled.confirmedAtMs < Duration.toMillis(SETTLED_PR_LOOKUP_RECHECK_INTERVAL)
     ) {
       return pullRequest;
     }
+    const prefetchedReadsCurrent = () =>
+      prLookupEpoch(cacheCwd, fingerprintRead.stateScope) === fingerprintRead.epoch;
+    const prefetchedRemoteUrls =
+      prefetchedReadsCurrent() && fingerprintRead.remoteUrlsOk
+        ? yield* Effect.forEach(
+            [...parseRemoteUrlsByRemote(fingerprintRead.remoteUrlsOutput)],
+            ([remoteName, urls]) =>
+              fetchUrlFrom(cacheCwd, urls).pipe(
+                Effect.map((url): [string, RememberedPrLookupValue] => [
+                  remoteName,
+                  { readAtMs: fingerprintRead.remoteUrlsReadAtMs, value: url },
+                ]),
+              ),
+          ).pipe(Effect.map((entries) => new Map(entries)))
+        : undefined;
+    const prefetched: PrefetchedPrLookupReads | undefined = prefetchedReadsCurrent()
+      ? {
+          stateScope: fingerprintRead.stateScope,
+          epoch: fingerprintRead.epoch,
+          providerQuerySeq: fingerprintRead.providerQuerySeq,
+          branchRef: fingerprintRead.branchRef,
+          remoteUrls: prefetchedRemoteUrls,
+        }
+      : undefined;
     const confirmed = yield* lookupBranchPullRequest(cacheCwd, branch, {
       refresh: false,
       freshGitState: true,
       includeHeadRepository: options?.includeHeadRepository,
+      ...(prefetched === undefined ? {} : { prefetched }),
     });
     settledPrLookupByBranchKey.delete(settledKey);
     if (confirmed !== null && confirmed.state !== "open") {
@@ -6321,7 +6483,7 @@ export const make = Effect.gen(function* () {
       }
       settledPrLookupByBranchKey.set(settledKey, {
         url: confirmed.url,
-        fingerprint,
+        fingerprint: fingerprintRead.fingerprint,
         confirmedAtMs: now,
       });
     }
