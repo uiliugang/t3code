@@ -3061,10 +3061,8 @@
   "60f4715699e99332": "Verification command",
   "9d7a7966502fe8f8": "Enter a test command",
   "4f6f158ecd778d2f": "Send the task, baselines, candidate summaries, diffs and test logs to a separate read-only reviewer. The cost cannot be estimated.",
-  "423bf0fb5c489b8d": "Confirm",
   "12ec81f1166f5419": "Comparison is disabled or access was revoked.",
   "117e611dff095de8": "Comparison unavailable",
-  "9533a27c98bd38bb": "Baseline",
   "cec1a8e0ba2d33b9": [["ended"], " of ", ["total"], " finished · ", ["issues"], " issues"],
   "d1893a5411967a79": "Disconnected. Results may be outdated.",
   "2616f2c36598d990": [

@@ -867,7 +867,7 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "upgrades from 227 to 234 and preserves existing indexes and columns",
+    "upgrades from 227 to 234 with shared-session indexes, launch notices, verification runs, silent tasks, model comparisons, budgets and review progress",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
