@@ -333,7 +333,14 @@ export function ProjectTests({
     setOpen(false);
     onDismiss?.();
   });
-  const attaching = useRef(false);
+  const attaching = useRef<symbol | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidate pending evidence reads when the results dialog closes or unmounts.
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      attaching.current = null;
+    };
+  }, [open]);
   const commitToDraft = useStableCallback((run: BrowserTestRun, target: ThreadId) => {
     if (!open || !targetOption || targetOption.id !== target) return;
     const targetRef = { environmentId, threadId: target };
@@ -351,19 +358,18 @@ export function ProjectTests({
   });
   const attachToDraft = async (run: BrowserTestRun) => {
     if (!targetOption || attaching.current) return;
-    attaching.current = true;
-    try {
-      const result = await command({ kind: "list", runId: run.runId });
-      const verified = result?.runs?.find((current) => current.runId === run.runId);
-      if (!verified) {
-        setData({});
-        if (result) setError(gt`This result is unavailable or you no longer have access.`);
-        return;
-      }
-      commitToDraft(verified, targetOption.id);
-    } finally {
-      attaching.current = false;
+    const request = Symbol();
+    attaching.current = request;
+    const result = await command({ kind: "list", runId: run.runId });
+    if (attaching.current !== request) return;
+    attaching.current = null;
+    const verified = result?.runs?.find((current) => current.runId === run.runId);
+    if (!verified) {
+      setData({});
+      if (result) setError(gt`This result is unavailable or you no longer have access.`);
+      return;
     }
+    commitToDraft(verified, targetOption.id);
   };
   const choose = (test: BrowserTestVersion | null) => {
     select(test);
