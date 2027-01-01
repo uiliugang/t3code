@@ -868,6 +868,7 @@ export const make = Effect.gen(function* () {
   const restoreBest = Effect.fn("VerificationExecutor.restoreBest")(function* (
     run: StoredRun,
     manifest: VerificationCandidateManifest,
+    candidate: VerificationCandidateManifest,
   ) {
     const { hostBindings, threadId } = run;
     if (
@@ -903,7 +904,9 @@ export const make = Effect.gen(function* () {
     yield* checkpoints.restoreVerificationManifest({
       repositories: hostBindings,
       runId: run.id,
+      sequence: run.attemptCount + 1,
       manifest,
+      candidate,
     });
   }, withGit);
   const driftedRepositories = Effect.fn("VerificationExecutor.driftedRepositories")(function* (

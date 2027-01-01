@@ -5546,7 +5546,7 @@ it.effect(
 describe("verification execution", () => {
   type Race = "revoked" | "all_complete" | "first_pass" | "cancel" | "spec_changed" | "budget";
   type Mode = "single" | "combined" | "split" | "blind";
-  type Scenario = "target" | "budget" | "none" | "blocked" | "wall";
+  type Scenario = "target" | "budget" | "none" | "blocked" | "wall" | "drift";
   const runVerificationFixture = (mode: Mode, optimize?: Scenario, race?: Race) => () =>
     Effect.gen(function* () {
       const combined = mode === "combined" || mode === "split";
@@ -5941,7 +5941,10 @@ describe("verification execution", () => {
               {
                 id: "unit",
                 name: "Unit",
-                command: "test -f score",
+                command:
+                  optimize === "drift"
+                    ? 'if test "$(cat score)" = 95; then echo changed > old.test.ts; fi'
+                    : "test -f score",
                 repoKey: ".",
                 timeoutSeconds: 10,
               },
@@ -5989,6 +5992,17 @@ describe("verification execution", () => {
           const { attempts } = yield* verification.listAttempts({ runId: result.id });
           const review = yield* service.get(item.id);
           assert.isFalse(yield* fs.exists(source + "/score"));
+          if (optimize === "drift" || optimize === "wall") {
+            const reason = optimize === "drift" ? "workspace_changed" : "candidate_incomplete";
+            assert.deepEqual([result.status, result.latestReasonCode], ["paused", reason]);
+            assert.deepEqual([attempts[1]!.decision, attempts[1]!.reasonCode], ["pause", reason]);
+            assert.equal(attempts[1]!.decisionMessage, result.pauseMessage);
+            assert.isNotNull(result.pauseMessage);
+            assert.equal(result.bestAttemptId, attempts[0]!.id);
+            assert.equal(yield* fs.readFileString(agent + "/score"), "95");
+            assert.isNull(review.submission);
+            return;
+          }
           if (optimize === "none") {
             assert.deepEqual(
               [result.status, result.latestReasonCode],
@@ -6028,7 +6042,6 @@ describe("verification execution", () => {
           assert.equal(result.bestBundleSha, winner.manifest?.candidateBundleSha);
           assert.equal(review.submission?.verificationEvidence?.attemptId, winner.id);
           assert.equal(yield* fs.readFileString(agent + "/score"), target ? "78" : "90");
-          if (optimize === "wall") assert.equal(attempts[1]!.reasonCode, "budget_exhausted");
           if (optimize === "budget") {
             const rechecked = yield* verification.reverify({
               parentRunId: result.id,
@@ -6759,7 +6772,11 @@ describe("verification execution", () => {
     runVerificationFixture("single", "budget"),
   );
   it.live(
-    "restores the best metric when the wall budget expires during a later turn",
+    "pauses optimization without rolling back when a check reports workspace drift",
+    runVerificationFixture("single", "drift"),
+  );
+  it.live(
+    "preserves edits when the wall budget expires before the candidate is captured",
     runVerificationFixture("single", "wall"),
   );
   it.live(

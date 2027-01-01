@@ -244,6 +244,8 @@ export interface CheckpointServiceV2Shape {
   readonly restoreVerificationManifest: (input: {
     repositories: ReadonlyArray<VerificationWorkspace>;
     runId: VerificationRunId;
+    sequence: number;
+    candidate: VerificationCandidateManifest;
     manifest: VerificationCandidateManifest;
   }) => VerificationOperation<void>;
   readonly verifyVerificationManifest: (input: {
@@ -2007,14 +2009,26 @@ export const layer: Layer.Layer<
         );
       });
 
+    const workspaceChanged = () =>
+      new VerificationError({
+        code: "execution",
+        reasonCode: "workspace_changed",
+        message: "Workspace changed during optimization.",
+      });
     const restoreVerificationManifest: CheckpointServiceV2Shape["restoreVerificationManifest"] =
       Effect.fn("CheckpointService.restoreVerificationManifest")(function* ({
         repositories,
         runId,
+        sequence,
+        candidate,
         manifest,
       }) {
         if (
+          !isManifest(candidate) ||
           !isManifest(manifest) ||
+          candidate.baselineBundleSha !== manifest.baselineBundleSha ||
+          computeCandidateBundleSha(candidate.repoSnapshots) !== candidate.candidateBundleSha ||
+          repositories.length !== candidate.repoSnapshots.length ||
           computeCandidateBundleSha(manifest.repoSnapshots) !== manifest.candidateBundleSha ||
           repositories.length !== manifest.repoSnapshots.length ||
           new Set(repositories.map((repo) => repo.repoKey)).size !== repositories.length ||
@@ -2027,17 +2041,19 @@ export const layer: Layer.Layer<
             const plan = yield* Effect.forEach(repositories, (repo) =>
               Effect.gen(function* () {
                 const target = manifest.repoSnapshots.find((s) => s.repoKey === repo.repoKey);
+                const expected = candidate.repoSnapshots.find((s) => s.repoKey === repo.repoKey);
+                const prefix = `refs/t3/verification/${runId}/${computeRepoKeyHash(repo.repoKey)}/attempt-`;
                 if (
+                  !expected ||
+                  !sameRepo(repo, expected) ||
+                  expected.checkpointRef !== prefix + sequence ||
                   !target ||
                   !sameRepo(repo, target) ||
                   repo.identity.gitDir === repo.identity.commonDir ||
                   !verificationRef.test(target.checkpointRef) ||
-                  !target.checkpointRef.startsWith(
-                    `refs/t3/verification/${runId}/${computeRepoKeyHash(repo.repoKey)}/attempt-`,
-                  )
+                  !target.checkpointRef.startsWith(prefix)
                 )
                   return yield* unavailable();
-                const before = yield* strictSnapshot(repo, target.checkpointRef);
                 const pinned = (yield* verificationGit(repo.cwd, [
                   "rev-parse",
                   "--verify",
@@ -2052,6 +2068,8 @@ export const layer: Layer.Layer<
                   ])).trim() !== target.candidateTreeSha
                 )
                   return yield* unavailable();
+                const before = yield* strictSnapshot(repo, expected.checkpointRef);
+                if (before.tree !== expected.candidateTreeSha) return yield* workspaceChanged();
                 return { repo, target, before };
               }),
             );
@@ -2077,6 +2095,12 @@ export const layer: Layer.Layer<
               for (const entry of plan) {
                 const { repo, target, before } = entry;
                 if (before.tree === target.candidateTreeSha) continue;
+                // External editors do not participate in the checkout leases.
+                if (
+                  plan.length > 1 &&
+                  (yield* strictSnapshot(repo, target.checkpointRef)).tree !== before.tree
+                )
+                  return yield* workspaceChanged();
                 touched.push(entry);
                 yield* write(repo, target.candidateCommitSha);
               }
@@ -2091,8 +2115,13 @@ export const layer: Layer.Layer<
               Effect.onError(() =>
                 Effect.forEach(
                   touched.toReversed(),
-                  ({ repo, before }) =>
-                    write(repo, before.commit).pipe(
+                  ({ repo, target, before }) =>
+                    strictSnapshot(repo, target.checkpointRef).pipe(
+                      Effect.flatMap((current) =>
+                        current.tree === target.candidateTreeSha
+                          ? write(repo, before.commit)
+                          : Effect.fail(workspaceChanged()),
+                      ),
                       Effect.catch(() =>
                         Effect.logWarning("Verification restore compensation failed", {
                           runId,

@@ -386,7 +386,15 @@ const make = Effect.gen(function* () {
       deadline,
       budget.attemptTimeoutMinutes,
     );
-    if (!kept) yield* executor.restoreBest(run, best?.manifest ?? baselineManifest);
+    if (!kept) {
+      if (!attempt.manifest)
+        return yield* new VerificationError({
+          code: "execution",
+          reasonCode: "candidate_incomplete",
+          message: "No candidate snapshot was captured. Automatic rollback was skipped.",
+        });
+      yield* executor.restoreBest(run, best?.manifest ?? baselineManifest, attempt.manifest);
+    }
     const finishedAt = yield* Clock.currentTimeMillis;
     const done = attempt.sequence >= budget.maxAttempts || finishedAt >= deadline || targetReached;
     const decisionMessage = clampMessage(
@@ -455,20 +463,23 @@ const make = Effect.gen(function* () {
           "output_guard_failed",
           "no_changes",
           "protected_path_changed",
-          "workspace_changed",
         ].includes(attempt.reasonCode))
     ) {
       const result = yield* Effect.result(optimize(run, attempt));
       if (result._tag === "Success") return result.success;
       const error = result.failure;
       if (error.code === "conflict" || error.code === "persistence") return yield* error;
-      if (error.reasonCode !== "approval_revoked")
+      if (
+        error.reasonCode !== "approval_revoked" &&
+        error.reasonCode !== "workspace_changed" &&
+        error.reasonCode !== "candidate_incomplete"
+      )
         return yield* transition(run, {
           status: "paused",
           latestReasonCode: error.reasonCode ?? "infrastructure_error",
           pauseMessage: clampMessage(error.message),
         });
-      attempt = { ...attempt, reasonCode: "approval_revoked", decisionMessage: error.message };
+      attempt = { ...attempt, reasonCode: error.reasonCode, decisionMessage: error.message };
     }
     if (run.mode === "verify_only" && run.frozenSpec.optimization && !attempt.reasonCode) {
       const spec = run.frozenSpec.optimization;
@@ -500,7 +511,11 @@ const make = Effect.gen(function* () {
       nowMs,
       deadlineMs: Date.parse(run.deadlineAt),
     });
-    const decisionMessage = clampMessage(attempt.decisionMessage);
+    const decisionMessage = clampMessage(
+      run.mode === "optimize" && reasonCode === "workspace_changed"
+        ? `${attempt.decisionMessage ?? "Workspace changed."} Automatic rollback was stopped.`
+        : attempt.decisionMessage,
+    );
     const decided: VerificationAttempt = {
       ...attempt,
       phase: "decided",
