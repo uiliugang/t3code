@@ -1052,6 +1052,7 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
+export const SKILL_REQUIRES_NEW_TURN_CODE = "skill_requires_versioned_restart";
 /** On a failed run or a rejected command: background work blocks it until the user presses Stop. */
 export const ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE = "background_work_running";
 
@@ -1903,6 +1904,8 @@ export type OrchestrationV2MessageMediaSizes = typeof OrchestrationV2MessageMedi
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
+  /** Absent until the first queue edit. Even edits within one clock tick invalidate consent. */
+  queuedEditVersion: Schema.optional(PositiveInt),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
@@ -4271,7 +4274,20 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     queuedRunId: RunId,
     targetRunId: RunId,
+    /** Decoded only to reject attempt-only confirmations from older clients. */
+    restartForSkillAttemptId: Schema.optional(RunAttemptId),
     /** A scheduled task's own promotion: refused unless it steers the turn as is. */
+    unattended: Schema.optional(Schema.Boolean),
+  }),
+  // A distinct command keeps older servers from ignoring the version and acting on stale consent.
+  Schema.Struct({
+    type: Schema.Literal("queued-message.restart-for-skill"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    queuedRunId: RunId,
+    targetRunId: RunId,
+    restartForSkillAttemptId: RunAttemptId,
+    expectedMessageVersion: NonNegativeInt,
     unattended: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({

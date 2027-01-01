@@ -106,6 +106,7 @@ import {
   type ProviderSessionId,
   type ProviderThreadId,
   type ProviderDriverKind,
+  type RunAttemptId,
   RunId,
   RUN_STOPPED_BY_USER_REASON,
   ServerSettingsError,
@@ -138,7 +139,11 @@ import {
   type PullRequestWatchWake,
 } from "./pullRequestWatch.ts";
 import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
-import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import {
+  BACKGROUND_WORK_REFUSALS,
+  SKILL_REQUIRES_NEW_TURN,
+  userFacingDispatchErrorMessage,
+} from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -1035,6 +1040,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "run.interrupt":
     case "run.output.submit":
     case "queued-message.promote-to-steer":
+    case "queued-message.restart-for-skill":
     case "queued-run.start":
     case "queue.resume":
     case "queued-run.reorder":
@@ -15487,7 +15493,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const ensureQueueProviderAvailable = Effect.fnUntraced(function* (
     command: Extract<
       OrchestrationV2Command,
-      { readonly type: "queue.resume" | "queued-run.start" | "queued-message.promote-to-steer" }
+      {
+        readonly type:
+          | "queue.resume"
+          | "queued-run.start"
+          | "queued-message.promote-to-steer"
+          | "queued-message.restart-for-skill";
+      }
     >,
     { thread, runs }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
     instanceId: ProviderInstanceId,
@@ -15532,7 +15544,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchQueuedMessagePromoteToSteer = Effect.fn(
     "Orchestrator.dispatchQueuedMessagePromoteToSteer",
   )(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "queued-message.promote-to-steer" }>,
+    command: Extract<
+      OrchestrationV2Command,
+      { readonly type: "queued-message.promote-to-steer" | "queued-message.restart-for-skill" }
+    >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     startsQueuedRun: Ref.Ref<boolean>,
@@ -15613,6 +15628,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
+    const stale = () =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The turn or queue changed. Check the queue and try again.",
+      });
+    if (
+      command.type === "queued-message.restart-for-skill"
+        ? command.expectedMessageVersion !== (queuedMessage.queuedEditVersion ?? 0)
+        : command.restartForSkillAttemptId !== undefined
+    ) {
+      return yield* stale();
+    }
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     // A scheduled delivery steers on the thread's current pick, so /goal must suit that provider.
@@ -15646,6 +15674,70 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const targetMessage = projection.messages.find(
       (message) => message.id === target?.userMessageId,
     );
+    const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
+    const needsOwnTurn =
+      !isCommand && target !== undefined && isLiveRun(target)
+        ? yield* providerAdapters.get(target.providerInstanceId).pipe(
+            Effect.flatMap(
+              (adapter) =>
+                (target.providerThreadId === null
+                  ? undefined
+                  : adapter.needsOwnTurn?.({
+                      text: projectComposerContextForProvider({
+                        text: queuedMessage.text,
+                        records: queuedMessage.context?.records ?? [],
+                      }),
+                      providerThreadId: target.providerThreadId,
+                    })) ?? Effect.succeed(false),
+            ),
+            Effect.orElseSucceed(() => false),
+          )
+        : false;
+    // A confirmation must never fall through to steering, releasing a hold or skipping compaction.
+    if (command.type === "queued-message.restart-for-skill" || needsOwnTurn) {
+      if (command.unattended === true) return yield* unattendedRefusal;
+      if (
+        !needsOwnTurn ||
+        target?.status !== "running" ||
+        followUpOwnerRun(projection.runs)?.id !== target.id ||
+        target.activeAttemptId === null ||
+        (command.type === "queued-message.restart-for-skill" &&
+          target.activeAttemptId !== command.restartForSkillAttemptId) ||
+        queuedRun.queueHeld === true ||
+        queuedRun.freshContext === true ||
+        queuedRun.outputSchema !== undefined ||
+        queuedRunsInDeliveryOrder(projection)[0]?.id !== queuedRun.id ||
+        (targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage)) ||
+        providerTurnCapabilities(projection, target)?.supportsInterrupt !== true ||
+        latestProviderTurnForAttempt(projection.providerTurns, target.activeAttemptId)?.status !==
+          "running" ||
+        (yield* stopReachedRun(command, command.threadId, target.id))
+      ) {
+        return yield* command.type === "queued-message.restart-for-skill"
+          ? stale()
+          : unattendedRefusal;
+      }
+      yield* ensureQueueProviderAvailable(command, projection, modelSelection.instanceId, now);
+      if (command.type === "queued-message.promote-to-steer") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: SKILL_REQUIRES_NEW_TURN,
+        });
+      }
+      // A plain interrupt drains the queue after settlement; thread Stop would hold it.
+      return yield* dispatchRunInterrupt(
+        {
+          type: "run.interrupt",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          runId: target.id,
+        },
+        events,
+        effects,
+        { attemptId: command.restartForSkillAttemptId, stale },
+      );
+    }
     const releaseHold = Effect.gen(function* () {
       if (queuedRun.queueHeld !== true) return queuedRun;
       // Released first in line, a message that cannot start would keep the rest of the queue waiting.
@@ -15707,27 +15799,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.
-    const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
-    // The agent would decline this steer and queue it again, so it runs next like a command.
-    const needsOwnTurn =
-      !isCommand && target !== undefined && isLiveRun(target)
-        ? yield* providerAdapters.get(target.providerInstanceId).pipe(
-            Effect.flatMap(
-              (adapter) =>
-                (target.providerThreadId === null
-                  ? undefined
-                  : adapter.needsOwnTurn?.({
-                      text: projectComposerContextForProvider({
-                        text: queuedMessage.text,
-                        records: queuedMessage.context?.records ?? [],
-                      }),
-                      providerThreadId: target.providerThreadId,
-                    })) ?? Effect.succeed(false),
-            ),
-            Effect.orElseSucceed(() => false),
-          )
-        : false;
-    if (isCommand || needsOwnTurn) {
+    if (isCommand) {
       if (command.unattended === true) return yield* unattendedRefusal;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
@@ -15750,9 +15822,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: isCommand
-            ? "Commands can't be sent into a running turn; it will run next."
-            : "Skills can't join a running turn; this message will run when the turn ends.",
+          cause: "Commands can't be sent into a running turn; it will run next.",
         });
       }
       return yield* stopRunForQueuedCommand({
@@ -16221,6 +16291,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: withoutGuestAttribution({
         ...(command.modelSelection === undefined ? queuedMessage : pinnedMessage),
+        queuedEditVersion: (queuedMessage.queuedEditVersion ?? 0) + 1,
         text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),
@@ -17812,6 +17883,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: RunInterruptCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    skillRestart?: {
+      readonly attemptId: RunAttemptId;
+      readonly stale: () => OrchestratorDispatchError;
+    },
   ) {
     const { turnItems } = yield* loadProjectionForCommand(command, ["turnItems"], {
       turnItemTypes: [
@@ -17862,6 +17937,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ],
     });
     const hasBackgroundWork =
+      skillRestart === undefined &&
       run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
       derivePendingBackgroundWork({
         latestRun: run,
@@ -17883,6 +17959,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           candidate.runAttemptId === run.activeAttemptId &&
           (run.status === "running" || candidate.status === "running" || hasBackgroundWork),
       ) ?? (hasBackgroundWork ? yield* latestProviderTurn(providerThread.id) : undefined);
+    if (
+      skillRestart !== undefined &&
+      (run.status !== "running" ||
+        run.activeAttemptId !== skillRestart.attemptId ||
+        providerTurn?.status !== "running" ||
+        providerTurn.providerThreadId !== providerThread.id ||
+        providerThread.providerInstanceId !== run.providerInstanceId)
+    ) {
+      return yield* skillRestart.stale();
+    }
     const now = yield* DateTime.now;
     const {
       messages: [completionMessage],
@@ -18214,6 +18300,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           );
     if (Option.isNone(sessionOption)) {
+      if (skillRestart !== undefined) return yield* skillRestart.stale();
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -21078,6 +21165,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cancelUnsettledEffects = yield* dispatchThreadStop(command, events, effects);
         break;
       case "queued-message.promote-to-steer":
+      case "queued-message.restart-for-skill":
         cancelUnsettledEffects = yield* dispatchQueuedMessagePromoteToSteer(
           command,
           events,
@@ -21343,6 +21431,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "message.dispatch" ||
       command.type === "queued-message.promote-to-steer" ||
+      command.type === "queued-message.restart-for-skill" ||
       command.type === "thread.delete"
     ) {
       checkedSteers.delete(command.threadId);
@@ -21398,6 +21487,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       (command.type === "message.dispatch" && command.delegatedCompletion === undefined) ||
       command.type === "queued-message.promote-to-steer" ||
+      command.type === "queued-message.restart-for-skill" ||
       command.type === "queued-run.edit" ||
       command.type === "queued-run.cancel" ||
       command.type === "queued-run.reorder" ||
@@ -21768,7 +21858,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ((command.type === "message.dispatch" ||
         command.type === "queued-run.cancel" ||
         command.type === "run.interrupt" ||
-        command.type === "queued-message.promote-to-steer") &&
+        command.type === "queued-message.promote-to-steer" ||
+        command.type === "queued-message.restart-for-skill") &&
         committed.storedEvents.some(
           ({ event }) =>
             event.type === "subagent.updated" &&

@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   type OrchestrationV2ThreadProjection,
+  RunAttemptId,
   RuntimeRequestId,
   ScheduledTaskId,
   type ThreadId,
@@ -510,6 +511,61 @@ describe("Spec: Steering & Completion Races", () => {
     },
   );
 
+  it.effect("only one confirmed interrupt starts the first queued skill on its own turn", () => {
+    const thread = Thread.ref("restart-skill");
+    const approval = { restartForSkill: "current", expectedMessageVersion: 0 } as const;
+    const confirm = Thread.promoteQueued(thread, 0, { ...approval, expectedMessageVersion: 2 });
+    return Story.make({
+      name: "restart-skill",
+      providers: {
+        codex: {
+          driver: "codex",
+          needsOwnTurn: ({ text }) =>
+            Effect.succeed(text.startsWith("$review") || text.startsWith("$deploy")),
+        },
+      },
+    })(
+      Story.runningTurn(thread, "first"),
+      Story.when(Thread.queue(thread, "$review changes")),
+      Story.when(Thread.queue(thread, "$review tests")),
+      Story.when(Thread.promoteQueued(thread)),
+      Story.rejected("OrchestratorDispatchError", /Skills can't join/),
+      Story.when(Thread.promoteQueued(thread, 0, { restartForSkill: "current" })),
+      Story.rejected("OrchestratorDispatchError", /turn or queue changed/),
+      Story.when(
+        Thread.promoteQueued(thread, 0, {
+          ...approval,
+          restartForSkill: RunAttemptId.make("stale"),
+        }),
+      ),
+      Story.rejected("OrchestratorDispatchError", /turn or queue changed/),
+      Story.when(Thread.promoteQueued(thread, 1, approval)),
+      Story.rejected("OrchestratorDispatchError", /turn or queue changed/),
+      Story.when(Thread.promoteQueued(thread, 0, { ...approval, unattended: true })),
+      Story.rejected("OrchestratorDispatchError", /stays queued/),
+      // Another device edits the same run twice while the original confirmation is open.
+      Story.when(Thread.editQueued(thread, 0, { text: "$deploy changes" })),
+      Story.when(Thread.promoteQueued(thread, 0, approval)),
+      Story.rejected("OrchestratorDispatchError", /turn or queue changed/),
+      Story.when(Thread.editQueued(thread, 0, { text: "$review changes" })),
+      Story.when(Thread.promoteQueued(thread, 0, approval)),
+      Story.rejected("OrchestratorDispatchError", /turn or queue changed/),
+      Story.runs(thread, ["running", "queued", "queued"]),
+      Story.when(Thread.promoteQueued(thread)),
+      Story.rejected("OrchestratorDispatchError", /Skills can't join/),
+      Story.when(confirm),
+      Story.call(Provider.interruptTurn, { threadId: thread }),
+      Story.when(confirm),
+      Story.rejected("OrchestratorDispatchError", /turn or queue changed/),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(thread)),
+      Story.turnStarts(thread, "$review changes"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.turnStarts(thread, "$review tests"),
+      Story.runs(thread, ["interrupted", "completed", "running"]),
+    );
+  });
+
   it.effect("steers a promoted reply whose quoted response names a skill", () => {
     const skillStory = Story.make({
       name: "reply-quotes-skill",
@@ -526,6 +582,10 @@ describe("Spec: Steering & Completion Races", () => {
       Story.when(
         Thread.queue(t1, "[$review was blocked](t3-context://v1/response/response_m1) Why?"),
       ),
+      Story.when(
+        Thread.promoteQueued(t1, 0, { restartForSkill: "current", expectedMessageVersion: 0 }),
+      ),
+      Story.rejected("OrchestratorDispatchError", /turn or queue changed/),
       Story.when(Thread.promoteQueued(t1, 0)),
       Story.call(Provider.steerTurn, { threadId: t1 }),
       Story.succeed(Provider.steerTurn),

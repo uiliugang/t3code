@@ -7309,6 +7309,8 @@
   "5b56b7c5d024d2f2": "Loading output…",
   "5b5e1f0f58bc6344": "running",
   "5b5ed7a7a3fd3c62": "Goal set",
+  "ba5c48d992a1ff79": "Stop the current turn and run this skill now?",
+  "465a62c1ebf4e919": "This skill needs its own turn. Cancel to keep the current turn running and the skill queued.",
   "5b60debdda719afc": "Not answering right now.",
   "5b6419104919e4c6": "Theme files need a name (48 characters or fewer).",
   "5b6e3b63f0dad1df": ["Enter ", ["source"], " repository (", ["hint"], ")"],
