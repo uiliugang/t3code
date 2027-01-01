@@ -237,6 +237,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   }
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
   const releases: Array<string | null> = [];
+  let resolutions = 0;
   const launches: Array<{
     command: string;
     args: ReadonlyArray<string>;
@@ -273,6 +274,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     }),
     resolve: () =>
       Effect.gen(function* () {
+        resolutions += 1;
         if (controls.failResolution) {
           return yield* new AntigravityInstallation.AntigravityInstallationError({
             operation: "resolve",
@@ -437,6 +439,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     updateCheckInvalidations: () => updateCheckInvalidations,
     acquisitions,
     releases,
+    resolutions: () => resolutions,
     launches,
     readRequests,
     assertClosed,
@@ -826,6 +829,45 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(snapshot.supportsTextGeneration).toBe(false);
         expect(h.acquisitions).toHaveLength(2);
         expect(h.releases).toEqual([h.first.version, h.signedOut.version]);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "preserves the sign-in-in-progress error without running a health check during model refresh",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const loginDir = h.path.join(h.path.dirname(h.first.executablePath), "login-wait");
+        const loginExecutable = h.path.join(loginDir, "agy");
+        yield* h.fs.makeDirectory(loginDir, { recursive: true });
+        yield* h.fs.writeFileString(
+          loginExecutable,
+          [
+            "#!/bin/sh",
+            "printf '%s\\n' \"https://accounts.google.com/o/oauth2/v2/auth?state=refresh-lock\"",
+            "read -r _",
+            "",
+          ].join("\n"),
+        );
+        yield* h.fs.chmod(loginExecutable, 0o755);
+        h.controls.selected = {
+          executablePath: loginExecutable,
+          source: "managed",
+          version: "login-wait",
+          managedVersionDirectory: loginDir,
+        };
+        const auth = h.instance.auth;
+        if (!auth) return yield* Effect.die("Antigravity does not expose auth.");
+        const started = yield* auth.start("owner-1");
+        if (!started.flowId) return yield* Effect.die("Antigravity sign-in returned no flowId.");
+        const resolutionsBefore = h.resolutions();
+        const error = yield* h.refresh().pipe(Effect.flip);
+        expect(error.detail).toBe(
+          "Antigravity sign-in or sign-out is in progress. Try again after it finishes.",
+        );
+        expect(h.resolutions()).toBe(resolutionsBefore);
+        yield* auth.cancel("owner-1", started.flowId);
         yield* h.assertClosed;
       }),
   );

@@ -667,7 +667,7 @@ const refreshOnSignalWhileRead =
 
 const visibilityAtomsByRuntime = new WeakMap<object, Atom.Atom<boolean>>();
 
-function queryVisibilityAtom<R, ER>(
+export function queryVisibilityAtom<R, ER>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
 ): Atom.Atom<boolean> {
   const existing = visibilityAtomsByRuntime.get(runtime);
