@@ -367,6 +367,7 @@ import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import { AgentAwarenessRelay } from "./relay/AgentAwarenessRelay.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as UsageService from "./usage/UsageService.ts";
+import * as IncidentCenter from "./diagnostics/IncidentCenter.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotMemoryEvolutionService from "./assistant/BotMemoryEvolutionService.ts";
@@ -4084,6 +4085,7 @@ const layerWsRpc = (
         const botWatchdog = yield* BotWatchdogService.BotWatchdogService;
         const botLane = yield* BotLaneStateStore.BotLaneStateStore;
         const botSupervision = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const incidents = yield* IncidentCenter.IncidentCenter;
         const triage = yield* TriageService.TriageService;
         const awareness = yield* AgentAwarenessRelay;
         const hostResources = yield* HostResources.HostResources;
@@ -4996,11 +4998,23 @@ const layerWsRpc = (
             ),
           [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
           [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
+          [WS_METHODS.serverGetIncidents]: (input) => incidents.read(currentSession, input),
+          [WS_METHODS.serverChangeIncidents]: (input) => incidents.change(currentSession, input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,
               maxFiles: config.traceMaxFiles,
-            }),
+            }).pipe(
+              Effect.flatMap((diagnostics) =>
+                incidents
+                  .available(currentSession)
+                  .pipe(
+                    Effect.map((available) =>
+                      available ? { ...diagnostics, incidentCenterAvailable: true } : diagnostics,
+                    ),
+                  ),
+              ),
+            ),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>

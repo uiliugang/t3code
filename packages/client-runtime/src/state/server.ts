@@ -2730,6 +2730,17 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetProviderRuntimeModeLimits,
       staleTimeMs: 5_000,
     }),
+    incidents: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:incidents",
+      tag: WS_METHODS.serverGetIncidents,
+      refreshIntervalMs: 15_000,
+      isFinal: (snapshot) => snapshot === null,
+      idleTtlMs: 0,
+    }),
+    changeIncidents: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:change-incidents",
+      tag: WS_METHODS.serverChangeIncidents,
+    }),
     traceDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,

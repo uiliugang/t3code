@@ -1,3 +1,4 @@
+import * as IncidentLog from "../diagnostics/IncidentLog.ts";
 import {
   AuthSessionId,
   AuthAdministrativeClientScopes,
@@ -691,6 +692,7 @@ const make = Effect.gen(function* () {
       ),
       Effect.catchCause((cause) =>
         Effect.logError("Failed to publish connected-session auth update.").pipe(
+          Effect.andThen(IncidentLog.record("SessionStore.markConnected")),
           Effect.annotateLogs({
             sessionId,
             cause,
@@ -717,6 +719,7 @@ const make = Effect.gen(function* () {
       ),
       Effect.catchCause((cause) =>
         Effect.logError("Failed to publish disconnected-session auth update.").pipe(
+          Effect.andThen(IncidentLog.record("SessionStore.markDisconnected")),
           Effect.annotateLogs({
             sessionId,
             cause,

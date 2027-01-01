@@ -170,6 +170,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.daxiangApprovalSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.meituanOidcSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlToolsRefresh]: AuthOrchestrationReadScope,
+  [WS_METHODS.serverGetIncidents]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverGetTraceDiagnostics]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverGetProcessDiagnostics]: AuthDiagnosticsReadScope,
   // Thread load balancing reads host load, so it needs thread scope rather than diagnostics scope.

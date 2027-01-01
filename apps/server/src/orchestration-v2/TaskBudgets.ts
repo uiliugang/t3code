@@ -1,3 +1,4 @@
+import * as IncidentLog from "../diagnostics/IncidentLog.ts";
 import {
   LinkedTaskUsage,
   type OrchestrationV2AppThread,
@@ -790,6 +791,7 @@ const make = Effect.gen(function* () {
   yield* tick().pipe(
     Effect.catchCause((cause) =>
       Effect.logError("Task budget timer failed", { cause }).pipe(
+        Effect.andThen(IncidentLog.record("TaskBudgets.timer")),
         Effect.andThen(Effect.sleep("1 second")),
       ),
     ),
