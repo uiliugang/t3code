@@ -344,6 +344,11 @@ type ConsumeResult =
 
 const DEFAULT_ONE_TIME_TOKEN_TTL_MINUTES = Duration.minutes(5);
 
+// Unspent Connect credentials still need policy revocation, but only requests awaiting approval belong in access listings.
+export const isConnectBootstrap = (link: AuthPairingLink) =>
+  link.subject === AuthPairingLinks.CLOUD_CONNECT_SUBJECT &&
+  link.connectDeviceRequest === undefined;
+
 const toPairingLink = (row: AuthPairingLinks.AuthPairingLinkRecord): AuthPairingLink => ({
   id: row.id,
   scopes: row.scopes,
@@ -409,10 +414,12 @@ const make = Effect.gen(function* () {
     });
 
   const emitUpsert = (pairingLink: AuthPairingLink) =>
-    PubSub.publish(changesPubSub, {
-      type: "pairingLinkUpserted",
-      pairingLink,
-    }).pipe(Effect.asVoid);
+    isConnectBootstrap(pairingLink)
+      ? Effect.void
+      : PubSub.publish(changesPubSub, {
+          type: "pairingLinkUpserted",
+          pairingLink,
+        }).pipe(Effect.asVoid);
 
   const emitRemoved = (id: string) =>
     PubSub.publish(changesPubSub, {

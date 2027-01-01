@@ -249,6 +249,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
             proofKeyThumbprint: deviceKey,
             requireApproval: true,
           });
+          expect(yield* serverAuth.listPairingLinks({ includeNoiseRequests: true })).toEqual([]);
           yield* exchange(refreshed.credential);
 
           const deviceSessions = () =>

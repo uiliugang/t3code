@@ -1360,6 +1360,7 @@ export const make = Effect.gen(function* () {
           .filter(
             (pairingLink) =>
               !excludedSubjects.includes(pairingLink.subject) &&
+              !PairingGrantStore.isConnectBootstrap(pairingLink) &&
               (!pairingLink.subject.startsWith(MCP_APPROVAL_SUBJECT_PREFIX) ||
                 (input?.includeNoiseRequests === true &&
                   pairingLink.subject === NOISE_APPROVAL_SUBJECT)),
