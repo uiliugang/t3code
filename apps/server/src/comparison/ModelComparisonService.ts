@@ -63,7 +63,30 @@ const mapError = (cause: unknown) =>
     ? cause
     : new ModelComparisonError({ message: "Failed to load or save this comparison.", cause });
 const reviewOutput = Schema.Struct({ report: Schema.String.check(Schema.isMinLength(1)) });
-
+const pendingStartStatuses = new Set<ComparisonCandidate["status"]>([
+  "preparing",
+  "startup-failed",
+  "uncertain",
+]);
+const stripEvidence = (candidate: ComparisonCandidate) => ({
+  ...candidate,
+  title: null,
+  worktree: null,
+  startedAt: null,
+  endedAt: null,
+  summary: null,
+  files: null,
+  version: null,
+  tests: [],
+  verification: null,
+  usage: null,
+  estimate: null,
+});
+const unavailableCandidate = (candidate: ComparisonCandidate): ComparisonCandidate => ({
+  ...stripEvidence(candidate),
+  status: "unavailable",
+  reason: null,
+});
 export const makeComparisonStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const load = yield* makeComparisonLoader;
@@ -157,7 +180,12 @@ export const makeComparisonStore = Effect.gen(function* () {
         return batch;
       if (original.attempt !== input.attempt) return null;
       if (input.type === "retry") {
-        if (original.status !== "startup-failed" && original.status !== "uncertain") return null;
+        if (!pendingStartStatuses.has(original.status)) return null;
+        if (
+          original.status === "preparing" &&
+          (!input.requestId || original.retryRequestId !== input.requestId)
+        )
+          return null;
       } else if (original.status !== "preparing") return batch;
       const next: typeof original =
         input.type === "retry"
@@ -310,12 +338,16 @@ const make = Effect.gen(function* () {
   ) {
     const { threadId, messageId } = candidate;
     const shell = yield* projections.getThreadShell(threadId);
-    if (!shell || shell.projectId !== batch.projectId)
+    if (!shell)
       return {
-        ...candidate,
-        verification: null,
-        status: candidate.status === "running" ? ("unavailable" as const) : candidate.status,
+        associated: false,
+        candidate: pendingStartStatuses.has(candidate.status)
+          ? stripEvidence(candidate)
+          : unavailableCandidate(candidate),
       };
+    if (shell.projectId !== batch.projectId)
+      return { associated: false, candidate: unavailableCandidate(candidate) };
+
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
       runForMessageId: messageId,
     });
@@ -333,7 +365,7 @@ const make = Effect.gen(function* () {
           ),
         ))
     )
-      return { ...candidate, status: "unavailable" as const, verification: null };
+      return { associated: false, candidate: unavailableCandidate(candidate) };
     const worktree = shell.workspace
       ? (resolveWorkspaceCwd(shell.workspace) ?? null)
       : shell.worktreePath;
@@ -354,7 +386,7 @@ const make = Effect.gen(function* () {
           : candidate.verification,
       reason: evidence && shell.latestRunId === run.id ? (shell.lastError ?? null) : null,
     };
-    if (!evidence) return base;
+    if (!evidence) return { associated: true, candidate: base };
     const { messages, turnItems, providerTurns } = yield* projections.getThreadRecords(
       threadId,
       ["messages", "turnItems", "providerTurns"],
@@ -366,9 +398,12 @@ const make = Effect.gen(function* () {
         ...(run.activeAttemptId ? { providerTurnAttemptId: run.activeAttemptId } : {}),
       },
     );
+    const worktreeAvailable = worktree
+      ? yield* fs.exists(worktree).pipe(Effect.orElseSucceed(() => false))
+      : false;
     const detail = {
       ...base,
-      worktree,
+      worktree: worktreeAvailable ? worktree : null,
       summary: messages.at(-1)?.text.slice(-6000) ?? null,
       tests: selfTests(turnItems),
       ...modelUsage(
@@ -377,7 +412,8 @@ const make = Effect.gen(function* () {
         prices,
       ),
     };
-    if (!worktree || base.status === "preparing") return detail;
+    if (!worktree || !worktreeAvailable || base.status === "preparing")
+      return { associated: true, candidate: detail };
     const folder =
       !shell.workspace && batch.baselines.length > 1 ? yield* folders.find(worktree) : null;
     const changes = yield* Effect.forEach(
@@ -398,7 +434,7 @@ const make = Effect.gen(function* () {
       },
       { concurrency: 2 },
     );
-    if (changes.some((change) => !change)) return detail;
+    if (changes.some((change) => !change)) return { associated: true, candidate: detail };
     const version = versionOf(changes.map((change) => change?.version));
     let remaining = 128000;
     const files = changes
@@ -408,7 +444,27 @@ const make = Effect.gen(function* () {
         remaining -= patch.length;
         return { ...file, patch, truncated: file.truncated || patch.length < file.patch.length };
       });
-    return { ...detail, version, files };
+    return { associated: true, candidate: { ...detail, version, files } };
+  });
+
+  const associate = Effect.fn("ModelComparison.associate")(function* (
+    batch: typeof StoredComparison.Type,
+    associated: ReadonlySet<ThreadId>,
+  ) {
+    const matches = (item: ComparisonCandidate) =>
+      associated.has(item.threadId) && pendingStartStatuses.has(item.status);
+    if (!batch.candidates.some(matches)) return;
+    yield* update(batch.id, (current) => {
+      if (!current.candidates.some(matches)) return null;
+      return {
+        ...current,
+        candidates: current.candidates.map((item) =>
+          matches(item)
+            ? { ...item, status: "running" as const, reason: null, retryRequestId: undefined }
+            : item,
+        ),
+      };
+    }).pipe(Effect.ignore);
   });
 
   const get = Effect.fn("ModelComparison.get")(function* ({ threadId, evidence }: ComparisonQuery) {
@@ -416,19 +472,36 @@ const make = Effect.gen(function* () {
     const stored = yield* load(threadId);
     if (!stored) return null;
     const { mainBranchBaseline: _mainBranchBaseline, ...batch } = stored;
-    const entries = yield* Effect.forEach(
+    const inspected = yield* Effect.forEach(
       batch.candidates,
       ({ retryRequestId: _retryRequestId, ...candidate }) =>
         inspect(batch, candidate, evidence, current.usagePriceOverrides).pipe(
-          Effect.orElseSucceed((): ComparisonCandidate => ({
-            ...candidate,
-            status: "unavailable",
-            verification: null,
+          Effect.orElseSucceed(() => ({
+            associated: false,
+            candidate: unavailableCandidate(candidate),
           })),
         ),
       { concurrency: 2 },
     );
-    const candidates = evidence ? entries : entries.map((entry) => ({ ...entry, reason: null }));
+    const associated = new Set(
+      inspected.flatMap(({ associated, candidate }) => (associated ? [candidate.threadId] : [])),
+    );
+    yield* associate(stored, associated);
+    const entries = inspected.map(({ candidate }) => candidate);
+    const candidates = evidence
+      ? entries
+      : entries.map((entry) => ({
+          ...entry,
+          reason: null,
+          worktree: null,
+          summary: null,
+          files: null,
+          version: null,
+          tests: [],
+          verification: null,
+          usage: null,
+          estimate: null,
+        }));
     return {
       ...batch,
       candidates,
@@ -573,9 +646,17 @@ const make = Effect.gen(function* () {
 
   const act = Effect.fn("ModelComparison.act")(function* (input: ComparisonAction) {
     if (input.type !== "receipt") yield* enabled;
-    if (input.type === "receipt" || input.type === "retry") {
-      if (input.type === "retry" && (yield* projections.findThread(input.threadId)))
+    if (input.type === "receipt") {
+      yield* receipt(input);
+      if (input.outcome === "uncertain")
+        yield* get({ threadId: input.threadId, evidence: false }).pipe(Effect.ignore);
+      return;
+    }
+    if (input.type === "retry") {
+      if (yield* projections.findThread(input.threadId)) {
+        yield* get({ threadId: input.threadId, evidence: false }).pipe(Effect.ignore);
         return yield* stale;
+      }
       return yield* receipt(input);
     }
     const batch = yield* get({ threadId: input.threadId, evidence: true });

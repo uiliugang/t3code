@@ -560,6 +560,7 @@ it.live(
             strategy?.type === "worktree" && strategy.pinnedCommits,
             id === "ordinary" ? undefined : batch.baselines,
           );
+          assert.equal(settled.thread.fanoutBatchId, id === "ordinary" ? undefined : batch.id);
         }
       }).pipe(Effect.provide(makeLaunchFixture({ workspaceRoot: repo }).layer)),
     ),

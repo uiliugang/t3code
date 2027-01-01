@@ -102,6 +102,42 @@ it.effect(
         expect((yield* claim(winner))._tag).toBe("Failure");
         yield* reopened.receipt({ type: "retry", threadId: second, attempt: 2, requestId: "next" });
         expect((yield* service.load(first))?.candidates[1]?.attempt).toBe(3);
+        const competing = yield* reopened
+          .receipt({
+            type: "retry",
+            threadId: second,
+            attempt: 3,
+            requestId: "other-client",
+          })
+          .pipe(Effect.result);
+        expect(competing._tag).toBe("Failure");
+        // Only the claimant can advance an attempt whose launch receipt was lost.
+        yield* reopened.receipt({
+          type: "retry",
+          threadId: second,
+          attempt: 3,
+          requestId: "next",
+        });
+        expect((yield* service.load(first))?.candidates[1]).toMatchObject({
+          attempt: 4,
+          status: "preparing",
+        });
+        yield* reopened.receipt({
+          type: "receipt",
+          threadId: second,
+          attempt: 4,
+          outcome: "uncertain",
+        });
+        yield* reopened.receipt({
+          type: "retry",
+          threadId: second,
+          attempt: 4,
+          requestId: "confirmed",
+        });
+        expect((yield* service.load(first))?.candidates[1]).toMatchObject({
+          attempt: 5,
+          status: "preparing",
+        });
 
         yield* fs.writeFileString(path.join(cwd, "added"), "addition\n");
         yield* run("add", "added");

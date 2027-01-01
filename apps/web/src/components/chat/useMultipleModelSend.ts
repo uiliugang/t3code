@@ -63,6 +63,8 @@ interface RetryBatch {
   readonly batch: ModelComparison;
   // A lost claim response must replay with the same id for that candidate and attempt.
   readonly requestId: string;
+  // Retrying one candidate stays in the original multi-model send's parallel-edit batch.
+  readonly fanoutBatchId: string;
 }
 
 // Only a restored set of failed selections can resume a batch. Picking models again starts a fresh one.
@@ -194,6 +196,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))
           ?.modelComparisonEnabled === true;
       const retrying = isEnabled() && restored?.key === key;
+      const fanoutBatchId = retrying && restored ? restored.fanoutBatchId : randomUUID();
       let comparison: ModelComparison | null = retrying ? restored.batch : null;
       const owner = scopeThreadRef(environmentId, threadId);
       const retryKeyFor = (target: MultipleModelTarget) =>
@@ -271,7 +274,6 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           clearedDraftSnapshot &&
         appAtomRegistry.get(fanoutSelectionsAtom) === submittedSelections;
       setThreadError(threadId, null);
-      const fanoutBatchId = randomUUID();
       const starts = Promise.all(
         targets.map(async (target) => {
           const retryKey = retryKeyFor(target);
@@ -293,13 +295,12 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
               },
             });
             if (claim._tag === "Failure") {
-              failedSelections.push(target.selection);
               setThreadError(
                 threadId,
                 thrownErrorMessage(squashAtomCommandFailure(claim), m) ??
                   m(msg("Check the existing thread before retrying.")),
               );
-              return;
+              return false;
             }
           }
           let reason = "";
@@ -417,14 +418,18 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
               },
             });
           }
-          if (started) startedCount += 1;
-          else failedSelections.push(target.selection);
+          return started;
         }),
       );
       sendInFlightRef.current = false;
       resetLocalDispatch();
       releasedComposer = true;
-      await starts;
+      const results = await starts;
+      results.forEach((started, index) => {
+        if (started) startedCount += 1;
+        else failedSelections.push(targets[index]!.selection);
+      });
+      if (retrying && failedSelections.length === 0 && submitted) retryBatches.delete(submitted);
       if (batch && failedSelections.length) {
         if (
           !retrying &&
@@ -436,6 +441,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           recovery = {
             key,
             requestId: retrying ? restored.requestId : randomUUID(),
+            fanoutBatchId,
             batch: {
               ...batch,
               candidates: batch.candidates.map((candidate) =>

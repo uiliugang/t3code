@@ -23,7 +23,11 @@ import {
 } from "@t3tools/contracts";
 
 import { translatableMessage } from "../errors/translatable.ts";
-import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
+import {
+  EnvironmentRpcUnavailableError,
+  isLostTransportCause,
+  requestGuarded,
+} from "../rpc/client.ts";
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
 import {
   type EnvironmentShellState,
@@ -95,6 +99,7 @@ import {
   withCommandDispatch,
   visitThread,
   watchThreadPullRequest,
+  resendAfterSocketLoss,
 } from "../operations/commands.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -897,6 +902,11 @@ export function createThreadEnvironmentAtoms<R, E>(
     actOnModelComparison: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:commands:model-comparison:act",
       tag: WS_METHODS.modelComparisonAct,
+      // A lost start receipt or retry claim must be replayed after reconnect; both are idempotent.
+      execute: (input) =>
+        input.type === "receipt" || (input.type === "retry" && input.requestId !== undefined)
+          ? resendAfterSocketLoss(requestGuarded(WS_METHODS.modelComparisonAct, input))
+          : requestGuarded(WS_METHODS.modelComparisonAct, input),
     }),
     rowActionsAtom,
     mcpSignedInAtom,

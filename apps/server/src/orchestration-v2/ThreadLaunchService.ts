@@ -2188,6 +2188,7 @@ const make = Effect.gen(function* () {
             )("A comparison candidate requires an isolated worktree in its original project.");
           input = {
             ...input,
+            fanoutBatchId: batch.id,
             workspaceStrategy: {
               ...input.workspaceStrategy,
               baseRef: batch.branch,
