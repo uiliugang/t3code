@@ -122,6 +122,7 @@ import { SettingsDiagnosticsRouteScreen } from "./features/diagnostics/SettingsD
 import { SettingsProviderAccountsRouteScreen } from "./features/settings/SettingsProviderAccountsRouteScreen";
 import { SettingsProviderSessionsRouteScreen } from "./features/settings/SettingsProviderSessionsRouteScreen";
 import { SettingsVirtualModelRouteScreen } from "./features/settings/SettingsVirtualModelRouteScreen";
+import { SettingsThreadDefaultRouteScreen } from "./features/settings/SettingsThreadDefaultRouteScreen";
 import { SettingsSkillsRouteScreen } from "./features/settings/SettingsSkillsRouteScreen";
 import { SkillsRouteScreen } from "./features/skills/SkillsScreen";
 import { AccountRouteScreen, AccountSheetHost } from "./features/layout/account-presentation";
@@ -460,6 +461,10 @@ const SETTINGS_SCREENS = {
   SettingsThreads: createNativeStackScreen({
     screen: SettingsThreadsRouteScreen,
     linking: "settings/thread-preferences",
+    options: settingsPage(),
+  }),
+  SettingsThreadDefault: createNativeStackScreen({
+    screen: SettingsThreadDefaultRouteScreen,
     options: settingsPage(),
   }),
   SettingsAbout: createNativeStackScreen({

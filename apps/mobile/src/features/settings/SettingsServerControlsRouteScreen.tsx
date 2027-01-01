@@ -52,7 +52,11 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
-import { AutoSettleSettingsRows, NewThreadSettingsSection } from "./ThreadSettingsSections";
+import {
+  AutoSettleSettingsRows,
+  NewThreadSettingsSection,
+  ThreadDefaultRows,
+} from "./ThreadSettingsSections";
 import { ChatPreferencesSections } from "./SettingsFollowUpRouteScreen";
 import { SpotlightExclusionSection } from "./SettingsProjectGroupingRouteScreen";
 import {
@@ -121,6 +125,8 @@ const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
 
 const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
   threads: [
+    "defaultModelSelection",
+    "threadTitleInstructions",
     "defaultThreadEnvMode",
     "defaultRuntimeMode",
     "responseStreamingMode",
@@ -448,6 +454,17 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     targets.every((target) => writableEnvironments.has(target.environment.environmentId));
   const displayTargets = pendingWrites > 0 && pendingTargets !== null ? pendingTargets : targets;
   const hasConnectedSelection = targets.length > 0;
+  const resetKeys =
+    props.page === "threads" && projectSelected
+      ? PAGE_PROJECT_KEYS.threads.filter((key) => !managedSettingReason(targets, [key], m))
+      : PAGE_PROJECT_KEYS[props.page];
+  const canClearOverrides =
+    canWriteSettings &&
+    (props.page !== "threads" ||
+      targets.every(
+        ({ environment }) =>
+          environment.serverConfig.environment.capabilities.projectSettingsOverrides === true,
+      ));
   const reference = displayTargets[0] ?? null;
   const uniform = <K extends keyof ServerSettings>(key: K) =>
     uniformMobileSetting(displayTargets, key);
@@ -512,12 +529,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const clearProjectOverrides = () => {
     if (
       writeInFlight.current ||
+      !canClearOverrides ||
       !targets.every((target) =>
         readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
       )
     )
       return;
-    const writes = planMobileScopedSettingsClear(targets, PAGE_PROJECT_KEYS[props.page]);
+    const writes = planMobileScopedSettingsClear(targets, resetKeys);
     if (writes.length === 0) return;
     writeInFlight.current = true;
     setPendingTargets(targets);
@@ -661,15 +679,28 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
               <SettingsProjectOverridesSection
                 projectLabel={selectedProject?.label ?? t("Unavailable project")}
                 hasOverrides={targets.some((target) =>
-                  PAGE_PROJECT_KEYS[props.page].some((key) => target.sources[key] === "project"),
+                  resetKeys.some(
+                    (key) =>
+                      target.sources[key] === "project" ||
+                      (key === "defaultModelSelection" &&
+                        target.projectId !== null &&
+                        target.settings.projectSettingsOverrides[target.projectId]?.[key] !==
+                          undefined),
+                  ),
                 )}
                 pending={pendingWrites > 0}
-                disabled={!canWriteSettings}
+                disabled={!canClearOverrides}
                 onClear={clearProjectOverrides}
               />
             ) : null}
             {props.page === "threads" ? (
               <>
+                <ThreadDefaultRows
+                  targets={targets}
+                  projectSelected={projectSelected}
+                  writable={writableEnvironments}
+                  pending={pendingWrites > 0}
+                />
                 {!projectSelected ? (
                   <>
                     <NewThreadSettingsSection />

@@ -238,6 +238,10 @@ const SETTINGS_SEARCH_TERMS = {
     "推送",
   ],
   SettingsThreads: [
+    msg("Default model"),
+    "BYOK",
+    msg("Title instructions"),
+    msg("Base folder"),
     msg("Auto-settle"),
     msg("Suggest next prompt"),
     msg("Show predicted messages"),

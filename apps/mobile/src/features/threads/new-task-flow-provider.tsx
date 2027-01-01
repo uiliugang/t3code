@@ -6,7 +6,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useMessages, mSource } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { trimMessageText, normalizeSelectionOptions } from "@t3tools/shared/model";
-import { resolveVirtualModel, virtualModelName } from "@t3tools/shared/virtualModels";
+import { virtualModelName } from "@t3tools/shared/virtualModels";
 import { subscribeAppActive } from "../../lib/appState";
 import { useNowMinuteMs } from "../../lib/clock";
 import type { MessageResolver } from "../../i18n/messages";
@@ -62,11 +62,13 @@ import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import {
+  availableThreadModel,
   buildModelOptions,
   groupByProvider,
   resolveDefaultableModelSelection,
   resolveNewTaskModelSelection,
   resolveSelectableModelSelection,
+  savedThreadDefault,
   serverConfigForCwd,
 } from "../../lib/modelOptions";
 import { scopedProjectKey } from "../../lib/scopedEntities";
@@ -243,6 +245,7 @@ type NewTaskFlowContextValue = {
   readonly isScratchDraft: boolean;
   readonly modelOptions: ReadonlyArray<ModelOption>;
   readonly selectedModel: ModelSelection | null;
+  readonly defaultModelUnavailable: boolean;
   readonly selectedModelOption: ModelOption | null;
   readonly selectedProviderStatus: ServerProvider | null;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
@@ -669,18 +672,28 @@ export function NewTaskFlowProvider(
     selectedProject?.id ?? null,
     requireMultipleRoots,
   );
-  const configuredModel = resolveVirtualModel(
+  const { resolved: configuredModel } = savedThreadDefault(
     projectSettings.settings,
-    projectSettings.settings.defaultModelSelection,
+    selectedProject?.id ?? null,
   );
-  const projectDefaultModelSelection = configuredModel?.virtualModelId
-    ? configuredModel
-    : resolveDefaultableModelSelection(
-        selectedEnvironmentServerConfig,
-        configuredModel,
-        selectedProject?.id ?? null,
-        requireMultipleRoots,
-      );
+  const defaultModelUnavailable =
+    draftModelSelection === null &&
+    configuredModel !== null &&
+    !configuredModel.virtualModelId &&
+    selectedEnvironmentServerConfig != null &&
+    !availableThreadModel(
+      selectedEnvironmentServerConfig,
+      selectedProject?.id ?? null,
+      configuredModel,
+      requireMultipleRoots,
+    );
+  const projectDefaultModelSelection =
+    resolveSelectableModelSelection(
+      selectedEnvironmentServerConfig,
+      configuredModel,
+      selectedProject?.id ?? null,
+      requireMultipleRoots,
+    ) ?? configuredModel;
   const stickyModelSelection = resolveDefaultableModelSelection(
     selectedEnvironmentServerConfig,
     storedStickyModelSelection,
@@ -706,7 +719,9 @@ export function NewTaskFlowProvider(
     defaultSelection: selectedDefaultModel,
     explicitSelection:
       draftModelSelection ?? (projectDefaultModelSelection ? null : stickyModelSelection),
-    fallbackSelection: selectedEnvironmentServerConfig?.settings.fallbackModelSelection ?? null,
+    fallbackSelection: defaultModelUnavailable
+      ? null
+      : (selectedEnvironmentServerConfig?.settings.fallbackModelSelection ?? null),
     providers: selectedEnvironmentServerConfig?.providers ?? [],
     ...(selectedEnvironmentServerConfig ? { settings: projectSettings.settings } : {}),
     projectId: selectedProject?.id ?? null,
@@ -1311,7 +1326,7 @@ export function NewTaskFlowProvider(
     metadata: TurnCommandMetadata,
     options?: { readonly currentCheckoutBranch?: string | null },
   ): QueuedThreadMessage | null => {
-    if (!selectedProject || !selectedProjectDraftKey) {
+    if (!selectedProject || !selectedProjectDraftKey || defaultModelUnavailable) {
       return null;
     }
     const draft = getComposerDraftSnapshot(selectedProjectDraftKey);
@@ -1576,6 +1591,7 @@ export function NewTaskFlowProvider(
     isScratchDraft,
     modelOptions,
     selectedModel,
+    defaultModelUnavailable,
     selectedModelOption,
     selectedProviderStatus,
     providerGroups,

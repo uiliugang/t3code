@@ -811,6 +811,7 @@ export function NewTaskDraftScreen(props: {
     if (
       !selectedProject ||
       !draftKey ||
+      flow.defaultModelUnavailable ||
       cloneBlocksStart ||
       !isIncomingShareReady ||
       isImportingShare ||
@@ -1335,8 +1336,16 @@ export function NewTaskDraftScreen(props: {
     </View>
   );
 
+  const modelProblem = flow.defaultModelUnavailable
+    ? gt`The default model is unavailable. Choose another model or change the thread defaults.`
+    : null;
   const draftControls = (viewportHeight: number) => (
     <View className="pb-1">
+      {modelProblem ? (
+        <Text accessibilityRole="alert" className="px-3 pb-2 text-sm text-danger-foreground">
+          {modelProblem}
+        </Text>
+      ) : null}
       {projectClone && projectClone.phase !== "done" && selectedProject ? (
         <View className="px-1 pb-2">
           <ProjectCloneBanner
@@ -1444,7 +1453,7 @@ export function NewTaskDraftScreen(props: {
           content: heroViewport,
           controls: draftControls,
           editorRef: promptInputRef,
-          sendBlockedReason: setupBlockReason,
+          sendBlockedReason: modelProblem ?? setupBlockReason,
           interactionLocked: isComposerInteractionLocked,
         }}
         canOperateThread={canOperate}
