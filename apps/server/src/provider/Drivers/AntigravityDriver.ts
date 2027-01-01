@@ -1295,12 +1295,11 @@ export const AntigravityDriver: ProviderDriver<
           ),
       }),
       Effect.tapError((cause) =>
-        isAntigravitySignInRequiredError(cause)
-          ? provider.onAuthRequired
-          : // The health check reports setup failures too, so re-run it to put this one on the card.
-            cause._tag === "ProviderSetupError"
-            ? provider.snapshot.refresh
-            : Effect.void,
+        // `runtime.start()` already calls `provider.onAuthRequired` for sign-in failures, and
+        // `startProcess` means an auth flow or reconfigure owns the lock rather than a setup fault.
+        cause._tag === "ProviderSetupError" && cause.operation !== "startProcess"
+          ? provider.snapshot.refresh
+          : Effect.void,
       ),
       Effect.mapError((cause) =>
         cause._tag === "ProviderDriverError"
@@ -1313,7 +1312,8 @@ export const AntigravityDriver: ProviderDriver<
                 : cause._tag === "ProviderSetupError" &&
                     (cause.operation === "configure" ||
                       cause.operation === "resolve" ||
-                      cause.operation === "start")
+                      cause.operation === "start" ||
+                      cause.operation === "startProcess")
                   ? cause.detail
                   : cause._tag === "AcpTransportError" &&
                       isProviderSetupError(cause.cause) &&
