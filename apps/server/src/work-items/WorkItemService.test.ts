@@ -5661,6 +5661,7 @@ describe("verification execution", () => {
       let suggestedDirectory = "";
       let failGeneration = false;
       const reviews: string[] = [];
+      const reviewDirectories: string[] = [];
       const reviewStarted = yield* Queue.unbounded<void>();
       let reviewMode: "normal" | "block" | "invalid" | "offline" = "normal";
       let aborted = 0;
@@ -5801,6 +5802,11 @@ describe("verification execution", () => {
               return (request) =>
                 Effect.gen(function* () {
                   assert.notEqual(request.cwd, agent);
+                  assert.deepEqual(yield* fs.readDirectory(request.cwd).pipe(Effect.orDie), []);
+                  const directory = yield* fs.stat(request.cwd).pipe(Effect.orDie);
+                  assert.equal(directory.mode & 0o777, 0o500);
+                  assert.notInclude(reviewDirectories, request.cwd);
+                  reviewDirectories.push(request.cwd);
                   assert.isUndefined(request.investigate);
                   assert.isUndefined(request.attachments);
                   reviews.push(request.prompt);
@@ -6613,6 +6619,7 @@ describe("verification execution", () => {
         if (blind) {
           assert.equal(messages.length, 3);
           assert.equal(reviews.length, 2);
+          for (const dir of reviewDirectories) assert.isFalse(yield* fs.exists(dir));
           assert.include(messages[2]!, "first defect");
           assert.include(messages[2]!, "second defect");
           assert.include(reviews[0]!, "+passed");

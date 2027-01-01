@@ -11,6 +11,7 @@ import {
   type VerificationBlindReviewSpec,
 } from "@t3tools/contracts";
 import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
+import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as Clock from "effect/Clock";
@@ -95,6 +96,7 @@ function identifiers(threadId: ThreadId) {
 }
 
 export const make = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
   const workspaces = yield* VerificationWorkspaceMaterializer;
   const vcs = yield* VcsProcess;
@@ -179,44 +181,50 @@ export const make = Effect.gen(function* () {
         !attempt.reviewMessageId
       )
         return yield* unavailable;
-      const { rootDir, repoDirsByKey } = yield* workspaces.prepareCheckWorkspace(manifest, {
-        runId: run.id,
-        projectId: run.projectId,
-        repositories: run.hostBindings,
-      });
-      const files = [];
-      let remaining = 96000;
-      for (const { repoKey, path } of attempt.changedPaths) {
-        if (remaining <= 0 || files.length === 100) break;
-        const snapshot = manifest.repoSnapshots.find((s) => s.repoKey === repoKey);
-        const cwd = repoDirsByKey.get(repoKey);
-        if (!cwd || !snapshot) return yield* unavailable;
-        const patch = yield* vcs.run({
-          operation: "VerificationBlindReview.diff",
-          command: "git",
-          cwd,
-          args: [
-            "--no-replace-objects",
-            "--literal-pathspecs",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--no-color",
-            "--unified=3",
-            snapshot.baselineTreeSha,
-            snapshot.candidateTreeSha,
-            "--",
-            path,
-          ],
-          outputMode: "truncate",
-          maxOutputBytes: Math.min(16000, remaining),
-        });
-        if (!patch.stdout || (patch.stdoutInvalidUtf8 && !patch.stdoutTruncated))
-          return yield* unavailable;
-        files.push({ repoKey, path, diff: patch.stdout, truncated: patch.stdoutTruncated });
-        remaining -= patch.stdout.length;
-      }
+      const repositories = run.hostBindings;
+      const files = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { repoDirsByKey } = yield* workspaces.prepareCheckWorkspace(manifest, {
+            runId: run.id,
+            projectId: run.projectId,
+            repositories,
+          });
+          const files = [];
+          let remaining = 96000;
+          for (const { repoKey, path } of attempt.changedPaths) {
+            if (remaining <= 0 || files.length === 100) break;
+            const snapshot = manifest.repoSnapshots.find((s) => s.repoKey === repoKey);
+            const cwd = repoDirsByKey.get(repoKey);
+            if (!cwd || !snapshot) return yield* unavailable;
+            const patch = yield* vcs.run({
+              operation: "VerificationBlindReview.diff",
+              command: "git",
+              cwd,
+              args: [
+                "--no-replace-objects",
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--no-color",
+                "--unified=3",
+                snapshot.baselineTreeSha,
+                snapshot.candidateTreeSha,
+                "--",
+                path,
+              ],
+              outputMode: "truncate",
+              maxOutputBytes: Math.min(16000, remaining),
+            });
+            if (!patch.stdout || (patch.stdoutInvalidUtf8 && !patch.stdoutTruncated))
+              return yield* unavailable;
+            files.push({ repoKey, path, diff: patch.stdout, truncated: patch.stdoutTruncated });
+            remaining -= patch.stdout.length;
+          }
+          return files;
+        }),
+      );
       const { title, description, constraints, acceptanceCriteria } = item;
       const materials = yield* encodeMaterials({
         title,
@@ -232,6 +240,9 @@ export const make = Effect.gen(function* () {
           passed: true,
         })),
       });
+      // The text runner requires a cwd. Never give it a checkout, Git metadata or project instructions.
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-blind-review-" });
+      yield* fs.chmod(cwd, 0o500);
       yield* authorize;
       return yield* launch({
         verificationRun: { workItemId: item.id, runId: run.id },
@@ -240,7 +251,7 @@ export const make = Effect.gen(function* () {
         messageId: attempt.reviewMessageId,
         readOnlyWorkspace: true,
         runtimeMode: "approval-required",
-        cwd: rootDir,
+        cwd,
         spec,
         materials,
       });
