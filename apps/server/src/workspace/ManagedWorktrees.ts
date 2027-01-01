@@ -215,6 +215,30 @@ const make = Effect.gen(function* () {
   const repoMetadataLocks = yield* KeyedLock.make<string>();
   const containerCleanupLocks = yield* KeyedLock.make<string>();
   const sql = yield* SqlClient.SqlClient;
+  const verificationOwners = sql`
+    WITH protected_runs AS (
+      SELECT id FROM verification_runs WHERE (
+          status IN ('queued','preparing','agent_running','checkpoint_wait','checking','reviewing','finalizing','paused','stopping')
+          OR (
+            status = 'passed'
+            AND EXISTS (
+              SELECT 1 FROM work_items w
+              WHERE w.id = verification_runs.work_item_id
+                AND CASE WHEN json_valid(w.item_json)
+                  THEN json_extract(w.item_json, '$.status') = 'in_review'
+                    AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
+                    AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
+                  ELSE 0 END
+            )
+          )
+        )
+    )
+    SELECT executor_thread_id AS thread_id FROM verification_runs
+      WHERE executor_thread_id IS NOT NULL AND id IN (SELECT id FROM protected_runs)
+    UNION ALL
+    SELECT thread_id FROM verification_parallel_tracks
+      WHERE run_id IN (SELECT id FROM protected_runs)
+  `;
   const fs = yield* FileSystem.FileSystem;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hasGitDirectory = yield* makeHasGitDirectory;
@@ -844,23 +868,7 @@ const make = Effect.gen(function* () {
     const verificationProtected = yield* sql<{
       thread_id: string;
     }>`
-      SELECT DISTINCT executor_thread_id AS thread_id FROM verification_runs
-      WHERE executor_thread_id IS NOT NULL
-        AND (
-          status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
-          OR (
-            status = 'passed'
-            AND EXISTS (
-              SELECT 1 FROM work_items w
-              WHERE w.id = verification_runs.work_item_id
-                AND CASE WHEN json_valid(w.item_json)
-                  THEN json_extract(w.item_json, '$.status') = 'in_review'
-                    AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
-                    AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
-                  ELSE 0 END
-            )
-          )
-        )
+      SELECT DISTINCT thread_id FROM (${verificationOwners})
     `.pipe(NodeSqliteClient.readOnly);
     const busyThreadIds = new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id));
     const pendingBackgroundTaskThreadIds = new Set<string>();
@@ -1053,23 +1061,7 @@ const make = Effect.gen(function* () {
         yield* sql`SELECT 1 FROM workspace_restores WHERE thread_id = ${thread.id} AND stage != 'complete' LIMIT 1`;
       if (pending.length > 0) return "Finish group recovery before cleaning these worktrees.";
       const protectedVerification = yield* sql`
-        SELECT 1 FROM verification_runs
-        WHERE executor_thread_id = ${thread.id}
-          AND (
-            status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
-            OR (
-              status = 'passed'
-              AND EXISTS (
-                SELECT 1 FROM work_items w
-                WHERE w.id = verification_runs.work_item_id
-                  AND CASE WHEN json_valid(w.item_json)
-                    THEN json_extract(w.item_json, '$.status') = 'in_review'
-                      AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
-                      AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
-                    ELSE 0 END
-              )
-            )
-          )
+        SELECT 1 FROM (${verificationOwners}) WHERE thread_id = ${thread.id}
         LIMIT 1
       `.pipe(NodeSqliteClient.readOnly);
       if (protectedVerification.length > 0)

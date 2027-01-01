@@ -5,6 +5,8 @@ import {
   DEFAULT_VERIFICATION_BUDGET,
   DEFAULT_VERIFICATION_PROTECTED_PATHS,
   ProjectId,
+  ProviderInstanceId,
+  ThreadId,
   VerificationError,
   VerificationReasonCode,
   VerificationRunId,
@@ -14,9 +16,15 @@ import {
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+import { resolveReview } from "./VerificationBlindReview.ts";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Store from "./VerificationStore.ts";
+import reviewMigration from "../persistence/Migrations/241_VerificationBlindReview.ts";
+import parallelMigration from "../persistence/Migrations/242_VerificationParallelTracks.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import { decideVerificationAttempt, formatReworkFeedback } from "./decide.ts";
 import {
@@ -56,6 +64,49 @@ const spec: VerificationSpec = {
 };
 
 describe("verification approval and evidence", () => {
+  it.effect(
+    "interrupts a timed-out review and only reuses matching terminal evidence on recovery",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("review-thread");
+        const recorded = {
+          reviewThreadId: threadId,
+          verdict: "pass",
+          summary: "OK",
+          durationMs: 1,
+          findings: [],
+        } as const;
+        const started = yield* Deferred.make<void>();
+        let attempts = 0;
+        let active = false;
+        const execute = Effect.gen(function* () {
+          attempts++;
+          active = true;
+          yield* Deferred.succeed(started, undefined);
+          return yield* Effect.never;
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              active = false;
+            }),
+          ),
+        );
+        const timed = yield* resolveReview(threadId, null, false, 30000, execute).pipe(
+          Effect.flip,
+          Effect.forkChild,
+        );
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* Fiber.join(timed)).reasonCode).toBe("review_unavailable");
+        expect(active).toBe(false);
+        expect(yield* resolveReview(threadId, recorded, true, 0, execute)).toEqual(recorded);
+        for (const result of [null, { ...recorded, reviewThreadId: ThreadId.make("other") }]) {
+          const error = yield* Effect.flip(resolveReview(threadId, result, true, 30000, execute));
+          expect(error.reasonCode).toBe("review_unavailable");
+        }
+        expect(attempts).toBe(1);
+      }),
+  );
   it("binds each repo key to its identity and tree, independent of order and checkpoint commits", () => {
     const swapped = [
       { ...api, repoIdentity: web.repoIdentity },
@@ -105,6 +156,24 @@ describe("verification approval and evidence", () => {
         projectId: ProjectId.make("project"),
         spec: { ...spec, ...overrides },
       });
+    const blindReview = {
+      enabled: true,
+      modelSelection: { instanceId: ProviderInstanceId.make("reviewer"), model: "review" },
+      timeoutSeconds: 180,
+    };
+    expect(hash({ blindReview: { ...blindReview, enabled: false } })).toBe(hash({}));
+    expect(hash({ blindReview })).not.toBe(hash({}));
+    expect(hash({ blindReview })).not.toBe(
+      hash({ blindReview: { ...blindReview, timeoutSeconds: 30 } }),
+    );
+    expect(hash({ blindReview })).not.toBe(
+      hash({
+        blindReview: {
+          ...blindReview,
+          modelSelection: { ...blindReview.modelSelection, model: "other" },
+        },
+      }),
+    );
     const second = { ...check, id: "lint", command: "vp run check" };
     const expected = hash({ checks: [check, second] });
     expect(
@@ -266,6 +335,8 @@ describe("verification decisions", () => {
   it("only retries code failures and never sends verify-only runs back to the agent", () => {
     const decisions = {
       check_failed: "rework",
+      review_rejected: "rework",
+      review_unavailable: "pause",
       check_timed_out: "rework",
       output_guard_failed: "rework",
       no_changes: "rework",
@@ -379,9 +450,18 @@ it.effect("migration 230 keeps paused runs exclusive and frees the work item on 
       VALUES (${id}, 'second', 1, 'editing', 'start')
     `;
     yield* attempt("a");
+    yield* reviewMigration;
+    yield* sql`UPDATE verification_runs SET status = 'reviewing' WHERE id = 'second'`;
+    expect(yield* Effect.isFailure(insert("third", "checking"))).toBe(true);
+    yield* parallelMigration;
+    yield* sql`INSERT INTO verification_parallel_tracks
+      (track_id,run_id,label,thread_id,participant_json,status,started_at)
+      VALUES ('a','second','A','one','{}','checking','start')`;
+    expect(yield* Effect.isFailure(insert("third", "queued"))).toBe(true);
     expect(yield* Effect.isFailure(attempt("b"))).toBe(true);
     yield* sql`DELETE FROM verification_runs WHERE id = 'second'`;
     expect(yield* sql`SELECT id FROM verification_attempts`).toEqual([]);
+    expect(yield* sql`SELECT track_id FROM verification_parallel_tracks`).toEqual([]);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
@@ -390,6 +470,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       yield* migration;
+      yield* reviewMigration;
       const store = yield* Store.VerificationStore;
       const workItemId = WorkItemId.make("task");
       const input = {

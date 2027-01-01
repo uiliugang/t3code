@@ -318,6 +318,7 @@ export const make = Effect.gen(function* () {
       threadStop: true,
       threadTerminalCleanup: true,
       verifiedRuns: true,
+      verificationParallelTracks: true,
       meituanRelease: true,
       meituanIntegration: true,
       meituanOidcAuth: true,

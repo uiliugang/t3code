@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  type ModelSelection,
   type EnvironmentId,
   type WorkItem,
   type WorkItemParticipant,
@@ -21,6 +23,7 @@ import {
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
 import { useState } from "react";
+import { useTextGenerationTargets } from "../../textGenerators";
 import { randomUUID } from "../../lib/utils";
 import { serverEnvironment as rpc } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -116,6 +119,7 @@ export function ConfigureVerification({ environmentId, item }: Target) {
           environmentId={environmentId}
           repositories={inspection.repositories ?? [inspection.repository!]}
           supportsCombined={inspection.repositories !== undefined}
+          supportsBlindReview={inspection.supportsBlindReview === true}
           approvedSpecs={inspection.approvedSpecs ?? []}
           onApproved={upsertApproved}
           onRevoked={removeApproved}
@@ -170,6 +174,11 @@ function ApprovedSpecsList({
             <p data-privacy="message" className="truncate font-mono">
               {entry.spec.checks.map((c) => c.command).join(" && ")}
             </p>
+            {entry.spec.blindReview?.enabled ? (
+              <p data-privacy="message" className="truncate">
+                {gt`Blind review model`} · {entry.spec.blindReview.modelSelection.model}
+              </p>
+            ) : null}
             <p className="text-muted-foreground">
               <code>{entry.specHash.slice(0, 12)}</code> ·{" "}
               {new Date(entry.approvedAt).toLocaleString()}
@@ -477,12 +486,14 @@ function VerificationForm({
   item,
   repositories,
   supportsCombined,
+  supportsBlindReview,
   approvedSpecs,
   onApproved,
   onRevoked,
 }: Target & {
   repositories: ReadonlyArray<VerificationRepoTarget>;
   supportsCombined: boolean;
+  supportsBlindReview: boolean;
   approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
   onApproved: (entry: VerificationApprovedSpec) => void;
   onRevoked: (specHash: string) => void;
@@ -501,6 +512,18 @@ function VerificationForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const models = useWorkItemModels(environmentId);
+  const parallel = useAtomValue(rpc.configValueAtom(environmentId))?.environment.capabilities
+    .verificationParallelTracks;
+  const [strategy, setStrategy] = useState("single");
+  const [extras, setExtras] = useState([""]);
+  const [reviewEnabled, setReviewEnabled] = useState(false);
+  const additional =
+    parallel && !reviewEnabled && strategy !== "single"
+      ? extras.map(
+          (value, index) =>
+            models.find((entry) => entry.value === value) ?? models[index + 1] ?? models[0],
+        )
+      : [];
   const [selection, setSelection] = useState("");
   const model = models.find((entry) => entry.value === (selection || models[0]?.value));
   const [runtimeMode, setRuntimeMode] =
@@ -514,7 +537,46 @@ function VerificationForm({
   const { checks, budget, services } = draft;
   const disabled = busy || !!approval || !canApprove;
   const multiple = repositories.length > 1;
-  const spec = buildVerificationSpec(selected, draft);
+  const [reviewModel, setReviewModel] = useState<ModelSelection>();
+  const [reviewTimeout, setReviewTimeout] = useState(180);
+  const settings = useAtomValue(rpc.settingsValueAtom(environmentId)) ?? DEFAULT_SERVER_SETTINGS;
+  const targets = useTextGenerationTargets({
+    environmentId: reviewEnabled ? environmentId : null,
+    projectId: item.projectId,
+    settings,
+    providers: [],
+    selections: [reviewModel],
+  });
+  const reviewModels = targets.providers.flatMap((provider) =>
+    provider.models.map((model) => ({
+      value: JSON.stringify([provider.instanceId, model.slug]),
+      label: `${provider.displayName ?? provider.driver} · ${model.name}`,
+      selection: { instanceId: provider.instanceId, model: model.slug },
+    })),
+  );
+  const selectedReview = reviewModels.find(
+    ({ selection }) =>
+      selection.instanceId === reviewModel?.instanceId && selection.model === reviewModel.model,
+  );
+  const baseSpec = buildVerificationSpec(selected, draft);
+  const spec = !reviewEnabled
+    ? baseSpec
+    : baseSpec &&
+        supportsBlindReview &&
+        selectedReview &&
+        reviewModel &&
+        Number.isInteger(reviewTimeout) &&
+        reviewTimeout >= 30 &&
+        reviewTimeout <= 600
+      ? {
+          ...baseSpec,
+          blindReview: {
+            enabled: true,
+            modelSelection: reviewModel,
+            timeoutSeconds: reviewTimeout,
+          },
+        }
+      : null;
   const activeSpec = approval?.spec ?? spec;
   const change = (patch: Partial<VerificationDraft>) => setDraft({ ...draft, ...patch });
   const revokeEntry = async (entry: VerificationRevokeSpecInput) => {
@@ -547,7 +609,14 @@ function VerificationForm({
     setBusy(false);
   };
   const launch = async () => {
-    if (!model || !approval) return;
+    if (!model || !approval || additional.length >= approval.spec.budget.maxAttempts) return;
+    const participant: WorkItemParticipant = {
+      assignment: "",
+      interactionMode: "default",
+      modelSelection: model.selection,
+      runtimeMode,
+      workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+    };
     setBusy(true);
     setError("");
     const result = await start({
@@ -557,13 +626,21 @@ function VerificationForm({
         commandId: CommandId.make(randomUUID()),
         specRevision: item.specRevision,
         spec: approval.spec,
-        participant: {
-          assignment: "",
-          interactionMode: "default",
-          modelSelection: model.selection,
-          runtimeMode,
-          workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
-        },
+        ...(additional.length
+          ? {
+              tracks: {
+                strategy:
+                  strategy === "first_pass" ? ("first_pass" as const) : ("all_complete" as const),
+                participants: [
+                  participant,
+                  ...additional.map((entry) => ({
+                    ...participant,
+                    modelSelection: entry!.selection,
+                  })),
+                ],
+              },
+            }
+          : { participant }),
       },
     });
     if (result._tag === "Failure") setError(String(squashAtomCommandFailure(result)));
@@ -579,6 +656,10 @@ function VerificationForm({
         canRevoke={canRevoke}
         onSelect={(entry) => {
           setDraft(verificationDraftFromSpec(entry.spec));
+          setReviewEnabled(entry.spec.blindReview?.enabled === true);
+          if (entry.spec.blindReview?.enabled) setStrategy("single");
+          setReviewModel(entry.spec.blindReview?.modelSelection);
+          setReviewTimeout(entry.spec.blindReview?.timeoutSeconds ?? 180);
           setScope("");
           const sameRepository = entry.spec.repositories.every((target) =>
             repositories.some(
@@ -809,8 +890,65 @@ function VerificationForm({
             ))}
           </div>
         </details>
+        {supportsBlindReview ? (
+          <div className="space-y-2">
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={reviewEnabled}
+                disabled={disabled}
+                onCheckedChange={(enabled) => {
+                  setReviewEnabled(enabled);
+                  if (enabled) setStrategy("single");
+                }}
+              />
+              {gt`Enable independent blind review`}
+            </label>
+            {reviewEnabled ? (
+              <>
+                <p className="text-muted-foreground">{gt`The selected text generator receives the requirements, diff and check results. It has no tools or chat history.`}</p>
+                {reviewModels.length ? (
+                  <div data-privacy="message">
+                    <WorkItemSelect
+                      label={gt`Blind review model`}
+                      value={selectedReview?.value ?? ""}
+                      options={reviewModels}
+                      disabled={disabled}
+                      onChange={(value) =>
+                        setReviewModel(
+                          reviewModels.find((option) => option.value === value)?.selection,
+                        )
+                      }
+                    />
+                  </div>
+                ) : (
+                  <p>{gt`Configure a text generator in Settings → Providers for blind review.`}</p>
+                )}
+                <NumericField
+                  label={gt`Blind review timeout (seconds)`}
+                  min={30}
+                  max={600}
+                  value={reviewTimeout}
+                  change={setReviewTimeout}
+                />
+              </>
+            ) : null}
+          </div>
+        ) : null}
       </fieldset>
       <p className="font-medium">{gt`Execution agent · independent worktree`}</p>
+      {parallel ? (
+        <WorkItemSelect
+          label={gt`Verification strategy`}
+          value={strategy}
+          onChange={setStrategy}
+          disabled={busy || reviewEnabled}
+          options={[
+            { value: "single", label: gt`Single agent` },
+            { value: "first_pass", label: gt`Stop at the first pass` },
+            { value: "all_complete", label: gt`Wait for all tracks and choose` },
+          ]}
+        />
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <WorkItemSelect
           label={gt`Agent model`}
@@ -820,9 +958,46 @@ function VerificationForm({
         />
         <AgentPermissions runtimeMode={runtimeMode} setRuntimeMode={setRuntimeMode} />
       </div>
+      {additional.length && model ? (
+        <div className="space-y-2">
+          {additional.map((entry, index) => {
+            const label = String.fromCharCode(66 + index);
+            return (
+              <WorkItemSelect
+                key={label}
+                label={gt`Track ${{ label }}`}
+                options={models}
+                value={entry?.value ?? ""}
+                disabled={busy}
+                onChange={(value) =>
+                  setExtras(extras.map((prior, i) => (i === index ? value : prior)))
+                }
+              />
+            );
+          })}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || extras.length >= 3}
+              onClick={() => setExtras([...extras, ""])}
+            >{gt`Add track`}</Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy || extras.length <= 1}
+              onClick={() => setExtras(extras.slice(0, -1))}
+            >{gt`Remove track`}</Button>
+          </div>
+          <p>{gt`All tracks share the attempt and time limits.`}</p>
+          {additional.length >= budget.maxAttempts ? (
+            <p role="alert">{gt`Allow at least one attempt per track.`}</p>
+          ) : null}
+        </div>
+      ) : null}
       {!model ? <p>{gt`Configure an available provider before assigning agents.`}</p> : null}
       <p className="rounded-md bg-warning/10 p-2 text-warning-foreground">{gt`Commands run as the host user. Only approve commands for repositories you trust.`}</p>
-      {!activeSpec && checks.every((check) => check.command.trim()) ? (
+      {!activeSpec && !baseSpec && checks.every((check) => check.command.trim()) ? (
         <p role="alert">{gt`Check repository targets, directories, service settings and limits. Services require a combined check.`}</p>
       ) : null}
       {error ? (
@@ -841,7 +1016,9 @@ function VerificationForm({
         </Button>
         <Button
           size="sm"
-          disabled={busy || !canStart || !model || !approval}
+          disabled={
+            busy || !canStart || !model || !approval || additional.length >= budget.maxAttempts
+          }
           onClick={() => void launch()}
         >{gt`Start verified run`}</Button>
       </div>

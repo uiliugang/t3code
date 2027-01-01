@@ -1,5 +1,6 @@
 import * as Option from "effect/Option";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import { TextGenerators } from "../textGeneration/TextGenerators.ts";
 import * as Verification from "../verification/VerificationService.ts";
 import * as Approvals from "../verification/VerificationCommandApprovals.ts";
 import * as Materializer from "../verification/VerificationWorkspaceMaterializer.ts";
@@ -14,6 +15,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_VERIFICATION_BUDGET,
+  TextGenerationError,
   VerificationRunId,
   VerificationAttemptId,
   type WorkItemCommandInput,
@@ -5542,8 +5544,12 @@ it.effect(
   },
 );
 describe("verification execution", () => {
-  const runVerificationFixture = (combined: boolean) => () =>
+  type Race = "all_complete" | "first_pass" | "cancel" | "spec_changed" | "budget";
+  type Fixture = "single" | "combined" | "blind";
+  const runVerificationFixture = (mode: Fixture, race?: Race) => () =>
     Effect.gen(function* () {
+      const combined = mode === "combined";
+      const blind = mode === "blind";
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
       const source = root + "/project";
@@ -5605,7 +5611,11 @@ describe("verification execution", () => {
         });
       }
       const { item } = yield* createMeituanDelivery(service, "loop-ones");
-      let current = projection(ThreadId.make("placeholder"));
+      const sessions = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+      const getThreadShell = (id: ThreadId) =>
+        Effect.succeed(sessions.has(id) ? threadShellFromProjection(sessions.get(id)!) : null);
+      const second = root + "/second";
+      if (race) yield* verificationGit(cwd, ["worktree", "add", "--detach", second, "HEAD"]);
       const messages: string[] = [];
       const running = yield* Deferred.make<void>();
       const runner = yield* ProcessRunner.make();
@@ -5615,7 +5625,155 @@ describe("verification execution", () => {
       const multi = ProjectId.make("multi");
 
       const scratchId = ProjectId.make("scratch");
+      const reviews: string[] = [];
+      const reviewStarted = yield* Queue.unbounded<void>();
+      let reviewMode: "normal" | "block" | "invalid" | "offline" = "normal";
+      let aborted = 0;
+      const threads = Layer.succeed(ThreadManagement.ThreadManagementService, {
+        ...(yield* ThreadManagement.ThreadManagementService),
+        getThreadProjection: (id) => Effect.succeed(sessions.get(id)!),
+        getThreadShell,
+        dispatch: (input) =>
+          Effect.sync(() => {
+            assert.equal(input.type, "thread.delete");
+            if (input.type === "thread.delete") sessions.delete(input.threadId);
+            return { sequence: 1, storedEvents: [] };
+          }),
+        getThreadEventSequence: () => Effect.succeed(0),
+        sendToThread: (input) =>
+          Effect.gen(function* () {
+            const current = sessions.get(input.threadId)!;
+            const other = current.thread.worktreePath === second;
+            messages.push(input.text);
+            const id = RunId.make("owned-" + messages.length);
+            const checkpointId = CheckpointId.make("end-" + id);
+            const run = {
+              ...projection(input.threadId).runs[0]!,
+              id,
+              userMessageId: input.messageId,
+              status: "completed" as const,
+              checkpointId,
+            };
+            yield* fs.writeFileString(
+              (other ? second : agent) + "/new.test.ts",
+              race === "cancel" || race === "spec_changed" || (race === "first_pass" && other)
+                ? "cancel"
+                : race === "budget"
+                  ? "empty"
+                  : race
+                    ? other
+                      ? "other"
+                      : "passed"
+                    : messages.length === 1
+                      ? "empty"
+                      : "passed",
+            );
+            sessions.set(input.threadId, {
+              ...current,
+              runs: [...current.runs, run],
+              checkpoints: [
+                {
+                  id: checkpointId,
+                  threadId: input.threadId,
+                  scopeId: CheckpointScopeId.make("root"),
+                  runId: id,
+                  nodeId: NodeId.make("root"),
+                  parentCheckpointId: null,
+                  ordinalWithinScope: 1,
+                  appRunOrdinal: 1,
+                  ref: CheckpointRef.make("refs/test"),
+                  status: combined ? "missing" : "ready",
+                  files: [],
+                  capturedAt: DateTime.makeUnsafe(now),
+                },
+              ],
+            });
+            if (race === "first_pass" && !other) yield* Deferred.await(running);
+            return {
+              run,
+              message: {
+                id: input.messageId,
+                threadId: input.threadId,
+                runId: id,
+                nodeId: null,
+                role: "user",
+                text: input.text,
+                attachments: [],
+                streaming: false,
+                createdBy: input.createdBy,
+                creationSource: input.creationSource,
+                createdAt: DateTime.makeUnsafe(now),
+                updatedAt: DateTime.makeUnsafe(now),
+              },
+              delivery: "started",
+              turnItem: null,
+              dispatch: { sequence: 1, storedEvents: [] },
+            } satisfies ThreadManagement.ThreadManagementSendResult;
+          }).pipe(Effect.orDie),
+        waitForThread: (input) =>
+          Effect.succeed({
+            threadId: input.threadId,
+            run: sessions.get(input.threadId)!.runs.find((r) => r.id === input.runId) ?? null,
+            timedOut: false,
+          }),
+        interruptThread: () => Effect.succeed({ type: "no_active_run" }),
+        stopDelegatedTasks: () => Effect.void,
+      });
       const dependencies = Layer.mergeAll(
+        Layer.succeed(TextGenerators, {
+          listModels: () => Effect.succeed({ models: [] }),
+          runner: (id, opts) =>
+            Effect.sync(() => {
+              assert.equal(id, "isolated");
+              assert.isTrue(opts?.strictJson);
+              if (reviewMode === "offline") return undefined;
+              return (request) =>
+                Effect.gen(function* () {
+                  assert.notEqual(request.cwd, agent);
+                  assert.isUndefined(request.investigate);
+                  assert.isUndefined(request.attachments);
+                  reviews.push(request.prompt);
+                  if (reviewMode === "block") {
+                    return yield* Queue.offer(reviewStarted, undefined).pipe(
+                      Effect.andThen(Effect.never),
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          aborted++;
+                        }),
+                      ),
+                    );
+                  }
+                  const result =
+                    reviews.length === 1
+                      ? {
+                          verdict: "fail",
+                          summary: "Needs changes",
+                          findings: [
+                            {
+                              severity: "blocking",
+                              file: "new.test.ts",
+                              message: "first defect",
+                            },
+                            { severity: "blocking", message: "second defect" },
+                          ],
+                        }
+                      : { verdict: "pass", summary: "Reviewed", findings: [] };
+                  // oxlint-disable-next-line t3code/no-inline-schema-compile -- The fixture validates the request's actual output schema.
+                  return yield* Schema.decodeEffect(request.outputSchema)(
+                    reviewMode === "invalid" ? "not JSON" : result,
+                  ).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new TextGenerationError({
+                          operation: request.operation,
+                          detail: "invalid",
+                          cause,
+                        }),
+                    ),
+                  );
+                });
+            }),
+        }),
         Layer.succeed(ProjectStore.ProjectStoreV2, {
           ...projects,
           get: (id) =>
@@ -5644,88 +5802,18 @@ describe("verification execution", () => {
               });
               yield* setupTracker.finish(threadId, "done");
               const base = projection(threadId);
-              current = {
+              const current = {
                 ...base,
                 thread: {
                   ...base.thread,
-                  worktreePath: executor,
+                  worktreePath: input.modelSelection?.model === "other" ? second : executor,
                   verificationRun: input.verificationRun!,
                 },
                 runs: [],
               };
+              sessions.set(threadId, current);
               return { threadId, projection: current, resumed: false };
             }),
-        }),
-        Layer.succeed(ThreadManagement.ThreadManagementService, {
-          ...(yield* ThreadManagement.ThreadManagementService),
-          getThreadProjection: () => Effect.succeed(current),
-          getThreadShell: () => Effect.succeed(threadShellFromProjection(current)),
-          getThreadEventSequence: () => Effect.succeed(0),
-          sendToThread: (input) =>
-            Effect.gen(function* () {
-              messages.push(input.text);
-              const id = RunId.make("owned-" + messages.length);
-              const checkpointId = CheckpointId.make("end-" + id);
-              const run = {
-                ...projection(input.threadId).runs[0]!,
-                id,
-                userMessageId: input.messageId,
-                status: "completed" as const,
-                checkpointId,
-              };
-              yield* fs.writeFileString(
-                agent + "/new.test.ts",
-                messages.length === 1 ? "empty" : "passed",
-              );
-              current = {
-                ...current,
-                runs: [...current.runs, run],
-                checkpoints: [
-                  {
-                    id: checkpointId,
-                    threadId: input.threadId,
-                    scopeId: CheckpointScopeId.make("root"),
-                    runId: id,
-                    nodeId: NodeId.make("root"),
-                    parentCheckpointId: null,
-                    ordinalWithinScope: 1,
-                    appRunOrdinal: 1,
-                    ref: CheckpointRef.make("refs/test"),
-                    status: combined ? "missing" : "ready",
-                    files: [],
-                    capturedAt: DateTime.makeUnsafe(now),
-                  },
-                ],
-              };
-              return {
-                run,
-                message: {
-                  id: input.messageId,
-                  threadId: input.threadId,
-                  runId: id,
-                  nodeId: null,
-                  role: "user",
-                  text: input.text,
-                  attachments: [],
-                  streaming: false,
-                  createdBy: input.createdBy,
-                  creationSource: input.creationSource,
-                  createdAt: DateTime.makeUnsafe(now),
-                  updatedAt: DateTime.makeUnsafe(now),
-                },
-                delivery: "started",
-                turnItem: null,
-                dispatch: { sequence: 1, storedEvents: [] },
-              } satisfies ThreadManagement.ThreadManagementSendResult;
-            }).pipe(Effect.orDie),
-          waitForThread: (input) =>
-            Effect.succeed({
-              threadId: input.threadId,
-              run: current.runs.find((r) => r.id === input.runId) ?? null,
-              timedOut: false,
-            }),
-          interruptThread: () => Effect.succeed({ type: "no_active_run" }),
-          stopDelegatedTasks: () => Effect.void,
         }),
         RepositoryIdentity.layer,
         ProjectFile.layer,
@@ -5741,7 +5829,7 @@ describe("verification execution", () => {
               },
             }),
         }),
-        Materializer.layer,
+        Materializer.layer.pipe(Layer.provideMerge(threads)),
       );
       yield* Effect.gen(function* () {
         const verification = yield* Verification.VerificationService;
@@ -5902,6 +5990,18 @@ describe("verification execution", () => {
         }
         const spec = {
           ...verificationInput(item, "loop").spec,
+          ...(blind
+            ? {
+                blindReview: {
+                  enabled: true,
+                  modelSelection: {
+                    instanceId: ProviderInstanceId.make("isolated"),
+                    model: "review",
+                  },
+                  timeoutSeconds: 30,
+                },
+              }
+            : {}),
           repositories: [
             {
               repoKey: "app",
@@ -5913,18 +6013,160 @@ describe("verification execution", () => {
               id: "test",
               name: "Tests",
               repoKey: "app",
-              timeoutSeconds: 10,
+              timeoutSeconds: race ? 120 : 10,
               command: `touch artifact; case "$(cat new.test.ts)" in
-                  cancel) echo running; exec sleep 30 ;;
+                  cancel) echo running; exec sleep 120 ;;
                   blocked) echo BEFORE; head -c 40000 /dev/zero; exit 127 ;;
                   drift) echo changed > "${agent}/new.test.ts"; echo AFTER; head -c 40000 /dev/zero; echo OK ;;
-                  passed) echo OK ;;
+                  passed|other) echo OK ;;
                   *) echo '0 tests验证🚀'; head -c 2300000 /dev/zero; echo OK ;;
                 esac`,
               outputGuards: { mustContain: ["OK"], mustNotContain: ["0 tests"] },
             },
           ],
         };
+        if (race) {
+          const start = {
+            workItemId: item.id,
+            commandId: command("race"),
+            specRevision: 1,
+            spec: { ...spec, budget: { ...spec.budget, maxAttempts: race === "budget" ? 3 : 2 } },
+            tracks: {
+              strategy: race === "first_pass" ? "first_pass" : "all_complete",
+              participants: [
+                participant,
+                { ...participant, modelSelection: { ...modelSelection, model: "other" } },
+              ],
+            },
+          } as const;
+          if (race === "first_pass") {
+            const mixed = yield* Effect.flip(
+              verification.start({
+                ...start,
+                spec: {
+                  ...start.spec,
+                  blindReview: { enabled: true, modelSelection, timeoutSeconds: 180 },
+                },
+              }),
+            );
+            assert.equal(mixed.code, "invalid_request");
+            assert.isUndefined(yield* store.getActiveRunForWorkItem(item.id));
+          }
+          const { run } = yield* verification.start(start);
+          const runId = run.id;
+          const sql = yield* SqlClient.SqlClient;
+          if (race === "cancel" || race === "spec_changed") {
+            yield* Deferred.await(running);
+            const live = (yield* verification.subscribeRun({ runId }).pipe(
+              Stream.filter(
+                ({ run }) => run.tracks?.every((t) => t.status === "checking") === true,
+              ),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            )).run;
+            if (race === "cancel")
+              yield* verification.cancel({
+                runId,
+                expectedVersion: live.version,
+                action: "stop",
+              });
+            else {
+              const current = yield* service.get(item.id);
+              yield* service.mutate({
+                type: "update",
+                commandId: command("edit"),
+                id: item.id,
+                expectedVersion: current.version,
+                title: current.title,
+                description: current.description + " changed",
+                constraints: current.constraints,
+                acceptanceCriteria: current.acceptanceCriteria,
+                priority: current.priority,
+                sources: current.sources,
+              });
+            }
+          }
+          const result = yield* settled(runId);
+          const attempts = (yield* verification.listAttempts({ runId })).attempts;
+          assert.equal(attempts.length, start.spec.budget.maxAttempts);
+          assert.equal(new Set(attempts.map((a) => a.threadId)).size, 2);
+          assert.isEmpty(
+            yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind = 'temp_check_dir'`,
+          );
+          assert.isUndefined(yield* store.getActiveRunForWorkItem(item.id));
+          assert.sameMembers(
+            [...sessions.keys()],
+            result
+              .tracks!.filter((track) => track.status === "passed")
+              .map((track) => track.threadId),
+          );
+          assert.isEmpty(
+            yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind IN ('track_thread', 'git_ref')`,
+          );
+          if (race === "budget" || race === "cancel" || race === "spec_changed") {
+            assert.equal(result.status, race === "budget" ? "failed" : "cancelled");
+            assert.equal(
+              result.latestReasonCode,
+              race === "budget"
+                ? "budget_exhausted"
+                : race === "cancel"
+                  ? "cancelled"
+                  : "spec_changed",
+            );
+            assert.isNull((yield* service.get(item.id)).submission);
+            return;
+          }
+          assert.equal(result.status, "passed");
+          assert.deepEqual(
+            result.tracks?.map((t) => t.status),
+            ["passed", race === "first_pass" ? "cancelled" : "passed"],
+          );
+          const review = yield* service.get(item.id);
+          assert.equal(review.status, "in_review");
+          if (race === "first_pass") {
+            assert.equal(review.submission?.verificationEvidence?.attemptId, attempts[0]!.id);
+            return;
+          }
+          const accept = {
+            type: "review",
+            id: item.id,
+            expectedVersion: review.version,
+            commandId: command("select"),
+            decision: "accept",
+            note: "",
+          } as const;
+          yield* Effect.flip(service.mutate(accept));
+          yield* Effect.flip(service.mutate({ ...accept, trackId: "missing" }));
+          const trackId = result.tracks![1]!.trackId;
+          yield* fs.writeFileString(agent + "/new.test.ts", "unselected workspace drift");
+          const selected = (yield* service.mutate({ ...accept, trackId })).item;
+          assert.equal(selected.status, "done");
+          assert.equal(selected.submission?.verificationEvidence?.trackId, trackId);
+          assert.equal(
+            selected.submission?.verificationEvidence?.acceptedBundleSha,
+            attempts[1]!.manifest!.candidateBundleSha,
+          );
+          assert.notEqual(
+            attempts[0]!.manifest!.candidateBundleSha,
+            attempts[1]!.manifest!.candidateBundleSha,
+          );
+          yield* Effect.flip(
+            service.mutate({
+              ...accept,
+              commandId: command("again"),
+              trackId: result.tracks![0]!.trackId,
+            }),
+          );
+          assert.deepEqual(
+            yield* sql`SELECT target_path FROM verification_resource_cleanups WHERE kind = 'track_thread'`,
+            [{ target_path: result.tracks![0]!.threadId }],
+          );
+          assert.deepEqual(
+            yield* sql`SELECT ref_name FROM verification_resource_cleanups WHERE kind = 'git_ref'`,
+            [{ ref_name: attempts[0]!.manifest!.repoSnapshots[0]!.checkpointRef }],
+          );
+          return;
+        }
         const started = yield* verification.start({
           commandId: command("loop"),
           workItemId: item.id,
@@ -5934,6 +6176,99 @@ describe("verification execution", () => {
         });
         const result = yield* settled(started.run.id);
         assert.deepEqual([result.status, result.latestReasonCode], ["passed", null]);
+        if (blind) {
+          assert.equal(messages.length, 3);
+          assert.equal(reviews.length, 2);
+          assert.include(messages[2]!, "first defect");
+          assert.include(messages[2]!, "second defect");
+          assert.include(reviews[0]!, "+passed");
+          assert.include(reviews[0]!, item.title);
+          assert.notInclude(reviews[0]!, "0 tests");
+          assert.notInclude(reviews[0]!, "touch artifact");
+          assert.notInclude(reviews[1]!, "first defect");
+          const attempts = (yield* verification.listAttempts({ runId: result.id })).attempts;
+          assert.isNotOk(attempts[0]?.blindReview);
+          assert.equal(attempts[1]?.reasonCode, "review_rejected");
+          assert.equal(attempts[1]?.blindReview?.findings.length, 2);
+          assert.notEqual(
+            attempts[1]?.blindReview?.reviewThreadId,
+            attempts[2]?.blindReview?.reviewThreadId,
+          );
+          const reviewed = yield* service.get(item.id);
+          assert.equal(reviewed.status, "in_review");
+          assert.deepEqual(
+            reviewed.submission?.verificationEvidence?.blindReview,
+            attempts[2]?.blindReview,
+          );
+          reviewMode = "invalid";
+          const retry = yield* verification.reverify({
+            parentRunId: result.id,
+            commandId: command("review-retry"),
+          });
+          const runId = retry.run.id;
+          const invalid = yield* settled(runId);
+          assert.equal(invalid.latestReasonCode, "review_unavailable");
+          assert.equal(invalid.consecutiveCodeFailures, 0);
+          reviewMode = "offline";
+          yield* verification.resume({
+            runId,
+            expectedVersion: invalid.version,
+            action: "resume",
+          });
+          const offline = yield* settled(runId);
+          assert.equal(offline.latestReasonCode, "review_unavailable");
+          reviewMode = "block";
+          yield* verification.resume({
+            runId,
+            expectedVersion: offline.version,
+            action: "resume",
+          });
+          yield* Queue.take(reviewStarted);
+          const active = (yield* verification.getRun({ runId })).run;
+          assert.equal(active.status, "reviewing");
+          const paused = (yield* verification.pause({
+            runId,
+            expectedVersion: active.version,
+            action: "pause",
+          })).run;
+          assert.equal(aborted, 1);
+          assert.equal(paused.status, "paused");
+          yield* verification.resume({
+            runId,
+            expectedVersion: paused.version,
+            action: "resume",
+          });
+          yield* Queue.take(reviewStarted);
+          const reviewing = yield* verification.getRun({ runId });
+          assert.equal(
+            (yield* verification.cancel({
+              runId,
+              expectedVersion: reviewing.run.version,
+              action: "stop",
+            })).run.status,
+            "cancelled",
+          );
+          assert.equal(aborted, 2);
+          const changed = yield* verification.reverify({
+            parentRunId: result.id,
+            commandId: command("review-update"),
+          });
+          yield* Queue.take(reviewStarted);
+          yield* service.mutate({
+            ...createInput("edit-while-reviewing"),
+            type: "update",
+            id: item.id,
+            expectedVersion: (yield* service.get(item.id)).version,
+            description: "new requirements",
+          });
+          assert.equal((yield* settled(changed.run.id)).latestReasonCode, "spec_changed");
+          assert.equal(aborted, 3);
+          const sql = yield* SqlClient.SqlClient;
+          assert.isEmpty(
+            yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind = 'temp_check_dir'`,
+          );
+          return;
+        }
         assert.equal(messages.length, 2);
         assert.include(messages[1]!, "output_guard_failed");
         const { attempts } = yield* verification.listAttempts({ runId: result.id });
@@ -6087,6 +6422,15 @@ describe("verification execution", () => {
           expectedVersion: queued.version,
           patch: { status: "checking" },
         });
+        const reviewing = yield* service.beginVerification(
+          verificationInput((yield* create(service, "reviewing")).item, "reviewing"),
+        );
+        yield* store.transitionRun({
+          runId: reviewing.id,
+          expectedStatus: "queued",
+          expectedVersion: reviewing.version,
+          patch: { status: "reviewing" },
+        });
         const stopping = yield* service.beginVerification(
           verificationInput((yield* create(service, "stop")).item, "stop"),
         );
@@ -6099,6 +6443,8 @@ describe("verification execution", () => {
         assert.equal(paused.latestReasonCode, "crash_during_check");
         assert.equal(paused.consecutiveCodeFailures, 0);
         assert.equal((yield* settled(stopping.id)).status, "cancelled");
+        assert.equal((yield* settled(reviewing.id)).latestReasonCode, "review_unavailable");
+        assert.isEmpty(reviews);
       }).pipe(Effect.provide(Verification.layer.pipe(Layer.provide(dependencies))));
     }).pipe(
       Effect.provide(
@@ -6108,13 +6454,21 @@ describe("verification execution", () => {
       ),
       Effect.scoped,
     );
+  it.live.each(["first_pass", "all_complete", "budget", "cancel", "spec_changed"] as const)(
+    "parallel verification %s",
+    (race) => runVerificationFixture("single", race)(),
+  );
+  it.live(
+    "isolates blind reviews, reworks findings, rechecks and interrupts an outstanding review",
+    runVerificationFixture("blind"),
+  );
   it.live(
     "reworks false greens in isolation, rechecks the original baseline and retires stale evidence",
-    runVerificationFixture(false),
+    runVerificationFixture("single"),
   );
   it.live(
     "reworks a combined repository contract, checks a managed HTTP service and blocks read-only drift before acceptance",
-    runVerificationFixture(true),
+    runVerificationFixture("combined"),
   );
 });
 
@@ -6160,6 +6514,10 @@ it.live(
       const launchedThreadIds: string[] = [];
       const runner = yield* ProcessRunner.make();
       const dependencies = Layer.mergeAll(
+        Layer.succeed(TextGenerators, {
+          runner: () => Effect.undefined,
+          listModels: () => Effect.succeed({ models: [] }),
+        }),
         Layer.succeed(ProcessRunner.ProcessRunner, runner),
         Layer.succeed(ProjectStore.ProjectStoreV2, {
           ...projects,

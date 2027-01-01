@@ -261,6 +261,7 @@ export const WorkItemCommandInput = Schema.Union([
     ...Existing,
     expectedVersion: Revision,
     decision: Schema.Literals(["accept", "changes"]),
+    trackId: Schema.optionalKey(TrimmedNonEmptyString),
     note: Text,
   }),
   Schema.Struct({ type: Schema.Literal("reopen"), ...Existing, expectedVersion: Revision }),

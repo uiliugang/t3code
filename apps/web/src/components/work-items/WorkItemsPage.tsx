@@ -428,7 +428,16 @@ function WorkItemDetails({
   const [summary, setSummary] = useState("");
   const [artifacts, setArtifacts] = useState("");
   const [reviewNote, setReviewNote] = useState("");
-  const review = verificationReview(item);
+  const [selectedTrack, setSelectedTrack] = useState<{ runId: string; trackId: string }>();
+  const evidence = item.submission?.verificationEvidence;
+  const trackId =
+    evidence?.requiresTrackSelection && selectedTrack?.runId === evidence.runId
+      ? selectedTrack.trackId
+      : undefined;
+  const selectTrack = (trackId: string) => {
+    if (evidence?.requiresTrackSelection) setSelectedTrack({ runId: evidence.runId, trackId });
+  };
+  const review = verificationReview(item, trackId);
   const canAssign =
     !item.archived && item.status !== "done" && !workItemBlockedByVerification(item);
   const active = item.executions.some(workItemExecutionIsActive);
@@ -748,7 +757,12 @@ function WorkItemDetails({
           </article>
         ))}
       </section>
-      <VerifiedRuns environmentId={environmentId} item={item} />
+      <VerifiedRuns
+        environmentId={environmentId}
+        item={item}
+        trackId={trackId}
+        selectTrack={selectTrack}
+      />
       {canAssign && !item.delivery ? (
         <section className="space-y-3 rounded-lg border border-border p-3">
           <h3 className="text-sm font-medium">{t("Submit for acceptance")}</h3>
@@ -867,6 +881,7 @@ function WorkItemDetails({
                       id: item.id,
                       expectedVersion: item.version,
                       decision: "accept",
+                      ...(trackId ? { trackId } : {}),
                       note: reviewNote,
                     })
                   }

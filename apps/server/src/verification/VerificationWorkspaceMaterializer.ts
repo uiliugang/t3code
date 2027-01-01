@@ -1,13 +1,18 @@
+import * as Option from "effect/Option";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { VerificationDispatchRun } from "../orchestration-v2/managedExecutionThread.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Recovery must verify the recorded process group before signalling it.
 import * as NodeChildProcess from "node:child_process";
 import * as Schema from "effect/Schema";
 import {
+  CommandId,
+  ThreadId,
+  VerificationRunId,
   type ProjectId,
   type VerificationCandidateManifest,
   type VerificationCheckSpec,
   VerificationError,
   type VerificationRepoKey,
-  type VerificationRunId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -96,6 +101,7 @@ export class VerificationWorkspaceMaterializer extends Context.Service<
 const isVerificationError = Schema.is(VerificationError);
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const threads = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
@@ -185,7 +191,21 @@ const make = Effect.gen(function* () {
   const cleanup = Effect.fn("VerificationWorkspaceMaterializer.cleanup")(function* (row: Cleanup) {
     const target = row.target_path;
     if (!target) return yield* invalid;
-    if (row.kind === "service_group") {
+    if (row.kind === "track_thread") {
+      if (Option.isNone(threads)) return yield* invalid;
+      const threadId = ThreadId.make(target);
+      const shell = yield* threads.value.getThreadShell(threadId);
+      if (shell && !shell.deletedAt) {
+        if (shell.verificationRun?.runId !== row.run_id) return yield* invalid;
+        yield* threads.value
+          .dispatch({
+            type: "thread.delete",
+            threadId,
+            commandId: CommandId.make("verification:retire:" + row.id),
+          })
+          .pipe(Effect.provideService(VerificationDispatchRun, VerificationRunId.make(row.run_id)));
+      }
+    } else if (row.kind === "service_group") {
       const pid = Number(target);
       if (!Number.isSafeInteger(pid) || pid <= 1 || !/^[0-9a-f-]{36}$/.test(row.id))
         return yield* invalid;

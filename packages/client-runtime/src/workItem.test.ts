@@ -383,6 +383,18 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
     },
   });
   expect(verificationReview(item).canAccept).toBe(true);
+  const parallel = {
+    ...item,
+    submission: {
+      ...item.submission!,
+      verificationEvidence: {
+        ...item.submission!.verificationEvidence!,
+        requiresTrackSelection: true,
+      },
+    },
+  };
+  expect(verificationReview(parallel).canAccept).toBe(false);
+  expect(verificationReview(parallel, "track-B").canAccept).toBe(true);
   expect(verificationReview(item).canStart).toBe(false);
   expect(verificationReview({ ...item, submission: null, status: "in_progress" }).canStart).toBe(
     true,

@@ -136,7 +136,6 @@ it.effect.each([
     );
     expect(result).toEqual({ title: "Fix login" });
     expect(yield* generators.runner(ProviderInstanceId.make("codex"))).toBeUndefined();
-
     upstream.mockResolvedValueOnce(
       Response.json({ error: { message: "Incorrect API key provided" } }, { status: 401 }),
     );
@@ -164,6 +163,21 @@ it.effect.each([
     );
     expect(interruptedAuth.detail).toMatch(/rejected the API key\.$/);
     expect(upstream).toHaveBeenCalledTimes(4);
+    const strict = yield* generators.runner(ID, { strictJson: true });
+    const text = 'preamble {"title":"Fix login"}';
+    upstream.mockResolvedValueOnce(
+      Response.json(
+        api.kind === "openaiCompatible"
+          ? { choices: [{ message: { content: text } }] }
+          : { content: [{ type: "text", text }] },
+      ),
+    );
+    expect(
+      yield* strict!(request).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.isFailure,
+      ),
+    ).toBe(true);
   }),
 );
 

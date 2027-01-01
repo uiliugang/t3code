@@ -9,6 +9,8 @@ import {
 import {
   supportsVerifiedRuns,
   verificationBadge,
+  verificationStatus,
+  verificationTrackDetails,
   verificationProgress,
   verificationActions,
   verificationActionLabels,
@@ -32,14 +34,18 @@ import { ConfigureVerification } from "./VerificationForm";
 export function VerifiedRuns({
   environmentId,
   item,
+  trackId,
+  selectTrack,
 }: {
+  trackId: string | undefined;
+  selectTrack: (id: string) => void;
   environmentId: EnvironmentId;
   item: WorkItem;
 }) {
   const config = useAtomValue(rpc.configValueAtom(environmentId));
   const gt = useGT();
   if (!supportsVerifiedRuns(config?.environment?.capabilities)) return null;
-  const review = verificationReview(item);
+  const review = verificationReview(item, trackId);
   const evidence = item.submission?.verificationEvidence;
   if (!item.verification && !evidence && !review.canStart) return null;
   return (
@@ -51,9 +57,11 @@ export function VerifiedRuns({
           environmentId={environmentId}
           summary={item.verification}
           parent={review.reverifyParent}
+          trackId={trackId}
+          selectTrack={evidence?.requiresTrackSelection ? selectTrack : undefined}
         />
       ) : null}
-      {evidence ? (
+      {evidence && !evidence.requiresTrackSelection ? (
         <div className="space-y-1 rounded-md bg-muted/50 p-3 break-all">
           <p className="font-medium">
             {gt`Host verification`} · {new Date(evidence.verifiedAt).toLocaleString()}
@@ -87,9 +95,13 @@ function RunDetails({
   environmentId,
   summary,
   parent,
+  trackId,
+  selectTrack,
 }: {
   environmentId: EnvironmentId;
   summary: WorkItemVerificationSummary;
+  trackId: string | undefined;
+  selectTrack: ((id: string) => void) | undefined;
   parent: WorkItemVerificationSummary["runId"] | undefined;
 }) {
   const m = useMessages();
@@ -99,6 +111,20 @@ function RunDetails({
   const live = useEnvironmentQuery(rpc.verificationRun(target));
   const run = live.data?.run;
   const attempts = useEnvironmentQuery(run ? rpc.verificationAttempts(target) : null);
+  const trackRun = useEnvironmentQuery(
+    parent && parent !== summary.runId && selectTrack
+      ? rpc.verificationRun({ environmentId, input: { runId: parent } })
+      : null,
+  );
+  const trackAttempts = useEnvironmentQuery(
+    trackRun.data
+      ? rpc.verificationAttempts({ environmentId, input: { runId: trackRun.data.run.id } })
+      : null,
+  );
+  const tracks = verificationTrackDetails(
+    trackRun.data?.run ?? run,
+    trackAttempts.data?.attempts ?? attempts.data?.attempts,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [revoked, setRevoked] = useState(false);
@@ -161,12 +187,16 @@ function RunDetails({
         {parent ? (
           <Button
             size="sm"
-            disabled={busy || !allowed.reverify}
+            disabled={busy || !allowed.reverify || (!!selectTrack && !trackId)}
             onClick={() =>
               void perform(
                 reverify({
                   environmentId,
-                  input: { commandId: CommandId.make(randomUUID()), parentRunId: parent },
+                  input: {
+                    commandId: CommandId.make(randomUUID()),
+                    parentRunId: parent,
+                    ...(trackId ? { trackId } : {}),
+                  },
                 }),
               )
             }
@@ -209,12 +239,75 @@ function RunDetails({
         ) : null}
       </div>
       {revoked ? <p className="text-muted-foreground">{gt`Command approval revoked.`}</p> : null}
+      {tracks?.length ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {tracks.map(({ track, attempt, seconds, selectable }) => (
+            <section
+              key={track.trackId}
+              className="min-w-0 space-y-2 rounded-md border border-border p-3"
+            >
+              <p className="break-all font-medium" data-privacy="title">
+                {track.label} · {track.modelSelection.model}
+              </p>
+              <p>
+                {m(verificationStatus[track.status])}{" "}
+                {seconds !== null ? gt`${{ seconds }} seconds` : null}
+              </p>
+              {attempt?.changedPaths.map(({ repoKey, path }) => (
+                <p
+                  key={JSON.stringify([repoKey, path])}
+                  data-privacy="project"
+                  className="break-all"
+                >
+                  {repoKey}/{path}
+                </p>
+              ))}
+              {attempt?.checks.map((check) => (
+                <p key={check.checkId} data-privacy="message" className="break-all">
+                  {check.checkId} · {m(verificationCheckStatus(check))} · {check.durationMs} ms
+                </p>
+              ))}
+              {selectable && selectTrack ? (
+                <Button
+                  variant={trackId === track.trackId ? "default" : "outline"}
+                  size="sm"
+                  aria-pressed={trackId === track.trackId}
+                  onClick={() => selectTrack(track.trackId)}
+                >
+                  {trackId === track.trackId
+                    ? gt`Selected track ${{ label: track.label }}`
+                    : gt`Select track ${{ label: track.label }}`}
+                </Button>
+              ) : null}
+            </section>
+          ))}
+        </div>
+      ) : null}
       {attempts.data?.attempts.map((attempt) => (
         <div key={attempt.id} className="space-y-1 border-l-2 border-border pl-3">
           <p className="font-medium">
             {gt`Attempt ${{ number: attempt.sequence }}`}{" "}
             {attempt.reasonCode ? m(verificationReason[attempt.reasonCode]) : null}
           </p>
+          {attempt.blindReview ? (
+            <div className="space-y-1 break-words">
+              <p className="font-medium">
+                {attempt.blindReview.verdict === "pass"
+                  ? gt`Blind review passed`
+                  : gt`Blind review failed`}
+              </p>
+              <p data-privacy="message">{attempt.blindReview.summary}</p>
+              {attempt.blindReview.findings.map((finding) => (
+                <p key={JSON.stringify(finding)} data-privacy="message">
+                  <strong>{finding.severity === "blocking" ? gt`Blocking` : gt`Warning`}</strong>
+                  {finding.file ? (
+                    <code className="break-all"> · {finding.file}</code>
+                  ) : null} ·{" "}
+                  {finding.message}
+                </p>
+              ))}
+            </div>
+          ) : null}
           {verificationRepositoryGroups(attempt, run?.frozenSpec).map((group) => (
             <div className="space-y-1 py-1" key={group.repoKey ?? ""}>
               <p className="break-all font-medium" data-privacy="project">

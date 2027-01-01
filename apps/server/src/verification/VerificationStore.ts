@@ -1,12 +1,16 @@
 import {
   CommandId,
   MessageId,
+  ThreadId,
+  VerificationBlindReviewResult,
   VerificationAttempt,
   type VerificationAttemptId,
   VerificationCandidateManifest,
   VerificationError,
   VerificationRepoTarget,
   VerificationRun,
+  VerificationTrack,
+  type VerificationStartInput,
   type VerificationRunId,
   type VerificationRunStatus,
   WorkItemId,
@@ -31,6 +35,25 @@ const HostBindings = Schema.Array(
     conversationOnly: Schema.optionalKey(Schema.Boolean),
   }),
 );
+const { modelSelection: _modelSelection, ...trackFields } = VerificationTrack.fields;
+const TrackRow = Schema.Struct({
+  ...trackFields,
+  participant: Schema.fromJsonString(WorkItemParticipant),
+  hostBindings: Schema.NullOr(Schema.fromJsonString(HostBindings)),
+}).pipe(
+  Schema.encodeKeys({
+    trackId: "track_id",
+    threadId: "thread_id",
+    participant: "participant_json",
+    hostBindings: "host_bindings_json",
+    latestAttemptId: "latest_attempt_id",
+    startedAt: "started_at",
+    endedAt: "ended_at",
+  }),
+);
+export type StoredTrack = typeof TrackRow.Type;
+const encodeTrack = Schema.encodeEffect(TrackRow);
+const decodeTrack = Schema.decodeUnknownEffect(TrackRow);
 const runFields = {
   ...VerificationRun.fields,
   requestKey: Schema.NonEmptyString,
@@ -42,6 +65,7 @@ const runFields = {
   baselineManifest: Schema.NullOr(Schema.fromJsonString(VerificationCandidateManifest)),
 };
 const runKeys = {
+  parallelStrategy: "parallel_strategy",
   requestKey: "request_key",
   workItemId: "work_item_id",
   projectId: "project_id",
@@ -92,7 +116,12 @@ export type NewRun = Pick<
       | "baselineManifest"
       | "threadId"
     >
-  > & { readonly spec: VerificationSpec };
+  > & {
+    readonly spec: VerificationSpec;
+    readonly tracks?: NonNullable<VerificationStartInput["tracks"]> & {
+      readonly threadIds: ReadonlyArray<StoredTrack["threadId"]>;
+    };
+  };
 
 const Patch = Schema.Struct({
   status: Schema.optionalKey(runFields.status),
@@ -116,6 +145,12 @@ const Patch = Schema.Struct({
 const encodePatch = Schema.encodeEffect(Patch);
 const AttemptRow = Schema.Struct({
   ...VerificationAttempt.fields,
+  blindReview: Schema.optionalKey(
+    Schema.NullOr(Schema.fromJsonString(VerificationBlindReviewResult)),
+  ),
+  reviewThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  reviewCommandId: Schema.optionalKey(Schema.NullOr(CommandId)),
+  reviewMessageId: Schema.optionalKey(Schema.NullOr(MessageId)),
   manifest: Schema.NullOr(Schema.fromJsonString(VerificationCandidateManifest)),
   changedPaths: Schema.fromJsonString(VerificationAttempt.fields.changedPaths),
   violatedPaths: Schema.fromJsonString(VerificationAttempt.fields.violatedPaths),
@@ -128,6 +163,10 @@ const AttemptRow = Schema.Struct({
     threadId: "thread_id",
     executorRunId: "executor_run_id",
     manifest: "manifest_json",
+    blindReview: "blind_review_json",
+    reviewThreadId: "review_thread_id",
+    reviewCommandId: "review_command_id",
+    reviewMessageId: "review_message_id",
     changedPaths: "changed_paths_json",
     violatedPaths: "violated_paths_json",
     checks: "checks_json",
@@ -149,11 +188,14 @@ const decodeSummary = Schema.decodeUnknownEffect(
   }),
 );
 type Query<A> = Effect.Effect<A, VerificationError>;
-type StoredAttempt = typeof AttemptRow.Type;
+export type StoredAttempt = typeof AttemptRow.Type;
+export type AttemptUpdate = Omit<StoredAttempt, "logDir"> & { logDir?: string | null };
 
 export class VerificationStore extends Context.Service<
   VerificationStore,
   {
+    readonly listTracks: (id: VerificationRunId) => Query<ReadonlyArray<StoredTrack>>;
+    readonly saveTrack: (id: VerificationRunId, track: StoredTrack) => Query<void>;
     readonly getRun: (id: VerificationRunId) => Query<StoredRun | undefined>;
     readonly getRunByRequestKey: (key: string) => Query<StoredRun | undefined>;
     readonly getActiveRunForWorkItem: (id: WorkItemId) => Query<StoredRun | undefined>;
@@ -175,9 +217,7 @@ export class VerificationStore extends Context.Service<
       reason: NonNullable<StoredRun["staleReason"]>;
       now: string;
     }) => Query<void>;
-    readonly upsertAttempt: (
-      attempt: VerificationAttempt & { logDir?: string | null },
-    ) => Query<StoredAttempt>;
+    readonly upsertAttempt: (attempt: AttemptUpdate) => Query<StoredAttempt>;
     readonly getAttempt: (id: VerificationAttemptId) => Query<StoredAttempt | undefined>;
     readonly listAttempts: (input: {
       runId: VerificationRunId;
@@ -204,14 +244,27 @@ const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const active = sql`status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')`;
+  const active = sql`status IN ('queued','preparing','agent_running','checkpoint_wait','checking','reviewing','finalizing','paused','stopping')`;
   const getRunByRequestKey = Effect.fn("VerificationStore.getRunByRequestKey")(function* (
     key: string,
   ) {
     const [row] = yield* sql`SELECT * FROM verification_runs WHERE request_key = ${key}`;
     return row && (yield* decodeRun(row));
   }, Effect.mapError(failed));
+  const listTracks = Effect.fn("VerificationStore.listTracks")(function* (id: VerificationRunId) {
+    const rows =
+      yield* sql`SELECT * FROM verification_parallel_tracks WHERE run_id = ${id} ORDER BY label`;
+    return yield* Effect.forEach(rows, (row) => decodeTrack(row));
+  }, Effect.mapError(failed));
   return VerificationStore.of({
+    listTracks,
+    saveTrack: Effect.fn("VerificationStore.saveTrack")(function* (id, track) {
+      const row = yield* encodeTrack(track);
+      const updated = yield* sql`UPDATE verification_parallel_tracks
+        SET ${sql.update(row, ["track_id", "label", "participant_json", "thread_id", "started_at"])}
+        WHERE run_id = ${id} AND track_id = ${track.trackId} RETURNING track_id`;
+      if (!updated.length) return yield* conflict();
+    }, Effect.mapError(failed)),
     getRunByRequestKey,
     getRun: Effect.fn("VerificationStore.getRun")(function* (id) {
       const [row] = yield* sql`SELECT * FROM verification_runs WHERE id = ${id}`;
@@ -261,8 +314,7 @@ const make = Effect.gen(function* () {
     ),
     listActiveRunsForRecovery: Effect.fn("VerificationStore.listActiveRunsForRecovery")(
       function* () {
-        const rows =
-          yield* sql`SELECT * FROM verification_runs WHERE status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')`;
+        const rows = yield* sql`SELECT * FROM verification_runs WHERE ${active}`;
         return yield* Effect.forEach(rows, (row) => decodeRun(row));
       },
       Effect.mapError(failed),
@@ -272,6 +324,7 @@ const make = Effect.gen(function* () {
       const now = yield* nowIso;
       const record = yield* encodeRun({
         ...identity,
+        ...(input.tracks ? { parallelStrategy: input.tracks.strategy } : {}),
         id: input.id,
         requestKey: input.requestKey,
         workItemId: input.workItemId,
@@ -303,7 +356,26 @@ const make = Effect.gen(function* () {
       });
       const [row] =
         yield* sql`INSERT INTO verification_runs ${sql.insert(record)} ON CONFLICT DO NOTHING RETURNING *`;
-      if (row) return yield* decodeRun(row);
+      if (row) {
+        if (input.tracks) {
+          for (const [index, participant] of input.tracks.participants.entries()) {
+            const label = String.fromCharCode(65 + index);
+            const track = yield* encodeTrack({
+              trackId: input.id + "-" + label,
+              label,
+              threadId: input.tracks.threadIds[index]!,
+              participant,
+              hostBindings: null,
+              status: "queued",
+              latestAttemptId: null,
+              startedAt: now,
+              endedAt: null,
+            });
+            yield* sql`INSERT INTO verification_parallel_tracks ${sql.insert({ ...track, run_id: input.id })}`;
+          }
+        }
+        return yield* decodeRun(row);
+      }
       const prior = yield* getRunByRequestKey(input.requestKey);
       if (
         !prior ||
@@ -311,6 +383,13 @@ const make = Effect.gen(function* () {
         prior.specRevision !== input.specRevision ||
         prior.specHash !== identity.specHash ||
         prior.mode !== input.mode ||
+        (input.mode === "verify_only" && prior.threadId !== input.threadId) ||
+        (prior.parallelStrategy ?? undefined) !== input.tracks?.strategy ||
+        (input.tracks &&
+          !Schema.toEquivalence(Schema.Array(WorkItemParticipant))(
+            (yield* listTracks(prior.id)).map((track) => track.participant),
+            input.tracks.participants,
+          )) ||
         !sameParticipant(prior.participant, input.participant ?? null) ||
         prior.parentRunId !== (input.parentRunId ?? null)
       )

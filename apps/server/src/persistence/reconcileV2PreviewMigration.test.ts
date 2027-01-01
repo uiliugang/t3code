@@ -141,8 +141,12 @@ describe("V2 preview upgrade", () => {
           [232, "ModelComparisons"],
           [233, "TaskBudgets"],
           [234, "PullRequestReviewProgress"],
+          [235, "MessageBookmarks"],
+          [237, "BrowserTests"],
           [238, "RuntimeDebug"],
           [239, "DeveloperIncidents"],
+          [241, "VerificationBlindReview"],
+          [242, "VerificationParallelTracks"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -255,8 +259,12 @@ describe("V2 preview upgrade", () => {
             { name: "ModelComparisons" },
             { name: "TaskBudgets" },
             { name: "PullRequestReviewProgress" },
+            { name: "MessageBookmarks" },
+            { name: "BrowserTests" },
             { name: "RuntimeDebug" },
             { name: "DeveloperIncidents" },
+            { name: "VerificationBlindReview" },
+            { name: "VerificationParallelTracks" },
           ],
         );
         assert.deepStrictEqual(
@@ -385,8 +393,12 @@ describe("V2 preview upgrade", () => {
                 [232, "ModelComparisons"],
                 [233, "TaskBudgets"],
                 [234, "PullRequestReviewProgress"],
+                [235, "MessageBookmarks"],
+                [237, "BrowserTests"],
                 [238, "RuntimeDebug"],
                 [239, "DeveloperIncidents"],
+                [241, "VerificationBlindReview"],
+                [242, "VerificationParallelTracks"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -483,8 +495,12 @@ describe("V2 preview upgrade", () => {
                 [232, "ModelComparisons"],
                 [233, "TaskBudgets"],
                 [234, "PullRequestReviewProgress"],
+                [235, "MessageBookmarks"],
+                [237, "BrowserTests"],
                 [238, "RuntimeDebug"],
                 [239, "DeveloperIncidents"],
+                [241, "VerificationBlindReview"],
+                [242, "VerificationParallelTracks"],
               ],
         );
         assert.deepStrictEqual(
@@ -585,8 +601,12 @@ describe("V2 preview upgrade", () => {
             { name: "ModelComparisons" },
             { name: "TaskBudgets" },
             { name: "PullRequestReviewProgress" },
+            { name: "MessageBookmarks" },
+            { name: "BrowserTests" },
             { name: "RuntimeDebug" },
             { name: "DeveloperIncidents" },
+            { name: "VerificationBlindReview" },
+            { name: "VerificationParallelTracks" },
           ],
         );
         assert.deepStrictEqual(
@@ -788,8 +808,12 @@ describe("V2 preview upgrade", () => {
         [232, "ModelComparisons"],
         [233, "TaskBudgets"],
         [234, "PullRequestReviewProgress"],
+        [235, "MessageBookmarks"],
+        [237, "BrowserTests"],
         [238, "RuntimeDebug"],
         [239, "DeveloperIncidents"],
+        [241, "VerificationBlindReview"],
+        [242, "VerificationParallelTracks"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1052,8 +1076,12 @@ describe("V2 preview upgrade", () => {
         [232, "ModelComparisons"],
         [233, "TaskBudgets"],
         [234, "PullRequestReviewProgress"],
+        [235, "MessageBookmarks"],
+        [237, "BrowserTests"],
         [238, "RuntimeDebug"],
         [239, "DeveloperIncidents"],
+        [241, "VerificationBlindReview"],
+        [242, "VerificationParallelTracks"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

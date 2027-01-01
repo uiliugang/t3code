@@ -99,9 +99,10 @@ export function normalizeVerificationSpec(input: VerificationSpec): Verification
     if (!targets.has(rule.repoKey)) return invalid("Unknown protected path repository.");
     rules.set(stableStringify(rule), rule);
   }
-  const { services: _services, ...policy } = spec;
+  const { services: _services, blindReview, ...policy } = spec;
   return {
     ...policy,
+    ...(blindReview?.enabled ? { blindReview } : {}),
     ...(services?.length ? { services } : {}),
     repositories: [...targets.values()].sort(byRepoKey),
     checks,

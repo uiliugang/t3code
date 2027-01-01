@@ -880,8 +880,12 @@ describe("runMigrations", () => {
           [232, "ModelComparisons"],
           [233, "TaskBudgets"],
           [234, "PullRequestReviewProgress"],
+          [235, "MessageBookmarks"],
+          [237, "BrowserTests"],
           [238, "RuntimeDebug"],
           [239, "DeveloperIncidents"],
+          [241, "VerificationBlindReview"],
+          [242, "VerificationParallelTracks"],
         ]);
         const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql
