@@ -424,8 +424,9 @@ repositories whose checkout settings changed.
 ## Storage cleanup
 
 Open **Settings → Worktrees → Cleanup** to enable automatic cleanup on one machine or all connected
-environments. Policies are off by default and run on the server at startup, when changed, and
-periodically. Offline machines keep their existing policies.
+environments. Saving worktree rules doesn't start cleanup. The server applies them the next time
+cleanup runs, including at startup, on a schedule, or after a pull request merges. Offline machines
+keep their existing policies.
 
 Select a project to set **Automatic worktree cleanup** to **Inherit**, **Off**, or **Custom**.
 Inherit follows each machine's rules; Off keeps that project's branches and worktrees until you remove them

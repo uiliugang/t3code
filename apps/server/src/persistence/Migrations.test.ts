@@ -21,7 +21,13 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  checkMigrations,
+  migrationManifest,
+  runMigrations,
+} from "./Migrations.ts";
+import personalPrompts from "./Migrations/232_PersonalPrompts.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { workspaceFixture, workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 
@@ -867,17 +873,20 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "upgrades from 227 to 231 with shared-session indexes, launch notices, verification runs and silent_when_no_op",
+    "upgrades from 227 to 232 with shared-session indexes, launch notices, verification runs, silent_when_no_op and personal prompts",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations({ toMigrationInclusive: 227 });
-        assert.deepStrictEqual(yield* runMigrations(), [
+        assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 231 }), [
           [228, "SharedSessionSubagentIndexes"],
           [229, "LaunchNotices"],
           [230, "VerificationRuns"],
           [231, "ScheduledTaskSilentWhenNoOp"],
         ]);
+        assert.deepStrictEqual(yield* runMigrations(), [[232, "PersonalPrompts"]]);
+        assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
+        assert.deepStrictEqual(yield* sql`SELECT revision FROM personal_prompt_favorites`, []);
         const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql
         FROM sqlite_master
@@ -922,6 +931,33 @@ describe("runMigrations", () => {
         );
         assert.isDefined(silentColumn);
         assert.strictEqual(silentColumn!.dflt_value, "0");
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "preserves the 231 prompt preview when installing main's scheduled task migration",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 230 });
+        yield* personalPrompts;
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (231, 'PersonalPrompts')`;
+        yield* sql`INSERT INTO personal_prompt_favorites (owner,digest,source_id,name,body,revision,used_at)
+        VALUES ('owner','digest','message','name','edited text','v1','2026-12-01T00:00:00Z')`;
+        yield* sql`PRAGMA query_only = ON`;
+        assert.strictEqual((yield* checkMigrations()).latest, 231);
+        yield* sql`PRAGMA query_only = OFF`;
+        assert.deepStrictEqual(yield* runMigrations(), [[231, "ScheduledTaskSilentWhenNoOp"]]);
+        assert.deepStrictEqual(yield* history, migrationManifest);
+        assert.deepStrictEqual(
+          yield* sql`SELECT silent_when_no_op FROM scheduled_tasks LIMIT 0`,
+          [],
+        );
+        assert.deepStrictEqual(yield* sql`SELECT body, revision FROM personal_prompt_favorites`, [
+          { body: "edited text", revision: "v1" },
+        ]);
+        yield* sql`PRAGMA query_only = ON`;
+        assert.deepStrictEqual(yield* runMigrations(), []);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

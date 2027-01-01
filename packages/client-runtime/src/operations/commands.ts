@@ -3,6 +3,7 @@ import { mSource, msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import {
+  type AuthSessionId,
   type ThreadLinkedPullRequest,
   CommandId,
   CheckpointId,
@@ -222,6 +223,7 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly composerSessionId?: AuthSessionId | undefined;
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -350,6 +352,7 @@ export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
 }
 
 export interface EditQueuedRunInput extends ThreadCommandInput {
+  readonly composerSessionId?: AuthSessionId | undefined;
   readonly modelSelection?: ModelSelection;
   readonly runId: RunId;
   readonly text: string;
@@ -1020,6 +1023,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
                 : { branch: bootstrap.branch }),
             };
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      ...(input.composerSessionId ? { composerSessionId: input.composerSessionId } : {}),
       commandId,
       ...(bootstrap?.fanoutBatchId ? { fanoutBatchId: bootstrap.fanoutBatchId } : {}),
       creationSource: input.creationSource ?? "web",
@@ -1047,6 +1051,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     return yield* dispatchMessage(
       {
         type: "message.dispatch",
+        ...(input.composerSessionId ? { composerSessionId: input.composerSessionId } : {}),
         commandId,
         createdBy: "user",
         creationSource: input.creationSource ?? "web",
@@ -1086,6 +1091,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   return yield* dispatchMessage(
     {
       type: "message.dispatch",
+      ...(input.composerSessionId ? { composerSessionId: input.composerSessionId } : {}),
       commandId,
       createdBy: "user",
       creationSource: input.creationSource ?? "web",
@@ -1490,6 +1496,7 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
       : yield* persistAttachments(input.threadId, input.edit.messageId, input.edit.attachments);
   return yield* dispatch({
     type: "queued-run.edit",
+    ...(input.composerSessionId ? { composerSessionId: input.composerSessionId } : {}),
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     runId: input.runId,

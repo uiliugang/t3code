@@ -421,6 +421,7 @@ const cleanupFixture = (
       storageCleanup,
       ...settingsOverrides,
     };
+    const settingsChanges = yield* Queue.unbounded<Stream.Stream<typeof settings>>();
     let threads = [shell({ branch: "feature", worktreePath: worktree })];
     let deletedThreads: OrchestrationV2ThreadShell[] = [];
     let storedWorktreePaths: string[] = [worktree];
@@ -639,7 +640,7 @@ const cleanupFixture = (
       }),
       Effect.provideService(Settings.ServerSettingsService, {
         getSettings: Effect.sync(() => settings),
-        subscribeChanges: Effect.succeed(Stream.empty),
+        subscribeChanges: Effect.succeed(Stream.flatten(Stream.fromQueue(settingsChanges))),
       } as unknown as Settings.ServerSettingsService["Service"]),
       Effect.provideService(ProjectStore.ProjectStoreV2, {
         list: () => Effect.sync(() => projectRoots.map((workspaceRoot) => ({ workspaceRoot }))),
@@ -942,6 +943,15 @@ const cleanupFixture = (
       setSettings: (next: Partial<typeof settings>) => {
         settings = { ...settings, ...next };
       },
+      saveSettings: Effect.fn("test.saveSettings")(function* (next: Partial<typeof settings>) {
+        settings = { ...settings, ...next };
+        const delivered = yield* Deferred.make<void>();
+        yield* Queue.offer(
+          settingsChanges,
+          Stream.make(settings).pipe(Stream.onEnd(Deferred.succeed(delivered, undefined))),
+        );
+        yield* Deferred.await(delivered);
+      }),
       setPolicy: (worktreeKeepWhen: WorktreeKeepWhen) => {
         settings = {
           ...settings,
@@ -9948,12 +9958,16 @@ describe("storage cleanup reports and local file policies", () => {
         }),
       ),
   );
-  it.live("aggregates expired artifacts and rotated logs while retaining current logs", () =>
+  it.effect("cleans expired artifacts and rotated logs when only file retention changes", () =>
     runCleanupTest(
       Effect.gen(function* () {
-        const { service, fs, config, enableFiles, disable } = yield* cleanupFixture();
-        disable();
-        enableFiles();
+        yield* TestClock.setTime(NOW_MS);
+        const { service, fs, config, activate, saveSettings } = yield* cleanupFixture(
+          disabledCleanup,
+          {},
+          undefined,
+          Duration.hours(1),
+        );
         yield* fs.makeDirectory(config.browserArtifactsDir, { recursive: true });
         yield* fs.makeDirectory(config.logsDir, { recursive: true });
         const screenshot = `${config.browserArtifactsDir}/one.png`;
@@ -9972,8 +9986,14 @@ describe("storage cleanup reports and local file policies", () => {
         const artifactBytes =
           (yield* allocatedBytes(fs, screenshot)) + (yield* allocatedBytes(fs, video));
         const logBytes = yield* allocatedBytes(fs, rotatedLog);
-        const report = yield* service.runNow;
-        expect(report.entries.filter((entry) => entry.kind !== "worktree")).toMatchObject([
+        yield* activate(Stream.empty);
+        yield* saveSettings({
+          storageCleanup: { ...disabledCleanup, browserArtifactsAfterDays: 8, logsAfterDays: 8 },
+        });
+        yield* service.drain;
+        const report = yield* service.latestReport;
+        expect(report?.trigger).toBe("automatic");
+        expect(report?.entries.filter((entry) => entry.kind !== "worktree")).toMatchObject([
           {
             kind: "browser-artifacts",
             outcome: "removed",
@@ -9989,7 +10009,7 @@ describe("storage cleanup reports and local file policies", () => {
             files: 2,
           },
         ]);
-        expect(report.bytesFreed).toBe(artifactBytes + logBytes);
+        expect(report?.bytesFreed).toBe(artifactBytes + logBytes);
         expect(yield* fs.readDirectory(config.browserArtifactsDir)).toEqual([]);
         expect(yield* fs.readFileString(currentLog)).toBe("current");
         expect(yield* fs.exists(rotatedLog)).toBe(false);
@@ -10367,7 +10387,36 @@ it.effect("keeps saved usage data when removing a settled checkout", () =>
 );
 
 it.effect(
-  "gates periodic sweeps on BackgroundPolicy host constraints while allowing manual runNow",
+  "defers saved project worktree rules until an explicit cleanup even when file retention changes",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(disabledCleanup, {}, undefined, Duration.hours(1));
+        yield* fixture.activate(Stream.empty);
+        yield* fixture.saveSettings({
+          projectSettingsOverrides: {
+            [ProjectId.make("project-1")]: {
+              worktreeCleanup: {
+                mode: "custom",
+                rules: { ...disabledCleanup, worktreeAfterDays: 1 },
+              },
+            },
+          },
+          storageCleanup: { ...disabledCleanup, logsAfterDays: 8 },
+        });
+        yield* fixture.service.drain;
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        expect(yield* fixture.service.latestReport).toBeNull();
+
+        expect((yield* fixture.service.runNow).counts.removed).toBe(1);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
+);
+
+it.effect(
+  "defers saved machine worktree rules until BackgroundPolicy allows a periodic sweep",
   () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -10379,15 +10428,14 @@ it.effect(
         const fixture = yield* cleanupFixture().pipe(
           Effect.provideService(BackgroundPolicy.BackgroundPolicy, hostPolicy),
         );
-        fixture.setSettings({
-          storageCleanup: { ...disabledCleanup, worktreeSettledAfterDays: 0 },
-        });
         fixture.setThreads([
           shell({ branch: "feature", worktreePath: fixture.worktree, settledAt: at(0) }),
         ]);
         expect(Duration.toMillis(StorageCleanup.PERIODIC_SWEEP_INTERVAL)).toBe(30 * 60_000);
         yield* fixture.activate(Stream.empty);
-        yield* Effect.yieldNow;
+        yield* fixture.saveSettings({
+          storageCleanup: { ...disabledCleanup, worktreeSettledAfterDays: 0 },
+        });
         yield* TestClock.adjust("35 minutes");
         yield* fixture.service.drain;
         expect(yield* fixture.service.latestReport).toBeNull();
@@ -11044,7 +11092,7 @@ it.effect(
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeUnchanged: true });
+        const fixture = yield* cleanupFixture(disabledCleanup, {}, undefined, Duration.hours(1));
         const { second, workspace } = workspaceOnFixture(fixture);
         yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
         fixture.setThreads([
@@ -11071,6 +11119,10 @@ it.effect(
             updatedAt: DateTime.formatIso(at(0)),
           },
         ]);
+        yield* fixture.activate(Stream.empty);
+        yield* fixture.saveSettings({
+          storageCleanup: { ...disabledCleanup, worktreeUnchanged: true },
+        });
         const first = yield* fixture.service.runNow;
         expect(fixture.workspaceListCalls()).toBe(0);
         expect(first.entries).toContainEqual(

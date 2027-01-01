@@ -155,6 +155,7 @@ const authenticate = Effect.fn("connectNoise.authenticate")(function* (
     return {
       reply: {
         status: "connected",
+        sessionId: session.sessionId,
         scopes: session.scopes,
         expiresAt: session.expiresAt,
         auth: yield* auth.getDescriptor(),

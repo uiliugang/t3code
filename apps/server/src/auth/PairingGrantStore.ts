@@ -6,6 +6,7 @@ import {
   type AuthEnvironmentScope,
   type AuthMcpClientAccess,
   type AuthPairingLink,
+  type AuthSessionId,
   mcpApprovalCode,
   PAIRING_CODE_ALPHABET,
   PAIRING_CODE_LENGTH,
@@ -35,6 +36,7 @@ import * as AuthConnectDevices from "../persistence/AuthConnectDevices.ts";
 import * as AuthPairingLinks from "../persistence/AuthPairingLinks.ts";
 
 export interface BootstrapGrant {
+  readonly connectAccount?: string;
   readonly method: ServerAuthBootstrapMethod;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly subject: string;
@@ -224,6 +226,7 @@ export const BootstrapCredentialError = Schema.Union([
 export type BootstrapCredentialError = typeof BootstrapCredentialError.Type;
 
 export interface IssuedBootstrapCredential {
+  readonly connectAccount?: string;
   readonly id: string;
   readonly credential: string;
   readonly label?: string;
@@ -249,6 +252,8 @@ export class PairingGrantStore extends Context.Service<
   PairingGrantStore,
   {
     readonly issueOneTimeToken: (input?: {
+      readonly connectAccount?: string;
+      readonly boundSessionId?: AuthSessionId;
       readonly ttl?: Duration.Duration;
       readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
       readonly subject?: string;
@@ -278,7 +283,9 @@ export class PairingGrantStore extends Context.Service<
       credential: string,
       thumbprint: string,
     ) => Effect.Effect<
-      { readonly scopes: ReadonlyArray<AuthEnvironmentScope> } | "pending" | "rejected",
+      | { readonly scopes: ReadonlyArray<AuthEnvironmentScope>; readonly connectAccount?: string }
+      | "pending"
+      | "rejected",
       BootstrapCredentialInternalError
     >;
     readonly approveNoiseRequest: (
@@ -506,6 +513,8 @@ const make = Effect.gen(function* () {
         subject,
         label: input?.label ?? null,
         proofKeyThumbprint: input?.proofKeyThumbprint ?? null,
+        ...(input?.connectAccount ? { connectAccount: input.connectAccount } : {}),
+        ...(input?.boundSessionId ? { boundSessionId: input.boundSessionId } : {}),
         ...(input?.requiresConnectApproval ? { requiresConnectApproval: true } : {}),
         createdAt: now,
         expiresAt: expiresAt,
@@ -678,6 +687,9 @@ const make = Effect.gen(function* () {
           method: consumed.value.method,
           scopes: consumed.value.scopes,
           subject: consumed.value.subject,
+          ...(consumed.value.connectAccount
+            ? { connectAccount: consumed.value.connectAccount }
+            : {}),
           ...(consumed.value.label ? { label: consumed.value.label } : {}),
           ...(consumed.value.proofKeyThumbprint
             ? { proofKeyThumbprint: consumed.value.proofKeyThumbprint }
@@ -745,6 +757,7 @@ const make = Effect.gen(function* () {
       const now = yield* DateTime.now;
       const row = yield* pairingLinks.findPendingConnect({ proofKeyThumbprint, now, noiseOnly });
       return Option.map(row, (link): IssuedBootstrapCredential => ({
+        ...(link.connectAccount ? { connectAccount: link.connectAccount } : {}),
         id: link.id,
         credential: link.credential,
         ...(link.label ? { label: link.label } : {}),
@@ -882,7 +895,10 @@ const make = Effect.gen(function* () {
       }
       yield* emitRemoved(row.value.id);
       yield* emitConnectDevicesChanged;
-      return { scopes: row.value.scopes };
+      return {
+        scopes: row.value.scopes,
+        ...(row.value.connectAccount ? { connectAccount: row.value.connectAccount } : {}),
+      };
     }),
     isConnectDeviceTrusted,
     trustConnectDevice,

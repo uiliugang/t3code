@@ -14,7 +14,7 @@ const { Children, mocks, refreshToolsCommand } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
   refreshToolsCommand: { __brand: "refreshTools" },
   mocks: {
-    branchNaming: { onChange: (_patch: ServerSettingsPatch) => {} },
+    branchNaming: { onChange: (_patch: ServerSettingsPatch) => Promise.resolve(false) },
     updateSettings: vi.fn(),
     refreshTools: vi.fn(),
     alert: vi.fn(),
@@ -148,7 +148,7 @@ vi.mock("./components/SettingsRow", () => ({
   ),
 }));
 vi.mock("./components/BranchNamingSettings", () => ({
-  BranchNamingSettings: (props: { onChange: (patch: ServerSettingsPatch) => void }) => {
+  BranchNamingSettings: (props: typeof mocks.branchNaming) => {
     mocks.branchNaming.onChange = props.onChange;
     return null;
   },
@@ -230,11 +230,22 @@ describe("SettingsServerControlsRouteScreen", () => {
     mocks.updateSettings.mockReturnValueOnce(pending.promise);
     act(() => root.render(<SettingsWorktreesRouteScreen />));
 
-    act(() => mocks.branchNaming.onChange({ branchNamingMode: "custom" }));
-    act(() => mocks.branchNaming.onChange({ branchNameInstructions: "Use issue IDs." }));
-    expect(mocks.updateSettings).toHaveBeenCalledOnce();
-
-    await act(async () => pending.resolve(AsyncResult.success(undefined)));
+    const saves: Promise<boolean>[] = [];
+    try {
+      act(() => {
+        saves.push(mocks.branchNaming.onChange({ branchNamingMode: "custom" }));
+      });
+      act(() => {
+        saves.push(mocks.branchNaming.onChange({ branchNameInstructions: "Use issue" }));
+        saves.push(mocks.branchNaming.onChange({ branchNameInstructions: "Use issue IDs." }));
+      });
+      expect(mocks.updateSettings).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => {
+        pending.resolve(AsyncResult.success(undefined));
+        await Promise.all(saves);
+      });
+    }
 
     expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
     expect(mocks.updateSettings).toHaveBeenLastCalledWith({

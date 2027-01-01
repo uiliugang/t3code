@@ -274,6 +274,14 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,
     }),
+    readPersonalPrompts: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:read-personal-prompts",
+      tag: ORCHESTRATION_V2_WS_METHODS.readPersonalPrompts,
+    }),
+    writePersonalPrompt: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:write-personal-prompt",
+      tag: ORCHESTRATION_V2_WS_METHODS.writePersonalPrompt,
+    }),
     turnItem: (target: {
       readonly environmentId: EnvironmentId;
       readonly input: OrchestrationV2GetTurnItemInput;
