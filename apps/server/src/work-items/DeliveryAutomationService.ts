@@ -35,7 +35,7 @@ import * as Settings from "../serverSettings.ts";
 import { MeituanOidcService } from "../meituan/MeituanOidcService.ts";
 import { resolveBotModelSelection } from "../assistant/BotService.ts";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
-import { executionIsActive } from "./decide.ts";
+import { executionIsActive, verificationBlock } from "./decide.ts";
 import { decideDelivery, isReleaseSkipped } from "./deliveryDecision.ts";
 
 const decodeItemJson = Schema.decodeEffect(Schema.fromJsonString(WorkItem));
@@ -571,6 +571,8 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             const item = yield* items.get(input.id);
             const delivery = item.delivery;
+            const blocked = verificationBlock(item, "start");
+            if (blocked) return yield* blocked;
             if (item.archived)
               return yield* new WorkItemError({
                 code: "invalid_state",

@@ -389,7 +389,8 @@ export function mergeRequirementEntries(
             ? issue.stateInfo.category === "closed"
             : issue.stateCategory === "done";
           if (!matchesIssueStateFilter(isClosed, options.issueState)) continue;
-          const summary = tracked.get(issue.url)?.deliverySummary;
+          const item = tracked.get(issue.url);
+          const summary = item?.deliverySummary;
           entries.set(issue.url, {
             key: issue.url,
             kind: "issue",
@@ -399,7 +400,10 @@ export function mergeRequirementEntries(
             state: issue.state,
             createdAt: issue.createdAt,
             updatedAt: issue.updatedAt,
-            group: requirementGroup(issue.stateCategory, summary),
+            group:
+              item && workItemBlockedByVerification(item)
+                ? "active"
+                : requirementGroup(issue.stateCategory, summary),
             summary,
             issue,
             provider: group.source.provider,
@@ -411,7 +415,10 @@ export function mergeRequirementEntries(
   }
   const query = options.query?.trim().toLowerCase() ?? "";
   for (const item of items) {
-    const group = requirementGroup(item.status, item.deliverySummary);
+    const group =
+      item.deliverySummary && workItemBlockedByVerification(item)
+        ? "active"
+        : requirementGroup(item.status, item.deliverySummary);
     if (
       (item.issue && entries.has(item.issue.url)) ||
       (options.source &&
@@ -694,11 +701,7 @@ export function verificationReview(item: WorkItem) {
   const current = summary?.specRevision === item.specRevision;
   return {
     active,
-    canStart:
-      available &&
-      !item.delivery &&
-      item.status !== "done" &&
-      !(item.status === "in_review" && evidence),
+    canStart: available && item.status !== "done" && !(item.status === "in_review" && evidence),
     canAccept:
       review &&
       (!evidence ||
@@ -710,7 +713,6 @@ export function verificationReview(item: WorkItem) {
     reverifyParent:
       review &&
       current &&
-      !item.delivery &&
       evidence &&
       summary.staleReason !== "spec_changed" &&
       (summary.staleReason === "workspace_changed" ||

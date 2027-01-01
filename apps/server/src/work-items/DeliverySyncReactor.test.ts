@@ -1,6 +1,9 @@
 import { expect, it } from "@effect/vitest";
 import {
+  CheckpointRef,
   ProjectId,
+  VerificationAttemptId,
+  VerificationRunId,
   SourceControlProviderKind,
   WorkItemId,
   WorkItem,
@@ -76,7 +79,7 @@ interface SetupOptions {
   readonly planIds?: ReadonlyArray<string>;
   readonly detail?: Partial<RequirementIssueDetail>;
   readonly delivery?: Partial<WorkItemDelivery>;
-  readonly item?: Partial<Pick<WorkItem, "status" | "acceptedAt" | "version">>;
+  readonly item?: Partial<Pick<WorkItem, "status" | "acceptedAt" | "version" | "submission">>;
   readonly sourcePullRequestLinks?: boolean;
   readonly readMcm?: (input: {
     readonly planId: string;
@@ -913,6 +916,50 @@ it.effect(
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
+
+it.effect("refreshes merged PRs without closing the issue before verified acceptance", () => {
+  const verifiedAt = "2026-11-13T00:00:00.000Z";
+  const submission = {
+    createdAt: verifiedAt,
+    specRevision: 1,
+    summary: "Verification passed.",
+    executionIds: [],
+    artifacts: [],
+    verificationEvidence: {
+      runId: VerificationRunId.make("passed"),
+      attemptId: VerificationAttemptId.make("attempt"),
+      specHash: "a".repeat(64),
+      verifiedAt,
+      manifest: {
+        schemaVersion: 1,
+        baselineBundleSha: "b".repeat(64),
+        candidateBundleSha: "c".repeat(64),
+        repoSnapshots: [
+          {
+            repoKey: ".",
+            repoIdentity: { kind: "local", canonicalId: "/repo" },
+            baseCommitSha: "1".repeat(40),
+            baselineTreeSha: "2".repeat(40),
+            candidateCommitSha: "3".repeat(40),
+            candidateTreeSha: "4".repeat(40),
+            checkpointRef: CheckpointRef.make("refs/t3/verification/passed/app/attempt-1"),
+          },
+        ],
+      },
+    },
+  } satisfies WorkItem["submission"];
+  const test = setup("github", 2, false, undefined, { item: { status: "in_review", submission } });
+  return Effect.gen(function* () {
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+    const { item } = yield* sync.refresh(test.item().id);
+    expect(item.delivery?.evidence.pullRequests.filter((pr) => pr.merged)).toHaveLength(2);
+    expect(item.status).toBe("in_review");
+    expect(item.specRevision).toBe(1);
+    expect(item.submission).toEqual(submission);
+    expect(test.closed()).toBe(0);
+    expect(item.delivery?.syncedRevision).toBeUndefined();
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
 
 it.effect("retains a repeated external write failure without duplicate history", () => {
   const test = setup("github", 2);

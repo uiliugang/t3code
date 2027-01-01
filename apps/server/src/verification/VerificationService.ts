@@ -611,11 +611,7 @@ const make = Effect.gen(function* () {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const item = yield* restore(items.get(input.workItemId).pipe(Effect.mapError(itemError)));
-        if (
-          item.delivery !== undefined ||
-          item.specRevision !== input.specRevision ||
-          parent?.staleReason === "spec_changed"
-        )
+        if (item.specRevision !== input.specRevision || parent?.staleReason === "spec_changed")
           return yield* conflict;
         yield* restore(executor.admit(item.projectId, input.spec));
         yield* restore(checks.authorize(item.projectId, input.spec));

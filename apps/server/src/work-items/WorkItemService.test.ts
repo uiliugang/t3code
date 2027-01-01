@@ -474,16 +474,14 @@ it.effect(
           url: "https://github.com/acme/app/issues/1",
         },
       });
-      assert.equal(
-        (yield* Effect.flip(service.beginVerification(verificationInput(linked.item, "delivery"))))
-          .code,
-        "invalid_state",
-      );
+      const run = yield* service.beginVerification(verificationInput(linked.item, "delivery"));
+      const active = yield* service.get(item.id);
+      yield* checkVerificationExclusion(service, active);
       const confirmed = yield* service.mutate({
         type: "confirm_scope",
         commandId: command("confirm"),
         id: item.id,
-        expectedVersion: linked.item.version,
+        expectedVersion: active.version,
         scopeRevision: 1,
       });
       const synced = yield* service.recordDelivery(item.id, confirmed.item.version, {
@@ -513,6 +511,22 @@ it.effect(
         }),
       );
       assert.equal(stale._tag, "Failure");
+      const refreshed = yield* service.get(item.id);
+      assert.equal(refreshed.specRevision, item.specRevision);
+      assert.equal(refreshed.verification?.status, "queued");
+      assert.isNull(refreshed.verification?.staleReason);
+      const edited = yield* service.mutate({
+        ...createInput("edit-delivery"),
+        type: "update",
+        id: item.id,
+        description: "New goal",
+        expectedVersion: refreshed.version,
+      });
+      assert.equal(edited.item.specRevision, item.specRevision + 1);
+      const stopping = (yield* service.get(item.id)).verification;
+      assert.equal(stopping?.runId, run.id);
+      assert.equal(stopping?.status, "stopping");
+      assert.equal(stopping?.staleReason, "spec_changed");
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
@@ -4425,6 +4439,28 @@ it.effect("rejects creating MCM plans outside eligible Meituan delivery states",
     });
     yield* expectRejected(done.item.id, "This task is already complete.");
 
+    const verifying = yield* createMeituanDelivery(service, "mcm-verifying", { issueId: "5" });
+    yield* service.beginVerification(verificationInput(verifying.item, "before-mcm"));
+    yield* expectRejected(
+      verifying.item.id,
+      "Stop verification and wait for cleanup before changing this task.",
+    );
+    const current = yield* service.get(verifying.item.id);
+    const skippedDuringVerification = yield* Effect.flip(
+      service.mutate({
+        type: "skip_release",
+        commandId: command("skip-while-verifying"),
+        id: current.id,
+        expectedVersion: current.version,
+        scopeRevision: verifying.revision,
+      }),
+    );
+    assert.equal(skippedDuringVerification.code, "invalid_state");
+    const sql = yield* SqlClient.SqlClient;
+    assert.isEmpty(
+      yield* sql`SELECT 1 FROM work_item_delivery_actions WHERE work_item_id = ${current.id} AND kind = 'create_mcm'`,
+    );
+
     const missing = yield* Effect.result(
       automation.createMcmPlan({ id: WorkItemId.make("missing-item") }),
     );
@@ -5068,6 +5104,14 @@ const checkVerificationExclusion = Effect.fn("test.checkVerificationExclusion")(
     },
     completeTodo(item),
   ];
+  if (item.delivery)
+    commands.push({
+      type: "start_delivery",
+      commandId: command("duplicate-delivery"),
+      projectId: item.projectId,
+      title: item.title,
+      issue: item.delivery.issue,
+    });
   for (const input of commands)
     assert.equal((yield* Effect.flip(service.mutate(input))).code, "invalid_state");
   assert.equal(
@@ -5145,9 +5189,9 @@ it.effect(
   },
 );
 
-it.live(
-  "rechecks the actual Git tree on ordinary review, refusing drift until a successful recheck",
-  () => {
+it.live.each(["github", "meituan"] as const)(
+  "rechecks the actual Git tree before accepting a %s delivery despite concurrent sync",
+  (provider) => {
     const { layer } = setup();
     return Effect.gen(function* () {
       const service = yield* WorkItems.WorkItemService;
@@ -5173,7 +5217,9 @@ it.live(
         repoIdentity: { kind: "local", canonicalId: identity.commonDir },
       } as const;
       const hostBindings = [{ ...target, cwd, identity }];
-      const { item } = yield* create(service);
+      const { item } = yield* provider === "github"
+        ? createGithubDelivery(service, "verified-github")
+        : createMeituanDelivery(service, "verified-ones");
       const input = verificationInput(item, "verified");
       const baselineManifest = yield* checkpoints.captureVerificationManifest({
         repositories: hostBindings,
@@ -5195,6 +5241,17 @@ it.live(
       };
       const run = yield* service.beginVerification(start);
       assert.deepEqual(run.baselineManifest, baselineManifest);
+      const active = yield* service.get(item.id);
+      yield* checkVerificationExclusion(service, active);
+      const synced = yield* service.recordDelivery(item.id, active.version, {
+        ...active.delivery!,
+        ...(provider === "github"
+          ? { externalStateCategory: "done", syncedRevision: active.delivery!.scope.revision }
+          : {}),
+        lastSyncedAt: now,
+      });
+      assert.equal(synced.status, "in_progress");
+      assert.equal(synced.specRevision, item.specRevision);
       const finish = (current: VerificationStore.StoredRun, passed: boolean) =>
         service.finishVerification({
           runId: current.id,
@@ -5232,8 +5289,14 @@ it.live(
         });
       const passed = yield* finish(run, true);
       assert.deepEqual(yield* finish(run, true), passed);
-      const review = yield* service.get(item.id);
+      const submitted = yield* service.get(item.id);
+      const review = yield* service.recordDelivery(item.id, submitted.version, {
+        ...submitted.delivery!,
+        syncError: null,
+      });
       assert.equal(review.status, "in_review");
+      assert.deepEqual(review.submission, submitted.submission);
+      assert.equal(review.specRevision, item.specRevision);
       assert.equal(review.submission?.verificationEvidence?.runId, run.id);
       yield* checkVerificationExclusion(service, review);
       const accept = {
@@ -5278,6 +5341,13 @@ it.live(
         expectedVersion: (yield* service.get(item.id)).version,
       });
       assert.equal(done.item.status, "done");
+      assert.deepEqual(done.item.delivery, review.delivery);
+      const summary = (yield* service.list({ id: item.id })).items[0]!.deliverySummary;
+      assert.equal(
+        summary?.progress,
+        provider === "github" ? "delivery_complete" : "awaiting_plan",
+      );
+      assert.equal(summary?.synced, provider === "github");
       assert.equal(
         done.item.submission?.verificationEvidence?.acceptedBundleSha,
         manifest.candidateBundleSha,
@@ -5356,7 +5426,7 @@ it.live(
         "base",
       ]);
       yield* verificationGit(cwd, ["worktree", "add", "--detach", agent, "HEAD"]);
-      const { item } = yield* create(service);
+      const { item } = yield* createMeituanDelivery(service, "loop-ones");
       let current = projection(ThreadId.make("placeholder"));
       const messages: string[] = [];
       const running = yield* Deferred.make<void>();
@@ -5652,13 +5722,15 @@ it.live(
         assert.equal((yield* service.get(item.id)).status, "in_review");
         assert.equal((yield* store.getRun(refreshed.id))?.staleReason, "workspace_changed");
         assert.equal(messages.length, 2);
-        yield* service.mutate({
+        const edited = yield* service.mutate({
           ...createInput("edit-verified"),
           type: "update",
           id: item.id,
           expectedVersion: (yield* service.get(item.id)).version,
           description: "changed",
         });
+        assert.isNull(edited.item.submission);
+        assert.equal((yield* store.getRun(refreshed.id))?.staleReason, "spec_changed");
         assert.equal(
           (yield* Effect.flip(
             verification.reverify({ parentRunId: refreshed.id, commandId: command("stale") }),
@@ -5926,7 +5998,7 @@ it.live(
           )).run;
         });
 
-        const { item } = yield* create(service, "resume-prepare-and-provider-fail");
+        const { item } = yield* createGithubDelivery(service, "resume-prepare-and-provider-fail");
         const started = yield* verification.start({
           commandId: command("start-prepare"),
           workItemId: item.id,
@@ -5936,6 +6008,7 @@ it.live(
         });
         const prepPaused = yield* settled(started.run.id);
         assert.equal(prepPaused.status, "paused");
+        yield* checkVerificationExclusion(service, yield* service.get(item.id));
         assert.equal(prepPaused.latestReasonCode, "environment_blocked");
         assert.isNull(prepPaused.baselineBundleSha);
         const firstThreadId = prepPaused.threadId!;
@@ -6010,6 +6083,43 @@ it.live(
           action: "stop",
         });
         assert.isFalse(yield* guard(current.thread));
+
+        for (const archived of [true, false]) {
+          const result = yield* service.mutate({
+            type: "archive",
+            commandId: command("review-archive-" + archived),
+            id: item.id,
+            expectedVersion: (yield* service.get(item.id)).version,
+            archived,
+          });
+          assert.equal(result.item.submission?.verificationEvidence?.runId, passed.id);
+        }
+        const changes = yield* service.mutate({
+          type: "review",
+          commandId: command("request-changes"),
+          id: item.id,
+          expectedVersion: (yield* service.get(item.id)).version,
+          decision: "changes",
+          note: "Please revise",
+        });
+        assert.equal(changes.item.status, "in_progress");
+        assert.isNull(changes.item.submission);
+        assert.isUndefined(
+          (yield* service.list({ id: item.id })).items[0]?.hasVerificationEvidence,
+        );
+        const ordinary = yield* service.mutate({
+          type: "start",
+          commandId: command("start-after-changes"),
+          id: item.id,
+          specRevision: item.specRevision,
+          participants: [participant],
+        });
+        assert.lengthOf(ordinary.item.executions, 1);
+        assert.equal(
+          (yield* Effect.flip(service.beginVerification(verificationInput(item, "while-active"))))
+            .code,
+          "invalid_state",
+        );
 
         // Expired preparing during crash recovery must classify as environment_blocked (paused), not check_timed_out rework.
         const expiredItem = (yield* create(service, "expired-preparing")).item;

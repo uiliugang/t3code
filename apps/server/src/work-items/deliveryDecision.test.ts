@@ -274,6 +274,7 @@ describe("resolveDeliveryWorkItemStatus", () => {
     status: "in_progress" as const,
     archived: false,
     acceptedAt: null,
+    submission: null,
     ...overrides,
   });
 

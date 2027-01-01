@@ -10,29 +10,43 @@ export function executionIsActive(execution: WorkItemExecution): boolean {
   return !["completed", "failed", "cancelled"].includes(execution.status);
 }
 
+function verificationActive(item: Pick<WorkItem, "verification">) {
+  return (
+    item.verification !== undefined &&
+    !["passed", "failed", "cancelled"].includes(item.verification.status)
+  );
+}
+
+export function verificationBlocksCompletion(
+  item: Pick<WorkItem, "status" | "submission" | "verification">,
+  active = verificationActive(item),
+) {
+  return active || (item.status === "in_review" && !!item.submission?.verificationEvidence);
+}
+
 export function verificationBlock(
   item: WorkItem,
   action: WorkItemCommandInput["type"] | "bot_todo",
-  active = item.verification !== undefined &&
-    !["passed", "failed", "cancelled"].includes(item.verification.status),
+  active = verificationActive(item),
 ) {
-  const replacesSubmission = [
+  const requiresUnverifiedTask = [
     "start",
     "submit",
     "complete_todo",
     "link_issue",
     "start_delivery",
+    "skip_release",
     "bot_todo",
   ].includes(action);
   if (
     active &&
-    (replacesSubmission || action === "archive" || action === "review" || action === "move")
+    (requiresUnverifiedTask || action === "archive" || action === "review" || action === "move")
   )
     return new WorkItemError({
       code: "invalid_state",
       message: "Stop verification and wait for cleanup before changing this task.",
     });
-  if (replacesSubmission && item.status === "in_review" && item.submission?.verificationEvidence)
+  if (requiresUnverifiedTask && verificationBlocksCompletion(item, active))
     return new WorkItemError({
       code: "invalid_state",
       message: "Request changes on the verified submission first.",

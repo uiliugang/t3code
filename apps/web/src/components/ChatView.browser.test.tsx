@@ -1570,8 +1570,19 @@ function verifiedTask(id: string): WorkItem {
   };
 }
 
-it("keeps legacy and delivery tasks out of host command approval", async () => {
-  const item = verifiedTask("delivery");
+const githubDelivery = {
+  issue: {
+    provider: "github",
+    repository: "acme/app",
+    id: "1",
+    url: "https://github.com/acme/app/issues/1",
+  },
+  scope: { revision: 1, confirmedRevision: null, requiredPullRequests: [], changedServices: [] },
+  evidence: { pullRequests: [], releases: [], planIds: [], anomaly: null },
+} satisfies WorkItem["delivery"];
+
+it("keeps legacy hosts hidden and shows project admission failures on delivery tasks", async () => {
+  const item = { ...verifiedTask("delivery"), delivery: githubDelivery };
   using _legacy = installFakeEnvironment([]);
   const view = (task: WorkItem) => (
     <RegistryContext.Provider value={appAtomRegistry}>
@@ -1584,10 +1595,20 @@ it("keeps legacy and delivery tasks out of host command approval", async () => {
   );
   await expect.element(screen.getByText("Verified Runs")).not.toBeInTheDocument();
   using _current = installFakeEnvironment([], { capabilities: { verifiedRuns: true } });
-  await screen.rerender(view({ ...item, delivery: {} as WorkItem["delivery"] }));
-  await expect.element(screen.getByText(/available only for local tasks/)).toBeVisible();
+  using _inspect = answerRpc(WS_METHODS.verificationInspectProject, () =>
+    Effect.succeed({
+      eligible: false,
+      repository: null,
+      reason: "Verification requires a single repository.",
+    }),
+  );
+  await screen.rerender(view(item));
+  await screen.getByRole("button", { name: "Configure verified run" }).click();
   await expect
-    .element(screen.getByRole("button", { name: "Configure verified run" }))
+    .element(screen.getByText("Verification requires a single repository."))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Start verified run" }))
     .not.toBeInTheDocument();
 });
 
@@ -1654,6 +1675,7 @@ it("pages logs on demand and prevents accepting a changed workspace until reveri
   const at = "2026-01-01T00:00:00Z";
   const item: WorkItem = {
     ...verifiedTask("drift"),
+    delivery: githubDelivery,
     status: "in_review",
     verification: {
       runId,
@@ -1740,6 +1762,9 @@ it("pages logs on demand and prevents accepting a changed workspace until reveri
     </RegistryContext.Provider>,
   );
   await expect.element(screen.getByText("Attempt 1")).toBeVisible();
+  await expect.element(screen.getByText("Delivery progress")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Request changes" })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Assign agents" })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Accept and complete" })).toBeDisabled();
   expect(logs).toEqual([]);
   await screen.getByRole("button", { name: "Show log" }).click();
