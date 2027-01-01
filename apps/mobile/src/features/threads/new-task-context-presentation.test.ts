@@ -88,6 +88,29 @@ it.each([
   ).toMatchObject({ mode: input.mode, branch: input.expected });
 });
 
+it.each(["release", "main"])(
+  "drops restored per-root refs prohibited by a new main-only policy with base %s",
+  (branch) => {
+    const workspace = resolveNewTaskDraftWorkspace({
+      selection: {
+        mode: "worktree",
+        branch,
+        worktreePath: null,
+        baseRefByRootId: { api: "main", docs: "release" },
+      },
+      canChooseWorkspace: true,
+      defaultMode: "worktree",
+      defaultModeSettled: true,
+      isGitRepo: true,
+      branches: [{ name: "main", current: true, isDefault: true }],
+      projectCwd: "/repo",
+      mainBranchOnly: true,
+    });
+    expect(workspace.branch).toBe("main");
+    expect(workspace.baseRefByRootId).toBeUndefined();
+  },
+);
+
 describe("resolveNewTaskWorkspaceSelection", () => {
   const fallback = { mode: "worktree", branch: null, worktreePath: null } as const;
 

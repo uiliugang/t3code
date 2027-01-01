@@ -229,9 +229,15 @@ export function resolveNewTaskDraftWorkspace(input: {
   const bases = input.branches.filter((branch) =>
     isMainOrMasterBranch(branch.name, branch.isRemote ? branch.remoteName : undefined),
   );
-  if (bases.some((branch) => branch.name === resolved.branch)) return resolved;
+  const { baseRefByRootId, ...withoutRestoredBases } = resolved;
+  if (bases.some((branch) => branch.name === resolved.branch)) {
+    return baseRefByRootId &&
+      Object.values(baseRefByRootId).some((ref) => !isMainOrMasterBranch(ref, "origin"))
+      ? withoutRestoredBases
+      : resolved;
+  }
   return {
-    ...resolved,
+    ...withoutRestoredBases,
     branch: bases.find((branch) => branch.isDefault)?.name ?? bases[0]?.name ?? null,
     worktreePath: null,
   };
