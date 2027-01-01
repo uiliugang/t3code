@@ -12,6 +12,7 @@ import {
   RuntimeDebugError,
   RuntimeDebugSession,
   type ThreadId,
+  getProviderAttachmentLimitError,
   isProviderSendTurnSupportedImageMimeType,
   isRuntimeModeAbove,
   linkOriginIsFenced,
@@ -309,6 +310,18 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const validateAttachmentLimits = (attachments: ReadonlyArray<ChatAttachment>) => {
+    const error = getProviderAttachmentLimitError(attachments);
+    return error === undefined
+      ? Effect.void
+      : Effect.fail(new RuntimeDebugError({ message: error }));
+  };
+
+  const cleanupCopiedThreadImages = (copiedPaths: ReadonlyArray<string>) =>
+    Effect.forEach(copiedPaths, (path) => fs.remove(path, { force: true }).pipe(Effect.ignore), {
+      discard: true,
+    });
+
   const verifyThreadImages = Effect.fn("RuntimeDebug.verifyThreadImages")(function* (
     threadId: ThreadId,
     attachments: ReadonlyArray<ChatAttachment>,
@@ -326,11 +339,11 @@ const make = Effect.gen(function* () {
         return yield* threadImagesUnavailable;
       const path = resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment });
       if (path === null) return yield* threadImagesUnavailable;
+      const entry = yield* fs.lstat(path).pipe(Effect.orElseSucceed(() => null));
+      if (entry === null || entry.type !== "File" || Number(entry.size) !== attachment.sizeBytes)
+        return yield* threadImagesUnavailable;
       const real = yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => null));
       if (real === null || paths.dirname(real) !== root) return yield* threadImagesUnavailable;
-      const info = yield* fs.stat(real).pipe(Effect.orElseSucceed(() => null));
-      if (info === null || info.type !== "File" || Number(info.size) !== attachment.sizeBytes)
-        return yield* threadImagesUnavailable;
     }
     return attachments.filter(
       (attachment): attachment is ChatImageAttachment => attachment.type === "image",
@@ -341,9 +354,12 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     attachments: ReadonlyArray<ChatImageAttachment>,
   ) {
-    if (attachments.length === 0) return [];
+    if (attachments.length === 0) return { attachments: [], copiedPaths: [] };
     if (new Set(attachments.map((attachment) => attachment.id)).size !== attachments.length)
       return yield* threadImagesUnavailable;
+    yield* validateAttachmentLimits(attachments);
+    const root = yield* fs.realPath(config.attachmentsDir).pipe(Effect.orElseSucceed(() => null));
+    if (root === null) return yield* threadImagesUnavailable;
     const copiedPaths: string[] = [];
     return yield* Effect.gen(function* () {
       const normalized: ChatImageAttachment[] = [];
@@ -365,7 +381,12 @@ const make = Effect.gen(function* () {
             return yield* new RuntimeDebugError({
               message: `Attachment '${attachment.name}' cannot be used for debugging: ${claim.reason}.`,
             });
-          const info = yield* fs.stat(claim.currentPath).pipe(Effect.orElseSucceed(() => null));
+          const currentParent = yield* fs
+            .realPath(paths.dirname(claim.currentPath))
+            .pipe(Effect.orElseSucceed(() => null));
+          if (currentParent === null || currentParent !== root)
+            return yield* threadImagesUnavailable;
+          const info = yield* fs.lstat(claim.currentPath).pipe(Effect.orElseSucceed(() => null));
           if (info === null || info.type !== "File" || Number(info.size) !== attachment.sizeBytes)
             return yield* threadImagesUnavailable;
           const claimedAttachment: ChatImageAttachment = {
@@ -379,27 +400,33 @@ const make = Effect.gen(function* () {
           });
           if (expectedPath === null || expectedPath !== claim.finalPath)
             return yield* threadImagesUnavailable;
+          const finalParent = yield* fs
+            .realPath(paths.dirname(claim.finalPath))
+            .pipe(Effect.orElseSucceed(() => null));
+          if (finalParent === null || finalParent !== root) return yield* threadImagesUnavailable;
+          const existingFinal = yield* fs
+            .lstat(claim.finalPath)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (existingFinal !== null) return yield* threadImagesUnavailable;
           const copied = yield* fs.copyFile(claim.currentPath, claim.finalPath).pipe(
             Effect.as(true),
             Effect.orElseSucceed(() => false),
           );
-          if (!copied) return yield* threadImagesUnavailable;
+          if (!copied) {
+            yield* fs.remove(claim.finalPath, { force: true }).pipe(Effect.ignore);
+            return yield* threadImagesUnavailable;
+          }
           copiedPaths.push(claim.finalPath);
           normalized.push(claimedAttachment);
         } else {
           normalized.push({ ...attachment, mimeType: attachment.mimeType.toLowerCase() });
         }
       }
-      return yield* verifyThreadImages(threadId, normalized);
-    }).pipe(
-      Effect.onError(() =>
-        Effect.forEach(
-          copiedPaths,
-          (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
-          { discard: true },
-        ),
-      ),
-    );
+      return {
+        attachments: yield* verifyThreadImages(threadId, normalized),
+        copiedPaths,
+      };
+    }).pipe(Effect.onError(() => cleanupCopiedThreadImages(copiedPaths)));
   });
 
   const load = Effect.fn("RuntimeDebug.load")(function* (id: ThreadId) {
@@ -1256,13 +1283,13 @@ const make = Effect.gen(function* () {
         if (requestedImages.length > 0 && !(yield* modelChannelAcceptsImages(request.model)))
           return yield* imagesUnsupported;
         const target = yield* resolve(threadId, request.repository);
-        const attachments =
+        const prepared =
           requestedImages.length > 0
             ? yield* normalizeThreadImages(threadId, requestedImages)
-            : undefined;
+            : { attachments: undefined, copiedPaths: [] as string[] };
         const state: Stored = {
           ...target,
-          ...(attachments !== undefined ? { attachments } : {}),
+          ...(prepared.attachments !== undefined ? { attachments: prepared.attachments } : {}),
           owner,
           threadId,
           id: NodeCrypto.randomUUID(),
@@ -1282,16 +1309,18 @@ const make = Effect.gen(function* () {
           phase: "analyzing",
           rounds: [],
         };
-        const first: DebugRound = {
-          id: NodeCrypto.randomUUID(),
-          at: yield* Clock.currentTimeMillis,
-          version: yield* version(state),
-          command: "",
-          source: "report",
-          evidence: state.problem,
-          assessment: null,
-        };
-        const next = yield* save({ ...state, rounds: [first] });
+        const next = yield* Effect.gen(function* () {
+          const first: DebugRound = {
+            id: NodeCrypto.randomUUID(),
+            at: yield* Clock.currentTimeMillis,
+            version: yield* version(state),
+            command: "",
+            source: "report",
+            evidence: state.problem,
+            assessment: null,
+          };
+          return yield* save({ ...state, rounds: [first] });
+        }).pipe(Effect.onError(() => cleanupCopiedThreadImages(prepared.copiedPaths)));
         return yield* launch(next, analyze(next, "review", "", ""));
       }
       if (!s || s.id !== input.id || s.revision !== input.revision) return yield* stale;
@@ -1353,31 +1382,37 @@ const make = Effect.gen(function* () {
         });
       if (request.type === "report" && s.phase === "ready" && request.evidence.trim()) {
         const requestedImages = request.attachments ?? [];
-        let attachments = s.attachments;
+        const knownIds = new Set((s.attachments ?? []).map((attachment) => attachment.id));
         if (requestedImages.length > 0) {
           if (!(yield* modelChannelAcceptsImages(s.model))) return yield* imagesUnsupported;
-          const claimed = yield* normalizeThreadImages(threadId, requestedImages);
-          const knownIds = new Set((attachments ?? []).map((attachment) => attachment.id));
-          attachments = [
-            ...(attachments ?? []),
-            ...claimed.filter((attachment) => !knownIds.has(attachment.id)),
-          ];
+          yield* validateAttachmentLimits([
+            ...(s.attachments ?? []),
+            ...requestedImages.filter((attachment) => !knownIds.has(attachment.id)),
+          ]);
         }
-        const round: DebugRound = {
-          id: NodeCrypto.randomUUID(),
-          source: request.source,
-          at: yield* Clock.currentTimeMillis,
-          version: yield* version(s),
-          command: "",
-          evidence: sanitize(request.evidence),
-          assessment: null,
-        };
-        yield* save({
-          ...s,
-          ...(attachments !== undefined ? { attachments } : {}),
-          rounds: [...s.rounds, round],
-          notice: "",
-        });
+        const prepared = yield* normalizeThreadImages(threadId, requestedImages);
+        const merged = [
+          ...(s.attachments ?? []),
+          ...prepared.attachments.filter((attachment) => !knownIds.has(attachment.id)),
+        ];
+        yield* Effect.gen(function* () {
+          yield* validateAttachmentLimits(merged);
+          const round: DebugRound = {
+            id: NodeCrypto.randomUUID(),
+            source: request.source,
+            at: yield* Clock.currentTimeMillis,
+            version: yield* version(s),
+            command: "",
+            evidence: sanitize(request.evidence),
+            assessment: null,
+          };
+          yield* save({
+            ...s,
+            ...(merged.length ? { attachments: merged } : {}),
+            rounds: [...s.rounds, round],
+            notice: "",
+          });
+        }).pipe(Effect.onError(() => cleanupCopiedThreadImages(prepared.copiedPaths)));
         return;
       }
       if (request.type === "expand") {

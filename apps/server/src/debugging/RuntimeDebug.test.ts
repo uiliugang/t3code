@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import {
   makeThread,
   TEST_MODEL_SELECTION,
@@ -146,6 +147,7 @@ const makeFixture = (options: { readonly start?: boolean } = {}) =>
     const settings = yield* ServerSettings.ServerSettingsService.pipe(Effect.provide(context));
     const service = yield* RuntimeDebug.RuntimeDebug.pipe(Effect.provide(context));
     const config = yield* ServerConfig.ServerConfig.pipe(Effect.provide(context));
+    const sql = yield* SqlClient.SqlClient.pipe(Effect.provide(context));
     const state = Effect.gen(function* () {
       yield* service.awaitCurrent(threadId);
       const s = yield* service.get(threadId);
@@ -194,6 +196,7 @@ const makeFixture = (options: { readonly start?: boolean } = {}) =>
       service,
       owner,
       config,
+      sql,
       seenAttachments,
       prompts,
       get: service.awaitCurrent(threadId).pipe(Effect.andThen(service.get(threadId))),
@@ -1611,4 +1614,272 @@ it.live(
       assert.equal(analyzed.phase, "ready");
       assert.equal(seenAttachments.at(-1)?.length, 2);
     }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+const stageThreadPng = (
+  attachmentsDir: string,
+  pending: boolean,
+  name: string,
+  thread = String(threadId),
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const id = pending ? createPendingAttachmentId() : createAttachmentId(thread, "png");
+    assert.isNotNull(id);
+    const attachment = ChatImageAttachment.make({
+      type: "image",
+      id: ChatAttachmentId.make(id!),
+      name,
+      mimeType: "image/png",
+      sizeBytes: pngBytes.byteLength,
+    });
+    const path = resolveAttachmentPath({ attachmentsDir, attachment });
+    assert.isNotNull(path);
+    return {
+      attachment,
+      path: path!,
+      write: fs.writeFile(path!, pngBytes).pipe(Effect.orElseSucceed(() => undefined)),
+    };
+  });
+
+it.live("rejects pending attachment symlinks that point outside the attachments directory", () =>
+  Effect.gen(function* () {
+    const { service, owner, config } = yield* makeFixture({ start: false });
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+    const outsideDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-debug-outside-" });
+    const outside = paths.join(outsideDir, "shot.png");
+    yield* fs.writeFile(outside, pngBytes);
+    const staged = yield* stageThreadPng(config.attachmentsDir, true, "shot.png");
+    yield* fs.symlink(outside, staged.path);
+    const failed = yield* service
+      .act(owner, {
+        threadId,
+        id: "",
+        revision: 0,
+        request: {
+          type: "start",
+          model: TEST_MODEL_SELECTION,
+          target: "test",
+          repository: "",
+          file,
+          problem: "Reordered",
+          attachments: [staged.attachment],
+        },
+      })
+      .pipe(Effect.flip);
+    assert.include(failed.message, "attached to this thread");
+    assert.isTrue(yield* fs.exists(outside));
+    assert.deepEqual(yield* fs.readDirectory(config.attachmentsDir), [paths.basename(staged.path)]);
+    assert.isNull(yield* service.get(threadId));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("cleans newly copied images when the start save fails after normalization", () =>
+  Effect.gen(function* () {
+    const { service, owner, config, sql } = yield* makeFixture({ start: false });
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+    const staged = yield* stageThreadPng(config.attachmentsDir, true, "shot.png");
+    yield* staged.write;
+    const before = (yield* fs.readDirectory(config.attachmentsDir)).sort();
+    yield* sql`CREATE TRIGGER fail_runtime_debug_insert BEFORE INSERT ON runtime_debug BEGIN SELECT RAISE(ABORT, 'forced save failure'); END`;
+    yield* sql`CREATE TRIGGER fail_runtime_debug_update BEFORE UPDATE ON runtime_debug BEGIN SELECT RAISE(ABORT, 'forced save failure'); END`;
+    assert.isTrue(
+      yield* Effect.isFailure(
+        service.act(owner, {
+          threadId,
+          id: "",
+          revision: 0,
+          request: {
+            type: "start",
+            model: TEST_MODEL_SELECTION,
+            target: "test",
+            repository: "",
+            file,
+            problem: "Reordered",
+            attachments: [staged.attachment],
+          },
+        }),
+      ),
+    );
+    assert.deepEqual((yield* fs.readDirectory(config.attachmentsDir)).sort(), before);
+    assert.isTrue(yield* fs.exists(staged.path));
+    assert.isNull(yield* service.get(threadId));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("removes only new copies and keeps persisted attachments when report save fails", () =>
+  Effect.gen(function* () {
+    const { service, owner, config, state, sql } = yield* makeFixture({ start: false });
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+    const first = yield* stageThreadPng(config.attachmentsDir, true, "first.png");
+    yield* first.write;
+    yield* service.act(owner, {
+      threadId,
+      id: "",
+      revision: 0,
+      request: {
+        type: "start",
+        model: TEST_MODEL_SELECTION,
+        target: "test",
+        repository: "",
+        file,
+        problem: "Reordered",
+        attachments: [first.attachment],
+      },
+    });
+    assert.equal((yield* state).phase, "ready");
+    const persisted = (yield* fs.readDirectory(config.attachmentsDir))
+      .filter((name) => name !== paths.basename(first.path))
+      .map((name) => paths.join(config.attachmentsDir, name));
+    assert.equal(persisted.length, 1);
+    const second = yield* stageThreadPng(config.attachmentsDir, true, "second.png");
+    yield* second.write;
+    const before = (yield* fs.readDirectory(config.attachmentsDir)).sort();
+    const current = yield* state;
+    yield* sql`CREATE TRIGGER fail_runtime_debug_insert BEFORE INSERT ON runtime_debug BEGIN SELECT RAISE(ABORT, 'forced save failure'); END`;
+    yield* sql`CREATE TRIGGER fail_runtime_debug_update BEFORE UPDATE ON runtime_debug BEGIN SELECT RAISE(ABORT, 'forced save failure'); END`;
+    assert.isTrue(
+      yield* Effect.isFailure(
+        service.act(owner, {
+          threadId,
+          id: current.id,
+          revision: current.revision,
+          request: {
+            type: "report",
+            source: "manual",
+            evidence: "Observed after the first analysis",
+            attachments: [second.attachment],
+          },
+        }),
+      ),
+    );
+    assert.deepEqual((yield* fs.readDirectory(config.attachmentsDir)).sort(), before);
+    assert.isTrue(yield* fs.exists(persisted[0]!));
+    assert.isTrue(yield* fs.exists(first.path));
+    assert.isTrue(yield* fs.exists(second.path));
+    const after = yield* state;
+    assert.equal(after.revision, current.revision);
+    assert.equal(after.phase, "ready");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("rejects appended attachments that exceed the repository count limit", () =>
+  Effect.gen(function* () {
+    const { service, owner, config, state, sql } = yield* makeFixture({ start: false });
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+    yield* service.act(owner, {
+      threadId,
+      id: "",
+      revision: 0,
+      request: {
+        type: "start",
+        model: TEST_MODEL_SELECTION,
+        target: "test",
+        repository: "",
+        file,
+        problem: "Reordered",
+      },
+    });
+    assert.equal((yield* state).phase, "ready");
+    const [row] = yield* sql<{
+      data: string;
+    }>`SELECT data FROM runtime_debug WHERE thread_id = ${String(threadId)}`;
+    const stored = JSON.parse(row!.data);
+    stored.attachments = Array.from({ length: 100 }, (_, index) => {
+      const id = createAttachmentId(String(threadId), "png");
+      assert.isNotNull(id);
+      return {
+        type: "image",
+        id: id!,
+        name: `seed-${index}.png`,
+        mimeType: "image/png",
+        sizeBytes: pngBytes.byteLength,
+      };
+    });
+    yield* sql`UPDATE runtime_debug SET data = ${JSON.stringify(stored)} WHERE thread_id = ${String(threadId)}`;
+    const staged = yield* stageThreadPng(config.attachmentsDir, true, "extra.png");
+    yield* staged.write;
+    const current = yield* state;
+    const failed = yield* service
+      .act(owner, {
+        threadId,
+        id: current.id,
+        revision: current.revision,
+        request: {
+          type: "report",
+          source: "manual",
+          evidence: "Observed",
+          attachments: [staged.attachment],
+        },
+      })
+      .pipe(Effect.flip);
+    assert.include(failed.message, "up to 100");
+    assert.deepEqual(yield* fs.readDirectory(config.attachmentsDir), [paths.basename(staged.path)]);
+    assert.isTrue(yield* fs.exists(staged.path));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("rejects appended attachments that exceed the repository total image bytes limit", () =>
+  Effect.gen(function* () {
+    const { service, owner, config, state, sql } = yield* makeFixture({ start: false });
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+    yield* service.act(owner, {
+      threadId,
+      id: "",
+      revision: 0,
+      request: {
+        type: "start",
+        model: TEST_MODEL_SELECTION,
+        target: "test",
+        repository: "",
+        file,
+        problem: "Reordered",
+      },
+    });
+    assert.equal((yield* state).phase, "ready");
+    const [row] = yield* sql<{
+      data: string;
+    }>`SELECT data FROM runtime_debug WHERE thread_id = ${String(threadId)}`;
+    const stored = JSON.parse(row!.data);
+    stored.attachments = Array.from({ length: 8 }, (_, index) => {
+      const id = createAttachmentId(String(threadId), "png");
+      assert.isNotNull(id);
+      return {
+        type: "image",
+        id: id!,
+        name: `seed-${index}.png`,
+        mimeType: "image/png",
+        sizeBytes: 10 * 1024 * 1024,
+      };
+    });
+    yield* sql`UPDATE runtime_debug SET data = ${JSON.stringify(stored)} WHERE thread_id = ${String(threadId)}`;
+    const staged = yield* stageThreadPng(config.attachmentsDir, true, "extra.png");
+    yield* staged.write;
+    const current = yield* state;
+    const failed = yield* service
+      .act(owner, {
+        threadId,
+        id: current.id,
+        revision: current.revision,
+        request: {
+          type: "report",
+          source: "manual",
+          evidence: "Observed",
+          attachments: [staged.attachment],
+        },
+      })
+      .pipe(Effect.flip);
+    assert.include(failed.message, "80 MiB");
+    assert.deepEqual(yield* fs.readDirectory(config.attachmentsDir), [paths.basename(staged.path)]);
+    assert.isTrue(yield* fs.exists(staged.path));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
