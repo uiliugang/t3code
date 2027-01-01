@@ -596,6 +596,7 @@ export const make = Effect.gen(function* () {
                 );
               const armed =
                 recovery?.limitRecovery?.autoResume === true &&
+                recovery.delegatedFrom == null &&
                 recovery.limitRecovery.runId === recovery.latestRunId &&
                 recovery.limitRecovery.resetAt === recovery.usageLimitResetAt;
               if (

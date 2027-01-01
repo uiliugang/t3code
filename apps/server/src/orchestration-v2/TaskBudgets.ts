@@ -58,6 +58,7 @@ const Budget = Schema.Struct({
   resumeAfterDrain: Schema.Boolean,
   blockedByFailure: Schema.Boolean,
   started: Schema.Boolean,
+  linked: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 type Budget = typeof Budget.Type;
 const decodeBudget = Schema.decodeUnknownSync(Schema.fromJsonString(Budget));
@@ -92,6 +93,7 @@ function initialBudget(
   projectId: ProjectId,
   title: string,
   defaults: TaskBudgetLimits,
+  linked = false,
 ): Budget {
   return {
     elapsedMs: 0,
@@ -102,6 +104,7 @@ function initialBudget(
     resumeAfterDrain: false,
     blockedByFailure: false,
     started: false,
+    linked,
     remote: [],
     pending: [],
     view: {
@@ -150,10 +153,13 @@ function evaluate(budget: Budget, now: number, confirmed = false): Budget {
   }
   const depleted = exhausted.some((key) => key !== "agents" && key !== "retries");
   const inFlight = budget.active.length + budget.remote.length;
+  // A remote reservation whose start receipt is not back yet may already be consuming there.
+  // Keeping it unresolved prevents an extension from lifting the pause before verification.
+  const unresolved = inFlight + budget.pending.length;
   const resuming = confirmed || budget.resumeAfterDrain;
-  const held = depleted || (view.status !== "open" && (!resuming || inFlight > 0));
+  const held = depleted || (view.status !== "open" && (!resuming || unresolved > 0));
   const status =
-    view.status === "ended" ? "ended" : held ? (inFlight ? "draining" : "paused") : "open";
+    view.status === "ended" ? "ended" : held ? (unresolved ? "draining" : "paused") : "open";
   return {
     ...budget,
     elapsedMs,
@@ -259,7 +265,10 @@ const unknownRemote = { tokens: 0, usd: 0, incompleteTokens: true, incompleteCos
 const retryRequest = (attempt: string, ordinal: number) => `retry:${ordinal}:${attempt}`;
 
 interface Admission {
-  readonly thread: Pick<OrchestrationV2AppThread, "id" | "projectId" | "title" | "lineage">;
+  readonly thread: Pick<
+    OrchestrationV2AppThread,
+    "id" | "projectId" | "title" | "lineage" | "delegatedFrom"
+  >;
   readonly run: Pick<OrchestrationV2Run, "id" | "ordinal" | "modelSelection" | "rootNodeId">;
   readonly attempt: Pick<OrchestrationV2RunAttempt, "id" | "reason">;
   readonly automaticRetry: boolean;
@@ -320,6 +329,32 @@ const make = Effect.gen(function* () {
     return row && decodeBudget(row.state);
   });
 
+  // A thread delegated from a linked environment belongs to its parent's budget. This
+  // environment only meters its subtree for the parent to enforce, even when local task
+  // budgets are off or its own project defaults would otherwise apply.
+  const isLinkedDelegated = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const [row] = yield* sql<{ linked: number }>`
+      SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads AS thread
+        WHERE thread.thread_id = ${threadId}
+          AND thread.deleted_at IS NULL
+          AND (
+            CASE WHEN json_valid(thread.payload_json)
+              THEN json_extract(thread.payload_json, '$.delegatedFrom') END IS NOT NULL
+            OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads AS root
+              WHERE root.thread_id = CASE WHEN json_valid(thread.payload_json)
+                  THEN json_extract(thread.payload_json, '$.lineage.rootThreadId') END
+                AND root.deleted_at IS NULL
+                AND CASE WHEN json_valid(root.payload_json)
+                  THEN json_extract(root.payload_json, '$.delegatedFrom') END IS NOT NULL
+            )
+          )
+      ) THEN 1 ELSE 0 END AS linked
+    `;
+    return row?.linked === 1;
+  });
+
   // Projection writes already hold the SQLite transaction. Admission and edits use the same writer.
   const save = Effect.fnUntraced(function* (previous: Budget, next: Budget, confirmed = false) {
     const now = yield* Clock.currentTimeMillis;
@@ -364,7 +399,9 @@ const make = Effect.gen(function* () {
         ...current,
         view: {
           ...current.view,
-          currentDefaults: projectDefaults(preferences, current.view.projectId),
+          currentDefaults: current.linked
+            ? {}
+            : projectDefaults(preferences, current.view.projectId),
         },
       };
     }
@@ -374,19 +411,31 @@ const make = Effect.gen(function* () {
       title: string;
       parent: string | null;
       started: number;
+      delegated: number;
     }>`
       SELECT project_id,title,
         CASE WHEN json_extract(payload_json,'$.lineage.relationshipToParent') = 'subagent'
           THEN json_extract(payload_json,'$.lineage.parentThreadId') END AS parent,
+        CASE WHEN json_extract(payload_json,'$.delegatedFrom') IS NOT NULL THEN 1 ELSE 0 END AS delegated,
         EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId} AND json_extract(payload_json,'$.startedAt') IS NOT NULL) AS started
       FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} AND deleted_at IS NULL
     `;
     if (!row) return;
     if (row.parent) return yield* read(ThreadId.make(row.parent));
     const projectId = ProjectId.make(row.project_id);
-    const defaults = projectDefaults(preferences, projectId);
-    const created = initialBudget(threadId, projectId, row.title, row.started ? {} : defaults);
-    return { ...created, view: { ...created.view, currentDefaults: defaults } };
+    const linked = row.delegated === 1;
+    const defaults = linked ? {} : projectDefaults(preferences, projectId);
+    const created = initialBudget(
+      threadId,
+      projectId,
+      row.title,
+      row.started ? {} : defaults,
+      linked,
+    );
+    return {
+      ...created,
+      view: { ...created.view, currentDefaults: linked ? {} : defaults },
+    };
   });
 
   const change = Effect.fn("TaskBudgets.change")(function* (input: TaskBudgetChange) {
@@ -514,14 +563,44 @@ const make = Effect.gen(function* () {
         }>`SELECT usage FROM task_budget_requests WHERE id=${request} AND root_id=${view.threadId}`;
         const last = row
           ? decodeRemote(row.usage)
-          : { tokens: 0, usd: 0, incompleteTokens: false, incompleteCost: false };
+          : {
+              tokens: 0,
+              usd: 0,
+              incompleteTokens: false,
+              incompleteCost: false,
+              agents: 0,
+              retries: 0,
+            };
+        const lastAgents = last.agents ?? 0;
+        const lastRetries = last.retries ?? 0;
+        const agents = usage.agents ?? 0;
+        const retries = usage.retries ?? 0;
         if (
           usage.tokens < last.tokens ||
           usage.usd < last.usd ||
-          (row && encodeRemote(usage) === row.usage)
+          agents < lastAgents ||
+          retries < lastRetries
         )
           return;
-        yield* sql`INSERT INTO task_budget_requests(id, root_id, usage) VALUES (${request},${view.threadId},${encodeRemote(usage)})
+        if (
+          row &&
+          usage.tokens === last.tokens &&
+          usage.usd === last.usd &&
+          usage.incompleteTokens === last.incompleteTokens &&
+          usage.incompleteCost === last.incompleteCost &&
+          agents === lastAgents &&
+          retries === lastRetries
+        )
+          return;
+        const next = {
+          tokens: usage.tokens,
+          usd: usage.usd,
+          incompleteTokens: usage.incompleteTokens,
+          incompleteCost: usage.incompleteCost,
+          agents,
+          retries,
+        };
+        yield* sql`INSERT INTO task_budget_requests(id, root_id, usage) VALUES (${request},${view.threadId},${encodeRemote(next)})
         ON CONFLICT(id) DO UPDATE SET usage=excluded.usage`;
         yield* save(before, {
           ...before,
@@ -533,7 +612,8 @@ const make = Effect.gen(function* () {
             ...view,
             used: {
               ...view.used,
-              agents: view.used.agents + Number(!row),
+              agents: view.used.agents + Number(!row) + (agents - lastAgents),
+              retries: view.used.retries + (retries - lastRetries),
               tokens: view.used.tokens + (usage.tokens - last.tokens),
               usd: updateUsd(view.used.usd, last.usd, usage.usd),
             },
@@ -551,7 +631,8 @@ const make = Effect.gen(function* () {
     retryOrdinal,
   }: Admission) {
     const preferences = yield* settings.getSettings;
-    if (!tracking && !preferences.taskBudgetsEnabled) return null;
+    const linked = thread.delegatedFrom != null;
+    if (!tracking && !preferences.taskBudgetsEnabled && !linked) return null;
     if (pricing) rates = yield* pricing.cachedRates;
     overrides = createOverrideRateTable(preferences.usagePriceOverrides);
     return yield* sql.withTransaction(
@@ -559,11 +640,17 @@ const make = Effect.gen(function* () {
         const parent =
           thread.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
         const known = (yield* read(thread.id)) ?? (parent ? yield* read(parent) : undefined);
-        if (!known && (!preferences.taskBudgetsEnabled || parent)) return null;
-        const defaults = projectDefaults(preferences, thread.projectId);
+        if (!known && ((!preferences.taskBudgetsEnabled && !linked) || parent)) return null;
+        const defaults = linked ? {} : projectDefaults(preferences, thread.projectId);
         const before =
           known ??
-          initialBudget(thread.id, thread.projectId, thread.title, run.ordinal > 1 ? {} : defaults);
+          initialBudget(
+            thread.id,
+            thread.projectId,
+            thread.title,
+            run.ordinal > 1 ? {} : defaults,
+            linked,
+          );
         const current = evaluate(before, yield* Clock.currentTimeMillis);
         const view = current.view;
         const child = !view.members.some((member) => member.threadId === thread.id);
@@ -850,7 +937,8 @@ const make = Effect.gen(function* () {
 
   const metered = Effect.fn("TaskBudgets.metered")(function* (threadId: ThreadId) {
     if ((yield* settings.getSettings).taskBudgetsEnabled) return true;
-    return !!(yield* read(threadId));
+    if (yield* read(threadId)) return true;
+    return yield* isLinkedDelegated(threadId);
   }, Effect.orDie);
 
   return TaskBudgets.of({

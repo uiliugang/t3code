@@ -24,11 +24,11 @@ import * as TaskBudgets from "./TaskBudgets.ts";
 
 const root = ThreadId.make("root");
 const now = DateTime.makeUnsafe(0);
-const layerWith = (limits: TaskBudgetLimits) =>
+const layerWith = (limits: TaskBudgetLimits, enabled = true) =>
   TaskBudgets.layer.pipe(
     Layer.provideMerge(
       ServerSettings.layerTest({
-        taskBudgetsEnabled: true,
+        taskBudgetsEnabled: enabled,
         defaultTaskBudget: limits,
         usagePriceOverrides: {
           "gpt-5.4": { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 4 },
@@ -388,4 +388,184 @@ it.effect(
       assert.equal(result.used.usd, 1);
       assert.equal(result.status, "draining");
     }).pipe(Effect.provide(layerWith({ tokens: 1000, agents: 1 }))),
+);
+
+it.effect(
+  "meters a task delegated from a linked environment without local limits when budgets are off",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const delegated = request("delegated", ThreadId.make("delegated-thread"));
+      const admission = {
+        ...delegated.admission,
+        thread: {
+          ...delegated.admission.thread,
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("linked-parent"),
+            threadId: ThreadId.make("parent-thread"),
+            title: "Parent",
+          },
+        },
+      };
+      assert.isNull(yield* budgets.begin(admission));
+      yield* budgets.record([delegated.report(20), delegated.done]);
+      const view = yield* read(budgets, delegated.admission.thread.id);
+      assert.equal(view.status, "open");
+      assert.equal(view.used.tokens, 20);
+      assert.isUndefined(view.defaults.tokens);
+      assert.isTrue(yield* budgets.metered(delegated.admission.thread.id));
+      const ordinary = request("ordinary", ThreadId.make("ordinary-thread"));
+      assert.isNull(yield* budgets.begin(ordinary.admission));
+      assert.equal(
+        Option.getOrThrow(yield* Stream.runHead(budgets.subscribe(ordinary.admission.thread.id)))
+          .length,
+        0,
+      );
+    }).pipe(Effect.provide(layerWith({ tokens: 10 }, false))),
+);
+
+it.effect(
+  "keeps a linked delegated task's subtree in one tracking budget apart from local defaults",
+  () =>
+    Effect.gen(function* () {
+      const budgets = yield* TaskBudgets.TaskBudgets;
+      const delegated = request("delegated", ThreadId.make("delegated-thread"));
+      const admission = {
+        ...delegated.admission,
+        thread: {
+          ...delegated.admission.thread,
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("linked-parent"),
+            threadId: ThreadId.make("parent-thread"),
+            title: "Parent",
+          },
+        },
+      };
+      assert.isNull(yield* budgets.begin(admission));
+      const child = request(
+        "child",
+        ThreadId.make("child-thread"),
+        ThreadId.make("delegated-thread"),
+      );
+      assert.isNull(yield* budgets.begin(child.admission));
+      yield* budgets.record([delegated.report(60), child.report(30), delegated.done, child.done]);
+      const view = yield* read(budgets, delegated.admission.thread.id);
+      assert.equal(view.status, "open");
+      assert.isUndefined(view.defaults.tokens);
+      assert.isUndefined(view.currentDefaults.tokens);
+      assert.equal(view.used.tokens, 90);
+      assert.equal(view.used.agents, 1);
+      assert.isNull(yield* budgets.check(delegated.admission.thread.id));
+    }).pipe(Effect.provide(layerWith({ tokens: 50, agents: 1 }))),
+);
+
+it.effect("deduplicates late and repeated remote receipts without lifting a pause", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const a = request("a");
+    const child = {
+      environmentId: EnvironmentId.make("box"),
+      threadId: ThreadId.make("child-b"),
+    };
+    const report = (usage: Parameters<TaskBudgets.TaskBudgets["Service"]["reportRemote"]>[2]) =>
+      budgets.reportRemote(root, child, usage);
+    assert.isNull(yield* budgets.begin(a.admission));
+    yield* budgets.record([a.report(50, 0, 0.05), a.done]);
+    yield* report({
+      tokens: 100,
+      usd: 0.1,
+      incompleteTokens: false,
+      incompleteCost: false,
+      agents: 1,
+      retries: 1,
+    });
+    let view = yield* read(budgets);
+    assert.equal(view.status, "paused");
+    assert.equal(view.used.tokens, 150);
+    assert.equal(view.used.agents, 2);
+    assert.equal(view.used.retries, 1);
+    // A late older snapshot, a duplicate, and an old peer shape cannot change the pause or totals.
+    yield* report({
+      tokens: 60,
+      usd: 0.06,
+      incompleteTokens: false,
+      incompleteCost: false,
+      agents: 0,
+      retries: 0,
+    });
+    yield* report({
+      tokens: 100,
+      usd: 0.1,
+      incompleteTokens: false,
+      incompleteCost: false,
+    });
+    view = yield* read(budgets);
+    assert.equal(view.status, "paused");
+    assert.equal(view.used.tokens, 150);
+    assert.equal(view.used.agents, 2);
+    assert.equal(view.used.retries, 1);
+    yield* report({
+      tokens: 160,
+      usd: 0.16,
+      incompleteTokens: false,
+      incompleteCost: false,
+      agents: 1,
+      retries: 1,
+    });
+    yield* report({
+      tokens: 160,
+      usd: 0.16,
+      incompleteTokens: false,
+      incompleteCost: false,
+      agents: 1,
+      retries: 1,
+    });
+    view = yield* read(budgets);
+    assert.equal(view.status, "paused");
+    assert.equal(view.used.tokens, 210);
+    assert.equal(view.used.agents, 2);
+    assert.equal(view.used.retries, 1);
+    yield* budgets.change({ threadId: root, revision: 0, action: { type: "end" } });
+    yield* report({
+      tokens: 200,
+      usd: 0.2,
+      incompleteTokens: false,
+      incompleteCost: false,
+      agents: 1,
+      retries: 1,
+    });
+    view = yield* read(budgets);
+    assert.equal(view.status, "ended");
+    assert.equal(view.used.tokens, 250);
+    assert.equal(view.used.agents, 2);
+    assert.equal(view.used.retries, 1);
+  }).pipe(Effect.provide(layerWith({ tokens: 100, agents: 2, retries: 1 }))),
+);
+
+it.effect("holds an unverified remote reservation before resuming consumption", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const a = request("a");
+    assert.isNull(yield* budgets.begin(a.admission));
+    assert.isNull(yield* budgets.reserveRemote(root, "remote-slot"));
+    yield* budgets.record([a.report(100, 0, 0.1), a.done]);
+    const paused = yield* read(budgets);
+    assert.equal(paused.status, "draining");
+    assert.equal(paused.inFlight, 0);
+    assert.isTrue(paused.remotePending);
+    assert.isTrue(paused.incompleteTokens);
+    assert.isNotNull(yield* budgets.check(root));
+    const extended = yield* budgets.change({
+      threadId: root,
+      revision: 0,
+      action: { type: "extend", amounts: { tokens: 100 } },
+    });
+    assert.equal(extended.status, "draining");
+    assert.isNotNull(yield* budgets.check(root));
+    assert.isNull(yield* budgets.reserveRemote(root, "remote-slot", true));
+    const released = yield* read(budgets);
+    assert.equal(released.status, "open");
+    assert.isFalse(released.remotePending);
+    assert.isNull(yield* budgets.check(root));
+  }).pipe(Effect.provide(layerWith({ tokens: 100 }))),
 );

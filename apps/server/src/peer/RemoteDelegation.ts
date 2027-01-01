@@ -1319,7 +1319,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
-    if (budgets && waited.linkedTaskUsage) {
+    if (budgets && waited.linkedTaskUsage && waited.threadId === remote.threadId) {
       yield* budgets
         .reportRemote(parentThreadId, remote, waited.linkedTaskUsage)
         .pipe(

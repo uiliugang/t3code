@@ -203,6 +203,42 @@ describe("limitRecoveryCommand arming", () => {
     assert.isNull(limitRecoveryCommand(thread, true, nowMs, true));
   });
 
+  it("never arms or automatically resumes a thread delegated from a linked environment", () => {
+    const resetAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs - HOUR_MS));
+    const delegated = {
+      ...failedThread(6 * HOUR_MS, HOUR_MS),
+      usageLimitResetAt: resetAt,
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("linked-parent"),
+        threadId: ThreadId.make("thread:linked-parent"),
+        title: "Linked parent",
+      },
+    };
+    assert.isNull(limitRecoveryCommand(delegated, true, nowMs));
+    assert.isNull(limitRecoveryCommand(delegated, true, nowMs, true));
+    const armed = {
+      ...delegated,
+      limitRecovery: {
+        runId: RunId.make("run:limited"),
+        resetAt,
+        autoResume: true,
+      },
+    };
+    const disarm = limitRecoveryCommand(armed, true, nowMs);
+    assert.equal(disarm?.type, "thread.metadata.update");
+    if (disarm?.type === "thread.metadata.update")
+      assert.equal(disarm.limitRecovery?.autoResume, false);
+    const explicit = {
+      ...armed,
+      limitRecovery: {
+        ...armed.limitRecovery,
+        requestId: CommandId.make("user-explicit-resume"),
+        explicitResume: true,
+      },
+    };
+    assert.equal(limitRecoveryCommand(explicit, true, nowMs)?.type, "message.dispatch");
+  });
+
   it("still arms a failure whose reset only just passed", () => {
     const thread = failedThread(6 * HOUR_MS, HOUR_MS);
     const arm = limitRecoveryCommand(thread, true, nowMs);

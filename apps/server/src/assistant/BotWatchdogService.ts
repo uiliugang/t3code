@@ -239,6 +239,7 @@ function isSupervisedThread(
     | "deletedAt"
     | "archivedAt"
     | "lineage"
+    | "delegatedFrom"
     | "settledAt"
     | "settledOverride"
     | "workflowRun"
@@ -255,7 +256,8 @@ function isSupervisedThread(
   if (isBotLaneThreadId(shell.id)) return false;
   if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
   // Workflow runs own their own supervision; the watchdog must not interfere with their threads.
-  if (isManagedExecutionThread(shell)) return false;
+  // A task delegated from a linked environment is supervised and continued by its parent.
+  if (isManagedExecutionThread(shell) || shell.delegatedFrom != null) return false;
   if (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true) {
     return false;
   }

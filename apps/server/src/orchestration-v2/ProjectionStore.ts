@@ -279,7 +279,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "verificationRun"
   | "snoozedUntil"
 > &
-  Partial<Pick<OrchestrationV2ThreadShell, "lineage">>;
+  Partial<Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom">>;
 
 type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunModel: string };
 
@@ -8029,6 +8029,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
             ...(thread.lineage.workflowStep ? { lineage: thread.lineage } : {}),
+            ...(thread.delegatedFrom == null ? {} : { delegatedFrom: thread.delegatedFrom }),
           });
         }
         return candidates;

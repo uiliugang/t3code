@@ -36,6 +36,8 @@ export const LinkedTaskUsage = Schema.Struct({
   usd: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   incompleteTokens: Schema.Boolean,
   incompleteCost: Schema.Boolean,
+  agents: Schema.optionalKey(NonNegativeInt),
+  retries: Schema.optionalKey(NonNegativeInt),
 });
 export type LinkedTaskUsage = typeof LinkedTaskUsage.Type;
 

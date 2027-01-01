@@ -9813,7 +9813,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (!explicitLimitResume(recovery)) {
         const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
         disabled =
-          !settings.autoResumeLimitedThreads || projection.thread.lineage.workflowStep === true;
+          !settings.autoResumeLimitedThreads ||
+          projection.thread.lineage.workflowStep === true ||
+          projection.thread.delegatedFrom != null;
       }
       if (disabled || (yield* hasClosedLimitRecoveryAncestor(projection.thread))) {
         yield* emit(
@@ -19578,7 +19580,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return (
         explicitLimitResume(limitRecovery) ||
-        (settings.autoResumeLimitedThreads && !candidate.lineage?.workflowStep)
+        (settings.autoResumeLimitedThreads &&
+          !candidate.lineage?.workflowStep &&
+          candidate.delegatedFrom == null)
       );
     const arm = limitRecoveryCommand(
       candidate,
@@ -23173,7 +23177,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             current?.runId === input.limitRecovery.runId &&
             current.resetAt === input.limitRecovery.resetAt;
           const { autoResumeLimitedThreads } = yield* serverSettings.getSettings.pipe(Effect.orDie);
-          const automatic = autoResumeLimitedThreads && !thread.lineage.workflowStep;
+          const automatic =
+            autoResumeLimitedThreads &&
+            !thread.lineage.workflowStep &&
+            thread.delegatedFrom == null;
           if (sameLimit) {
             if (automatic || !current.autoResume || explicitLimitResume(current)) return;
           } else if (input.limitRecovery.autoResume && !automatic) return;

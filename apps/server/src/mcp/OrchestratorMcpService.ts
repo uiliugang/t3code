@@ -234,6 +234,7 @@ import {
   assertTargetWithinLimits,
   isLiveCallerShell,
   launchCommandId,
+  linkedTaskUsageVisible,
   readableDelegatedTaskId,
   targetRequired,
   threadNotFound,
@@ -7349,10 +7350,7 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(threadManagementFailure)));
       }
       const budget =
-        scope.client?.linked &&
-        scope.questionCursor !== undefined &&
-        target.thread.delegatedFrom &&
-        Option.isSome(taskBudgets)
+        linkedTaskUsageVisible(scope, target.thread) && Option.isSome(taskBudgets)
           ? yield* taskBudgets.value.subscribe(input.threadId).pipe(
               Stream.runHead,
               Effect.map((rows) => Option.getOrUndefined(rows)?.[0]),
@@ -7367,6 +7365,8 @@ const make = Effect.gen(function* () {
                 usd: budget.used.usd,
                 incompleteTokens: budget.incompleteTokens,
                 incompleteCost: budget.incompleteCost,
+                agents: budget.used.agents,
+                retries: budget.used.retries,
               },
             }
           : {}),

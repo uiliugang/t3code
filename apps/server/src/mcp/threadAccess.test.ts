@@ -21,7 +21,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
-import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
+import { assertTargetWithinLimits, linkedTaskUsageVisible, readThread } from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
 const claudeCode: McpInvocationContext.McpClientCaller = {
@@ -201,3 +201,45 @@ it.effect("reuses the caller shell when reading its own thread", () =>
     expect(calls).toEqual([selfId, otherId]);
   }).pipe(Effect.provide(makeThreadsLayer())),
 );
+
+it("reports linked task usage only to the parent that delegated the thread", () => {
+  const delegatedFrom = {
+    environmentId: EnvironmentId.make("environment:parent"),
+    threadId: ThreadId.make("thread:parent"),
+    title: "Parent",
+  };
+  const linkedScope = (
+    senderThread: NonNullable<McpInvocationContext.McpClientCaller["senderThread"]> | null,
+    questionCursor: string | null = "cursor",
+  ): McpInvocationContext.McpInvocationScope => ({
+    ...client,
+    client: {
+      ...claudeCode,
+      linked: true,
+      ...(senderThread === null ? {} : { senderThread }),
+    },
+    ...(questionCursor === null ? {} : { questionCursor }),
+  });
+  expect(linkedTaskUsageVisible(linkedScope({ ...delegatedFrom }), { delegatedFrom })).toBe(true);
+  expect(
+    linkedTaskUsageVisible(
+      linkedScope({
+        ...delegatedFrom,
+        environmentId: EnvironmentId.make("environment:other"),
+      }),
+      { delegatedFrom },
+    ),
+  ).toBe(false);
+  expect(
+    linkedTaskUsageVisible(
+      linkedScope({ ...delegatedFrom, threadId: ThreadId.make("thread:other") }),
+      { delegatedFrom },
+    ),
+  ).toBe(false);
+  expect(linkedTaskUsageVisible(linkedScope(null), { delegatedFrom })).toBe(false);
+  expect(linkedTaskUsageVisible(linkedScope({ ...delegatedFrom }, null), { delegatedFrom })).toBe(
+    false,
+  );
+  expect(linkedTaskUsageVisible(client, { delegatedFrom })).toBe(false);
+  expect(linkedTaskUsageVisible(linkedScope({ ...delegatedFrom }), {})).toBe(false);
+});
