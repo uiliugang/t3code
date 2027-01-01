@@ -1,3 +1,4 @@
+import type { TerminalExcerptEdit } from "../terminal/commandBlocks";
 import { createStore } from "zustand";
 import { prepareImageForAttachment } from "../../lib/imageCompression";
 import { readComposerImageBytes } from "./composerAttachmentFiles";
@@ -511,6 +512,7 @@ export interface ChatComposerHandle {
     prompt?: string;
     detectTrigger?: boolean;
   }) => void;
+  editTerminalExcerpt: (edit: TerminalExcerptEdit) => boolean;
   addTerminalContext: (selection: TerminalContextSelection) => void;
   getSendContext: () => {
     answeringPendingUserInput: boolean;
@@ -4976,6 +4978,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               )
             : null,
         );
+      },
+      editTerminalExcerpt: ({ threadRef, previous, text }) => {
+        if (
+          !composerBelongsToThread(threadRef) ||
+          speechInput.freezesEditor ||
+          activePendingProgress ||
+          isEditingQueuedMessage ||
+          !canInsertComposerText
+        )
+          return false;
+        if (!previous) return insertComposerTextAtEndStable(text);
+        const prompt = promptRef.current;
+        const start = prompt.indexOf(previous);
+        if (start < 0 || prompt.lastIndexOf(previous) !== start) return false;
+        return applyPromptReplacementStable(start, start + previous.length, text, {
+          expectedText: previous,
+        });
       },
       addTerminalContext: (selection: TerminalContextSelection) => {
         if (speechInput.freezesEditor || !activeThread) return;

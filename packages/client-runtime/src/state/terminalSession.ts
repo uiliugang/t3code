@@ -1,6 +1,8 @@
+import * as DateTime from "effect/DateTime";
 import type {
   EnvironmentId,
   TerminalAttachStreamEvent,
+  TerminalCommandMark,
   TerminalMetadataStreamEvent,
   TerminalSessionSnapshot,
   TerminalSummary,
@@ -32,7 +34,12 @@ export interface TerminalGrid {
   readonly rows: number;
 }
 
-export interface TerminalSessionState {
+interface CommandState {
+  readonly commandMarks?: readonly TerminalCommandMark[] | undefined;
+  readonly commandClockOffset?: number | undefined;
+}
+
+export interface TerminalSessionState extends CommandState {
   readonly summary: TerminalSummary | null;
   readonly pid: number | null;
   readonly supportsConditionalWrites: boolean;
@@ -51,7 +58,7 @@ export interface TerminalSessionState {
   readonly lastSequence: number | null;
 }
 
-export interface TerminalBufferState {
+export interface TerminalBufferState extends CommandState {
   readonly pid: number | null;
   readonly supportsConditionalWrites: boolean;
   readonly output: TerminalOutputState;
@@ -138,15 +145,33 @@ function nextSequence(current: number | null, sequence: number | undefined): num
   return current === null || sequence > current ? sequence : current;
 }
 
+function commandSnapshot(
+  snapshot: TerminalSessionSnapshot,
+  output: TerminalOutputState,
+): CommandState {
+  return {
+    commandMarks: snapshot.commandMarks?.map((mark) => ({
+      ...mark,
+      offset: output.nextOffset + mark.offset,
+    })),
+    commandClockOffset:
+      snapshot.commandClock === undefined
+        ? undefined
+        : DateTime.nowUnsafe().epochMilliseconds - snapshot.commandClock,
+  };
+}
+
 function terminalBufferStateFromSnapshot(
   snapshot: TerminalSessionSnapshot,
   maxBufferBytes: number,
   current: TerminalBufferState = EMPTY_TERMINAL_BUFFER_STATE,
 ): TerminalBufferState {
+  const output = resetOutput(current.output, snapshot, maxBufferBytes);
   return {
+    ...commandSnapshot(snapshot, output),
     pid: snapshot.pid,
     supportsConditionalWrites: snapshot.supportsConditionalWrites === true,
-    output: resetOutput(current.output, snapshot, maxBufferBytes),
+    output,
     grid: nextGrid(current.grid, snapshot),
     status: snapshot.status,
     exitCode: snapshot.exitCode,
@@ -182,6 +207,8 @@ export function combineTerminalSessionState(
 ): TerminalSessionState {
   return {
     summary,
+    commandMarks: buffer.commandMarks,
+    commandClockOffset: buffer.commandClockOffset,
     pid: buffer.pid,
     supportsConditionalWrites: buffer.supportsConditionalWrites,
     output: buffer.output,
@@ -218,14 +245,16 @@ export function applyTerminalAttachStreamEvent(
           event.snapshot.sequence !== undefined &&
           current.lastSequence !== null &&
           event.snapshot.sequence <= current.lastSequence;
+        const output =
+          !alreadyApplied && event.snapshot.history.length > 0
+            ? appendOutput(current.output, event.snapshot.history, maxBufferBytes)
+            : current.output;
         return {
           ...current,
+          ...commandSnapshot(event.snapshot, output),
           pid: event.snapshot.pid,
           supportsConditionalWrites: event.snapshot.supportsConditionalWrites === true,
-          output:
-            !alreadyApplied && event.snapshot.history.length > 0
-              ? appendOutput(current.output, event.snapshot.history, maxBufferBytes)
-              : current.output,
+          output,
           grid: nextGrid(current.grid, event.snapshot),
           status: event.snapshot.status,
           exitCode: event.snapshot.exitCode,
@@ -263,6 +292,15 @@ export function applyTerminalAttachStreamEvent(
       }
       return {
         ...current,
+        commandMarks: event.commandMark
+          ? [
+              ...(current.commandMarks ?? []).slice(-127),
+              {
+                ...event.commandMark,
+                offset: current.output.nextOffset + event.commandMark.offset,
+              },
+            ]
+          : current.commandMarks,
         output: appendOutput(current.output, event.data, maxBufferBytes),
         status: current.status === "closed" ? "running" : current.status,
         exitCode: current.status === "closed" ? null : current.exitCode,
@@ -273,6 +311,7 @@ export function applyTerminalAttachStreamEvent(
     case "cleared":
       return {
         ...current,
+        commandMarks: undefined,
         output: clearOutput(current.output, maxBufferBytes, event.pendingControlSequence),
         error: null,
         version: current.version + 1,

@@ -257,6 +257,7 @@ const TerminalSessionInput = Schema.Struct({
 export type TerminalSessionInput = typeof TerminalSessionInput.Encoded;
 
 export const TerminalOpenInput = Schema.Struct({
+  commandBlocks: Schema.optionalKey(Schema.Boolean),
   ...TerminalSessionInput.fields,
   cwd: TrimmedNonEmptyStringSchema,
   worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyStringSchema)),
@@ -269,6 +270,7 @@ export const TerminalOpenInput = Schema.Struct({
 export type TerminalOpenInput = typeof TerminalOpenInput.Type;
 
 export const TerminalObserveInput = Schema.Struct({
+  commandBlocks: Schema.optionalKey(Schema.Boolean),
   ...TerminalSessionInput.fields,
   // The viewer can skip a discarded prefix using the snapshot's parser state.
   supportsSnapshotSequenceState: Schema.optional(Schema.Boolean),
@@ -312,10 +314,27 @@ export const TerminalWriteInput = Schema.Struct({
   // A renderer's answer to a terminal query (DA, DSR, DECRQM). Every attached renderer
   // answers, so the server passes on one viewer's replies; older servers ignore it.
   reply: Schema.optionalKey(Schema.Boolean),
+  // Empty data makes an unrecognized rerun fail closed on legacy servers.
+  rerun: Schema.optionalKey(
+    Schema.Struct({
+      sessionGeneration: Schema.String,
+      commandId: Schema.Int,
+      promptId: Schema.Int,
+    }),
+  ),
   // Reject the write if the process that owns the paste has gone.
   expectedPid: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 }).check(
-  Schema.makeFilter(({ data, plainWrite }) => (plainWrite === "abort") === (data.length === 0)),
+  Schema.makeFilter(({ data, plainWrite, rerun, expectedPid, bracketedPaste, binary, reply }) =>
+    rerun
+      ? data === "" &&
+        expectedPid !== undefined &&
+        !plainWrite &&
+        !bracketedPaste &&
+        !binary &&
+        !reply
+      : (plainWrite === "abort") === (data.length === 0),
+  ),
 );
 export type TerminalWriteInput = typeof TerminalWriteInput.Encoded;
 
@@ -360,7 +379,21 @@ export type TerminalCloseInput = typeof TerminalCloseInput.Type;
 export const TerminalSessionStatus = Schema.Literals(["starting", "running", "exited", "error"]);
 export type TerminalSessionStatus = typeof TerminalSessionStatus.Type;
 
+export const TerminalCommandMark = Schema.Struct({
+  id: Schema.Int,
+  // UTF-16 offset in output data, or relative to the end of snapshot history.
+  offset: Schema.Int,
+  at: Schema.Int,
+  cwd: Schema.String,
+  command: Schema.NullOr(Schema.String),
+  exitCode: Schema.NullOr(Schema.Int),
+  interrupted: Schema.optionalKey(Schema.Boolean),
+});
+export type TerminalCommandMark = typeof TerminalCommandMark.Type;
+
 export const TerminalSessionSnapshot = Schema.Struct({
+  commandMarks: Schema.optionalKey(Schema.Array(TerminalCommandMark)),
+  commandClock: Schema.optionalKey(Schema.Int),
   threadId: Schema.String.check(Schema.isNonEmpty()),
   terminalId: Schema.String.check(Schema.isNonEmpty()),
   cwd: Schema.String.check(Schema.isNonEmpty()),
@@ -391,6 +424,12 @@ export const TerminalSessionSnapshot = Schema.Struct({
 export type TerminalSessionSnapshot = typeof TerminalSessionSnapshot.Type;
 
 export const TerminalSummary = Schema.Struct({
+  lastLongCommand: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      succeeded: Schema.Boolean,
+    }),
+  ),
   threadId: Schema.String.check(Schema.isNonEmpty()),
   terminalId: Schema.String.check(Schema.isNonEmpty()),
   cwd: Schema.String.check(Schema.isNonEmpty()),
@@ -442,6 +481,7 @@ const TerminalStartedEvent = Schema.Struct({
 });
 
 const TerminalOutputEvent = Schema.Struct({
+  commandMark: Schema.optionalKey(TerminalCommandMark),
   ...TerminalEventBaseSchema.fields,
   type: Schema.Literal("output"),
   data: Schema.String,
