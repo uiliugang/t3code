@@ -389,6 +389,7 @@ import {
   ReviewDiffPreviewResult,
 } from "./review.ts";
 import { KeybindingsConfigError } from "./keybindings.ts";
+import { TaskBudgetChange, TaskBudgetSnapshot, TaskBudgetError } from "./taskBudget.ts";
 import { OrchestrationSearchThreadsError } from "./threadSearch.ts";
 import {
   ProviderMcpSignInCompleteInput,
@@ -3499,6 +3500,18 @@ const WsOrchestrationV2SearchThreadStreamRpc = Rpc.make(
   },
 );
 
+const SubscribeTaskBudgetsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets, {
+  payload: Schema.Struct({ threadId: Schema.optionalKey(TaskBudgetSnapshot.fields.threadId) }),
+  success: Schema.Array(TaskBudgetSnapshot),
+  error: Schema.Union([TaskBudgetError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+const ChangeTaskBudgetRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.changeTaskBudget, {
+  payload: TaskBudgetChange,
+  success: TaskBudgetSnapshot,
+  error: Schema.Union([TaskBudgetError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2SearchThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThreads, {
   payload: OrchestrationV2SearchThreadsInput,
   success: OrchestrationV2SearchThreadsResult,
@@ -4362,6 +4375,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetTurnItemRpc,
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,
+  SubscribeTaskBudgetsRpc,
+  ChangeTaskBudgetRpc,
   WsOrchestrationV2SearchThreadsRpc,
   WsOrchestrationV2SearchThreadRpc,
   WsOrchestrationV2SearchThreadStreamRpc,

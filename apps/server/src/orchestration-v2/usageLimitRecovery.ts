@@ -59,6 +59,7 @@ export function limitRecoveryCommand(
     messageId: MessageId.make(`limit-resume:${deliveryIdentity}`),
     threadId: thread.id,
     usageLimitContinuationOfRunId: thread.latestRunId,
+    ...(recovery.requestId === undefined ? { automaticRetry: true as const } : {}),
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),

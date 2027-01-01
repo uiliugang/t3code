@@ -286,6 +286,15 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       tag: ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff,
       ...onCheckpointDiffAnswer,
     }),
+    taskBudgets: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:orchestration:task-budgets",
+      tag: ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets,
+      idleTtlMs: 0,
+    }),
+    changeTaskBudget: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:change-task-budget",
+      tag: ORCHESTRATION_V2_WS_METHODS.changeTaskBudget,
+    }),
     threadFind: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-find",
       tag: ORCHESTRATION_V2_WS_METHODS.searchThread,

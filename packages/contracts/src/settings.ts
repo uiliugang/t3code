@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
+import { TaskBudgetLimits } from "./taskBudget.ts";
 import { MeituanReleaseDefaults } from "./meituanRelease.ts";
 import { IssueProjectSources } from "./issues.ts";
 import { isManagedSettingPath, type ManagedPolicySummary } from "./managedPolicy.ts";
@@ -1368,6 +1369,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "autoDeleteMergedBranches",
   "worktreeSubmodules",
   "worktreeSharedDependencies",
+  "defaultTaskBudget",
   "defaultAutoPull",
   "defaultProjectScripts",
   "enableAgentBrowserAccess",
@@ -1415,6 +1417,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   autoDeleteMergedBranches: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: ForwardCompatibleOptional(WorktreeSubmodules),
   worktreeSharedDependencies: Schema.optionalKey(Schema.Boolean),
+  defaultTaskBudget: Schema.optionalKey(TaskBudgetLimits),
   defaultAutoPull: Schema.optionalKey(Schema.Boolean),
   defaultProjectScripts: Schema.optionalKey(Schema.Array(ProjectScript)),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
@@ -1993,6 +1996,8 @@ export const ServerSettings = Schema.Struct({
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  defaultTaskBudget: TaskBudgetLimits.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  taskBudgetsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   defaultAutoPull: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   defaultProjectScripts: Schema.Array(ProjectScript).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -3010,6 +3015,7 @@ export const ServerSettingsPatch = Schema.Struct({
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),
+  defaultTaskBudget: Schema.optionalKey(TaskBudgetLimits),
   defaultAutoPull: Schema.optionalKey(Schema.Boolean),
   defaultProjectScripts: Schema.optionalKey(Schema.Array(ProjectScript)),
   projectScriptOverrides: Schema.optionalKey(
@@ -3043,6 +3049,7 @@ export const ServerSettingsPatch = Schema.Struct({
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
+  taskBudgetsEnabled: Schema.optionalKey(Schema.Boolean),
   apksimEnabled: Schema.optionalKey(Schema.Boolean),
   apksimBinaryPath: Schema.optionalKey(
     TrimmedString.check(Schema.isMaxLength(4_096), Schema.isPattern(/^[^\0\r\n]*$/)),

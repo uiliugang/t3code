@@ -1110,6 +1110,7 @@ const make = Effect.gen(function* () {
       text,
       attachments: [],
       manualContinuationOfRunId: input.runId,
+      ...(input.commandKey.startsWith("manual:") ? {} : { automaticRetry: true as const }),
       dispatchMode: { type: "start_immediately" },
       createdBy: "agent",
       creationSource: "server",

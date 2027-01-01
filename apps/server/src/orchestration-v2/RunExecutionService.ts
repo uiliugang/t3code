@@ -52,6 +52,7 @@ import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as TaskBudgets from "./TaskBudgets.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import { readMessageMediaSizes, readViewedImageSize } from "../assets/MessageMediaSizes.ts";
@@ -707,6 +708,14 @@ export function routeProviderEvent(
   }
 }
 
+class TaskBudgetBlocked extends Schema.TaggedError<TaskBudgetBlocked>()("TaskBudgetBlocked", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason;
+  }
+}
+
 export class RunExecutionStartError extends Schema.TaggedError<
   RunExecutionStartError,
   { readonly brand: unique symbol }
@@ -919,6 +928,7 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const budgets = yield* Effect.serviceOption(TaskBudgets.TaskBudgets);
     const backgroundCompactionEnabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.backgroundCompactionEnabled),
       Effect.orElseSucceed(() => true),
@@ -2870,7 +2880,42 @@ export const layer: Layer.Layer<
         );
         if (prepared === null) return;
         const { providerEventFiber, appContext, providerThread, shouldStart } = prepared;
+        const admit = Option.isNone(budgets)
+          ? Effect.void
+          : budgets.value
+              .begin({
+                thread: input.appThread,
+                run: input.run,
+                attempt: input.attempt,
+                automaticRetry: input.run.automaticRetry === true,
+              })
+              .pipe(
+                Effect.flatMap((reason) =>
+                  reason === null ? Effect.void : Effect.fail(new TaskBudgetBlocked({ reason })),
+                ),
+              );
+        const metered =
+          Option.isSome(budgets) && (yield* budgets.value.metered(input.run.threadId));
+        const deferAdmission =
+          metered &&
+          input.session.offersPromptBeforeSend &&
+          !input.resume &&
+          input.message.text.trim().toLowerCase() !== "/compact";
+        const offer = admit.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver: input.session.driver,
+                threadId: input.run.threadId,
+                providerThreadId: input.providerThread.id,
+                runId: input.run.id,
+                cause,
+              }),
+          ),
+        );
         const turnInput = {
+          ...(metered ? { meterTurnUsage: true as const } : {}),
+          ...(deferAdmission ? { onPromptOffer: offer } : {}),
           appThread: input.appThread,
           threadId: input.run.threadId,
           runId: input.run.id,
@@ -2946,7 +2991,10 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+        yield* Effect.andThen(
+          shouldStart,
+          deferAdmission ? startTurn : Effect.andThen(admit, startTurn),
+        ).pipe(
           // An interrupted send may have arrived, so only an error counts as a refusal.
           Effect.onExit((exit) =>
             Deferred.succeed(

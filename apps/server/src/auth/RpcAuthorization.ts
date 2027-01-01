@@ -403,6 +403,8 @@ const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
 ): ReadonlyArray<AuthEnvironmentScope> => {
+  if (method === ORCHESTRATION_V2_WS_METHODS.changeTaskBudget)
+    return [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
   // The enclosed HTTP route checks its own scope against the approved socket principal.
   if (method === WS_METHODS.serverNoiseHttp || method === WS_METHODS.serverNoiseHttpUpload)
     return [];
