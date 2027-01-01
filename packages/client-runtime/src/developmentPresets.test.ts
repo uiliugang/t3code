@@ -236,20 +236,22 @@ describe("development presets", () => {
       "develop",
     ]);
     expect(presetBaseRefByRootId(edited, roots)).toEqual({ api: "release", web: "develop" });
-    expect(
-      makeAppliedPreset(
-        edited,
-        "me",
-        environmentId,
-        target.projectId!,
-        "session",
-        {
-          insertedSkills: [],
-          skillSeparators: {},
-        },
-        presetSelection(edited, model),
-      ).branchesByRoot,
-    ).toEqual(edited.branchesByRoot);
+    const applied = makeAppliedPreset(
+      edited,
+      "me",
+      environmentId,
+      target.projectId!,
+      "session",
+      { insertedSkills: [], skillSeparators: {} },
+      presetSelection(edited, model),
+    );
+    expect(applied.branchesByRoot).toEqual(edited.branchesByRoot);
+    const reviewed = capturePreset({
+      ...source,
+      newWorktreeBranches: presetNewWorktreeBranches(roots, edited.branch, applied),
+    });
+    expect(presetBaseRefByRootId(reviewed, roots)).toEqual({ api: "release", web: "develop" });
+    expect(presetNewWorktreeBranches(roots, "main", applied)).toEqual(multi.branchesByRoot);
 
     const partial = {
       ...multi,

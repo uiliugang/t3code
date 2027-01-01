@@ -20229,5 +20229,6 @@
   "79dfae85509862c9": ["请输入 ", ["repository"], " 的基础分支。"],
   "bcdcc41c8f60de1b": ["仓库 ", ["repository"], " 不允许使用基础分支 ", ["branch"], "。"],
   "d34ea76d54a0a114": ["无法核实仓库 ", ["repository"], " 中的分支 ", ["branch"], "。"],
-  "ff1f820cb14da3b9": ["仓库 ", ["repository"], " 中没有基础分支 ", ["branch"], "。"]
+  "ff1f820cb14da3b9": ["仓库 ", ["repository"], " 中没有基础分支 ", ["branch"], "。"],
+  "d1811a49a6549ab8": "请为这组仓库选择新建工作树。"
 }

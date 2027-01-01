@@ -194,7 +194,7 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
     interactionMode: session?.interactionMode ?? props.interactionMode,
     workspace: session?.envMode ?? (props.worktree ? "worktree" : "local"),
     newWorktreeBase: sourceBranch,
-    newWorktreeBranches: presetNewWorktreeBranches(sourceRoots, sourceBranch),
+    newWorktreeBranches: presetNewWorktreeBranches(sourceRoots, sourceBranch, session?.preset),
     startFromOrigin: session?.startFromOrigin ?? false,
   });
   const projectKey = presetProjectKey(environmentId, projectId);
@@ -282,8 +282,12 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
     );
   if (editor?.apply && session?.checkoutPullRequest)
     issues.push(gt`Choose a single project without a pending checkout before applying a preset.`);
-  if (editor?.apply && session?.selectedProjectIds?.length && !target?.selectedProjectIds?.length)
-    issues.push(gt`Choose a matching multi-repository workspace in the target environment.`);
+  if (editor?.apply && session?.selectedProjectIds?.length) {
+    if (!targetRoots || targetRoots.length < 2)
+      issues.push(gt`Choose a matching multi-repository workspace in the target environment.`);
+    if (target?.selectedProjectIds?.length && preset.workspace !== "worktree")
+      issues.push(gt`Choose a new worktree for this group of repositories.`);
+  }
   if (editor?.apply && !targetSession)
     issues.push(gt`Connect to verify your identity before opening personal presets.`);
   const needsConfirmation =

@@ -3227,6 +3227,7 @@
   ],
   "38900b3f0482e5b5": "Choose a single project without a pending checkout before applying a preset.",
   "4130d8693a0c9c9d": "Choose a matching multi-repository workspace in the target environment.",
+  "d1811a49a6549ab8": "Choose a new worktree for this group of repositories.",
   "bb3d45845cb2f870": "Personal",
   "98c43fafb3402f49": "Choose a model and complete the workspace settings.",
   "dd6c54784472e8ee": "The draft or target changed. Review the preset before sending.",

@@ -88,9 +88,17 @@ function presetWorkspaceRoots(
 export function presetNewWorktreeBranches(
   roots: readonly PresetWorkspaceRoot[] | undefined,
   fallbackBranch?: string | null,
+  applied?: AppliedPreset | null,
 ): Readonly<Record<string, string>> | undefined {
   const selected = presetWorkspaceRoots(roots);
   if (selected.length < 2) return undefined;
+  if (
+    applied?.workspace?.mode === "worktree" &&
+    applied.workspace.branch === fallbackBranch &&
+    applied.branchesByRoot
+  ) {
+    return applied.branchesByRoot;
+  }
   const fallback = fallbackBranch?.trim() ?? "";
   return Object.fromEntries(
     selected.map((root) => [

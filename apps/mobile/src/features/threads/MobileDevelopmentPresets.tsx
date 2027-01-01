@@ -35,7 +35,7 @@ import { useStableCallback } from "../../lib/useStableCallback";
 import { uuidv4 } from "../../lib/uuid";
 
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useEnvironmentServerConfig, useProject } from "../../state/entities";
+import { useEnvironmentServerConfig, useProject, useProjects } from "../../state/entities";
 import {
   developmentPresetsEnabledAtom,
   mobilePreferencesAtom,
@@ -280,6 +280,7 @@ function Picker({
         newWorktreeBranches: presetNewWorktreeBranches(
           project.workspaceConfig?.roots,
           currentBranch,
+          draft.preset,
         ),
         startFromOrigin: flow.startFromOrigin,
       });
@@ -679,29 +680,34 @@ function ThreadPresetForm({
   const gt = useGT();
   const m = useMessages();
   const project = useProject({ environmentId, projectId: thread.projectId });
-  const serverConfig = useEnvironmentServerConfig(environmentId);
+  const sourceConfig = useEnvironmentServerConfig(environmentId);
   const { environments: environmentList } = useEnvironments();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const save = useAtomCommand(saveMobilePreferences);
-  const providers = serverConfig?.providers ?? [];
   const selection = thread.modelSelection;
-  const provider = providers.find((p) => p.instanceId === selection.instanceId);
-  const model = provider?.models.find((item) => item.slug === selection.model);
-  const roots = project?.workspaceConfig?.roots;
   const [preset, setPreset] = useState<DevelopmentPreset>(() =>
     capturePreset({
       id: uuidv4(),
       environmentId,
       selection,
-      model,
+      model: sourceConfig?.providers
+        .find((p) => p.instanceId === selection.instanceId)
+        ?.models.find((item) => item.slug === selection.model),
       runtimeMode: thread.runtimeMode,
       interactionMode: thread.interactionMode,
       workspace: thread.worktreePath ? "worktree" : "local",
       newWorktreeBase: null,
-      newWorktreeBranches: presetNewWorktreeBranches(roots, null),
+      newWorktreeBranches: presetNewWorktreeBranches(project?.workspaceConfig?.roots, null),
       startFromOrigin: false,
     }),
   );
+  const targetId = preset.environmentId ?? environmentId;
+  const target = resolvePresetProject(useProjects(), project, targetId);
+  const roots = target?.workspaceConfig?.roots;
+  const serverConfig = useEnvironmentServerConfig(targetId);
+  const providers = serverConfig?.providers ?? [];
+  const provider = providers.find((p) => p.instanceId === preset.instanceId);
+  const sameEnvironment = targetId === environmentId;
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState("");
   const [errors, setErrors] = useState<readonly string[]>([]);
@@ -710,11 +716,11 @@ function ThreadPresetForm({
     ? (preferences.value.developmentPresets?.[owner] ?? [])
     : [];
   const skills = useComposerEffectiveSkills({
-    environmentId,
+    environmentId: targetId,
     providerStatus: provider,
-    cwd: thread.worktreePath ?? project?.workspaceRoot ?? null,
-    activeProjectId: project?.id ?? null,
-    activeThreadShell: thread,
+    cwd: (sameEnvironment ? thread.worktreePath : null) ?? target?.workspaceRoot,
+    activeProjectId: target?.id ?? null,
+    activeThreadShell: sameEnvironment ? thread : null,
     serverSettings: serverConfig?.settings,
   });
   const environments = environmentList.map((env) => ({
