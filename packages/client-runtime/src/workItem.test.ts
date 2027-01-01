@@ -26,6 +26,7 @@ import {
   formatWorkItemDraftBody,
   mergeWorkItemPages,
   parseMcmPlanIdInput,
+  prepareVerificationCommandRetry,
   prepareWorkItemCommandRetry,
   selectWorkItemResultIds,
   deliveryStages,
@@ -631,6 +632,31 @@ it("reuses a failed dispatch identity but keeps an explicit additional dispatch 
     "intent-a",
   );
   expect(afterSuccess.input.commandId).toBe("after-success");
+});
+
+it("reuses a verification command identity only for the same host and intent key", () => {
+  const retries = new Map<string, CommandId>();
+  const startKey = JSON.stringify(["start", EnvironmentId.make("env-a"), { workItemId: "task" }]);
+  const original = prepareVerificationCommandRetry(retries, startKey, CommandId.make("first"));
+  const retried = prepareVerificationCommandRetry(retries, startKey, CommandId.make("retry"));
+  expect(retried.commandId).toBe(original.commandId);
+  const otherHost = prepareVerificationCommandRetry(
+    retries,
+    JSON.stringify(["start", EnvironmentId.make("env-b"), { workItemId: "task" }]),
+    CommandId.make("other-host"),
+  );
+  expect(otherHost.commandId).toBe("other-host");
+  expect(
+    prepareVerificationCommandRetry(
+      retries,
+      JSON.stringify(["reverify", EnvironmentId.make("env-a"), { parentRunId: "run" }]),
+      CommandId.make("reverify"),
+    ).commandId,
+  ).toBe("reverify");
+  retries.delete(original.key);
+  expect(prepareVerificationCommandRetry(retries, startKey, CommandId.make("next")).commandId).toBe(
+    "next",
+  );
 });
 
 it("merges issue sources and local tasks without duplicating tracked issues", () => {

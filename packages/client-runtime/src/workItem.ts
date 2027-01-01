@@ -612,6 +612,16 @@ export function prepareWorkItemCommandRetry(
   return { key, input: { ...input, commandId } };
 }
 
+export function prepareVerificationCommandRetry(
+  retryCommands: Map<string, CommandId>,
+  key: string,
+  proposedId: CommandId,
+) {
+  const commandId = retryCommands.get(key) ?? proposedId;
+  retryCommands.set(key, commandId);
+  return { key, commandId };
+}
+
 export function supportsVerifiedRuns(capabilities?: { readonly verifiedRuns?: boolean }) {
   return capabilities?.verifiedRuns === true;
 }

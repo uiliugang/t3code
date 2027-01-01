@@ -522,7 +522,7 @@ export function TaskDetail(props: {
         <Section title={gt`Verified Runs`}>
           {item.verification ? (
             <VerifiedRun
-              key={item.verification.runId}
+              key={`${environmentId}/${item.verification.runId}`}
               environmentId={environmentId}
               summary={item.verification}
               parent={review.reverifyParent}
@@ -541,7 +541,7 @@ export function TaskDetail(props: {
           ) : null}
           {review.canStart ? (
             <StartVerifiedRun
-              key={`${item.projectId}/${item.verification?.runId ?? ""}`}
+              key={`${environmentId}/${item.id}/${item.verification?.runId ?? ""}`}
               environmentId={environmentId}
               item={item}
               cwd={project?.workspaceRoot}

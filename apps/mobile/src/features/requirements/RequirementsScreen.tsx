@@ -38,6 +38,7 @@ import {
   trackerCreateTargetKey,
   trackerCreateTargetLabel,
   trackerCreateTargets,
+  supportsVerifiedRuns,
   verificationBadge,
   workItemBlockedByVerification,
   type RequirementSource,
@@ -296,6 +297,7 @@ const stageOverviewAtoms = Atom.family((key: RequirementOverviewKey) =>
 
 interface EnvironmentBoardCapabilities {
   readonly workItemsSupported: boolean;
+  readonly verifiedRuns: boolean;
   readonly ledgerActions: boolean;
   readonly canMutate: boolean;
   readonly canCompleteTodo: boolean;
@@ -315,6 +317,7 @@ const environmentBoardCapabilitiesAtom = Atom.family((key: string) => {
       const config = get(serverEnvironment.configValueAtom(environmentId));
       capabilities.set(environmentId, {
         workItemsSupported: config?.workItems === true,
+        verifiedRuns: supportsVerifiedRuns(config?.environment.capabilities),
         ledgerActions: config?.workItemLedgerActions === true,
         canMutate: get(serverEnvironment.mutateWorkItem.permissionAtom(environmentId)),
         canCompleteTodo: get(
@@ -1207,8 +1210,9 @@ function UnifiedRequirementBoard({
 
   const activeStageEntries = stageData.columns[activeStage];
 
-  const renderVerificationBadge = (item: WorkItemSummary) => {
-    if (!item.verification) return null;
+  const renderVerificationBadge = (item: WorkItemSummary, targetEnvironmentId: EnvironmentId) => {
+    if (!item.verification || capabilitiesByEnv.get(targetEnvironmentId)?.verifiedRuns !== true)
+      return null;
     const vBadge = verificationBadge(item.verification);
     return (
       <View className={`rounded-md px-1.5 py-0.5 ${VERIFICATION_PILL_SURFACE[vBadge.variant]}`}>
@@ -1365,7 +1369,7 @@ function UnifiedRequirementBoard({
                   </Text>
                 </View>
               ) : null}
-              {renderVerificationBadge(item)}
+              {renderVerificationBadge(item, entry.environmentId)}
               {(item.imageCount ?? 0) > 0 ? (
                 <View className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5">
                   <SymbolView
@@ -1529,7 +1533,7 @@ function UnifiedRequirementBoard({
               <Text className="font-mono text-xs text-foreground-muted">
                 {requirementTrackerLabel[issue.provider]} #{issue.id}
               </Text>
-              {renderVerificationBadge(item)}
+              {renderVerificationBadge(item, entry.environmentId)}
               {summary.requiredPullRequests > 0 ? (
                 <Text className="text-xs text-foreground-muted tabular-nums">
                   {gt`PR ${{ merged: summary.mergedPullRequests }}/${{ total: summary.requiredPullRequests }}`}
@@ -1794,7 +1798,7 @@ function UnifiedRequirementBoard({
                 : `${requirementTrackerLabel[entry.provider]} ${entry.provider === "linear" ? "" : "#"}${entry.issue.id}`}
             </Text>
           </View>
-          {entry.kind === "local" ? renderVerificationBadge(entry.item) : null}
+          {entry.kind === "local" ? renderVerificationBadge(entry.item, entry.environmentId) : null}
           {entry.kind === "local" && (entry.item.imageCount ?? 0) > 0 ? (
             <View className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5">
               <SymbolView

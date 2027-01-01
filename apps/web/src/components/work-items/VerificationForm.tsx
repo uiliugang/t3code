@@ -20,11 +20,15 @@ import {
   verificationDraftFromSpec,
   newVerificationCheck,
   buildVerificationSpec,
+  prepareVerificationCommandRetry,
   type VerificationDraft,
 } from "@t3tools/client-runtime/work-item";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTextGenerationTargets } from "../../textGenerators";
 import { randomUUID } from "../../lib/utils";
 import { serverEnvironment as rpc } from "../../state/server";
@@ -49,6 +53,7 @@ export function ConfigureVerification({ environmentId, item }: Target) {
   const [pending, setPending] = useState(false);
   const [revokeError, setRevokeError] = useState("");
   const open = async () => {
+    if (!allowed || pending) return;
     setPending(true);
     setRevokeError("");
     const response = await inspect({ environmentId, input: { projectId: item.projectId } });
@@ -83,6 +88,7 @@ export function ConfigureVerification({ environmentId, item }: Target) {
         : current,
     );
   const revokeSaved = async (entry: VerificationApprovedSpec) => {
+    if (!canRevoke || pending) return;
     setPending(true);
     setRevokeError("");
     const result = await revoke({
@@ -527,6 +533,7 @@ function VerificationForm({
     readonly spec: VerificationSpec;
   }>();
   const [pending, setBusy] = useState(false);
+  const startRetries = useRef(new Map<string, CommandId>());
   const [drafting, setDrafting] = useState(false);
   const [draftError, setDraftError] = useState("");
   const [source, setSource] = useState<VerificationProjectPreset | VerificationSuggestSpecResult>();
@@ -632,6 +639,7 @@ function VerificationForm({
     setError("");
   };
   const requestSuggestion = async () => {
+    if (!canSuggest || drafting) return;
     setDrafting(true);
     setDraftError("");
     const response = await suggest({
@@ -643,6 +651,7 @@ function VerificationForm({
     else setDraftError(String(squashAtomCommandFailure(response)));
   };
   const revokeEntry = async (entry: VerificationRevokeSpecInput) => {
+    if (!canRevoke || busy) return;
     setBusy(true);
     setError("");
     const result = await revoke({ environmentId, input: entry });
@@ -653,11 +662,13 @@ function VerificationForm({
     setBusy(false);
   };
   const authorize = async () => {
+    if (busy) return;
     if (approval) {
+      if (!canRevoke) return;
       await revokeEntry(approval.revoke);
       return;
     }
-    if (!spec) return;
+    if (!spec || !canApprove) return;
     setBusy(true);
     setError("");
     const result = await approve({ environmentId, input: { projectId: item.projectId, spec } });
@@ -673,6 +684,8 @@ function VerificationForm({
   };
   const launch = async () => {
     if (
+      busy ||
+      !canStart ||
       !model ||
       !approval ||
       missingModel ||
@@ -686,45 +699,52 @@ function VerificationForm({
       runtimeMode,
       workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
     };
+    const payload = {
+      workItemId: item.id,
+      specRevision: item.specRevision,
+      spec: approval.spec,
+      ...(useTracks
+        ? {
+            repoParticipants: Object.fromEntries(
+              assignments.map((agent) => [
+                agent.repoKey,
+                {
+                  ...participant,
+                  assignment: agent.assignment,
+                  modelSelection: agent.model!.selection,
+                },
+              ]),
+            ),
+          }
+        : additional.length
+          ? {
+              tracks: {
+                strategy:
+                  strategy === "first_pass" ? ("first_pass" as const) : ("all_complete" as const),
+                participants: [
+                  participant,
+                  ...additional.map((entry) => ({
+                    ...participant,
+                    modelSelection: entry!.selection,
+                  })),
+                ],
+              },
+            }
+          : { participant }),
+    };
+    const { key, commandId } = prepareVerificationCommandRetry(
+      startRetries.current,
+      JSON.stringify(["start", environmentId, payload]),
+      CommandId.make(randomUUID()),
+    );
     setBusy(true);
     setError("");
     const result = await start({
       environmentId,
-      input: {
-        workItemId: item.id,
-        commandId: CommandId.make(randomUUID()),
-        specRevision: item.specRevision,
-        spec: approval.spec,
-        ...(useTracks
-          ? {
-              repoParticipants: Object.fromEntries(
-                assignments.map((agent) => [
-                  agent.repoKey,
-                  {
-                    ...participant,
-                    assignment: agent.assignment,
-                    modelSelection: agent.model!.selection,
-                  },
-                ]),
-              ),
-            }
-          : additional.length
-            ? {
-                tracks: {
-                  strategy:
-                    strategy === "first_pass" ? ("first_pass" as const) : ("all_complete" as const),
-                  participants: [
-                    participant,
-                    ...additional.map((entry) => ({
-                      ...participant,
-                      modelSelection: entry!.selection,
-                    })),
-                  ],
-                },
-              }
-            : { participant }),
-      },
+      input: { ...payload, commandId },
     });
+    if (!(result._tag === "Failure" && isAtomCommandOutcomeUnknown(result)))
+      startRetries.current.delete(key);
     if (result._tag === "Failure") setError(String(squashAtomCommandFailure(result)));
     setBusy(false);
   };

@@ -156,6 +156,24 @@ describe("RPC authorization scopes", () => {
     ])
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
   });
+  it("rejects verification controls from a read-only linked token", () => {
+    const readOnly: ReadonlyArray<string> = mcpClientScopes("read-only");
+    for (const [method, input] of [
+      [WS_METHODS.verificationApproveSpec, {}],
+      [WS_METHODS.verificationRevokeSpec, {}],
+      [WS_METHODS.verificationStart, {}],
+      [WS_METHODS.verificationReverify, {}],
+      [WS_METHODS.verificationPause, {}],
+      [WS_METHODS.verificationResume, {}],
+      [WS_METHODS.verificationCancel, {}],
+      [WS_METHODS.verificationGetRun, { checkAcceptedTrees: true }],
+    ] as const) {
+      const required = clientRpcRequiredScopes(method, input);
+      expect(required.length).toBeGreaterThan(0);
+      expect(required.some((scope) => !readOnly.includes(scope))).toBe(true);
+    }
+  });
+
   it("protects delivery automation with source-control write access", () => {
     for (const method of [
       WS_METHODS.workItemsCreateIssue,

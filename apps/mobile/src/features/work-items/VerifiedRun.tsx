@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  AuthFilesystemReadScope,
   CommandId,
   type EnvironmentId,
   type ThreadId,
@@ -16,15 +17,20 @@ import {
   verificationCheckStatus,
   verificationRepositoryGroups,
   verificationLogTarget,
+  prepareVerificationCommandRetry,
 } from "@t3tools/client-runtime/work-item";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { View } from "react-native";
 import { uuidv4 } from "../../lib/uuid";
 import { serverEnvironment as rpc } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useEnvironmentScope } from "../../state/session";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
 
@@ -64,9 +70,10 @@ export function VerifiedRun({
   const target = { environmentId, input: { runId: summary.runId } };
   const live = useEnvironmentQuery(rpc.verificationRun(target));
   const run = live.data?.run;
+  const canReadTrees = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const [checkTrees, setCheckTrees] = useState(false);
   const preflight = useEnvironmentQuery(
-    checkTrees && accepted && run?.repoTracks
+    checkTrees && accepted && run?.repoTracks && canReadTrees
       ? rpc.verificationGetRun({
           environmentId,
           input: { runId: summary.runId, checkAcceptedTrees: true },
@@ -91,15 +98,21 @@ export function VerifiedRun({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const retryCommands = useRef(new Map<string, CommandId>());
   const pause = useAtomCommand(rpc.verificationPause);
   const resume = useAtomCommand(rpc.verificationResume);
   const stop = useAtomCommand(rpc.verificationCancel);
   const reverify = useAtomCommand(rpc.verificationReverify);
   const allowed = useAtomValue(rpc.verificationPermissions(environmentId));
-  const perform = async (request: ReturnType<typeof pause>) => {
+  const perform = async (request: ReturnType<typeof pause>, retryKey?: string) => {
     setBusy(true);
     const response = await request;
     setBusy(false);
+    if (
+      retryKey !== undefined &&
+      !(response._tag === "Failure" && isAtomCommandOutcomeUnknown(response))
+    )
+      retryCommands.current.delete(retryKey);
     setError(response._tag === "Failure" ? String(squashAtomCommandFailure(response)) : "");
     if (response._tag === "Failure") live.refresh();
   };
@@ -140,9 +153,10 @@ export function VerifiedRun({
                 key={input.action}
                 label={m(verificationActionLabels[input.action])}
                 disabled={busy || !allowed[input.action]}
-                onPress={() =>
-                  void perform({ pause, resume, stop }[input.action]({ environmentId, input }))
-                }
+                onPress={() => {
+                  if (busy || !allowed[input.action]) return;
+                  void perform({ pause, resume, stop }[input.action]({ environmentId, input }));
+                }}
               />
             ))
           : null}
@@ -151,18 +165,16 @@ export function VerifiedRun({
             tone="primary"
             label={gt`Rerun verification only`}
             disabled={busy || !allowed.reverify || (!!selectTrack && !trackId)}
-            onPress={() =>
-              void perform(
-                reverify({
-                  environmentId,
-                  input: {
-                    commandId: CommandId.make(uuidv4()),
-                    parentRunId: parent,
-                    ...(trackId ? { trackId } : {}),
-                  },
-                }),
-              )
-            }
+            onPress={() => {
+              if (busy || !allowed.reverify || (!!selectTrack && !trackId)) return;
+              const payload = { parentRunId: parent, ...(trackId ? { trackId } : {}) };
+              const { key, commandId } = prepareVerificationCommandRetry(
+                retryCommands.current,
+                JSON.stringify(["reverify", environmentId, payload]),
+                CommandId.make(uuidv4()),
+              );
+              void perform(reverify({ environmentId, input: { ...payload, commandId } }), key);
+            }}
           />
         ) : null}
         {threadId ? (
@@ -179,8 +191,12 @@ export function VerifiedRun({
         <View className="gap-1">
           <Button
             label={gt`Check branches before opening PRs`}
-            disabled={preflight.isPending}
-            onPress={() => (checkTrees ? preflight.refresh() : setCheckTrees(true))}
+            disabled={preflight.isPending || !canReadTrees}
+            onPress={() => {
+              if (!canReadTrees) return;
+              if (checkTrees) preflight.refresh();
+              else setCheckTrees(true);
+            }}
           />
           {!preflight.isPending && (preflight.error || drift) ? (
             <Text selectable className="text-xs text-foreground-muted">

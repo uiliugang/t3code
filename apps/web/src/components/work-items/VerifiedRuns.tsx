@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  AuthFilesystemReadScope,
   CommandId,
   type EnvironmentId,
   type WorkItem,
@@ -19,14 +20,19 @@ import {
   verificationCheckStatus,
   verificationRepositoryGroups,
   verificationLogTarget,
+  prepareVerificationCommandRetry,
 } from "@t3tools/client-runtime/work-item";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { useGT, useMessages } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { randomUUID } from "../../lib/utils";
 import { serverEnvironment as rpc } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useEnvironmentScope } from "../../state/session";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { ConfigureVerification } from "./VerificationForm";
@@ -120,9 +126,10 @@ function RunDetails({
   const target = { environmentId, input: { runId: summary.runId } };
   const live = useEnvironmentQuery(rpc.verificationRun(target));
   const run = live.data?.run;
+  const canReadTrees = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const [checkTrees, setCheckTrees] = useState(false);
   const preflight = useEnvironmentQuery(
-    checkTrees && accepted && run?.repoTracks
+    checkTrees && accepted && run?.repoTracks && canReadTrees
       ? rpc.verificationGetRun({
           environmentId,
           input: { runId: summary.runId, checkAcceptedTrees: true },
@@ -148,6 +155,7 @@ function RunDetails({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [revoked, setRevoked] = useState(false);
+  const retryCommands = useRef(new Map<string, CommandId>());
   const pause = useAtomCommand(rpc.verificationPause);
   const resume = useAtomCommand(rpc.verificationResume);
   const stop = useAtomCommand(rpc.verificationCancel);
@@ -155,10 +163,15 @@ function RunDetails({
   const revoke = useAtomCommand(rpc.verificationRevokeSpec);
   const allowed = useAtomValue(rpc.verificationPermissions(environmentId));
   const canRevoke = useAtomValue(rpc.verificationRevokeSpec.permissionAtom(environmentId));
-  const perform = async (request: ReturnType<typeof pause>) => {
+  const perform = async (request: ReturnType<typeof pause>, retryKey?: string) => {
     setBusy(true);
     const response = await request;
     setBusy(false);
+    if (
+      retryKey !== undefined &&
+      !(response._tag === "Failure" && isAtomCommandOutcomeUnknown(response))
+    )
+      retryCommands.current.delete(retryKey);
     setError(response._tag === "Failure" ? String(squashAtomCommandFailure(response)) : "");
     if (response._tag === "Failure") live.refresh();
   };
@@ -196,9 +209,10 @@ function RunDetails({
                 size="sm"
                 variant="outline"
                 disabled={busy || !allowed[input.action]}
-                onClick={() =>
-                  void perform({ pause, resume, stop }[input.action]({ environmentId, input }))
-                }
+                onClick={() => {
+                  if (busy || !allowed[input.action]) return;
+                  void perform({ pause, resume, stop }[input.action]({ environmentId, input }));
+                }}
               >
                 {m(verificationActionLabels[input.action])}
               </Button>
@@ -208,18 +222,16 @@ function RunDetails({
           <Button
             size="sm"
             disabled={busy || !allowed.reverify || (!!selectTrack && !trackId)}
-            onClick={() =>
-              void perform(
-                reverify({
-                  environmentId,
-                  input: {
-                    commandId: CommandId.make(randomUUID()),
-                    parentRunId: parent,
-                    ...(trackId ? { trackId } : {}),
-                  },
-                }),
-              )
-            }
+            onClick={() => {
+              if (busy || !allowed.reverify || (!!selectTrack && !trackId)) return;
+              const payload = { parentRunId: parent, ...(trackId ? { trackId } : {}) };
+              const { key, commandId } = prepareVerificationCommandRetry(
+                retryCommands.current,
+                JSON.stringify(["reverify", environmentId, payload]),
+                CommandId.make(randomUUID()),
+              );
+              void perform(reverify({ environmentId, input: { ...payload, commandId } }), key);
+            }}
           >{gt`Rerun verification only`}</Button>
         ) : null}
         {threadId ? (
@@ -240,6 +252,7 @@ function RunDetails({
             variant="ghost"
             disabled={busy}
             onClick={async () => {
+              if (busy || !canRevoke) return;
               setBusy(true);
               setError("");
               const response = await revoke({
@@ -280,8 +293,12 @@ function RunDetails({
           <Button
             size="sm"
             variant="outline"
-            disabled={preflight.isPending}
-            onClick={() => (checkTrees ? preflight.refresh() : setCheckTrees(true))}
+            disabled={preflight.isPending || !canReadTrees}
+            onClick={() => {
+              if (!canReadTrees) return;
+              if (checkTrees) preflight.refresh();
+              else setCheckTrees(true);
+            }}
           >{gt`Check branches before opening PRs`}</Button>
           {!preflight.isPending && (preflight.error || drift) ? (
             <p role="status" data-privacy="project" className="break-all">

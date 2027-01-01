@@ -65,6 +65,7 @@ import {
 
 type Props = {
   board: boolean;
+  showVerifiedRuns: boolean;
   columns: Record<LedgerColumn, LedgerEntry[]>;
   projectNames: ReadonlyMap<string, string>;
   nowMs: number;
@@ -391,7 +392,8 @@ function TaskRow({
   const m = useMessages();
   const verifying = workItemVerificationActive(item);
   const blockedByVerification = workItemBlockedByVerification(item);
-  const vBadge = item.verification ? verificationBadge(item.verification) : null;
+  const vBadge =
+    p.showVerifiedRuns && item.verification ? verificationBadge(item.verification) : null;
 
   const description =
     !item.issue && item.description
@@ -626,7 +628,8 @@ function DeliveryRow({
   const m = useMessages();
   const { item, track } = delivery;
   const blockedByVerification = workItemBlockedByVerification(item);
-  const vBadge = item.verification ? verificationBadge(item.verification) : null;
+  const vBadge =
+    p.showVerifiedRuns && item.verification ? verificationBadge(item.verification) : null;
   const summary = item.deliverySummary;
   const issue = item.issue;
   if (!summary || !issue) return null;
