@@ -11,7 +11,6 @@ import {
   type VerificationReasonCode,
   type VerificationAttempt,
   type VerificationCheckResult,
-  type VerificationAttempt,
   type VerificationBudget,
   type WorkItemVerificationSummary,
   type VerificationRunActionInput,
