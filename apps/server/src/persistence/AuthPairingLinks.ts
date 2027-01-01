@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 
-import { AuthClientMetadata, AuthEnvironmentScopes } from "@t3tools/contracts";
+import { AuthClientMetadata, AuthEnvironmentScopes, AuthSessionId } from "@t3tools/contracts";
 
 import {
   type AuthPairingLinkRepositoryError,
@@ -30,6 +30,7 @@ export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
 const SqliteFlag = Schema.Literals([0, 1]);
 
 const NoiseExchange = Schema.Struct({
+  connectAccount: Schema.NullOr(Schema.String),
   id: Schema.String,
   approved: SqliteFlag,
   scopes: Schema.fromJsonString(AuthEnvironmentScopes),
@@ -37,6 +38,7 @@ const NoiseExchange = Schema.Struct({
 const decodeNoiseExchange = Schema.decodeUnknownEffect(Schema.Array(NoiseExchange));
 
 export const AuthPairingLinkRecord = Schema.Struct({
+  connectAccount: Schema.optionalKey(Schema.NullOr(Schema.String)),
   id: Schema.String,
   credential: Schema.String,
   method: Schema.Literals(["desktop-bootstrap", "one-time-token"]),
@@ -56,6 +58,8 @@ export const AuthPairingLinkRecord = Schema.Struct({
 export type AuthPairingLinkRecord = typeof AuthPairingLinkRecord.Type;
 
 export const CreateAuthPairingLinkInput = Schema.Struct({
+  connectAccount: Schema.optionalKey(Schema.String),
+  boundSessionId: Schema.optionalKey(AuthSessionId),
   id: Schema.String,
   credential: Schema.String,
   method: Schema.Literals(["desktop-bootstrap", "one-time-token"]),
@@ -129,6 +133,7 @@ export const RecordConnectRequestClientInput = Schema.Struct({
 export type RecordConnectRequestClientInput = typeof RecordConnectRequestClientInput.Type;
 
 const AuthPairingLinkRawDbRow = Schema.Struct({
+  connectAccount: Schema.Unknown,
   id: Schema.String,
   credential: Schema.Unknown,
   method: Schema.Unknown,
@@ -231,7 +236,7 @@ export const make = Effect.gen(function* () {
             AND prior.proof_key_thumbprint = ${thumbprint} AND prior.requires_connect_approval = 1 AND prior.consumed_at IS NULL
             AND prior.expires_at > ${time} AND (prior.revoked_at IS NULL OR prior.connect_denied = 1)
         )
-      RETURNING id, consumed_at IS NOT NULL AS approved, scopes
+      RETURNING id, consumed_at IS NOT NULL AS approved, scopes, connect_account AS "connectAccount"
     `.pipe(
       Effect.flatMap(decodeNoiseExchange),
       Effect.map((rows) => Option.fromNullishOr(rows[0])),
@@ -274,6 +279,7 @@ export const make = Effect.gen(function* () {
     execute: (input) =>
       sql`
         INSERT INTO auth_pairing_links (
+          connect_account,
           id,
           credential,
           method,
@@ -288,6 +294,16 @@ export const make = Effect.gen(function* () {
           revoked_at
         )
         VALUES (
+          ${
+            input.boundSessionId
+              ? sql`(
+            SELECT connect_account FROM auth_sessions
+            WHERE session_id = ${input.boundSessionId} AND revoked_at IS NULL
+              AND proof_key_thumbprint = ${input.proofKeyThumbprint}
+              AND subject IN ('cloud-connect', 'connect-noise-v1')
+          )`
+              : sql`${input.connectAccount ?? null}`
+          },
           ${input.id},
           ${input.credential},
           ${input.method},
@@ -305,6 +321,7 @@ export const make = Effect.gen(function* () {
   });
 
   const columns = sql`
+    connect_account AS "connectAccount",
     id AS "id",
     credential AS "credential",
     method AS "method",

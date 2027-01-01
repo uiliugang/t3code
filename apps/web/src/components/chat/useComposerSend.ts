@@ -168,7 +168,11 @@ import {
   fileAttachmentCapabilityBlockReason,
 } from "./composerAttachmentFiles";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
+import {
+  environmentSession,
+  readEnvironmentScope,
+  readPreparedConnection,
+} from "../../state/session";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
@@ -559,6 +563,9 @@ export function useComposerSend(input: ComposerSendInput) {
     },
   ) => {
     e?.preventDefault();
+    const composerSessionId = directAnnotation
+      ? undefined
+      : appAtomRegistry.get(environmentSession.sessionStateValueAtom(environmentId))?.sessionId;
     const preparedCheckout = detachedOverride?.preparedCheckout;
     const draftWorkspaceAtSend = draftId === null ? null : readDraftWorkspaceKey(draftId);
     // A detached voice send captured an older render; only its verified checkout may replace
@@ -1655,6 +1662,7 @@ export function useComposerSend(input: ComposerSendInput) {
         }
       }
       await sendToMultipleModels({
+        composerSessionId,
         threadId: threadIdForSend,
         project: targetProject,
         branch: resolvedBranch!,
@@ -1911,6 +1919,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const launch = startThreadTurn({
         environmentId,
         input: {
+          composerSessionId,
           threadId: threadIdForSend,
           message: {
             messageId: messageIdForSend,

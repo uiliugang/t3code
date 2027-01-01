@@ -13,6 +13,7 @@ import {
   CircleAlertIcon,
   FileIcon,
   FolderIcon,
+  HistoryIcon,
   ImageIcon,
   KeyRoundIcon,
   PaperclipIcon,
@@ -698,8 +699,10 @@ export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
   onAddSecret,
+  onPromptHistory,
 }: {
-  readonly onOpenPicker: () => void;
+  readonly onOpenPicker: (() => void) | undefined;
+  readonly onPromptHistory?: (() => void) | undefined;
   /** Present when a folder can be attached; the button then opens a menu. */
   readonly onPickFolder?: (() => void) | undefined;
   /** Present when the environment can keep a key out of chat; the button then opens a menu. */
@@ -709,7 +712,7 @@ export function ComposerAttachButton({
   const t = useUiTranslation();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
   const icon = <PaperclipIcon className="translate-y-px" />;
-  if (onPickFolder === undefined && onAddSecret === undefined) {
+  if (!onPromptHistory && onPickFolder === undefined && onAddSecret === undefined) {
     return (
       <SharedTooltipTrigger
         render={
@@ -728,8 +731,9 @@ export function ComposerAttachButton({
       </SharedTooltipTrigger>
     );
   }
-  const label =
-    onAddSecret === undefined
+  const label = onPromptHistory
+    ? gt`Attach or reuse a prompt`
+    : onAddSecret === undefined
       ? gt`Attach files or a folder`
       : onPickFolder === undefined
         ? gt`Attach files or a secret`
@@ -747,10 +751,18 @@ export function ComposerAttachButton({
         {icon}
       </SharedTooltipTrigger>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
-        <MenuItem onClick={onOpenPicker}>
-          <FileIcon />
-          <T context="attach menu item, opens a file picker">Files…</T>
-        </MenuItem>
+        {onOpenPicker ? (
+          <MenuItem onClick={onOpenPicker}>
+            <FileIcon />
+            <T context="attach menu item, opens a file picker">Files…</T>
+          </MenuItem>
+        ) : null}
+        {onPromptHistory ? (
+          <MenuItem onClick={onPromptHistory}>
+            <HistoryIcon />
+            {gt`Prompt history`}
+          </MenuItem>
+        ) : null}
         {onPickFolder ? (
           <MenuItem onClick={onPickFolder}>
             <FolderIcon />

@@ -61,6 +61,7 @@ import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/re
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   type ComposerDraftInsertion,
+  composerDraftsAtom,
   captureComposerDraftInsertion,
   insertComposerDraftText,
   getComposerDraftSnapshot,
@@ -82,7 +83,8 @@ import type { ComposerDocumentAttachment } from "../../lib/composerContext";
 import { useProject, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { useEnvironmentScopeDenied } from "../../state/session";
+import { useEnvironmentScopeDenied, useEnvironmentSessionId } from "../../state/session";
+import { PersonalPromptSheet } from "./PersonalPromptSheet";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -654,6 +656,57 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   });
   const composerLocked = props.interactionLocked === true || queuedEdit?.saving === true;
   const isEditorLocked = composerLocked || voiceInput.freezesEditor;
+  const historySession = useEnvironmentSessionId(
+    mobilePreferencesLoaded && mobilePreferences.value.personalPromptsEnabled
+      ? props.environmentId
+      : null,
+  );
+  const canUseHistory =
+    !isEditorLocked &&
+    !operateDenied &&
+    queuedEdit === null &&
+    !!historySession &&
+    props.serverConfig?.environment.capabilities.personalPrompts === true;
+  const [history, setHistory] = useState<{
+    key: string;
+    projectId: typeof props.selectedThread.projectId;
+    sessionId: string;
+    target: ComposerDraftInsertion;
+    valid: () => boolean;
+  } | null>(null);
+  if (
+    history &&
+    (!canUseHistory ||
+      history.key !== composerDraftKey ||
+      history.sessionId !== historySession ||
+      history.projectId !== props.selectedThread.projectId)
+  )
+    setHistory(null);
+  const showHistory = () => {
+    if (!historySession || !canUseHistory) return;
+    const target = captureComposerDraftInsertion(composerDraftKey);
+    const draft = appAtomRegistry.get(composerDraftsAtom)[composerDraftKey];
+    const generation = readResetGeneration();
+    setHistory({
+      key: composerDraftKey,
+      projectId: props.selectedThread.projectId,
+      sessionId: historySession,
+      target,
+      valid: () => {
+        const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+        return (
+          preferences._tag === "Success" &&
+          preferences.value.personalPromptsEnabled === true &&
+          navigation.isFocused() &&
+          ownsActiveDraft() &&
+          readResetGeneration() === generation &&
+          appAtomRegistry.get(composerDraftsAtom)[composerDraftKey] === draft &&
+          !appAtomRegistry.get(composerContextImportsAtom)[composerDraftKey]
+        );
+      },
+    });
+    Keyboard.dismiss();
+  };
   const isSubmissionLocked = composerLocked || voiceInput.blocksSubmission;
   const voicePresentation = resolveVoiceComposerPresentation(voiceInput.state, messages);
   const isRecordingDictation = voiceInput.state.phase === "recording";
@@ -1159,6 +1212,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             <View className="flex-row items-end">
               <ComposerAttachmentButton
                 size={usesLargeControls ? "large" : "regular"}
+                onPromptHistory={canUseHistory ? showHistory : undefined}
                 disabled={isEditorLocked}
                 supportsFiles={props.serverConfig !== null}
                 onPickMedia={props.onPickDraftMedia}
@@ -1170,6 +1224,42 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     }
                   : {})}
               />
+              {history && canUseHistory ? (
+                <PersonalPromptSheet
+                  environmentId={props.environmentId}
+                  projectId={history.projectId}
+                  sessionId={history.sessionId}
+                  draft={history.target.text}
+                  valid={history.valid}
+                  onInsert={(body) => {
+                    if (!history.valid()) return false;
+                    const { text, start, end } = history.target;
+                    const at = Math.max(start, end);
+                    const next = text.slice(0, at) + body + text.slice(at);
+                    const caret = { start: at + body.length, end: at + body.length };
+                    props.onChangeDraftMessage(next);
+                    rememberComposerDraftSelection(composerDraftKey, next, caret);
+                    composerMenu.onSelectionChange(caret);
+                    return true;
+                  }}
+                  onClose={(inserted) => {
+                    setHistory(null);
+                    const { text, start, end } = history.target;
+                    const at = Math.max(start, end);
+                    const expected = text.slice(0, at) + inserted + text.slice(at);
+                    if (
+                      !navigation.isFocused() ||
+                      getComposerDraftSnapshot(history.key).text !== expected
+                    )
+                      return;
+                    const cursor = at + inserted.length;
+                    inputRef.current?.focus();
+                    inputRef.current?.setSelection(
+                      inserted ? { start: cursor, end: cursor } : { start, end },
+                    );
+                  }}
+                />
+              ) : null}
               {activeAddingSecret ? (
                 <ComposerAddSecretSheet
                   key={`${activeAddingSecret.environmentId}:${activeAddingSecret.draftKey}`}

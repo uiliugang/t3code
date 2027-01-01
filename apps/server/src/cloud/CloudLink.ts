@@ -209,6 +209,9 @@ export class CloudLinkAuthorizationMissingError extends Schema.TaggedError<
 }
 
 const SignedRelayRequest = Schema.Literals(["health", "mint"]);
+const encodeConnectAccount = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])),
+);
 
 export class CloudLinkProofRejectedError extends Schema.TaggedError<
   CloudLinkProofRejectedError,
@@ -2209,6 +2212,10 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         Effect.catch(internalError("issue-credential")),
       );
       const issued = yield* environmentAuth.issueConnectCredential({
+        connectAccount: yield* encodeConnectAccount([
+          normalizeRelayIssuer(relayIssuer),
+          proof.sub,
+        ]).pipe(Effect.catch(internalError("issue-credential"))),
         proofKeyThumbprint: proof.clientProofKeyThumbprint,
         requireApproval: settings.requireConnectDeviceApproval,
       });

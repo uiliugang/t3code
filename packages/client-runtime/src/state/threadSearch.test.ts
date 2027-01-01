@@ -1,15 +1,24 @@
 import {
+  AuthSessionId,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ThreadId,
+  type AuthSessionState,
+  type PersonalPromptResult,
+  type PersonalPromptWrite,
   type OrchestrationSearchThreadsResult,
   type OrchestrationV2SearchThreadsInput,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import type { EnvironmentPresentation } from "../connection/presentation.ts";
+import { createPersonalPromptBrowser } from "./personalPrompts.ts";
+import { EMPTY_SHELL_STATE } from "./shell.ts";
 import { searchThreadList } from "./threadList.ts";
 
 import {
@@ -25,6 +34,163 @@ import {
 
 const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
+
+function promptBrowser(
+  search: (id: EnvironmentId, offset: number) => PersonalPromptResult,
+  save: (input: PersonalPromptWrite) => PersonalPromptResult,
+) {
+  const registry = AtomRegistry.make();
+  const sessionId = AuthSessionId.make("session");
+  const session = Atom.make(
+    AsyncResult.success<AuthSessionState>({
+      authenticated: true,
+      sessionId,
+      scopes: ["orchestration:read", "orchestration:operate"],
+      auth: {
+        policy: "remote-reachable",
+        bootstrapMethods: [],
+        sessionMethods: [],
+        sessionCookieName: "session",
+      },
+    }),
+  );
+  const presentation = {
+    entry: { enabled: true, target: { label: "test" } },
+    connection: { phase: "connected" },
+    serverConfig: { environment: { capabilities: { personalPrompts: true } } },
+  } as unknown as EnvironmentPresentation;
+  const permission = Atom.make(true);
+  const allowed = { requiredScopes: () => [], permissionAtom: () => permission };
+  const shell = Atom.make(EMPTY_SHELL_STATE);
+  const browser = createPersonalPromptBrowser({
+    registry,
+    sessionId,
+    environmentId: envA,
+    projectId: ProjectId.make("project"),
+    draft: "",
+    enabled: () => true,
+    subscribeSettings: () => () => undefined,
+    presentations: {
+      presentationsAtom: Atom.make(
+        new Map([
+          [envA, presentation],
+          [envB, presentation],
+        ]),
+      ),
+    },
+    sessions: { sessionStateAtom: () => session },
+    shell: () => shell,
+    commands: {
+      readPersonalPrompts: {
+        ...allowed,
+        label: "read",
+        run: (_registry, { environmentId, input }) =>
+          Effect.succeed(
+            input.request.type === "search"
+              ? search(environmentId, input.request.offset)
+              : { ...emptyPrompts, body: "before" },
+          ),
+      },
+      writePersonalPrompt: {
+        ...allowed,
+        label: "write",
+        run: (_registry, { input }) => Effect.succeed(save(input)),
+      },
+    },
+  });
+  const unsubscribe = browser.subscribe(() => undefined);
+  return {
+    ...browser,
+    [Symbol.dispose]() {
+      unsubscribe();
+      registry.dispose();
+    },
+  };
+}
+
+const emptyPrompts: PersonalPromptResult = {
+  rows: [],
+  more: false,
+  body: null,
+  unavailable: false,
+};
+const promptRow = {
+  projectId: ProjectId.make("project"),
+  project: "Project",
+  messageId: MessageId.make("sent"),
+  digest: "digest",
+  revision: "v1",
+  time: "2026-12-31T00:00:00Z",
+  snippet: "before",
+  name: "first",
+  favorite: true,
+  omitted: false,
+};
+
+it("keeps a local favorite edit for a revision retry but clears it on lost access", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const conflict = { name: "latest", body: "remote", revision: "v2" };
+    const mine = { name: "mine", body: "local" };
+    using browser = promptBrowser(
+      () => ({ ...emptyPrompts, rows: [promptRow] }),
+      ({ revision }) =>
+        revision === "v1" ? { ...emptyPrompts, conflict } : { ...emptyPrompts, unavailable: true },
+    );
+    browser.search("", "favorites");
+    await vi.advanceTimersByTimeAsync(0);
+    browser.edit(mine);
+    await browser.apply({ type: "edit", ...mine }, () => true);
+    expect(browser.snapshot()).toMatchObject({ editing: mine, conflict, busy: false });
+    expect(browser.snapshot().rows[0]?.revision).toBe("v2");
+    browser.reloadFavorite();
+    expect(browser.snapshot()).toMatchObject({
+      editing: { name: "latest", body: "remote" },
+      conflict: null,
+    });
+    browser.edit(mine);
+    await browser.apply({ type: "edit", ...mine }, () => true);
+    expect(browser.snapshot()).toMatchObject({
+      rows: [],
+      editing: null,
+      body: null,
+      conflict: null,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps personal prompt results partial through pagination until all sources answer", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let offline = true;
+    using browser = promptBrowser(
+      (id, offset) =>
+        id === envB
+          ? { ...emptyPrompts, unavailable: offline }
+          : {
+              ...emptyPrompts,
+              rows: [{ ...promptRow, digest: String(offset) }],
+              more: offset === 0,
+            },
+      () => emptyPrompts,
+    );
+    browser.search("", "all");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.snapshot()).toMatchObject({ status: "partial", more: true });
+    browser.more();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.snapshot()).toMatchObject({ status: "partial", more: false });
+    expect(browser.snapshot().rows).toHaveLength(2);
+    offline = false;
+    browser.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.snapshot().status).toBe("ready");
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("sends each environment only its selected project IDs", () => {
   const envC = EnvironmentId.make("env-c");
