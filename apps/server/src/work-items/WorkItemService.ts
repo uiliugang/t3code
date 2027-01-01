@@ -77,6 +77,8 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Checkpoints from "../orchestration-v2/CheckpointService.ts";
 import * as VerificationStore from "../verification/VerificationStore.ts";
+import { executionRuns } from "../verification/repoTrack.ts";
+import { improvesMetric } from "../verification/optimization.ts";
 import { computeCandidateBundleSha, computeRepoIdentitiesHash } from "../verification/hash.ts";
 import { isVerificationError } from "../verification/VerificationCommandApprovals.ts";
 import {
@@ -118,6 +120,7 @@ export class WorkItemService extends Context.Service<
       runId: VerificationRunId;
       expectedRunVersion: number;
       attempt: VerificationAttempt;
+      lastAttempt?: VerificationAttempt;
       status: "passed" | "failed";
     }) => Effect.Effect<VerificationStore.StoredRun, WorkItemError>;
     readonly requestVerificationStop: (input: {
@@ -1500,7 +1503,7 @@ const make = Effect.gen(function* () {
 
   const finishVerification: WorkItemService["Service"]["finishVerification"] = Effect.fn(
     "WorkItemService.finishVerification",
-  )(function* ({ workItemId, runId, expectedRunVersion, attempt, status }) {
+  )(function* ({ workItemId, runId, expectedRunVersion, attempt, lastAttempt, status }) {
     const item = yield* readItem(workItemId);
     const run = yield* verificationStore.getRun(runId);
     if (
@@ -1536,9 +1539,30 @@ const make = Effect.gen(function* () {
     const manifest = attempt.manifest;
     const passed = status === "passed";
     const failedRecheck = !passed && run.mode === "verify_only";
+    if (
+      lastAttempt &&
+      (run.mode !== "optimize" ||
+        !passed ||
+        lastAttempt.runId !== run.id ||
+        lastAttempt.sequence !== run.attemptCount + 1 ||
+        lastAttempt.kept !== false ||
+        lastAttempt.phase !== "decided" ||
+        run.bestAttemptId !== attempt.id ||
+        run.bestBundleSha !== manifest?.candidateBundleSha ||
+        run.bestMetricValue !== attempt.metricValue)
+    )
+      return yield* verificationConflict();
     if (passed) {
       if (
         !manifest ||
+        (run.frozenSpec.optimization &&
+          (!improvesMetric(
+            run.frozenSpec.optimization,
+            attempt.metricValue,
+            run.baselineMetricValue,
+          ) ||
+            manifest.baselineBundleSha !== run.baselineBundleSha ||
+            (run.mode === "optimize" && !attempt.kept))) ||
         !run.hostBindings ||
         attempt.decision !== "accept_for_review" ||
         attempt.reasonCode !== null ||
@@ -1586,6 +1610,7 @@ const make = Effect.gen(function* () {
         patch: { staleReason: "workspace_changed" },
       });
     }
+    if (lastAttempt) yield* verificationStore.upsertAttempt(lastAttempt);
     yield* verificationStore.upsertAttempt(attempt);
     return yield* verificationStore.transitionRun({
       runId,
@@ -1594,7 +1619,14 @@ const make = Effect.gen(function* () {
       patch: {
         status,
         endedAt: now,
-        attemptCount: attempt.sequence,
+        attemptCount: lastAttempt?.sequence ?? attempt.sequence,
+        ...(passed && run.frozenSpec.optimization && attempt.metricValue != null && manifest
+          ? {
+              bestAttemptId: attempt.id,
+              bestMetricValue: attempt.metricValue,
+              bestBundleSha: manifest.candidateBundleSha,
+            }
+          : {}),
         latestReasonCode: attempt.reasonCode,
         staleReason: failedRecheck ? "workspace_changed" : null,
         verifiedAttemptId: passed ? attempt.id : null,
@@ -1710,7 +1742,7 @@ const make = Effect.gen(function* () {
       !run.staleReason &&
       run.hostBindings &&
       computeCandidateBundleSha(evidence.manifest.repoSnapshots) === run.verifiedBundleSha &&
-      (yield* taskFolderUnchanged(run)) &&
+      (yield* Effect.forEach(executionRuns(run), taskFolderUnchanged)).every(Boolean) &&
       (yield* checkpoints
         .verifyVerificationManifest({
           repositories: run.hostBindings,

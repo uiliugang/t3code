@@ -28,6 +28,7 @@ import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import { OptimizationEditor } from "./OptimizationEditor";
 import { AgentPermissions, WorkItemSelect, useWorkItemModels } from "./WorkItemAgent";
 
 type Target = { environmentId: EnvironmentId; item: WorkItem };
@@ -116,6 +117,8 @@ export function ConfigureVerification({ environmentId, item }: Target) {
           environmentId={environmentId}
           repositories={inspection.repositories ?? [inspection.repository!]}
           supportsCombined={inspection.repositories !== undefined}
+          supportsRepoParticipants={inspection.supportsRepoParticipants === true}
+          supportsOptimization={inspection.supportsOptimization === true}
           approvedSpecs={inspection.approvedSpecs ?? []}
           onApproved={upsertApproved}
           onRevoked={removeApproved}
@@ -171,6 +174,7 @@ function ApprovedSpecsList({
               {entry.spec.checks.map((c) => c.command).join(" && ")}
             </p>
             <p className="text-muted-foreground">
+              {entry.spec.optimization ? <>{gt`Optimize a metric`} · </> : null}
               <code>{entry.specHash.slice(0, 12)}</code> ·{" "}
               {new Date(entry.approvedAt).toLocaleString()}
             </p>
@@ -477,12 +481,16 @@ function VerificationForm({
   item,
   repositories,
   supportsCombined,
+  supportsRepoParticipants,
+  supportsOptimization,
   approvedSpecs,
   onApproved,
   onRevoked,
 }: Target & {
   repositories: ReadonlyArray<VerificationRepoTarget>;
   supportsCombined: boolean;
+  supportsRepoParticipants: boolean;
+  supportsOptimization: boolean;
   approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
   onApproved: (entry: VerificationApprovedSpec) => void;
   onRevoked: (specHash: string) => void;
@@ -516,6 +524,20 @@ function VerificationForm({
   const multiple = repositories.length > 1;
   const spec = buildVerificationSpec(selected, draft);
   const activeSpec = approval?.spec ?? spec;
+  const [split, setSplit] = useState(false);
+  const [agents, setAgents] = useState(new Map<string, { model?: string; assignment?: string }>());
+  const writable = (approval?.spec.repositories ?? selected).filter((r) => !r.readOnly);
+  const canSplit = supportsRepoParticipants && !activeSpec?.optimization && writable.length > 1;
+  const useTracks = canSplit && split;
+  const assignments = writable.map(({ repoKey }) => {
+    const agent = agents.get(repoKey);
+    return {
+      repoKey,
+      assignment: agent?.assignment ?? "",
+      model: agent?.model ? models.find((entry) => entry.value === agent.model) : model,
+    };
+  });
+  const missingModel = useTracks ? assignments.some((a) => !a.model) : !model;
   const change = (patch: Partial<VerificationDraft>) => setDraft({ ...draft, ...patch });
   const revokeEntry = async (entry: VerificationRevokeSpecInput) => {
     setBusy(true);
@@ -547,7 +569,14 @@ function VerificationForm({
     setBusy(false);
   };
   const launch = async () => {
-    if (!model || !approval) return;
+    if (!model || !approval || missingModel) return;
+    const participant: WorkItemParticipant = {
+      assignment: "",
+      interactionMode: "default",
+      modelSelection: model.selection,
+      runtimeMode,
+      workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+    };
     setBusy(true);
     setError("");
     const result = await start({
@@ -557,13 +586,20 @@ function VerificationForm({
         commandId: CommandId.make(randomUUID()),
         specRevision: item.specRevision,
         spec: approval.spec,
-        participant: {
-          assignment: "",
-          interactionMode: "default",
-          modelSelection: model.selection,
-          runtimeMode,
-          workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
-        },
+        ...(useTracks
+          ? {
+              repoParticipants: Object.fromEntries(
+                assignments.map((agent) => [
+                  agent.repoKey,
+                  {
+                    ...participant,
+                    assignment: agent.assignment,
+                    modelSelection: agent.model!.selection,
+                  },
+                ]),
+              ),
+            }
+          : { participant }),
       },
     });
     if (result._tag === "Failure") setError(String(squashAtomCommandFailure(result)));
@@ -674,7 +710,13 @@ function VerificationForm({
             }
             remove={
               checks.length > 1
-                ? () => change({ checks: checks.filter((row) => row.id !== check.id) })
+                ? () =>
+                    change({
+                      checks: checks.filter((row) => row.id !== check.id),
+                      ...(draft.optimization?.metricCheckId === check.id
+                        ? { optimization: undefined }
+                        : {}),
+                    })
                 : undefined
             }
           />
@@ -689,6 +731,14 @@ function VerificationForm({
             })
           }
         >{gt`Add check`}</Button>
+        {supportsOptimization ? (
+          <OptimizationEditor
+            checks={checks}
+            disabled={disabled}
+            value={draft.optimization}
+            onChange={(optimization) => change({ optimization })}
+          />
+        ) : null}
         {supportsCombined ? (
           <details className="space-y-2">
             <summary className="cursor-pointer font-medium">
@@ -810,17 +860,61 @@ function VerificationForm({
           </div>
         </details>
       </fieldset>
-      <p className="font-medium">{gt`Execution agent · independent worktree`}</p>
+      {canSplit ? (
+        <label className="flex items-center gap-2">
+          <Checkbox checked={split} disabled={busy} onCheckedChange={setSplit} />
+          {gt`Assign one agent per writable repository`}
+        </label>
+      ) : null}
+      {useTracks ? (
+        assignments.map((agent) => {
+          const update = (patch: { model?: string; assignment?: string }) =>
+            setAgents(
+              new Map(agents).set(agent.repoKey, { ...agents.get(agent.repoKey), ...patch }),
+            );
+          return (
+            <fieldset
+              key={agent.repoKey}
+              className="min-w-0 space-y-2 border-l-2 border-border pl-3"
+              disabled={busy}
+            >
+              <legend data-privacy="project" className="break-all font-medium">
+                {agent.repoKey}
+              </legend>
+              <WorkItemSelect
+                label={gt`Agent model`}
+                value={agent.model?.value ?? ""}
+                options={models}
+                onChange={(model) => update({ model })}
+              />
+              <label className="block space-y-1">
+                <span>{gt`Assignment`}</span>
+                <Textarea
+                  data-privacy="message"
+                  rows={2}
+                  maxLength={16000}
+                  value={agent.assignment}
+                  onChange={(event) => update({ assignment: event.target.value })}
+                />
+              </label>
+            </fieldset>
+          );
+        })
+      ) : (
+        <p className="font-medium">{gt`Execution agent · independent worktree`}</p>
+      )}
       <div className="flex flex-wrap gap-2">
-        <WorkItemSelect
-          label={gt`Agent model`}
-          value={model?.value ?? ""}
-          options={models}
-          onChange={setSelection}
-        />
+        {!useTracks ? (
+          <WorkItemSelect
+            label={gt`Agent model`}
+            value={model?.value ?? ""}
+            options={models}
+            onChange={setSelection}
+          />
+        ) : null}
         <AgentPermissions runtimeMode={runtimeMode} setRuntimeMode={setRuntimeMode} />
       </div>
-      {!model ? <p>{gt`Configure an available provider before assigning agents.`}</p> : null}
+      {missingModel ? <p>{gt`Configure an available provider before assigning agents.`}</p> : null}
       <p className="rounded-md bg-warning/10 p-2 text-warning-foreground">{gt`Commands run as the host user. Only approve commands for repositories you trust.`}</p>
       {!activeSpec && checks.every((check) => check.command.trim()) ? (
         <p role="alert">{gt`Check repository targets, directories, service settings and limits. Services require a combined check.`}</p>
@@ -841,7 +935,7 @@ function VerificationForm({
         </Button>
         <Button
           size="sm"
-          disabled={busy || !canStart || !model || !approval}
+          disabled={busy || !canStart || missingModel || !approval}
           onClick={() => void launch()}
         >{gt`Start verified run`}</Button>
       </div>

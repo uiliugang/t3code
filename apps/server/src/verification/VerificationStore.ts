@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Tracks from "./VerificationRepoTrackStore.ts";
 import { approvalIdentity, isVerificationError } from "./VerificationCommandApprovals.ts";
 
 const HostBindings = Schema.Array(
@@ -31,8 +32,9 @@ const HostBindings = Schema.Array(
     conversationOnly: Schema.optionalKey(Schema.Boolean),
   }),
 );
+const { repoTracks: _tracks, ...parentFields } = VerificationRun.fields;
 const runFields = {
-  ...VerificationRun.fields,
+  ...parentFields,
   requestKey: Schema.NonEmptyString,
   launchCommandId: Schema.NullOr(CommandId),
   initialMessageId: Schema.NullOr(MessageId),
@@ -59,6 +61,10 @@ const runKeys = {
   hostBindings: "host_bindings_json",
   baselineManifest: "baseline_manifest_json",
   baselineBundleSha: "baseline_bundle_sha",
+  baselineMetricValue: "baseline_metric_value",
+  bestAttemptId: "best_attempt_id",
+  bestMetricValue: "best_metric_value",
+  bestBundleSha: "best_bundle_sha",
   attemptCount: "attempt_count",
   consecutiveCodeFailures: "consecutive_code_failures",
   latestReasonCode: "latest_reason_code",
@@ -74,9 +80,20 @@ const runKeys = {
 } as const;
 const RunRow = Schema.Struct(runFields).pipe(Schema.encodeKeys(runKeys));
 const sameParticipant = Schema.toEquivalence(VerificationRun.fields.participant);
-const decodeRun = Schema.decodeUnknownEffect(RunRow);
+const decodeRunRow = Schema.decodeUnknownEffect(RunRow);
+const decodeParent = (row: Record<string, unknown>) => {
+  const { baseline_metric_value, best_attempt_id, best_metric_value, best_bundle_sha, ...rest } =
+    row;
+  return decodeRunRow({
+    ...rest,
+    ...(baseline_metric_value != null ? { baseline_metric_value } : {}),
+    ...(best_attempt_id != null ? { best_attempt_id } : {}),
+    ...(best_metric_value != null ? { best_metric_value } : {}),
+    ...(best_bundle_sha != null ? { best_bundle_sha } : {}),
+  });
+};
 const encodeRun = Schema.encodeEffect(RunRow);
-export type StoredRun = typeof RunRow.Type;
+export type StoredRun = typeof RunRow.Type & { readonly repoTracks?: readonly Tracks.RepoTrack[] };
 export type NewRun = Pick<
   StoredRun,
   "id" | "requestKey" | "workItemId" | "projectId" | "specRevision" | "mode" | "deadlineAt"
@@ -84,12 +101,14 @@ export type NewRun = Pick<
   Partial<
     Pick<
       StoredRun,
+      | "repoTracks"
       | "participant"
       | "parentRunId"
       | "launchCommandId"
       | "initialMessageId"
       | "hostBindings"
       | "baselineManifest"
+      | "baselineMetricValue"
       | "threadId"
     >
   > & { readonly spec: VerificationSpec };
@@ -103,6 +122,10 @@ const Patch = Schema.Struct({
   hostBindings: Schema.optionalKey(runFields.hostBindings),
   baselineManifest: Schema.optionalKey(runFields.baselineManifest),
   baselineBundleSha: Schema.optionalKey(runFields.baselineBundleSha),
+  baselineMetricValue: runFields.baselineMetricValue,
+  bestAttemptId: runFields.bestAttemptId,
+  bestMetricValue: runFields.bestMetricValue,
+  bestBundleSha: runFields.bestBundleSha,
   attemptCount: Schema.optionalKey(runFields.attemptCount),
   consecutiveCodeFailures: Schema.optionalKey(runFields.consecutiveCodeFailures),
   latestReasonCode: Schema.optionalKey(runFields.latestReasonCode),
@@ -121,6 +144,7 @@ const AttemptRow = Schema.Struct({
   violatedPaths: Schema.fromJsonString(VerificationAttempt.fields.violatedPaths),
   checks: Schema.fromJsonString(VerificationAttempt.fields.checks),
   passed: Schema.NullOr(Schema.BooleanFromBit),
+  kept: Schema.optionalKey(Schema.BooleanFromBit),
   logDir: Schema.NullOr(Schema.String),
 }).pipe(
   Schema.encodeKeys({
@@ -132,13 +156,20 @@ const AttemptRow = Schema.Struct({
     violatedPaths: "violated_paths_json",
     checks: "checks_json",
     reasonCode: "reason_code",
+    metricValue: "metric_value",
     decisionMessage: "decision_message",
     logDir: "log_dir",
     startedAt: "started_at",
     finishedAt: "finished_at",
   }),
 );
-const decodeAttempt = Schema.decodeUnknownEffect(AttemptRow);
+const decodeAttemptRow = Schema.decodeUnknownEffect(AttemptRow);
+const decodeAttempt = ({ kept, metric_value, ...row }: Record<string, unknown>) =>
+  decodeAttemptRow({
+    ...row,
+    ...(kept != null ? { kept } : {}),
+    ...(kept != null || metric_value != null ? { metric_value } : {}),
+  });
 const encodeAttempt = Schema.encodeEffect(AttemptRow);
 const encodeIds = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(WorkItemId)));
 const decodeSummary = Schema.decodeUnknownEffect(
@@ -204,6 +235,15 @@ const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const tracks = yield* Tracks.make;
+  const decodeRun = Effect.fn("VerificationStore.decodeRun")(function* (
+    row: Record<string, unknown>,
+  ): Effect.fn.Return<StoredRun, VerificationError> {
+    const parent = yield* decodeParent(row).pipe(Effect.mapError(failed));
+    if (parent.threadId) return parent;
+    const repoTracks = yield* tracks.list(parent.id);
+    return repoTracks.length ? { ...parent, repoTracks } : parent;
+  });
   const active = sql`status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')`;
   const getRunByRequestKey = Effect.fn("VerificationStore.getRunByRequestKey")(function* (
     key: string,
@@ -285,6 +325,9 @@ const make = Effect.gen(function* () {
         executorRunId: null,
         hostBindings: input.hostBindings ?? null,
         baselineManifest: input.baselineManifest ?? null,
+        ...(input.baselineMetricValue !== undefined
+          ? { baselineMetricValue: input.baselineMetricValue }
+          : {}),
         baselineBundleSha: input.baselineManifest?.baselineBundleSha ?? null,
         version: 1,
         status: "queued",
@@ -303,7 +346,10 @@ const make = Effect.gen(function* () {
       });
       const [row] =
         yield* sql`INSERT INTO verification_runs ${sql.insert(record)} ON CONFLICT DO NOTHING RETURNING *`;
-      if (row) return yield* decodeRun(row);
+      if (row) {
+        if (input.repoTracks?.length) yield* tracks.insert(input.id, input.repoTracks);
+        return yield* decodeRun(row);
+      }
       const prior = yield* getRunByRequestKey(input.requestKey);
       if (
         !prior ||
@@ -312,6 +358,14 @@ const make = Effect.gen(function* () {
         prior.specHash !== identity.specHash ||
         prior.mode !== input.mode ||
         !sameParticipant(prior.participant, input.participant ?? null) ||
+        prior.repoTracks?.length !== input.repoTracks?.length ||
+        prior.repoTracks?.some(
+          (track) =>
+            !sameParticipant(
+              track.participant,
+              input.repoTracks?.find((t) => t.repoKey === track.repoKey)?.participant ?? null,
+            ),
+        ) ||
         prior.parentRunId !== (input.parentRunId ?? null)
       )
         return yield* conflict();
@@ -328,6 +382,9 @@ const make = Effect.gen(function* () {
         UPDATE verification_runs SET ${sql.update({ ...updates, updated_at: yield* nowIso })}, version = version + 1
         WHERE id = ${runId} AND status = ${expectedStatus} AND version = ${expectedVersion} RETURNING *`;
       if (!row) return yield* conflict();
+      if (patch.status === "cancelled" || patch.status === "failed") {
+        yield* sql`UPDATE verification_repo_tracks SET status=${patch.status},updated_at=${yield* nowIso} WHERE run_id=${runId}`;
+      }
       return yield* decodeRun(row);
     }, Effect.mapError(failed)),
     markRunsStaleForWorkItem: Effect.fn("VerificationStore.markRunsStaleForWorkItem")(function* ({
@@ -343,7 +400,12 @@ const make = Effect.gen(function* () {
           AND (stale_reason IS NOT ${reason} OR (${active} AND status <> 'stopping'))`;
     }, Effect.mapError(failed)),
     upsertAttempt: Effect.fn("VerificationStore.upsertAttempt")(function* (attempt) {
-      const record = yield* encodeAttempt({ ...attempt, logDir: attempt.logDir ?? null });
+      const encoded = yield* encodeAttempt({ ...attempt, logDir: attempt.logDir ?? null });
+      const record = {
+        ...encoded,
+        kept: encoded.kept ?? null,
+        metric_value: encoded.metric_value ?? null,
+      };
       const [row] = yield* sql`
         INSERT INTO verification_attempts ${sql.insert(record)}
         ON CONFLICT(run_id,sequence) DO UPDATE SET ${sql.update(record, ["id", "run_id", "sequence", "log_dir"])},

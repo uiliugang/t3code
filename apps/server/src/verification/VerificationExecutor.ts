@@ -10,6 +10,7 @@ import {
   type VerificationInspectedRepository,
   type WorkspaceCheckoutIdentity,
   type VerificationAttempt,
+  type VerificationCandidateManifest,
   VerificationError,
   type VerificationReasonCode,
   type VerificationSpec,
@@ -40,6 +41,7 @@ import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as WorkspaceResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import { isVerificationError } from "./VerificationCommandApprovals.ts";
 import type { StoredRun } from "./VerificationStore.ts";
+import { executionRuns } from "./repoTrack.ts";
 import { formatReworkFeedback } from "./decide.ts";
 import { computeRepoKeyHash } from "./hash.ts";
 import { hasVerificationGitlink, verificationGit } from "./git.ts";
@@ -332,11 +334,19 @@ export const make = Effect.gen(function* () {
     }
   });
   const prepareWorkspace = Effect.fn("VerificationExecutor.prepareWorkspace")(
-    function* (run: StoredRun, item: WorkItem) {
+    function* (
+      run: StoredRun,
+      item: WorkItem,
+      admitted?: Effect.Success<ReturnType<typeof admit>>,
+    ) {
       const { threadId, launchCommandId, participant } = run;
       if (!threadId || !launchCommandId || !participant)
         return yield* failure("environment_blocked");
-      const sources = yield* admit(item.projectId, run.frozenSpec);
+      const sources = admitted
+        ? admitted.filter((source) =>
+            run.frozenSpec.repositories.some((r) => r.repoKey === source.target.repoKey),
+          )
+        : yield* admit(item.projectId, run.frozenSpec);
       const baseRef =
         participant.workspaceStrategy.type === "worktree" &&
         participant.workspaceStrategy.baseRef.trim().length > 0
@@ -420,7 +430,7 @@ export const make = Effect.gen(function* () {
   );
 
   const dispatch = Effect.fn("VerificationExecutor.dispatch")(
-    function* (run: StoredRun, item: WorkItem, prev: VerificationAttempt | undefined) {
+    function* (run: StoredRun, item: WorkItem, prev: VerificationAttempt | string | undefined) {
       const { threadId, projectId, baselineManifest, hostBindings } = run;
       const sequence = run.attemptCount + 1;
       const baseMessageId = messageFor(run, sequence);
@@ -482,8 +492,10 @@ export const make = Effect.gen(function* () {
       const messageId = latestRun
         ? MessageId.make(`${baseMessageId}:r${attemptRuns.length}`)
         : baseMessageId;
-      const baseText = prev
-        ? formatReworkFeedback(prev)
+      const task = prev
+        ? typeof prev === "string"
+          ? prev
+          : formatReworkFeedback(prev)
         : [
             item.title,
             item.description,
@@ -494,6 +506,10 @@ export const make = Effect.gen(function* () {
           ]
             .filter(Boolean)
             .join("\n");
+      const optimization = run.frozenSpec.optimization;
+      const baseText = optimization
+        ? `${task}\nOptimize ${optimization.metricCheckId} (${optimization.direction}). Baseline: ${run.baselineMetricValue}. Best: ${run.bestMetricValue}. Target: ${optimization.targetValue ?? "none"}. Minimum improvement: ${optimization.minImprovementDelta ?? 0} (strictly better). All checks must pass.`
+        : task;
       const text = latestRun
         ? `Continue the interrupted verification attempt.\n\n${baseText}`
         : baseText;
@@ -520,7 +536,7 @@ export const make = Effect.gen(function* () {
   const cleanupUnusedThread = Effect.fn("VerificationExecutor.cleanupUnusedThread")(function* (
     run: StoredRun,
   ) {
-    if (!run.threadId || run.mode !== "agent_loop" || run.baselineManifest) return;
+    if (!run.threadId || run.mode === "verify_only" || run.baselineManifest) return;
     yield* setup.cancel(run.threadId).pipe(Effect.ignore);
     yield* setup
       .awaitWorkspaceRelease(run.threadId)
@@ -556,7 +572,7 @@ export const make = Effect.gen(function* () {
 
   const interrupt = Effect.fn("VerificationExecutor.interrupt")(function* (run: StoredRun) {
     const { threadId, projectId } = run;
-    if (!threadId || run.mode !== "agent_loop") return;
+    if (!threadId || run.mode === "verify_only") return;
     if (!run.baselineManifest) {
       yield* setup.cancel(threadId);
       yield* setup.awaitWorkspaceRelease(threadId).pipe(Effect.timeoutOption("5 seconds"));
@@ -596,7 +612,7 @@ export const make = Effect.gen(function* () {
           )?.id
         : undefined);
     if (!targetRunId && !hasActiveProjectionWork(projection)) return;
-    const commandId = CommandId.make("verification:stop:" + (targetRunId ?? run.id));
+    const commandId = CommandId.make("verification:stop:" + (targetRunId ?? threadId));
     if (targetRunId) {
       yield* threads
         .interruptThread({
@@ -636,7 +652,7 @@ export const make = Effect.gen(function* () {
       yield* threads
         .stopDelegatedTasks({
           threadId,
-          commandId: CommandId.make("verification:force-stop:" + (targetRunId ?? run.id)),
+          commandId: CommandId.make("verification:force-stop:" + (targetRunId ?? threadId)),
         })
         .pipe(Effect.ignoreCause);
       if (targetRunId) {
@@ -751,28 +767,39 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const changedCheckouts = Effect.fn("VerificationExecutor.changedCheckouts")(function* (
+    run: StoredRun,
+  ) {
+    const changed: string[] = [];
+    for (const owner of executionRuns(run)) {
+      if (!owner.threadId || !owner.hostBindings?.length)
+        return yield* failure("executor_interfered");
+      const shell = yield* threads.getThreadShell(owner.threadId).pipe(Effect.mapError(blocked));
+      if (!shell || !(yield* assertCheckouts(shell, owner.hostBindings).pipe(Effect.isSuccess)))
+        changed.push(...owner.hostBindings.map((repo) => repo.repoKey));
+    }
+    return changed;
+  });
   const capture = Effect.fn("VerificationExecutor.capture")(function* (
     run: StoredRun,
     attempt: VerificationAttempt,
   ) {
     const { hostBindings, baselineManifest, threadId, executorRunId } = run;
     if (!hostBindings?.length || !baselineManifest) return yield* failure("candidate_incomplete");
-    if (run.mode === "agent_loop") {
+    if (run.mode !== "verify_only" && !run.repoTracks) {
       if (!threadId || !executorRunId) return yield* failure("checkpoint_unavailable");
       yield* waitCheckpoint(threadId, executorRunId);
     } else {
-      if (!threadId) return yield* failure("executor_interfered");
-      const projection = yield* threads
-        .getThreadProjection(threadId)
-        .pipe(Effect.mapError(() => failure("executor_interfered")));
-      if (hasActiveProjectionWork(projection)) return yield* failure("executor_interfered");
+      for (const owner of executionRuns(run)) {
+        if (!owner.threadId) return yield* failure("executor_interfered");
+        yield* assertThreadIdle(owner.threadId).pipe(
+          Effect.mapError(() => failure("executor_interfered")),
+        );
+      }
     }
-    if (!threadId) return yield* failure("executor_interfered");
-    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(blocked));
-    if (!shell) return yield* failure("executor_interfered");
-    yield* assertCheckouts(shell, hostBindings);
+    if ((yield* changedCheckouts(run)).length) return yield* failure("executor_interfered");
     if (!attempt.manifest) yield* clearUnrecordedRef(run, attempt.sequence);
-    const manifest =
+    const captured =
       attempt.manifest ??
       (yield* checkpoints.captureVerificationManifest({
         repositories: hostBindings,
@@ -780,6 +807,22 @@ export const make = Effect.gen(function* () {
         sequence: attempt.sequence,
         baseline: baselineManifest,
       }));
+    const manifest = run.repoTracks
+      ? {
+          ...captured,
+          repoSnapshots: yield* Effect.forEach(captured.repoSnapshots, (snapshot) =>
+            Effect.gen(function* () {
+              const binding = hostBindings.find((r) => r.repoKey === snapshot.repoKey);
+              if (!binding) return yield* failure("candidate_incomplete");
+              const branch = (yield* verificationGit(binding.cwd, [
+                "branch",
+                "--show-current",
+              ])).trim();
+              return { ...snapshot, branch: branch || null };
+            }),
+          ),
+        }
+      : captured;
     const diffs = yield* Effect.forEach(hostBindings, (binding) =>
       Effect.gen(function* () {
         const snapshot = manifest.repoSnapshots.find((row) => row.repoKey === binding.repoKey);
@@ -804,22 +847,95 @@ export const make = Effect.gen(function* () {
         : null;
     return { ...attempt, manifest, changedPaths, violatedPaths, reasonCode };
   }, withGit);
+  const restoreBest = Effect.fn("VerificationExecutor.restoreBest")(function* (
+    run: StoredRun,
+    manifest: VerificationCandidateManifest,
+  ) {
+    const { hostBindings, threadId } = run;
+    if (
+      run.mode !== "optimize" ||
+      !threadId ||
+      !hostBindings?.length ||
+      manifest.baselineBundleSha !== run.baselineBundleSha ||
+      manifest.candidateBundleSha !== (run.bestBundleSha ?? run.baselineBundleSha)
+    )
+      return yield* failure("candidate_incomplete");
+    const projection = yield* threads.getThreadProjection(threadId).pipe(Effect.mapError(blocked));
+    if (
+      projection.thread.verificationRun?.runId !== run.id ||
+      projection.thread.projectId !== run.projectId ||
+      hasActiveProjectionWork(projection)
+    )
+      return yield* failure("executor_interfered");
+    yield* assertCheckouts(projection.thread, hostBindings);
+    const sources = yield* admit(run.projectId, run.frozenSpec);
+    if (
+      sources.some(
+        ({ identity, target }) =>
+          !hostBindings.some(
+            (binding) =>
+              binding.repoKey === target.repoKey &&
+              binding.identity.commonDirIdentity === identity.commonDirIdentity &&
+              binding.identity.gitDirIdentity !== identity.gitDirIdentity &&
+              binding.cwd !== identity.checkoutRoot,
+          ),
+      )
+    )
+      return yield* failure("executor_interfered");
+    yield* checkpoints.restoreVerificationManifest({
+      repositories: hostBindings,
+      runId: run.id,
+      manifest,
+    });
+  }, withGit);
   const driftedRepositories = Effect.fn("VerificationExecutor.driftedRepositories")(function* (
     run: StoredRun,
     attempt: VerificationAttempt,
   ) {
     if (!run.hostBindings || !attempt.manifest) return yield* failure("candidate_incomplete");
-    if (!run.threadId) return yield* failure("executor_interfered");
-    const shell = yield* threads.getThreadShell(run.threadId).pipe(Effect.mapError(blocked));
-    if (!shell || !(yield* assertCheckouts(shell, run.hostBindings).pipe(Effect.isSuccess)))
-      return run.hostBindings.map((repo) => repo.repoKey);
+    const changed = yield* changedCheckouts(run);
+    if (changed.length) return changed;
     const result = yield* checkpoints.verifyVerificationManifest({
       repositories: run.hostBindings,
       manifest: attempt.manifest,
     });
     return result.unchanged ? [] : result.driftedRepoKeys;
   }, withGit);
+  const checkAcceptedTrees = Effect.fn("VerificationExecutor.checkAcceptedTrees")(function* (
+    run: StoredRun,
+    attempt: VerificationAttempt,
+  ) {
+    const drifted = new Set(yield* driftedRepositories(run, attempt));
+    for (const snapshot of attempt.manifest!.repoSnapshots) {
+      const binding = run.hostBindings!.find((repo) => repo.repoKey === snapshot.repoKey);
+      if (!binding || drifted.has(snapshot.repoKey)) continue;
+      const matches = yield* Effect.gen(function* () {
+        const ref = (yield* verificationGit(binding.cwd, [
+          "rev-parse",
+          "--verify",
+          snapshot.checkpointRef,
+        ])).trim();
+        const tree = (yield* verificationGit(binding.cwd, [
+          "rev-parse",
+          "--verify",
+          snapshot.candidateCommitSha + "^{tree}",
+        ])).trim();
+        if (ref !== snapshot.candidateCommitSha || tree !== snapshot.candidateTreeSha) return false;
+        if (binding.readOnly) return true;
+        const branch = (yield* verificationGit(binding.cwd, ["branch", "--show-current"])).trim();
+        const head = (yield* verificationGit(binding.cwd, [
+          "rev-parse",
+          "--verify",
+          "HEAD^{tree}",
+        ])).trim();
+        return !!branch && branch === snapshot.branch && head === tree;
+      }).pipe(Effect.orElseSucceed(() => false));
+      if (!matches) drifted.add(snapshot.repoKey);
+    }
+    return [...drifted];
+  }, withGit);
   return {
+    checkAcceptedTrees,
     inspectProject,
     admit,
     prepareWorkspace,
@@ -830,6 +946,7 @@ export const make = Effect.gen(function* () {
     interrupt,
     cleanupUnusedThread,
     capture,
+    restoreBest,
     driftedRepositories,
   };
 });

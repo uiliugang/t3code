@@ -514,6 +514,10 @@ export function TaskDetail(props: {
               environmentId={environmentId}
               summary={item.verification}
               parent={review.reverifyParent}
+              accepted={
+                !!item.submission?.verificationEvidence?.acceptedBundleSha &&
+                item.submission.verificationEvidence.runId === item.verification.runId
+              }
               openThread={openThread}
             />
           ) : null}
@@ -663,6 +667,9 @@ export function TaskDetail(props: {
                   selectable
                   className="font-mono text-xs text-foreground-muted"
                 >
+                  {repo.branch !== undefined
+                    ? `${repo.repoKey} · ${repo.branch ?? gt`Detached HEAD`}\n${gt`Base commit`} ${repo.baseCommitSha}\n${gt`Candidate commit`} ${repo.candidateCommitSha}\n`
+                    : null}
                   {repo.checkpointRef}
                 </Text>
               ))}

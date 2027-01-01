@@ -94,6 +94,17 @@ export function normalizeVerificationSpec(input: VerificationSpec): Verification
       ...(guards ? { outputGuards: guards } : {}),
     };
   });
+  if (spec.optimization) {
+    const { metricCheckId, extractor } = spec.optimization;
+    if (!ids.has(metricCheckId)) return invalid("Unknown metric check.");
+    if (extractor.type === "regex") {
+      try {
+        void new RegExp(extractor.pattern);
+      } catch {
+        return invalid("Invalid metric pattern.");
+      }
+    }
+  }
   const rules = new Map<string, VerificationSpec["protectedPaths"][number]>();
   for (const rule of spec.protectedPaths) {
     if (!targets.has(rule.repoKey)) return invalid("Unknown protected path repository.");

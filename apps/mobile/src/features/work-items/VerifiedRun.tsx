@@ -44,10 +44,12 @@ export function VerifiedRun({
   environmentId,
   summary,
   parent,
+  accepted,
   openThread,
 }: {
   environmentId: EnvironmentId;
   summary: WorkItemVerificationSummary;
+  accepted: boolean;
   parent: WorkItemVerificationSummary["runId"] | undefined;
   openThread: (id: ThreadId) => void;
 }) {
@@ -56,6 +58,16 @@ export function VerifiedRun({
   const target = { environmentId, input: { runId: summary.runId } };
   const live = useEnvironmentQuery(rpc.verificationRun(target));
   const run = live.data?.run;
+  const [checkTrees, setCheckTrees] = useState(false);
+  const preflight = useEnvironmentQuery(
+    checkTrees && accepted && run?.repoTracks
+      ? rpc.verificationGetRun({
+          environmentId,
+          input: { runId: summary.runId, checkAcceptedTrees: true },
+        })
+      : null,
+  );
+  const drift = preflight.data?.driftedRepoKeys;
   const attempts = useEnvironmentQuery(run ? rpc.verificationAttempts(target) : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -133,8 +145,36 @@ export function VerifiedRun({
           <Button label={gt`Open execution chat`} onPress={() => openThread(threadId)} />
         ) : null}
       </View>
+      {run?.repoTracks?.map((track) => (
+        <View key={track.repoKey} className="flex-row flex-wrap items-center gap-2">
+          <Text className="text-sm font-t3-medium text-foreground">{track.repoKey}</Text>
+          <Button label={gt`Open execution chat`} onPress={() => openThread(track.threadId)} />
+        </View>
+      ))}
+      {accepted && run?.repoTracks ? (
+        <View className="gap-1">
+          <Button
+            label={gt`Check branches before opening PRs`}
+            disabled={preflight.isPending}
+            onPress={() => (checkTrees ? preflight.refresh() : setCheckTrees(true))}
+          />
+          {!preflight.isPending && (preflight.error || drift) ? (
+            <Text selectable className="text-xs text-foreground-muted">
+              {preflight.error ||
+                (drift?.length
+                  ? gt`Branches or worktrees differ from accepted trees in ${{ repositories: drift.join(", ") }}`
+                  : gt`All branch trees matched at the last check.`)}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
       {summary.repoCount > 1 ? (
         <Text className="text-xs text-foreground-muted">{gt`${{ count: summary.repoCount }} repositories · baseline → candidate`}</Text>
+      ) : null}
+      {run?.baselineMetricValue !== undefined ? (
+        <Text className="text-xs text-foreground">
+          {gt`Baseline ${{ baseline: run.baselineMetricValue }} · Best ${{ best: run.bestMetricValue ?? run.baselineMetricValue }}`}
+        </Text>
       ) : null}
       {attempts.data?.attempts.map((attempt) => (
         <View key={attempt.id} className="gap-2 border-l-2 border-border-subtle pl-3">
@@ -142,6 +182,14 @@ export function VerifiedRun({
             {gt`Attempt ${{ number: attempt.sequence }}`}
             {attempt.reasonCode ? ` · ${m(verificationReason[attempt.reasonCode])}` : ""}
           </Text>
+          {run?.baselineMetricValue !== undefined && attempt.phase === "decided" ? (
+            <Text className="text-xs text-foreground">
+              {attempt.metricValue == null
+                ? gt`Metric unavailable`
+                : gt`Metric ${{ value: attempt.metricValue }} · Baseline ${{ baseline: run.baselineMetricValue }}`}
+              {attempt.kept === undefined ? null : <> · {attempt.kept ? gt`Kept` : gt`Reverted`}</>}
+            </Text>
+          ) : null}
           {verificationRepositoryGroups(attempt, run?.frozenSpec).map((group) => (
             <View className="gap-1" key={group.repoKey ?? ""}>
               <Text selectable className="text-xs font-t3-medium text-foreground">

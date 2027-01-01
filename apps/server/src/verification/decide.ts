@@ -56,11 +56,17 @@ export function decideVerificationAttempt(input: {
 }
 
 export function formatReworkFeedback(
-  attempt: Pick<VerificationAttempt, "reasonCode" | "checks" | "violatedPaths">,
+  attempt: Pick<
+    VerificationAttempt,
+    "reasonCode" | "checks" | "violatedPaths" | "kept" | "decisionMessage"
+  >,
 ) {
   const failures = attempt.checks.filter((check) => !check.passed && !check.skipped);
   const lines = [
-    `Verification failed: ${attempt.reasonCode ?? "unknown"}`,
+    ...(attempt.kept !== undefined && attempt.decisionMessage ? [attempt.decisionMessage] : []),
+    ...(attempt.reasonCode || attempt.kept === undefined
+      ? [`Verification failed: ${attempt.reasonCode ?? "unknown"}`]
+      : []),
     ...failures.map(
       (check) =>
         `Check ${JSON.stringify(check.checkId)}${check.repoKey === undefined ? "" : " (" + (check.repoKey === null ? "combined root" : JSON.stringify(check.repoKey)) + ")"}: exit ${check.exitCode ?? "none"}`,

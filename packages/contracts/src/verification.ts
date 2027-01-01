@@ -16,7 +16,7 @@ import {
 } from "./baseSchemas.ts";
 import { WorkItemParticipant } from "./workItemParticipant.ts";
 
-export const VerificationRunMode = Schema.Literals(["agent_loop", "verify_only"]);
+export const VerificationRunMode = Schema.Literals(["agent_loop", "verify_only", "optimize"]);
 export type VerificationRunMode = typeof VerificationRunMode.Type;
 export const VerificationRunStatus = Schema.Literals([
   "queued",
@@ -85,6 +85,7 @@ export const VerificationRepoSnapshot = Schema.Struct({
   candidateCommitSha: GitSha,
   candidateTreeSha: GitSha,
   checkpointRef: CheckpointRef,
+  branch: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
 });
 export type VerificationRepoSnapshot = typeof VerificationRepoSnapshot.Type;
 export const VerificationCandidateManifest = Schema.Struct({
@@ -175,6 +176,27 @@ export const DEFAULT_VERIFICATION_PROTECTED_PATHS = [
   "**/pytest.ini",
   ".github/workflows/**",
 ] as const;
+export const VerificationOptimizationSpec = Schema.Struct({
+  metricCheckId: CheckId,
+  extractor: Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("regex"),
+      pattern: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+      group: boundedInt(1, 5),
+    }),
+    Schema.Struct({
+      type: Schema.Literal("json_path"),
+      path: TrimmedNonEmptyString.check(
+        Schema.isMaxLength(512),
+        Schema.isPattern(/^[^.\s]+(?:\.[^.\s]+)*$/),
+      ),
+    }),
+  ]),
+  direction: Schema.Literals(["maximize", "minimize"]),
+  targetValue: Schema.optionalKey(Schema.Finite),
+  minImprovementDelta: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export type VerificationOptimizationSpec = typeof VerificationOptimizationSpec.Type;
 export const VerificationSpec = Schema.Struct({
   digestVersion: DigestVersion,
   repositories: Schema.Array(VerificationRepoTarget).check(
@@ -190,6 +212,7 @@ export const VerificationSpec = Schema.Struct({
   baselineTestPresetVersion: Schema.Literal(DEFAULT_BASELINE_TEST_PRESET_VERSION),
   requireChanges: Schema.Boolean,
   budget: VerificationBudget,
+  optimization: Schema.optionalKey(VerificationOptimizationSpec),
 });
 export type VerificationSpec = typeof VerificationSpec.Type;
 
@@ -211,6 +234,8 @@ export const VerificationAttempt = Schema.Struct({
   id: VerificationAttemptId,
   runId: VerificationRunId,
   sequence: boundedInt(1, 20),
+  metricValue: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  kept: Schema.optionalKey(Schema.Boolean),
   phase: Schema.Literals(["editing", "capturing", "checking", "decided"]),
   threadId: Schema.NullOr(ThreadId),
   executorRunId: Schema.NullOr(RunId),
@@ -245,7 +270,22 @@ const SpecIdentity = {
   digestVersion: DigestVersion,
   specHash: Digest,
 };
+export const VerificationRepoTrack = Schema.Struct({
+  repoKey: VerificationRepoKey,
+  threadId: ThreadId,
+  attemptCount: boundedInt(0, 20),
+  status: Schema.Literals([
+    "queued",
+    "editing",
+    "checking",
+    "ready",
+    "rework",
+    "cancelled",
+    "failed",
+  ]),
+});
 export const VerificationRun = Schema.Struct({
+  repoTracks: Schema.optionalKey(Schema.Array(VerificationRepoTrack).check(Schema.isMaxLength(32))),
   id: VerificationRunId,
   version: PositiveInt,
   workItemId: WorkItemId,
@@ -255,6 +295,10 @@ export const VerificationRun = Schema.Struct({
   participant: Schema.NullOr(WorkItemParticipant),
   executorRunId: Schema.NullOr(RunId),
   baselineBundleSha: Schema.NullOr(Digest),
+  baselineMetricValue: Schema.optionalKey(Schema.Finite),
+  bestAttemptId: Schema.optionalKey(VerificationAttemptId),
+  bestMetricValue: Schema.optionalKey(Schema.Finite),
+  bestBundleSha: Schema.optionalKey(Digest),
   consecutiveCodeFailures: NonNegativeInt,
   pauseMessage: Schema.NullOr(Schema.String.check(Schema.isMaxLength(1000))),
   deadlineAt: IsoDateTime,
@@ -320,7 +364,8 @@ export const VerificationStartInput = Schema.Struct({
   workItemId: WorkItemId,
   specRevision: PositiveInt,
   spec: VerificationSpec,
-  participant: WorkItemParticipant,
+  participant: Schema.optionalKey(WorkItemParticipant),
+  repoParticipants: Schema.optionalKey(Schema.Record(VerificationRepoKey, WorkItemParticipant)),
 });
 export type VerificationStartInput = typeof VerificationStartInput.Type;
 export const VerificationStartResult = Schema.Struct({ run: VerificationRun });
@@ -358,16 +403,24 @@ export const VerificationInspectedRepository = Schema.Struct({
 export type VerificationInspectedRepository = typeof VerificationInspectedRepository.Type;
 export const VerificationInspectProjectResult = Schema.Struct({
   eligible: Schema.Boolean,
+  supportsRepoParticipants: Schema.optionalKey(Schema.Boolean),
   reason: Schema.NullOr(Schema.String),
   repository: Schema.NullOr(VerificationRepoTarget),
   repositories: Schema.optionalKey(Schema.Array(VerificationInspectedRepository)),
   ineligibleRepositories: Schema.optionalKey(Schema.Array(VerificationInspectedRepository)),
+  supportsOptimization: Schema.optionalKey(Schema.Boolean),
   approvedSpecs: Schema.optionalKey(Schema.Array(VerificationApprovedSpec)),
 });
 export type VerificationInspectProjectResult = typeof VerificationInspectProjectResult.Type;
-export const VerificationGetRunInput = Schema.Struct({ runId: VerificationRunId });
+export const VerificationGetRunInput = Schema.Struct({
+  runId: VerificationRunId,
+  checkAcceptedTrees: Schema.optionalKey(Schema.Boolean),
+});
 export type VerificationGetRunInput = typeof VerificationGetRunInput.Type;
-export const VerificationGetRunResult = VerificationStartResult;
+export const VerificationGetRunResult = Schema.Struct({
+  ...VerificationStartResult.fields,
+  driftedRepoKeys: Schema.optionalKey(Schema.Array(VerificationRepoKey)),
+});
 export type VerificationGetRunResult = typeof VerificationGetRunResult.Type;
 export const VerificationListAttemptsInput = Schema.Struct({ runId: VerificationRunId });
 export type VerificationListAttemptsInput = typeof VerificationListAttemptsInput.Type;
