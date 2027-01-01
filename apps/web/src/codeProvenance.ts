@@ -1,3 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  shellSnapshotSequence,
+  type EnvironmentShellState,
+} from "@t3tools/client-runtime/state/shell";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   AuthFilesystemReadScope,
@@ -10,6 +15,7 @@ import {
   type ProvenanceSegment,
 } from "@t3tools/contracts";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
+import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { useEffect } from "react";
@@ -18,7 +24,9 @@ import {
   useLocalStorage,
   subscribeLocalStorageKey,
 } from "./hooks/useLocalStorage";
-import { readEnvironmentScope, useEnvironmentSessionId } from "./state/session";
+import { appAtomRegistry } from "./rpc/atomRegistry";
+import { environmentShell } from "./state/shell";
+import { environmentSession, readEnvironmentScope, useEnvironmentSessionId } from "./state/session";
 import { reviewEnvironment } from "./state/review";
 import { useAtomCommand } from "./state/use-atom-command";
 
@@ -32,6 +40,9 @@ export function provenanceEnabled() {
 
 export type Trace = {
   ref: ScopedThreadRef;
+  owner: ScopedThreadRef;
+  generation: number;
+  sequence: number;
   session: string;
   input: CodeProvenanceInput;
   controller: AbortController;
@@ -41,6 +52,8 @@ export type Trace = {
   repositoryPath?: string | null;
 };
 export type Citation = {
+  ref: ScopedThreadRef;
+  repositoryPath?: string | null;
   session: string;
   input: CodeProvenanceInput;
   revision: string;
@@ -117,16 +130,83 @@ export function canReadSource(ref: ScopedThreadRef, history: boolean) {
     (!history || readEnvironmentScope(ref.environmentId, AuthOrchestrationReadScope))
   );
 }
-export function useTraceCode(ref: ScopedThreadRef | null) {
+function readShell(ref: ScopedThreadRef) {
+  return appAtomRegistry.get(environmentShell.stateValueAtom(ref.environmentId));
+}
+
+// A removal can be an archive, and a fresh snapshot can omit older threads.
+// Either invalidates cached evidence until the server confirms the source again.
+function lastRemoval(item: Trace | Citation, shell: EnvironmentShellState) {
+  const removed = (id: ScopedThreadRef["threadId"]) => shell.removedAt.get(id) ?? 0;
+  let latest = removed(item.ref.threadId);
+  if (item.input.version.kind === "turn")
+    latest = Math.max(latest, removed(item.input.version.threadId));
+  if ("source" in item) {
+    if ("runId" in item.source) latest = Math.max(latest, removed(item.source.threadId));
+  } else {
+    for (const turn of item.result?.turns ?? []) latest = Math.max(latest, removed(turn.threadId));
+  }
+  return latest;
+}
+
+export function useTraceCurrent(trace: Trace) {
+  return useAtomValue(
+    environmentShell.stateValueAtom(trace.ref.environmentId),
+    (shell) => shell.generation === trace.generation && lastRemoval(trace, shell) <= trace.sequence,
+  );
+}
+
+export function useCitationVersion(item: Citation) {
+  return useAtomValue(
+    environmentShell.stateValueAtom(item.ref.environmentId),
+    (shell) => shell.generation + "/" + lastRemoval(item, shell),
+  );
+}
+
+export function canReadCitation(item: Citation) {
+  const session = appAtomRegistry.get(environmentSession.sessionStateAtom(item.ref.environmentId));
+  return (
+    AsyncResult.getOrElse(session, () => null)?.sessionId === item.session &&
+    canReadSource(item.ref, "runId" in item.source || item.input.version.kind === "turn")
+  );
+}
+
+export function useVerifySource() {
+  const request = useAtomCommand(reviewEnvironment.codeProvenance, { reportFailure: false });
+  return async (item: Citation, signal?: AbortSignal) => {
+    if (!provenanceEnabled() || signal?.aborted || !canReadCitation(item)) return false;
+    const before = readShell(item.ref);
+    const result = await request(
+      { environmentId: item.ref.environmentId, input: item.input },
+      signal ? { signal } : undefined,
+    );
+    const after = readShell(item.ref);
+    return (
+      !signal?.aborted &&
+      provenanceEnabled() &&
+      canReadCitation(item) &&
+      before.generation === after.generation &&
+      lastRemoval(item, before) === lastRemoval(item, after) &&
+      result._tag === "Success" &&
+      matchesSource(item, result.value)
+    );
+  };
+}
+
+export function useTraceCode(ref: ScopedThreadRef | null, owner = ref) {
   const [enabled] = useCodeProvenanceSetting();
   const session = useEnvironmentSessionId(ref?.environmentId ?? null);
   const request = useAtomCommand(reviewEnvironment.codeProvenance, { reportFailure: false });
-  if (!enabled || !ref || !session) return null;
+  if (!enabled || !ref || !owner || !session) return null;
   return async (input: CodeProvenanceInput, repositoryPath?: string | null) => {
     if (!provenanceEnabled() || !canReadSource(ref, input.version.kind === "turn")) return;
     closeTrace();
+    const shell = readShell(ref);
     const trace: Trace = {
       ref,
+      owner,
+      generation: shell.generation,
+      sequence: shellSnapshotSequence(shell) ?? 0,
       input,
       session,
       controller: new AbortController(),
@@ -142,23 +222,14 @@ export function useTraceCode(ref: ScopedThreadRef | null) {
 }
 
 export function useValidateProvenance(ref: ScopedThreadRef | null) {
-  const session = useEnvironmentSessionId(ref?.environmentId ?? null);
-  const request = useAtomCommand(reviewEnvironment.codeProvenance, { reportFailure: false });
+  const verify = useVerifySource();
   return async (items: readonly Citation[]) => {
     if (!ref) return false;
     const key = scopedThreadKey(ref);
     const valid: Citation[] = [];
     for (const item of items) {
       if (!provenanceEnabled() || useProvenance.getState().quotes[key] !== items) return false;
-      const history = "runId" in item.source;
-      if (item.session !== session || !canReadSource(ref, history)) continue;
-      const result = await request({ environmentId: ref.environmentId, input: item.input });
-      if (
-        result._tag === "Success" &&
-        matchesSource(item, result.value) &&
-        canReadSource(ref, history)
-      )
-        valid.push(item);
+      if (await verify(item)) valid.push(item);
     }
     if (!provenanceEnabled() || useProvenance.getState().quotes[key] !== items) return false;
     if (items.length !== valid.length) {

@@ -89,8 +89,11 @@ function Active(props: HostProps) {
         if (!item.source) return;
         standalone?.();
         const { threadId, messageId } = item.source;
-        requestBookmarkJump(environmentId, item);
-        requestThreadMessageJump(scopedThreadKey(environmentId, threadId), messageId);
+        requestBookmarkJump(
+          environmentId,
+          item,
+          requestThreadMessageJump(scopedThreadKey(environmentId, threadId), messageId),
+        );
         select({ name: "Thread", params: { environmentId, threadId } });
       },
     });

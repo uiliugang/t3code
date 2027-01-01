@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { clearBookmarkJump } from "@t3tools/client-runtime/messageBookmarks";
 import { restoreMobilePresetDrafts } from "../../state/use-composer-drafts";
 import {
   messageBookmarksEnabledAtom,
@@ -51,7 +52,10 @@ export function SettingsAppearanceRouteScreen() {
             subtitle={gt`Save private notes and jump back to messages on your devices.`}
             value={bookmarks === true}
             disabled={bookmarks === null}
-            onValueChange={(value) => void savePreferences({ messageBookmarksEnabled: value })}
+            onValueChange={(value) => {
+              if (!value) clearBookmarkJump();
+              void savePreferences({ messageBookmarksEnabled: value });
+            }}
           />
           <SettingsSwitchRow
             label={gt`Development presets`}

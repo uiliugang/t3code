@@ -98,7 +98,7 @@ export class BookmarkShelf {
   private pendingChoice: Pick<Choice, "kind" | "index"> | null = null;
   private revision = 0;
   private generation = 0;
-  private refreshId = 0;
+  private refreshing: Promise<void> | null = null;
   readonly host: BookmarkHost;
   constructor(host: BookmarkHost) {
     this.host = host;
@@ -133,15 +133,18 @@ export class BookmarkShelf {
       });
     // oxlint-disable-next-line effecttsgo/global-timers -- React owns this synchronous subscription and disposes its browser or native timer.
     const timer = setInterval(() => {
-      if (!this.state.busy) void this.refresh();
+      if (!this.state.busy && !this.refreshing) void this.refresh();
     }, 5000);
     return () => {
       clearInterval(timer);
       scope.abort();
       this.operation.abort();
       this.generation++;
+      this.refreshing = null;
       this.proof = null;
       this.cursor = "";
+      this.target = null;
+      this.pendingChoice = null;
       this.state = initial;
     };
   };
@@ -175,11 +178,11 @@ export class BookmarkShelf {
   private async send(input: MessageBookmarkInput, signal: AbortSignal) {
     if (signal.aborted || this.scope.signal.aborted) return null;
     const gen = this.generation;
-    const requestId = this.refreshId;
     const reply = await this.host.request(input, signal).catch(() => null);
-    if (input.type === "list" && requestId !== this.refreshId) return null;
     if (gen !== this.generation) return null;
     if (signal.aborted || this.scope.signal.aborted) return null;
+    if (input.type === "list" && input.cursor !== this.cursor && reply?.type !== "locked")
+      return null;
     if (reply === null) {
       if (!this.proof) {
         this.set({ status: "locked", error: "offline", busy: false });
@@ -201,6 +204,7 @@ export class BookmarkShelf {
       });
     } else if (reply.type === "locked") {
       this.generation++;
+      this.refreshing = null;
       this.proof = null;
       this.cursor = "";
       this.reset(this.state.open);
@@ -242,22 +246,27 @@ export class BookmarkShelf {
     this.set({ error: "unavailable", choice: null, choices: [] });
   }
   refresh = async () => {
-    if (!this.proof || this.scope.signal.aborted) return;
+    const signal = this.operation.signal;
+    // A read or mutation needs a list started after it, even when a poll is in flight.
+    while (this.refreshing && !signal.aborted) await this.refreshing;
+    if (signal.aborted || !this.proof || this.scope.signal.aborted) return;
+    const pending = this.refreshOnce();
+    this.refreshing = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.refreshing === pending) this.refreshing = null;
+    }
+  };
+  private async refreshOnce() {
     const gen = this.generation;
-    const id = ++this.refreshId;
     if (this.target) await this.validateChoice();
-    if (
-      gen !== this.generation ||
-      id !== this.refreshId ||
-      this.scope.signal.aborted ||
-      !this.proof
-    )
-      return;
+    if (gen !== this.generation || this.scope.signal.aborted || !this.proof) return;
     const reply = await this.send(
       { type: "list", proof: this.proof, cursor: this.cursor },
       this.scope.signal,
     );
-    if (gen !== this.generation || id !== this.refreshId || reply?.type !== "list") return;
+    if (gen !== this.generation || reply?.type !== "list") return;
     const focused = reply.items.find((item) => item.id === this.state.focus);
     const previous = this.state.items.find((item) => item.id === this.state.focus);
     this.cursor = reply.cursor;
@@ -274,7 +283,7 @@ export class BookmarkShelf {
             error: this.state.error === "offline" ? null : this.state.error,
           }),
     });
-  };
+  }
   private async act(input: MessageBookmarkInput) {
     if (this.state.busy || !this.state.open || this.scope.signal.aborted) return null;
     this.set({ busy: true, error: null });
@@ -444,7 +453,11 @@ export function showBookmarks(environmentId: EnvironmentId, threadId?: ThreadId)
 }
 
 type Jump = Target &
-  Pick<MessageBookmark, "kind" | "index"> & { environmentId: EnvironmentId; key: string };
+  Pick<MessageBookmark, "kind" | "index"> & {
+    environmentId: EnvironmentId;
+    key: string;
+    cancelJump: (() => void) | undefined;
+  };
 let jump: Jump | null = null;
 const subscribers = new Set<() => void>();
 let sequence = 0;
@@ -458,10 +471,16 @@ export function subscribeBookmarkJump(listener: () => void) {
   };
 }
 export function clearBookmarkJump() {
+  const previous = jump;
   jump = null;
+  previous?.cancelJump?.();
   for (const listener of subscribers) listener();
 }
-export function requestBookmarkJump(environmentId: EnvironmentId, item: MessageBookmark) {
+export function requestBookmarkJump(
+  environmentId: EnvironmentId,
+  item: MessageBookmark,
+  cancelJump?: () => void,
+) {
   if (!item.source) return;
   const { threadId, messageId } = item.source;
   const next = {
@@ -471,6 +490,7 @@ export function requestBookmarkJump(environmentId: EnvironmentId, item: MessageB
     kind: item.kind,
     index: item.index,
     key: "bookmark-" + ++sequence,
+    cancelJump,
   };
   jump = next;
   for (const listener of subscribers) listener();

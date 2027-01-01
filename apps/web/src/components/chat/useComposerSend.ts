@@ -1,5 +1,5 @@
 import {
-  canReadSource,
+  canReadCitation,
   provenanceEnabled,
   setQuotes,
   useProvenance,
@@ -1542,13 +1542,7 @@ export function useComposerSend(input: ComposerSendInput) {
       (quotes?.length &&
         (!provenanceEnabled() ||
           useProvenance.getState().quotes[routeThreadKey] !== quotes ||
-          quotes.some(
-            (item) =>
-              !canReadSource(
-                scopeThreadRef(environmentId, threadIdForSend),
-                "runId" in item.source,
-              ),
-          ))) ||
+          quotes.some((item) => !canReadCitation(item)))) ||
       attachmentCapabilitiesBeforeDispatch.fileBlockReason !== null
     ) {
       sendInFlightRef.current = false;

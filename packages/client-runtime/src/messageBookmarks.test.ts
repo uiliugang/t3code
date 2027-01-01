@@ -7,7 +7,19 @@ import {
   type MessageBookmarkResult,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { BookmarkShelf, bookmarkMatches, type BookmarkHost } from "./messageBookmarks.ts";
+import {
+  pendingThreadMessageJump,
+  requestThreadMessageJump,
+  finishThreadMessageJump,
+} from "./threadMessageJump.ts";
+import {
+  BookmarkShelf,
+  bookmarkMatches,
+  clearBookmarkJump,
+  getBookmarkJump,
+  requestBookmarkJump,
+  type BookmarkHost,
+} from "./messageBookmarks.ts";
 
 const item: MessageBookmark = {
   id: "bookmark",
@@ -125,5 +137,66 @@ it("keeps the typed note on conflict and only retries against the new revision o
     expect(revisions).toEqual([1, 2]);
   } finally {
     stop();
+  }
+});
+
+it("applies a slow revocation without overlapping polls and discards requests queued before lock", async () => {
+  vi.useFakeTimers();
+  const changed = Promise.withResolvers<MessageBookmarkResult>();
+  const pending = Promise.withResolvers<MessageBookmarkResult>();
+  let slow = false;
+  const request = vi.fn<BookmarkHost["request"]>(async (input) => {
+    if (input.type === "read") return content;
+    if (!slow) return list;
+    return input.type === "list" && input.cursor === list.cursor
+      ? changed.promise
+      : pending.promise;
+  });
+  const { shelf, stop } = await setup(request);
+  try {
+    await shelf.use(item, "preview");
+    expect(shelf.snapshot().preview).toBe(content.text);
+    slow = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    const count = request.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(request).toHaveBeenCalledTimes(count);
+    changed.resolve({ ...list, cursor: "v2", items: [{ ...item, source: null }] });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(shelf.snapshot().items[0]?.source).toBeNull();
+    expect(shelf.snapshot().preview).toBe("");
+    expect(request).toHaveBeenCalledTimes(count + 1);
+    const queued = shelf.refresh();
+    pending.resolve({ type: "locked" });
+    await queued;
+    expect(request).toHaveBeenCalledTimes(count + 1);
+    expect(shelf.snapshot()).toMatchObject({ status: "locked", items: [], preview: "" });
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+it("clears the bookmark jump without cancelling a later navigation to the very same message", () => {
+  vi.useFakeTimers();
+  const key = "e/t";
+  const { messageId } = item.source!;
+  const jump = () =>
+    requestBookmarkJump(EnvironmentId.make("e"), item, requestThreadMessageJump(key, messageId));
+  try {
+    jump();
+    expect(pendingThreadMessageJump(key)).toBe(messageId);
+    clearBookmarkJump();
+    expect(getBookmarkJump()).toBeNull();
+    expect(pendingThreadMessageJump(key)).toBeNull();
+
+    jump();
+    requestThreadMessageJump(key, messageId);
+    clearBookmarkJump();
+    expect(getBookmarkJump()).toBeNull();
+    expect(pendingThreadMessageJump(key)).toBe(messageId);
+  } finally {
+    finishThreadMessageJump(key);
+    vi.useRealTimers();
   }
 });
