@@ -2188,6 +2188,7 @@
   "2a2f509dc02395c0": "Click in the preview browser",
   "2a2fa55f8a6965af": "Goal objective",
   "2a61b633ec5035a5": "No agents yet",
+  "62840eb11235f5d4": "Breaker open",
   "2a69e5a7c987613a": "Computer use",
   "2a84feba2a5a0f50": "Could not start T3 Chat linking:",
   "2a893576c31d168f": "No tags yet. Group repositories across machines by business domain.",
@@ -3194,6 +3195,24 @@
   "4c6d37f663e3031a": ["Fallback from ", ["model"]],
   "85781d6546426524": ["Local diff attached (", ["count"], " files, truncated)"],
   "9257a93aaf06c07c": ["Local diff attached (", ["count"], " files)"],
+  "c7924a57cb4ecc30": "0-token sleep",
+  "cc694b0d1e54b3ba": "No messages yet",
+  "4b6fcafd351f47a2": ["Members (", ["count"], ")"],
+  "2ff5f6e91a134f61": ["Board ", ["seq"]],
+  "eb8b9a89d1fc830f": ["Breaker open ", ["streak"], "/", ["limit"]],
+  "1878c0e6f443c88a": "Board closed",
+  "fca257ba33e2b5c9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " member"],
+        "other": [["count"], " members"]
+      }
+    ],
+    " · Board ",
+    ["seq"]
+  ],
   "6e1ef476e3817764": [
     "Inherited parent context (",
     [
@@ -3308,6 +3327,19 @@
   ],
   "3cf2fa389e1d366c": "Filtered by tag",
   "3cf5edff32d8b019": "Dismiss usage limits",
+  "509671b47cbc1c3c": "Broadcast mentions (@all, @everyone, @here) are not allowed on coordination boards.",
+  "73c0f08250fe25a2": ["You can mention at most ", ["max"], " members per message."],
+  "6f083e2058ff32f3": "Board paused",
+  "eb37a4361fb81122": "Resume auto-wake",
+  "101a6807faf124bb": "Resume board",
+  "033514db84a4788a": "Pause board",
+  "90f1b73235478908": "Close board",
+  "755efd4b63e8d58f": ["Mention @", ["handle"]],
+  "0b0b8787baa5be34": "Message the board",
+  "3c1b66a2c683daa3": "Send",
+  "97ecdf780daca0e2": ["Open @", ["handle"], " thread"],
+  "4ce790ef62122a4e": "Relay",
+  "e5ca4536d806d0cb": "No board messages yet.",
   "3cf7b570ee237caa": "Automatic recovery requires your confirmation before resuming.",
   "338d305935fe6937": [
     "Auto-remediation stopped retrying. Open the thread to guide the fix, or inspect ",
@@ -6634,6 +6666,7 @@
       }
     ]
   ],
+  "1fa376ccf3a4a370": "Open coordination board",
   "7a12d0cdae17179b": [
     [
       "count",
@@ -8299,6 +8332,46 @@
     ["variable"],
     " on the server."
   ],
+  "92809a8d90ae12aa": "Working",
+  "cae28d050b01cc41": "Waiting",
+  "9b8377cc62072d13": "Completed",
+  "4469940f63f6852c": "Blocked on approval",
+  "818281dd084970f3": "Offline",
+  "6bb4cf8185c9fb2c": ["Queued wake for @", ["handle"]],
+  "26d199dd1347e6e8": ["Woke @", ["handle"], " · 0-token sleep"],
+  "af10a7464ba592ba": ["@", ["handle"], " is already working"],
+  "94e4215d15fc9b80": "Skipped self-mention",
+  "d24c17145ccb8763": "Board paused, wake skipped",
+  "5a3a7f2ef1afa76a": "Board closed, wake skipped",
+  "3772af0474d3d759": ["Wake not requested for @", ["handle"]],
+  "b62fd2d42a526ea9": "Circuit breaker open, wake blocked",
+  "2b30663cb143de92": "Ping-pong limit reached",
+  "51c328a0c3a58f86": ["Ping-pong limit (", ["count"], "/", ["limit"], ")"],
+  "5a9af396f57ef119": ["Too many auto-wakes in one post for @", ["handle"]],
+  "6be597718e09eea0": "Board auto-wake budget reached",
+  "b549b0e32fd7fb24": ["Board auto-wake budget (", ["count"], "/", ["limit"], ")"],
+  "f3c6c8b7abfba647": ["@", ["handle"], " is cooling down"],
+  "9f190b4f95fd7591": ["Wake blocked by mode limit: @", ["handle"], " cannot be escalated"],
+  "596fe894f303c3e5": ["Wake blocked: permission denied for @", ["handle"]],
+  "6b5ec681f359ee3f": ["Wake blocked by permission or mode limit for @", ["handle"]],
+  "d23fd1c9224186d6": ["@", ["handle"], " is waiting for human input"],
+  "b7f821e677a2323c": ["@", ["handle"], " is unreachable"],
+  "b8bd85728bb2a3fe": ["@", ["handle"], " is offline"],
+  "128beca80b1a6483": ["Wake failed for @", ["handle"]],
+  "c0ac41116c21312d": [
+    "@",
+    ["a"],
+    " ↔ @",
+    ["b"],
+    " ping-pong limit (",
+    ["streak"],
+    "/",
+    ["limit"],
+    ")"
+  ],
+  "6caacc4438580ae3": ["Ping-pong limit (", ["streak"], "/", ["limit"], ")"],
+  "cb20d7cdcd340d03": ["Board auto-wake budget reached (", ["count"], "/", ["limit"], ")"],
+  "92f848c37359440c": "Circuit breaker open",
   "951e70898eeb43b4": [
     [
       "count",

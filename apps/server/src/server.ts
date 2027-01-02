@@ -1401,9 +1401,13 @@ const layerMakeRoutes = Layer.mergeAll(
   // delegate_task to a linked environment, from /mcp and the follower above, and what
   // t3_thread_launch owes its caller when the launch ends.
   Layer.provide(
-    Layer.merge(
-      RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-      LaunchNotices.layer,
+    RuntimeLayer.layerCoordinationBoardsProvided.pipe(
+      Layer.provideMerge(
+        Layer.merge(
+          RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+          LaunchNotices.layer,
+        ),
+      ),
     ),
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.

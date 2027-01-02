@@ -31,6 +31,7 @@ import {
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
+import { BoardMemberHandle } from "./coordinationBoard.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "./chatAttachment.ts";
 import {
@@ -248,6 +249,15 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   workspaceContextMode: Schema.optional(
     Schema.Literals(["auto", "remote-repo-only", "attach-local-diff"]),
   ),
+  board: Schema.optional(
+    Schema.Struct({
+      handle: BoardMemberHandle,
+      role: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(80))),
+    }),
+  ).annotate({
+    description:
+      "Register the delegated child on the calling thread's coordination board under this handle and optional role.",
+  }),
   contextMode: Schema.optional(
     DelegatedTaskContextMode.annotate({
       description:

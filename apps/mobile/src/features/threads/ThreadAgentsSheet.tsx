@@ -1,5 +1,9 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
+import {
+  boardCircuitReasonMessage,
+  formatBoardSeq,
+} from "@t3tools/client-runtime/coordination-board-presentation";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   deriveThreadSubagentsOverview,
@@ -17,6 +21,7 @@ import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subage
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   isOrchestrationV2WorkActive,
+  type CoordinationBoard,
   type EnvironmentId,
   type OrchestrationProjectShell,
   type OrchestrationV2Subagent,
@@ -31,21 +36,25 @@ import { StackActions, useNavigation, type StaticScreenProps } from "@react-navi
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
-import { part, plural, T, useGT, useMessages, Var } from "gt-react-native";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { use, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useBarOverlap } from "../../components/ui/useBarInset";
 
 import { AppBar } from "../../components/ui/AppBar";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { TreeBranch, TreeRow } from "../../components/ui/TreeRow";
 import type { TreeRowProps, TreeRowStop } from "../../components/ui/TreeRow.types";
 import { cn } from "../../lib/cn";
 import { LIST_SECTION_RADIUS } from "../../components/ui/ListSection";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig, useProjects, useQuietThreadShell } from "../../state/entities";
+import { useCoordinationBoard } from "../../state/coordinationBoards";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -61,6 +70,7 @@ import {
   type SubagentProviderLookup,
 } from "./SubagentRow";
 import { SUBAGENT_TONE_TEXT_CLASS, SubagentStatusDot } from "./SubagentStatusDot";
+import { CoordinationBoardView } from "./CoordinationBoardView";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { useVisibleElapsedClock } from "./use-visible-second-clock";
 import { useSubagentStop } from "./useSubagentStop";
@@ -301,6 +311,7 @@ export function useThreadSubagentsMenuState(target: AgentsTarget | null): {
     (shell) =>
       `${(shell?.runningSubagentCount ?? 0) > 0 ? "1" : "0"}:${shell?.pendingSubagentRequest ?? ""}`,
   );
+  const board = useCoordinationBoard(target);
   if (target === null) return { hasSubagents: false, attention: null };
   const [hasRunningFlag, pendingRequestRaw] = shellSubagentsState.split(":");
   const hasRunningSubagent = hasRunningFlag === "1";
@@ -316,7 +327,11 @@ export function useThreadSubagentsMenuState(target: AgentsTarget | null): {
       shells: descendantShells,
       childShellsComplete: familySettled,
     });
-  if (!hasSubagents) return { hasSubagents: false, attention: null };
+  if (!hasSubagents) {
+    return board === null
+      ? { hasSubagents: false, attention: null }
+      : { hasSubagents: true, attention: null };
+  }
   const { eligible, rolledBackOnlyChildThreadIds } = partitionProjectionSubagents(subagentsSource);
   const childShells = filterNonRolledBackSubagentShells(
     descendantShells,
@@ -370,8 +385,9 @@ export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
       : environmentThreadShells.quietThreadShellAtom(target),
     (shell) => (shell?.runningSubagentCount ?? 0) > 0,
   );
+  const board = useCoordinationBoard(target);
   if (target === null) return false;
-  if (hasRunningSubagent) return true;
+  if (board !== null || hasRunningSubagent) return true;
   return hasAnyThreadSubagents({
     currentThreadId: target.threadId,
     projection: subagentsSource,
@@ -390,6 +406,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const openLinkedRead = useOpenLinkedThreadRead();
   const closeInspectorSheet = use(InspectorSheetContext);
   const insets = useSafeAreaInsets();
+  const barOverlap = useBarOverlap();
 
   const messages = useMessages();
   const { confirmDeleteThread } = useThreadListActions();
@@ -401,6 +418,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(target));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(target));
+  const board = useCoordinationBoard(target);
+  const [segment, setSegment] = useState<"members" | "board">("members");
   const parentShell = useQuietThreadShell(target)?.source ?? null;
   const serverConfig = useEnvironmentServerConfig(target.environmentId);
   const allProjects = useProjects();
@@ -433,6 +452,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   ];
   const reach = useLinkedThreadReach(target.environmentId, reachSubagents);
   const hasLiveAgent = overview.liveCount > 0;
+  const activeBoardMemberCount =
+    board === null ? 0 : board.members.filter((member) => member.removedAt === null).length;
+  const boardBreakerOpen = board?.circuitState.status === "open";
 
   const openChildThread = (child: SubagentThreadTarget, title: string | null = null) => {
     void Haptics.selectionAsync();
@@ -507,6 +529,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     <LegendList
       renderScrollComponent={NativeScrollView}
       nestedScrollEnabled
+      className={board === null ? undefined : "flex-1"}
       data={listItems}
       ListEmptyComponent={
         <Text className="pt-6 text-center text-sm text-foreground-muted">
@@ -518,7 +541,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
       estimatedItemSize={76}
       recycleItems
       // UIKit must inset content beneath the floating translucent iOS header.
-      contentInsetAdjustmentBehavior="automatic"
+      contentInsetAdjustmentBehavior={board === null ? "automatic" : "never"}
       contentContainerStyle={{
         paddingHorizontal: 20,
         paddingTop: 8,
@@ -574,16 +597,96 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     />
   );
 
+  const boardBody =
+    board === null ? (
+      content
+    ) : (
+      <View className="flex-1">
+        <View
+          className="flex-row items-center gap-2 px-5 pb-2"
+          style={{ paddingTop: barOverlap + 8 }}
+        >
+          <SegmentedControl
+            className="flex-1"
+            selected={segment}
+            onSelect={setSegment}
+            options={[
+              {
+                value: "members" as const,
+                label: gt`Members (${{ count: activeBoardMemberCount }})`,
+              },
+              {
+                value: "board" as const,
+                label: gt`Board ${{ seq: formatBoardSeq(board.lastMessageSeq) }}`,
+              },
+            ]}
+          />
+          {boardBreakerOpen ? (
+            <View className="flex-row items-center gap-1 rounded-full border border-warning-border bg-warning px-2 py-1">
+              <SymbolView
+                name="exclamationmark.triangle"
+                size={12}
+                tintColorClassName="accent-warning-foreground"
+              />
+              <Text className="text-2xs font-t3-medium text-warning-foreground">
+                <T>Breaker open</T>
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {segment === "board" ? (
+          <CoordinationBoardView
+            key={board.boardId}
+            threadRef={target}
+            board={board}
+            onOpenMemberThread={(threadId) => {
+              if (threadId === target.threadId) return;
+              openChildThread({ environmentId: target.environmentId, threadId });
+            }}
+          />
+        ) : (
+          <View className="flex-1">
+            <BoardSummaryBanner board={board} onPress={() => setSegment("board")} />
+            <View className="flex-1">{content}</View>
+          </View>
+        )}
+      </View>
+    );
+
   const count = overview.liveCount;
-  const subtitle = hasLiveAgent
-    ? gt`${plural({ count }, { one: part`${{ count }} running`, other: part`${{ count }} running` })}`
-    : undefined;
+  const breakerStreak =
+    board === null
+      ? 0
+      : board.circuitState.trippedReason === "board_rate_limit"
+        ? board.circuitState.autoWakesInWindow
+        : board.circuitState.pairStreakMax;
+  const breakerLimit =
+    board === null
+      ? 0
+      : board.circuitState.trippedReason === "board_rate_limit"
+        ? board.circuitState.autoWakesLimit
+        : board.circuitState.pairStreakLimit;
+  const boardSubtitle =
+    board === null
+      ? null
+      : board.circuitState.status === "open"
+        ? gt`Breaker open ${{ streak: breakerStreak }}/${{ limit: breakerLimit }}`
+        : board.status === "paused"
+          ? gt`Board paused`
+          : board.status === "closed"
+            ? gt`Board closed`
+            : gt`${plural({ count: activeBoardMemberCount }, { one: part`${{ count: activeBoardMemberCount }} member`, other: part`${{ count: activeBoardMemberCount }} members` })} · Board ${{ seq: formatBoardSeq(board.lastMessageSeq) }}`;
+  const subtitle =
+    boardSubtitle ??
+    (hasLiveAgent
+      ? gt`${plural({ count }, { one: part`${{ count }} running`, other: part`${{ count }} running` })}`
+      : undefined);
 
   if (isInspector) {
     return (
       <SheetPane surface="screen">
         <AppBar title={t("Agents")} subtitle={subtitle} />
-        <ScreenContent insetHorizontal>{content}</ScreenContent>
+        <ScreenContent insetHorizontal>{boardBody}</ScreenContent>
       </SheetPane>
     );
   }
@@ -591,8 +694,53 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <SheetHeader title={t("Agents")} subtitle={subtitle} onClose={() => navigation.goBack()} />
-      <ScreenContent>{content}</ScreenContent>
+      <ScreenContent>{boardBody}</ScreenContent>
     </View>
+  );
+}
+
+function BoardSummaryBanner(props: {
+  readonly board: CoordinationBoard;
+  readonly onPress: () => void;
+}) {
+  const m = useMessages();
+  const gt = useGT();
+  const { board } = props;
+  const latest = board.messages.at(-1) ?? null;
+  const breakerOpen = board.circuitState.status === "open";
+  const statusText =
+    board.status === "closed"
+      ? m(msg("Closed"))
+      : board.status === "paused"
+        ? m(msg("Paused"))
+        : breakerOpen
+          ? m(boardCircuitReasonMessage(board.circuitState))
+          : m(msg("0-token sleep"));
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`Open coordination board`}
+      onPress={props.onPress}
+      className="min-h-[44px] flex-row items-center gap-2 border-b border-border-subtle px-5 py-2 active:opacity-70"
+    >
+      <SymbolView name="text.bubble" size={14} tintColorClassName="accent-foreground-muted" />
+      <Text className="shrink-0 font-mono text-xs font-t3-medium tabular-nums text-foreground">
+        {formatBoardSeq(board.lastMessageSeq)}
+      </Text>
+      <Text
+        numberOfLines={1}
+        className={cn(
+          "shrink text-xs font-t3-medium",
+          breakerOpen ? "text-warning-foreground" : "text-foreground-muted",
+        )}
+      >
+        {statusText}
+      </Text>
+      <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
+        {latest ? latest.body.replace(/\s+/g, " ").trim() : m(msg("No messages yet"))}
+      </Text>
+      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-subtle" />
+    </Pressable>
   );
 }
 
