@@ -782,14 +782,24 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         const userHome = path.join(temporaryDirectory, "home");
         const profileDirectory = path.join(temporaryDirectory, "profile");
         const userMcpConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+        const userConfigAgents = path.join(userHome, ".gemini", "config", "AGENTS.md");
+        const userConfigGemini = path.join(userHome, ".gemini", "config", "GEMINI.md");
         const profileMcpConfig = path.join(profileDirectory, "config", "mcp_config.json");
         yield* fs.makeDirectory(path.dirname(userMcpConfig), { recursive: true });
         yield* fs.makeDirectory(path.dirname(profileMcpConfig), { recursive: true });
         yield* fs.writeFileString(userMcpConfig, '{"mcpServers":{"hub":{"serverUrl":"x"}}}');
+        yield* fs.writeFileString(userConfigAgents, "config agents");
+        yield* fs.writeFileString(userConfigGemini, "config gemini");
         yield* fs.writeFileString(profileMcpConfig, "");
 
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
         expect(yield* fs.readLink(profileMcpConfig)).toBe(userMcpConfig);
+        expect(yield* fs.readLink(path.join(profileDirectory, "config", "AGENTS.md"))).toBe(
+          userConfigAgents,
+        );
+        expect(yield* fs.readLink(path.join(profileDirectory, "config", "GEMINI.md"))).toBe(
+          userConfigGemini,
+        );
 
         yield* fs.remove(profileMcpConfig);
         yield* fs.writeFileString(profileMcpConfig, '{"mcpServers":{"own":{"command":"x"}}}');

@@ -417,6 +417,13 @@ export class AcpRequestError extends Schema.TaggedError<
     });
   }
 
+  static requestCancelled() {
+    return new AcpRequestError({
+      code: -32800,
+      errorMessage: "Request cancelled",
+    });
+  }
+
   static internalError(
     message = "Internal error",
     data?: unknown,

@@ -75,6 +75,7 @@ const removedEnvironmentKeys = new Set([
   "GEMINI_HOME",
   "AGY_ACP_FORCE_FILE_STORAGE",
   "AGY_CLI_DISABLE_AUTO_UPDATE",
+  "ANTIGRAVITY_SERVER_CSRF_TOKEN",
   "BROWSER",
   "PYTHONUNBUFFERED",
   "ELECTRON_RUN_AS_NODE",
@@ -1063,6 +1064,8 @@ class AntigravitySkillLinkError extends Schema.TaggedError<
 const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
+  ["config", "AGENTS.md"],
+  ["config", "GEMINI.md"],
   ["config", "rules"],
   ["config", "skills.json"],
   ["config", "mcp_config.json"],

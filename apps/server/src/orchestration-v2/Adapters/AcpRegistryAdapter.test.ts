@@ -661,7 +661,10 @@ describe("AcpRegistryAdapter", () => {
     );
 
     // Cline 3.0.76: model catalog follows the provider option.
-    it.effect("applies the selected provider before checking the model it offers", () =>
+    it.effect.each([
+      { label: "checking the model it offers", offered: false },
+      { label: "setting a model the switch resets", offered: true },
+    ])("applies the selected provider before $label", ({ offered }) =>
       Effect.gen(function* () {
         const provOpt = (v: string) =>
           selectOpt("provider", "_provider", v, ["cline", "cline-pass"]);
@@ -670,7 +673,10 @@ describe("AcpRegistryAdapter", () => {
         const passCatalog = [passModel, freeModel];
         const { controller } = yield* openPicks({
           runtime: {
-            configOptions: [provOpt("cline"), selectOpt("model", "model", freeModel, [freeModel])],
+            configOptions: [
+              provOpt("cline"),
+              selectOpt("model", "model", freeModel, offered ? passCatalog : [freeModel]),
+            ],
             onSetConfigOption: (configId, value) =>
               Effect.succeed({
                 configOptions:
@@ -1253,7 +1259,7 @@ describe("AcpRegistryAdapter", () => {
             }),
           },
         });
-        for (const n of [1, 2]) {
+        for (const _n of [1, 2]) {
           const { turn } = yield* reg.thread.turn("test prompt");
           const msgs = reg.harness
             .eventsOf("message.updated")
@@ -1262,7 +1268,7 @@ describe("AcpRegistryAdapter", () => {
           const items = reg.harness.turnItems(turn).filter((i) => i.type === "user_message");
           assert.deepEqual(
             new Set(msgs.map((m) => m.text)),
-            new Set([textOf(n), "Continue the review."]),
+            new Set(["test prompt", "Continue the review."]),
           );
           assert.equal(new Set(msgs.map((m) => m.id)).size, 3);
           assert.equal(items.length, 3);
@@ -1658,6 +1664,125 @@ describe("AcpRegistryAdapter", () => {
         .find((i) => i.type === "dynamic_tool" && i.nativeItemRef?.nativeId?.endsWith("read-1"));
       assert.equal(tool?.threadId, subagents[0]?.childThreadId);
       assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  // regression: #71142 a turn that went idle straight from requires_action kept the item waiting
+  it.effect("closes Action required when a v2 agent goes idle without running again", () =>
+    Effect.gen(function* () {
+      const reg = yield* openRegistryHarness({
+        settings: { source: "local", commandPath: "/opt/bin/qoder-acp" },
+        runtime: {
+          onPrompt: emitPrompt(...claudeAccept(1), u.state("requires_action"), u.idle()),
+        },
+      });
+      const { terminal } = yield* reg.thread.turn("test prompt");
+      assert.equal(terminal.status, "completed");
+      const item = reg.harness.turnItems().findLast((i) => i.title === "Action required");
+      assert.equal(item?.status, "completed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  // regression: #71142 a v2 child's own model was dropped, so its card showed the parent's
+  it.effect("shows the model a v2 child reports on its own session", () =>
+    Effect.gen(function* () {
+      const reg = yield* openRegistryHarness({
+        settings: { source: "local", commandPath: "/opt/bin/qoder-acp" },
+        runtime: {
+          onPrompt: emitPrompt(
+            ...claudeAccept(1),
+            u.child("child-1", "running", { title: "Review" }),
+            ["child-1", u.msg("agent-1", ROOT, "child-1", "Review the code")],
+            [
+              "child-1",
+              {
+                sessionUpdate: "config_option_update",
+                configOptions: [selectOpt("model", "model", "worker-model", ["worker-model"])],
+              },
+            ],
+            u.child("child-1", { state: "idle", stopReason: "end_turn" }),
+            u.idle(),
+          ),
+        },
+      });
+      yield* reg.thread.turn("test prompt");
+      assert.equal(reg.harness.subagents().at(-1)?.model, "worker-model");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps the model a v2 child reports over the one its launch tool asked for", () =>
+    Effect.gen(function* () {
+      const launch = {
+        name: "Agent",
+        rawInput: { prompt: "Review the code", description: "Review", model: "requested-model" },
+      };
+      const reg = yield* openRegistryHarness({
+        runtime: {
+          onPrompt: emitPrompt(
+            ...claudeAccept(1),
+            u.tool("agent-1", { ...launch, status: "in_progress" }),
+            u.child("child-1", "running"),
+            ["child-1", u.msg("agent-1", ROOT, "child-1", "Review the code")],
+            [
+              "child-1",
+              {
+                sessionUpdate: "config_option_update",
+                configOptions: [selectOpt("model", "model", "worker-model", ["worker-model"])],
+              },
+            ],
+            u.tool("agent-1", { ...launch, status: "completed" }),
+            u.child("child-1", "idle"),
+            u.idle(),
+          ),
+        },
+      });
+      yield* reg.thread.turn("test prompt");
+      const subagent = reg.harness.subagents().at(-1);
+      assert.equal(subagent?.status, "completed");
+      assert.equal(subagent?.model, "worker-model");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  // regression: #68776 a child announced while the parent is idle stayed hidden until the next prompt
+  it.effect("shows a v2 child announced after a failed turn without failing its continuation", () =>
+    Effect.gen(function* () {
+      const reg = yield* openRegistryHarness({
+        settings: { source: "local", commandPath: "/opt/bin/qoder-acp" },
+        runtime: {
+          onPrompt: emitPrompt(
+            ...claudeAccept(1),
+            u.child("build", "running", { title: "Build" }),
+            ["build", u.msg("build-work", ROOT, "build")],
+            u.idle("error", {
+              error: { message: "Earlier turn failed" },
+              background: [{ type: "session", sessionId: "build" }],
+            }),
+          ),
+        },
+      });
+      assert.equal((yield* reg.thread.turn("test prompt")).terminal.status, "failed");
+      yield* emit(
+        reg.controller(),
+        u.child("late", "running", { title: "Late" }),
+        ["late", u.msg("late-work", ROOT, "late")],
+        ["late", u.read("read-late")],
+      );
+      yield* Queue.take(reg.offered);
+      const { terminal } = yield* reg.thread.turn("test prompt", reg.continuation);
+      assert.equal(terminal.status, "completed");
+      const late = reg.harness.subagents().find((s) => s.title === "Late");
+      assert.equal(late?.status, "running");
+      const awaitLateTool = (status: "running" | "completed") =>
+        reg.harness.awaitEventOf(
+          "turn_item.updated",
+          ({ turnItem }) =>
+            turnItem.type === "dynamic_tool" &&
+            turnItem.threadId === late?.childThreadId &&
+            turnItem.status === status,
+        );
+      yield* awaitLateTool("running");
+      yield* emit(reg.controller(), ["late", u.tool("read-late", { status: "completed" })]);
+      yield* awaitLateTool("completed");
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -2974,6 +3099,25 @@ describe("AcpRegistryAdapter", () => {
           usageScope: "main_agent",
           usageStatus: "unavailable",
           hasSubagents: false,
+        });
+
+        yield* emit(
+          reg.controller(),
+          u.chunk("wake reply"),
+          u.idle("end_turn", { usage: secondUsage }),
+        );
+        yield* Queue.take(reg.offered);
+        const wake = yield* reg.thread.turn("v2 continuation", {
+          ...reg.continuation,
+          runOrdinal: 4,
+          providerTurnOrdinal: 4,
+        });
+        assert.deepEqual(readTurnUsage(yield* wake.turn.providerTurnId), {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 500,
+          outputTokens: 30,
         });
       }).pipe(Effect.provide(layerTest)),
   );
