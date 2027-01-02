@@ -6966,6 +6966,16 @@ const zhCN: Readonly<Record<string, string>> = {
   "Could not read pull request from host": "无法从托管平台读取 PR",
   "Auto-merge stopped": "自动合并已停止",
   "Open thread": "打开会话",
+  "Session agent timeline": "会话时间线",
+  "Show session run timeline and executed model in sidebar hover cards. Hides the duplicate model line from basic info when shown.":
+    "在侧栏悬浮卡中展示运行时间线与实际执行模型；展示时自动隐藏基础信息中的重复模型行。",
+  "Run completed": "运行完成",
+  "Rolled back": "已回滚",
+  "Session ended": "会话已结束",
+  "Latest run": "最近一轮",
+  Run: "运行",
+  "Show fewer runs": "收起更早轮次",
+  "Session created": "会话创建",
 };
 
 export function hasUiTranslation(message: string): boolean {

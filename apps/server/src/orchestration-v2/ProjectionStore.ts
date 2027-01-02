@@ -26,6 +26,8 @@ import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2M
 import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity";
 import type {
   OrchestrationV2ThreadLinkMetadata,
+  OrchestrationV2ThreadRunTimeline,
+  OrchestrationV2ThreadRunTimelineEntry,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadHistoryPage,
@@ -66,6 +68,7 @@ import type {
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
+  OrchestrationV2RunStatus,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShellSnapshot,
@@ -1214,6 +1217,10 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadTitles: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, string>, ProjectionStoreV2Error>;
+  readonly getThreadRunTimeline: (
+    threadId: ThreadId,
+    limit?: number,
+  ) => Effect.Effect<OrchestrationV2ThreadRunTimeline, ProjectionStoreV2Error>;
   readonly getThreadWorktreePaths: (options?: {
     readonly includeArchived?: boolean;
   }) => Effect.Effect<
@@ -16749,6 +16756,110 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getThreadRunTimeline = Effect.fn("ProjectionStore.getThreadRunTimeline")(function* (
+      threadId: ThreadId,
+      limit?: number,
+    ) {
+      const boundedLimit = Math.min(Math.max(Math.trunc(limit ?? 50), 1), 100);
+      const rows = yield* sql<{
+        readonly run_id: RunId;
+        readonly ordinal: number;
+        readonly status: OrchestrationV2RunStatus;
+        readonly requested_at: string;
+        readonly completed_at: string | null;
+        readonly provider_instance_id: string;
+        readonly model: string | null;
+        readonly started_at: string | null;
+        readonly executed_model: string | null;
+        readonly stop_requested: number;
+        readonly total_count: number;
+      }>`
+        SELECT
+          r.run_id,
+          r.ordinal,
+          r.status,
+          r.requested_at,
+          r.completed_at,
+          COALESCE(
+            NULLIF(r.provider_instance_id, ''),
+            NULLIF(CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.modelSelection.instanceId') END, ''),
+            r.provider
+          ) AS provider_instance_id,
+          CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.modelSelection.model') END AS model,
+          CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.startedAt') END AS started_at,
+          (
+            SELECT json_extract(pt.payload_json, '$.model')
+            FROM orchestration_v2_projection_provider_turns AS pt
+              INDEXED BY orchestration_v2_projection_provider_turns_attempt_idx
+            WHERE +pt.thread_id = r.thread_id
+              AND pt.run_attempt_id = CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.activeAttemptId') END
+              AND pt.run_attempt_id IS NOT NULL
+              AND json_valid(pt.payload_json)
+              AND NULLIF(TRIM(CAST(json_extract(pt.payload_json, '$.model') AS TEXT)), '') IS NOT NULL
+            ORDER BY pt.ordinal DESC
+            LIMIT 1
+          ) AS executed_model,
+          EXISTS (
+            SELECT 1
+            FROM orchestration_v2_projection_turn_items AS ti
+              INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+            WHERE ti.thread_id = r.thread_id
+              AND ti.run_id = r.run_id
+              AND ti.type = 'run_interrupt_request'
+              AND ti.status <> 'cancelled'
+          ) AS stop_requested,
+          (
+            SELECT COUNT(*)
+            FROM orchestration_v2_projection_runs AS rc
+            WHERE rc.thread_id = r.thread_id
+          ) AS total_count
+        FROM orchestration_v2_projection_runs AS r
+          INNER JOIN orchestration_v2_projection_threads AS t
+            ON t.thread_id = r.thread_id AND t.deleted_at IS NULL
+        WHERE r.thread_id = ${threadId}
+        ORDER BY
+          COALESCE(
+            CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.startedAt') END,
+            r.requested_at
+          ) DESC,
+          r.ordinal DESC
+        LIMIT ${boundedLimit}
+      `;
+      const runs: Array<OrchestrationV2ThreadRunTimelineEntry> = [];
+      for (const row of rows) {
+        const requestedAt = Option.getOrNull(DateTime.make(row.requested_at));
+        if (requestedAt === null) continue;
+        const startedAt =
+          typeof row.started_at === "string"
+            ? Option.getOrNull(DateTime.make(row.started_at))
+            : null;
+        const completedAt =
+          typeof row.completed_at === "string"
+            ? Option.getOrNull(DateTime.make(row.completed_at))
+            : null;
+        const executedModel =
+          typeof row.executed_model === "string" && row.executed_model.trim().length > 0
+            ? row.executed_model.trim()
+            : undefined;
+        runs.push({
+          id: row.run_id,
+          ordinal: row.ordinal,
+          status: row.status,
+          providerInstanceId: ProviderInstanceId.make(row.provider_instance_id),
+          model: typeof row.model === "string" ? row.model : "",
+          ...(executedModel === undefined ? {} : { executedModel }),
+          requestedAt,
+          startedAt,
+          completedAt,
+          ...(row.stop_requested === 1 ? { stopRequested: true } : {}),
+        });
+      }
+      return {
+        runs,
+        totalCount: Number(rows[0]?.total_count ?? 0),
+      };
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (
       shareId: GuestShareId,
     ) {
@@ -16982,6 +17093,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
+      getThreadRunTimeline: readOnReader(getThreadRunTimeline),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       getThreadProjection: readOnReader(getThreadProjection),

@@ -4442,6 +4442,16 @@ const layerWsRpc = (
                   }),
               ),
             ),
+          [ORCHESTRATION_V2_WS_METHODS.getThreadRunTimeline]: (input) =>
+            threadManagement.getThreadRunTimeline(input.threadId, input.limit).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2GetShellSnapshotError({
+                    message: "Failed to load thread run timeline",
+                    cause,
+                  }),
+              ),
+            ),
           [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: (input) =>
             loadOlderSettledThreadsPage({
               sql,

@@ -5763,6 +5763,8 @@
   "43c5fbd02c6f330a": "Show less",
   "43ce31475247915b": "Automatically update provider CLIs",
   "43eeee8c6cc810b8": "beta boring sidebar folder rows multiline branch pull request details",
+  "c564cf4ab6f1e931": "Session agent timeline",
+  "3e7e398c1aeacfc2": "sidebar hover card tooltip timeline runs duration model history",
   "43f1e517b0d8f644": "API base URL",
   "43f8b64a91308514": "Git URL",
   "43fcfd1dcb02d09d": "Versions",
@@ -13147,6 +13149,20 @@
   "9e74c68221906af9": "Start a supervised thread for this newly assigned issue?",
   "9e804a6f336ca577": "Approval requested",
   "9e8470dfcf1004d6": "Settle thread",
+  "dace2b6e7fe40264": ["Running ", ["duration"]],
+  "23e0bf9ccdb21980": ["Run #", ["ordinal"]],
+  "62f2e76f03eb11b1": ["Elapsed ", ["duration"]],
+  "56bb242db00016f7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Show ", ["count"], " earlier run"],
+        "other": ["Show ", ["count"], " earlier runs"]
+      }
+    ]
+  ],
+  "2b50c1b6c9e411b4": ["Showing latest ", ["count"], " of ", ["total"], " runs"],
   "9e9790c111ff47b6": "This disk image uses APFS, which cannot be previewed yet.",
   "9e9ada12d7c7276a": "Voice input is not available",
   "9eaae4f44b451990": "Samples",
