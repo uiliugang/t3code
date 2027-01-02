@@ -608,6 +608,27 @@ it.effect("lets a user take over a drained delegation but still verifies peer fo
     yield* Fiber.interrupt(follower);
     yield* budgets.record([start.report(10), start.done]);
     assert.isNull(yield* budgets.check(root, undefined, true));
+    yield* sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+       created_at, updated_at, deleted_at, payload_json)
+      VALUES (${root}, 'project:root', 'Root', 'codex', 'full-access', 'default',
+        '2026-01-01', '2026-01-01', NULL, ${JSON.stringify({ delegatedFrom })})`;
+    assert.isNull(yield* budgets.check(root, undefined, false, delegatedFrom));
+    const other = yield* budgets
+      .check(root, undefined, false, {
+        ...delegatedFrom,
+        threadId: ThreadId.make("other"),
+      })
+      .pipe(Effect.forkChild);
+    const denied = yield* budgets.waitForAdmission(root, undefined);
+    yield* budgets.waitForAdmission(root, "deny:" + denied.id).pipe(Effect.forkScoped);
+    assert.isNotNull(yield* Fiber.join(other));
+    const pending = yield* budgets
+      .begin(managed(request("before-takeover").admission))
+      .pipe(Effect.forkChild);
+    const grant = yield* budgets.waitForAdmission(root, undefined);
+    yield* budgets.waitForAdmission(root, "deny:" + grant.id).pipe(Effect.forkScoped);
+    assert.isNotNull(yield* Fiber.join(pending));
     const user = request("user");
     const peer = request("peer");
     for (const {

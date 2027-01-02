@@ -3175,6 +3175,16 @@ it.effect(
         expect(followUp.remoteChild?.threadId).toBe(delegated.remoteChild.threadId);
         yield* Deferred.succeed(thread.laterFinished, undefined);
         yield* taskResult(a, followUp.id);
+        yield* a.orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("command:thread-stop:board-owner"),
+          threadId: parentThreadId,
+          reason: "User stopped",
+        });
+        expect(yield* wake("After stop")).toMatchObject({
+          status: "failed",
+          reason: "owner_stopped",
+        });
         yield* a.budgets.change({ threadId: parentThreadId, revision: 0, action: { type: "end" } });
         expect(yield* wake("After end")).toMatchObject({
           status: "failed",

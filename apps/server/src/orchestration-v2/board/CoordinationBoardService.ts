@@ -62,6 +62,7 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as TaskBudgets from "../TaskBudgets.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
+import { followUpOwnerRun } from "../CommandPolicy.ts";
 import { DispatchModeLimit } from "../DispatchModeLimit.ts";
 import * as EventSinkV2 from "../EventSink.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
@@ -2747,25 +2748,38 @@ const make = Effect.gen(function* () {
           .check(ownerId)
           .pipe(Effect.orElseSucceed(() => "unavailable"));
         if (denied) return { status: "failed", reason: "task_budget" };
-        if (metered) {
-          // A manually added peer outside this task cannot report usage to its budget.
-          const tracked = yield* projections.getThreadRecords(ownerId, ["subagents"]).pipe(
-            Effect.map(({ subagents }) =>
-              subagents.filter(
-                ({ remoteChild }) =>
-                  remoteChild?.environmentId === wake.target_environment_id &&
-                  remoteChild.threadId === wake.target_thread_id,
-              ),
-            ),
-            Effect.orElseSucceed(() => []),
-          );
-          if (tracked.length === 0 || !remote) {
-            return { status: "failed", reason: "untracked_remote_budget" };
-          }
-          // A follower owns only its current run. Until its result is recorded,
-          // a queued second run could start without anyone answering admission.
-          if (tracked.some((task) => task.result === null)) {
-            return { status: "skipped_already_working", reason: "target_working" };
+      }
+      if (remote || metered) {
+        const owner = yield* projections
+          .getThreadRecords(ownerId, ["runs", "subagents"], {
+            runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!owner) return { status: "failed", reason: "owner_unavailable" };
+        const tracked = owner.subagents.filter(
+          ({ remoteChild }) =>
+            remoteChild?.environmentId === wake.target_environment_id &&
+            remoteChild.threadId === wake.target_thread_id,
+        );
+        // A manually added peer outside this task cannot report usage to its budget.
+        if (metered && (tracked.length === 0 || !remote)) {
+          return { status: "failed", reason: "untracked_remote_budget" };
+        }
+        // A follower owns only its current run. Until its result is recorded,
+        // a queued second run could start without anyone answering admission.
+        if (tracked.some((task) => task.result === null)) {
+          return { status: "skipped_already_working", reason: "target_working" };
+        }
+        if (tracked.length > 0) {
+          const run = followUpOwnerRun(owner.runs);
+          if (
+            !run?.rootNodeId ||
+            (yield* projections
+              .hasRunInterruptRequest(ownerId, run.id)
+              .pipe(Effect.orElseSucceed(() => true)))
+          ) {
+            return { status: "failed", reason: "owner_stopped" };
           }
         }
       }
@@ -2802,24 +2816,25 @@ const make = Effect.gen(function* () {
           Effect.timeoutOption(Duration.seconds(15)),
           // The original follower stops when its task ends. Only the board owner can
           // resume admission and usage reporting for its child, even on a sibling mention.
-          Effect.tap((result) =>
-            remote && Option.isSome(result)
-              ? remote.followUp(
-                  { thread: { threadId: ownerId } },
-                  environmentId,
-                  request,
-                  result.value,
-                )
-              : Effect.void,
-          ),
-          Effect.flatMap((result) =>
-            Option.isNone(result)
-              ? Effect.succeed<WakeResolution>({
-                  status: "blocked_offline",
-                  reason: "peer_timeout",
-                })
-              : Effect.succeed<WakeResolution>({ status: "dispatched" }),
-          ),
+          Effect.flatMap((result): Effect.Effect<WakeResolution> => {
+            if (Option.isNone(result)) {
+              return Effect.succeed({ status: "blocked_offline", reason: "peer_timeout" });
+            }
+            if (!remote) return Effect.succeed({ status: "dispatched" });
+            // A concurrent Stop can reject follow-up bookkeeping after delivery.
+            // Never offer another send for a message already accepted by the peer.
+            return remote
+              .followUp({ thread: { threadId: ownerId } }, environmentId, request, result.value)
+              .pipe(
+                Effect.match({
+                  onSuccess: (): WakeResolution => ({ status: "dispatched" }),
+                  onFailure: (): WakeResolution => ({
+                    status: "dispatched",
+                    reason: "follow_up_failed",
+                  }),
+                }),
+              );
+          }),
           Effect.catch((error) => Effect.succeed(classifyRemoteSendError(error))),
         );
     }

@@ -21494,6 +21494,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !command.scheduledTaskId &&
             !command.guestMessageId &&
             !command.notification,
+          command.type === "message.dispatch" ? command.linkedSender : undefined,
         )
         .pipe(mapDispatchError(command));
       if (blocked)
