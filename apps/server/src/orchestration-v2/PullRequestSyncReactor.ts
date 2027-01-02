@@ -453,6 +453,20 @@ function withKnownSnapshotFields(
   ) {
     next = { ...next, changedFiles: previous.changedFiles };
   }
+  // Meituan detail reads include checksState while summaries omit it; keep the known rollup
+  // while the same head is unchanged instead of oscillating between the two shapes.
+  if (
+    provider === "meituan" &&
+    fields.checksState === undefined &&
+    previous !== null &&
+    previous.checksState !== undefined &&
+    previous.state === fields.state &&
+    previous.headSha !== undefined &&
+    previous.headSha === fields.headSha &&
+    previous.updatedAt === fields.updatedAt
+  ) {
+    next = { ...next, checksState: previous.checksState };
+  }
   return next;
 }
 
@@ -608,6 +622,64 @@ export const make = Effect.gen(function* () {
   const pendingUnsynced = new Set<string>();
   // Observed states from reader/lookup streams skip forced host reads when snapshots already match.
   const pendingStateChanges = new Map<string, Map<string, ObservedPullRequestState>>();
+  const OBSERVED_DETAIL_SUMMARY_CAPACITY = 256;
+  type ObservedDetailSummary = PullRequestService.PullRequestObservedSummary;
+  // Detail summaries the watch reactor read on hosts without native stacks, so a sweep can reuse
+  // them instead of asking for the same pull request again.
+  const observedDetailSummaries = new Map<string, ObservedDetailSummary>();
+  const observedDetailKeyOf = (observed: {
+    readonly host: string;
+    readonly target?: ObservedDetailSummary["target"];
+    readonly repository: string;
+    readonly number: number;
+    readonly credentialFingerprint?: string;
+    readonly summary: PullRequestSummary;
+  }) =>
+    `${
+      observed.credentialFingerprint === undefined
+        ? observed.summary.projectId
+        : `cred:${observed.credentialFingerprint}`
+    }\0${threadPullRequestKeyOf(observed)}`;
+  const recordObservedDetailSummary = (observed: ObservedDetailSummary) => {
+    const observedAt = observed.summary.observedAt;
+    if (observedAt === undefined) return;
+    const key = observedDetailKeyOf(observed);
+    const existing = observedDetailSummaries.get(key);
+    if (
+      existing !== undefined &&
+      existing.summary.observedAt !== undefined &&
+      observedAt <= existing.summary.observedAt
+    ) {
+      return;
+    }
+    observedDetailSummaries.delete(key);
+    if (observedDetailSummaries.size >= OBSERVED_DETAIL_SUMMARY_CAPACITY) {
+      const oldest = observedDetailSummaries.keys().next().value;
+      if (oldest !== undefined) observedDetailSummaries.delete(oldest);
+    }
+    observedDetailSummaries.set(key, observed);
+  };
+  const forgetObservedDetailSummariesFor = (key: ThreadPullRequestKey) => {
+    for (const [storedKey, observed] of observedDetailSummaries) {
+      if (threadPullRequestKeysEqual(observed, key)) observedDetailSummaries.delete(storedKey);
+    }
+  };
+  const observedDetailGroupKeysOf = (groupKey: string, exactKey: string, untargetedKey: string) => {
+    const scope = groupKey.slice(0, groupKey.length - exactKey.length - 1);
+    return untargetedKey === exactKey
+      ? [`${scope}\0${exactKey}`]
+      : [`${scope}\0${exactKey}`, `${scope}\0${untargetedKey}`];
+  };
+  const takeObservedDetailSummary = (groupKey: string, exactKey: string, untargetedKey: string) => {
+    for (const candidate of observedDetailGroupKeysOf(groupKey, exactKey, untargetedKey)) {
+      const observed = observedDetailSummaries.get(candidate);
+      if (observed !== undefined) {
+        observedDetailSummaries.delete(candidate);
+        return observed;
+      }
+    }
+    return undefined;
+  };
   // PR keys wait in `pendingRequests` for one queued sweep, so a burst of links (an agent
   // linking dozens of pull requests) is read together and shares the summary batches.
   let requestedSweepQueued = false;
@@ -1102,6 +1174,73 @@ export const make = Effect.gen(function* () {
       }
     }, Effect.withSpan("PullRequestSyncReactor.syncGroup"));
 
+    const applyObservedDetailSummary = Effect.fnUntraced(function* (
+      key: string,
+      entries: ReadonlyArray<LinkEntry>,
+      info: SyncGroupInfo,
+      observed: ObservedDetailSummary,
+    ) {
+      const { summary } = observed;
+      const observedAt = summary.observedAt;
+      if (observedAt === undefined) return;
+      if (observedAt <= (lastObservedAt.get(key) ?? Number.NEGATIVE_INFINITY)) return;
+      if (
+        summary.provider === "github" &&
+        summary.state === "open" &&
+        summary.mergeability === "unknown"
+      ) {
+        return;
+      }
+      const fields = snapshotFieldsOf(summary);
+      const matches = entries.every(
+        (entry) =>
+          hostUrlFor(entry.link, summary) === null &&
+          entry.link.snapshot !== null &&
+          snapshotFieldsEqual(
+            entry.link.snapshot,
+            withKnownSnapshotFields(entry.link.snapshot, fields, summary.provider),
+          ),
+      );
+      if (matches) {
+        lastSyncedAt.set(key, Math.max(lastSyncedAt.get(key) ?? 0, observedAt));
+        lastObservedAt.set(key, observedAt);
+        failedReads.delete(key);
+        missing.delete(key);
+        unchangedReads.set(key, Math.min((unchangedReads.get(key) ?? 0) + 1, 64));
+        return;
+      }
+      let allSynced = true;
+      yield* Effect.forEach(
+        entries,
+        (entry) =>
+          syncEntry(entry, fields, null, summary).pipe(
+            persistence.withPermits(1),
+            Effect.catchCause((cause) => {
+              if (!Cause.hasInterruptsOnly(cause)) {
+                allSynced = false;
+                retryStacks.add(key);
+              }
+              return logSkipped("pull request sync skipped", { threadId: entry.thread.id, key })(
+                cause,
+              );
+            }),
+          ),
+        { discard: true },
+      );
+      if (!allSynced) return;
+      lastSyncedAt.set(key, Math.max(lastSyncedAt.get(key) ?? 0, observedAt));
+      lastObservedAt.set(key, observedAt);
+      failedReads.delete(key);
+      missing.delete(key);
+      unchangedReads.delete(key);
+      if (summary.state === "open") {
+        const ref = { ...referenceOf(entries[0]!), projectId: info.canonicalProjectId };
+        yield* pullRequests
+          .maybeAutoAssignDefaultReviewers({ reference: ref, summary })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
+    });
+
     const skips = new Map<string, { count: number; readonly key: string }>();
     const readGroup = (key: string, entries: ReadonlyArray<LinkEntry>, pauseKey: string) =>
       syncGroup(key, entries, groupInfo.get(key)!).pipe(
@@ -1187,6 +1326,35 @@ export const make = Effect.gen(function* () {
             : Effect.void,
         ),
       );
+    if (scope === "all" && observedDetailSummaries.size > 0) {
+      const liveObservedKeys = new Set<string>();
+      const observedCandidates = new Map<
+        string,
+        { readonly exactKey: string; readonly untargetedKey: string }
+      >();
+      for (const [key, entries] of groups) {
+        const link = normalizeThreadPullRequestKey(entries[0]!.link);
+        const exactKey = threadPullRequestKeyOf(link);
+        const untargetedKey = threadPullRequestKeyOf({ ...link, target: undefined });
+        for (const candidate of observedDetailGroupKeysOf(key, exactKey, untargetedKey)) {
+          liveObservedKeys.add(candidate);
+        }
+        observedCandidates.set(key, { exactKey, untargetedKey });
+      }
+      for (const storedKey of observedDetailSummaries.keys()) {
+        if (!liveObservedKeys.has(storedKey)) observedDetailSummaries.delete(storedKey);
+      }
+      for (const [key, entries] of groups) {
+        const { exactKey, untargetedKey } = observedCandidates.get(key)!;
+        if (requested.has(key) || retryStacks.has(key)) {
+          forgetObservedDetailSummariesFor(normalizeThreadPullRequestKey(entries[0]!.link));
+          continue;
+        }
+        const observed = takeObservedDetailSummary(key, exactKey, untargetedKey);
+        if (observed === undefined) continue;
+        yield* applyObservedDetailSummary(key, entries, groupInfo.get(key)!, observed);
+      }
+    }
     const groupsByHost = Map.groupBy(
       Array.from(groups).filter(([key]) => scope === "all" || requested.has(key)),
       ([key]) => groupInfo.get(key)!.pauseKey,
@@ -1358,6 +1526,16 @@ export const make = Effect.gen(function* () {
         Effect.catchCause(logSkipped("pull request state change stream failed", {})),
       ),
     );
+    if (pullRequests.subscribeObservedSummaries !== undefined) {
+      yield* forkParked(
+        Effect.gen(function* () {
+          const observedSummaries = yield* pullRequests.subscribeObservedSummaries;
+          yield* Stream.runForEach(observedSummaries, (observed) =>
+            Effect.sync(() => recordObservedDetailSummary(observed)),
+          );
+        }).pipe(Effect.catchCause(logSkipped("pull request observed summary stream failed", {}))),
+      );
+    }
     yield* forkParked(
       Stream.runForEach(events, (event) => {
         switch (event.type) {
@@ -1428,6 +1606,7 @@ export const make = Effect.gen(function* () {
   const requestSync: PullRequestSyncReactor["Service"]["requestSync"] = (key) =>
     Effect.suspend(() => {
       const requestKey = threadPullRequestKeyOf(key);
+      forgetObservedDetailSummariesFor(key);
       pendingRequests.add(requestKey);
       pendingUnsynced.delete(requestKey);
       pendingStateChanges.delete(requestKey);

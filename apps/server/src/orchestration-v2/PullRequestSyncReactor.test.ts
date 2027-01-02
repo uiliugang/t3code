@@ -171,6 +171,26 @@ function makeSummary(
   };
 }
 
+const githubTarget = {
+  provider: SourceControlProviderKind.make("github"),
+  origin: "https://github.com",
+} as const;
+
+function observedSummaryEvent(
+  key: Pick<ThreadPullRequestLink, "host" | "target" | "repository" | "number">,
+  summary: PullRequestSummary,
+  credentialFingerprint: string,
+): PullRequestService.PullRequestObservedSummary {
+  return {
+    host: key.host,
+    ...(key.target === undefined ? {} : { target: key.target }),
+    repository: key.repository,
+    number: key.number,
+    credentialFingerprint,
+    summary,
+  };
+}
+
 interface HarnessOptions {
   readonly invalidate?: PullRequestService.PullRequestService["Service"]["invalidate"];
   readonly batchesReads?: (input: PullRequestRef) => boolean;
@@ -236,6 +256,8 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
   const stackCalls = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
   const stateChanges = yield* Queue.unbounded<PullRequestService.PullRequestStateChange>();
+  const observedSummaryEvents =
+    yield* Queue.unbounded<PullRequestService.PullRequestObservedSummary>();
 
   const summary: PullRequestService.PullRequestService["Service"]["summary"] = (
     input,
@@ -324,6 +346,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
         ? {}
         : { syncGroupIdentity: options.syncGroupIdentity }),
       subscribeStateChanges: Effect.succeed(Stream.fromQueue(stateChanges)),
+      subscribeObservedSummaries: Effect.succeed(Stream.fromQueue(observedSummaryEvents)),
     }),
     gitManagerTestLayer(),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
@@ -346,6 +369,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
     stackCalls,
     domainEvents,
     stateChanges,
+    observedSummaryEvents,
     layer: seededReactor,
   };
 });
@@ -1952,6 +1976,280 @@ describe("PullRequestSyncReactor", () => {
         assert.strictEqual(commands[0]?.snapshot.changedFiles, undefined);
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+
+  it.effect(
+    "reuses a newer observed detail summary on a matching sweep without asking for a summary",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const base = Date.parse(NOW);
+        const credentialFingerprint = "detail-credential";
+        const link = makeLink(42, { updatedAt: NOW });
+        const fixture = yield* makeHarness({
+          threads: [makeThread("active", { pullRequests: [link] })],
+          syncGroupIdentity: () =>
+            Effect.succeed({
+              credentialFingerprint,
+              pauseKey: "detail-pause",
+              canonicalProjectId: PROJECT_ID,
+            }),
+          summary: (input) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.map((nowMs) => makeSummary(input, { updatedAt: NOW, observedAt: nowMs })),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+
+          yield* Queue.offer(
+            fixture.observedSummaryEvents,
+            observedSummaryEvent(
+              { ...link, target: githubTarget },
+              makeSummary(
+                { projectId: PROJECT_ID, repository: "owner/repository", number: 42 },
+                { updatedAt: NOW, observedAt: base + 60_000 },
+              ),
+              credentialFingerprint,
+            ),
+          );
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+          assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 0);
+
+          // The observed reading advances the cadence clock: 5m from t=60s, not 2m from t=0.
+          yield* sweepFor(fixture, reactor, 4);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect("syncs a changed observed detail summary without asking for a summary", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const base = Date.parse(NOW);
+      const credentialFingerprint = "detail-credential";
+      const link = makeLink(42, { updatedAt: NOW });
+      let assigned: ReadonlyArray<string> = [];
+      const fixture = yield* makeHarness({
+        threads: [makeThread("active", { pullRequests: [link] })],
+        syncGroupIdentity: () =>
+          Effect.succeed({
+            credentialFingerprint,
+            pauseKey: "detail-pause",
+            canonicalProjectId: PROJECT_ID,
+          }),
+        summary: (input) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.map((nowMs) => makeSummary(input, { updatedAt: NOW, observedAt: nowMs })),
+          ),
+        maybeAutoAssignDefaultReviewers: ({ summary }) =>
+          Effect.sync(() => {
+            if (summary !== undefined) assigned = [...assigned, summary.title];
+            return false;
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+        assigned = [];
+
+        yield* Queue.offer(
+          fixture.observedSummaryEvents,
+          observedSummaryEvent(
+            { ...link, target: githubTarget },
+            makeSummary(
+              { projectId: PROJECT_ID, repository: "owner/repository", number: 42 },
+              {
+                title: "Renamed in detail",
+                updatedAt: NOW,
+                observedAt: base + 60_000,
+              },
+            ),
+            credentialFingerprint,
+          ),
+        );
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+        const commands = yield* Ref.get(fixture.syncCommands);
+        assert.strictEqual(commands.length, 1);
+        assert.strictEqual(commands[0]?.snapshot.title, "Renamed in detail");
+        assert.deepStrictEqual(assigned, ["Renamed in detail"]);
+        assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 0);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("does not let an observed detail summary swallow an explicit requestSync", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const base = Date.parse(NOW);
+      const credentialFingerprint = "detail-credential";
+      const link = makeLink(42, { updatedAt: NOW });
+      let title = "Pull request";
+      const fixture = yield* makeHarness({
+        threads: [makeThread("active", { pullRequests: [link] })],
+        syncGroupIdentity: () =>
+          Effect.succeed({
+            credentialFingerprint,
+            pauseKey: "detail-pause",
+            canonicalProjectId: PROJECT_ID,
+          }),
+        summary: (input) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.map((nowMs) => makeSummary(input, { title, updatedAt: NOW, observedAt: nowMs })),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+
+        yield* Queue.offer(
+          fixture.observedSummaryEvents,
+          observedSummaryEvent(
+            { ...link, target: githubTarget },
+            makeSummary(
+              { projectId: PROJECT_ID, repository: "owner/repository", number: 42 },
+              {
+                title: "Stale detail",
+                updatedAt: NOW,
+                observedAt: base + 60_000,
+              },
+            ),
+            credentialFingerprint,
+          ),
+        );
+        yield* Effect.yieldNow;
+        title = "Host answer";
+        yield* reactor.requestSync({
+          host: "github.com",
+          repository: "owner/repository",
+          number: 42,
+        });
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        let commands = yield* Ref.get(fixture.syncCommands);
+        assert.strictEqual(commands.length, 1);
+        assert.strictEqual(commands[0]?.snapshot.title, "Host answer");
+
+        // A later periodic sweep must not apply the observed reading the request superseded.
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+        commands = yield* Ref.get(fixture.syncCommands);
+        assert.strictEqual(commands.length, 1);
+        assert.strictEqual(commands[0]?.snapshot.title, "Host answer");
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect(
+    "keeps a Meituan snapshot's checksState between detail and summaries for an unchanged head",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const base = Date.parse(NOW);
+        const kind = SourceControlProviderKind.make("meituan");
+        const meituan = {
+          host: "git.sankuai.com",
+          target: { provider: kind, origin: "https://git.sankuai.com" },
+          url: "https://dev.sankuai.com/code/repo-detail/SA/Web/pr/42/overview",
+        } as const;
+        const credentialFingerprint = "meituan-credential";
+        const headSha = yield* Ref.make("aaaaaaaaaa");
+        const fixture = yield* makeHarness({
+          threads: [
+            makeThread("meituan", {
+              pullRequests: [
+                makeLink(
+                  42,
+                  {
+                    mergeability: "unknown",
+                    headSha: "aaaaaaaaaa",
+                    checksState: "pending",
+                    updatedAt: NOW,
+                  },
+                  meituan,
+                ),
+              ],
+            }),
+          ],
+          syncGroupIdentity: () =>
+            Effect.succeed({
+              credentialFingerprint,
+              pauseKey: "meituan-pause",
+              canonicalProjectId: PROJECT_ID,
+            }),
+          summary: (input) =>
+            Ref.get(headSha).pipe(
+              Effect.map((sha) =>
+                makeSummary(input, {
+                  provider: kind,
+                  mergeability: "unknown",
+                  url: meituan.url,
+                  headSha: sha,
+                  updatedAt: NOW,
+                }),
+              ),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+          assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 0);
+
+          // A detail read published the checks rollup; the snapshot adopts it.
+          yield* Queue.offer(
+            fixture.observedSummaryEvents,
+            observedSummaryEvent(
+              { ...meituan, repository: "owner/repository", number: 42 },
+              makeSummary(
+                { projectId: PROJECT_ID, repository: "owner/repository", number: 42 },
+                {
+                  provider: kind,
+                  mergeability: "unknown",
+                  url: meituan.url,
+                  headSha: "aaaaaaaaaa",
+                  checksState: "passing",
+                  updatedAt: NOW,
+                  observedAt: base + 60_000,
+                },
+              ),
+              credentialFingerprint,
+            ),
+          );
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          let commands = yield* Ref.get(fixture.syncCommands);
+          assert.strictEqual(commands.length, 1);
+          assert.strictEqual(commands[0]?.snapshot.checksState, "passing");
+
+          // The next summary omits checksState; the snapshot keeps it instead of oscillating.
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+          assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 0);
+          assert.strictEqual((yield* Ref.get(fixture.syncCommands)).length, 1);
+
+          // A new head clears the rollup that belonged to the old one.
+          yield* Ref.set(headSha, "bbbbbbbbbb");
+          yield* sweepFor(fixture, reactor, 2);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+          commands = yield* Ref.get(fixture.syncCommands);
+          assert.strictEqual(commands.length, 2);
+          assert.strictEqual(commands[1]?.snapshot.headSha, "bbbbbbbbbb");
+          assert.strictEqual(commands[1]?.snapshot.checksState, undefined);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
   );
 
   it.effect("reads a pull request once across projects sharing a credential fingerprint", () =>
