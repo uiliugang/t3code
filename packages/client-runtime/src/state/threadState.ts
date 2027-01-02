@@ -1,4 +1,5 @@
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { botMentionReceiptMessageId } from "@t3tools/shared/botMention";
 import * as Option from "effect/Option";
 
 import { EMPTY_THREAD_HISTORY_META, type ThreadHistoryMeta } from "./threadHistoryMerge.ts";
@@ -60,8 +61,22 @@ export function threadHasCaughtUpTo(
   thread: {
     readonly sequence: number;
     readonly messages: ReadonlyArray<{ readonly id: string }> | undefined;
+    readonly visibleTurnItems?:
+      | ReadonlyArray<{
+          readonly item: {
+            readonly id: string;
+            readonly type: string;
+            readonly botMentionReceipt?: unknown;
+          };
+        }>
+      | undefined;
   },
 ): boolean {
   if (write.sequence !== undefined && thread.sequence >= write.sequence) return true;
-  return thread.messages?.some((entry) => entry.id === write.messageId) ?? false;
+  if (thread.messages?.some((entry) => entry.id === write.messageId)) return true;
+  return (
+    thread.visibleTurnItems?.some(
+      ({ item }) => botMentionReceiptMessageId(item) === write.messageId,
+    ) ?? false
+  );
 }

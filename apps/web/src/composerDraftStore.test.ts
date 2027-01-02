@@ -1810,10 +1810,18 @@ describe("composerDraftStore draft promotion", () => {
     expect(
       resolveDraftPromotionNavigationTarget({
         serverThreadRef: threadRef,
-        serverThread: { latestRun: null, latestUserMessageAt: null },
+        serverThread: { latestRun: null, latestUserMessageAt: null, itemCount: 0 },
         backgroundSubmissionPending: false,
       }),
     ).toBeNull();
+    // A leading Bot mention commits a system_notice receipt without a run or user message.
+    expect(
+      resolveDraftPromotionNavigationTarget({
+        serverThreadRef: threadRef,
+        serverThread: { latestRun: null, latestUserMessageAt: null, itemCount: 1 },
+        backgroundSubmissionPending: false,
+      }),
+    ).toBe(threadRef);
     const persisted = { latestRun: preparingRun, latestUserMessageAt: "2026-03-29T00:00:00.000Z" };
     expect(
       resolveDraftPromotionNavigationTarget({

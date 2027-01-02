@@ -1,7 +1,7 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
-import { parseBotMentionReceiptMessageId } from "@t3tools/shared/botMention";
+import { botMentionReceiptMessageId } from "@t3tools/shared/botMention";
 import { msg, plural, part, mSource, getMessages } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import {
@@ -1350,8 +1350,7 @@ export function deriveBotMentionReceiptMessageIds(
 ): ReadonlySet<ChatMessage["id"]> {
   return new Set(
     visibleTurnItems.flatMap((row) => {
-      if (row.item.type !== "system_notice" || row.item.botMentionReceipt === undefined) return [];
-      const messageId = parseBotMentionReceiptMessageId(row.item.id);
+      const messageId = botMentionReceiptMessageId(row.item);
       return messageId === null ? [] : [MessageId.make(messageId)];
     }),
   );
@@ -1361,13 +1360,15 @@ export function deriveBotMentionReceiptMessageIds(
  * visible. A leading Bot mention is committed as a receipt notice instead of a user message. */
 export function deriveCommittedServerUserMessageIds(
   visibleTurnItems: ReadonlyArray<ThreadStructureRow>,
+  botMentionReceiptMessageIds?: ReadonlySet<ChatMessage["id"]>,
 ): ReadonlySet<ChatMessage["id"]> {
   const committed = new Set<ChatMessage["id"]>(
     visibleTurnItems.flatMap((row) =>
       row.item.type === "user_message" ? [row.item.messageId] : [],
     ),
   );
-  for (const messageId of deriveBotMentionReceiptMessageIds(visibleTurnItems)) {
+  for (const messageId of botMentionReceiptMessageIds ??
+    deriveBotMentionReceiptMessageIds(visibleTurnItems)) {
     committed.add(messageId);
   }
   return committed;

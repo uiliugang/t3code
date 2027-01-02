@@ -2,9 +2,13 @@ import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
 import {
   CommandId,
+  MessageId,
   OrchestrationV2DispatchCommandError,
   RunId,
   SKILL_REQUIRES_NEW_TURN_CODE,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TurnItemId,
 } from "@t3tools/contracts";
 
 import * as Cause from "effect/Cause";
@@ -307,4 +311,77 @@ it("shows a queued code fragment with its first line's indentation", async () =>
   const bubble = page.getByText("retries: 3", { exact: false });
   await expect.element(bubble).toBeVisible();
   expect(bubble.element().textContent).toBe(fragment);
+});
+
+it("drops an optimistic queued message once its Bot mention receipt is projected", async () => {
+  setup();
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [],
+  };
+  const messageId = MessageId.make("message:bot-mention-queued");
+  const now = DateTime.makeUnsafe("2027-01-02T14:36:15.934Z");
+  const base = makeThreadProjectionFixture();
+  const receiptItemId = TurnItemId.make(`turn-item:bot-mention:${messageId}`);
+  const registry = AtomRegistry.make();
+  registry.set(
+    state.threadState,
+    AsyncResult.success<EnvironmentThreadState>({
+      ...EMPTY_ENVIRONMENT_THREAD_STATE,
+      data: Option.some({
+        ...base,
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: base.thread.id,
+            sourceItemId: receiptItemId,
+            item: {
+              id: receiptItemId,
+              threadId: base.thread.id,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 100,
+              status: "completed",
+              title: "Sent to 哈基米",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice",
+              level: "info",
+              message: "Sent to 哈基米",
+              botMentionReceipt: {
+                botName: TrimmedNonEmptyString.make("哈基米"),
+                botThreadId: ThreadId.make("bot:1"),
+                excerpt: "记录 todo",
+              },
+            },
+          },
+        ],
+      }),
+    }),
+  );
+
+  await using screen = await renderUi(
+    <RegistryContext.Provider value={registry}>
+      <QueuedRunsControl
+        {...baseProps}
+        optimisticMessages={[
+          {
+            id: messageId,
+            inputIntent: "queued_turn",
+            text: "@哈基米 记录 todo",
+          },
+        ]}
+      />
+    </RegistryContext.Provider>,
+  );
+
+  expect(screen.container.querySelector('[data-thread-queue="true"]')).toBeNull();
+  expect(screen.container.textContent).not.toContain("Saving");
 });

@@ -23,7 +23,7 @@ import {
   type ChatAttachment as ContractChatAttachment,
   type EnvironmentId,
   type KeybindingShortcut,
-  type MessageId,
+  MessageId,
   type RunId,
   type ScopedThreadRef,
   type ThreadId,
@@ -61,6 +61,7 @@ import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from ".
 import { cn } from "~/lib/utils";
 import { markdownProseDirection } from "~/textDirection";
 import { trimMessageText } from "@t3tools/shared/model";
+import { botMentionReceiptMessageId } from "@t3tools/shared/botMention";
 import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { Button, InlineButton } from "../ui/button";
 import { Kbd, KbdGroup } from "../ui/kbd";
@@ -143,7 +144,12 @@ export function QueuedRunsControl({
   const queueListId = useId();
   const [busyRunId, setBusyRunId] = useAtom(queueBusyRunAtom(scopedThreadKey(props)));
   // Run-only acknowledgements can resurrect pending rows after cancellation or startup.
+  // Leading Bot mentions commit a system_notice receipt without a server user message.
   const acknowledgedMessageIds = new Set((projection?.messages ?? []).map((message) => message.id));
+  for (const row of projection?.visibleTurnItems ?? []) {
+    const receiptMessageId = botMentionReceiptMessageId(row.item);
+    if (receiptMessageId !== null) acknowledgedMessageIds.add(MessageId.make(receiptMessageId));
+  }
   const queuedImageAttachmentResources = queuedImageResources(projection);
   const queuedImageAttachmentUrls = useAssetUrls(
     props.environmentId,

@@ -23,11 +23,14 @@ function isEchoedInMountedThread(message: AcknowledgedThreadMessage): boolean {
   const loaded: Option.Option<Atom.Type<typeof stateAtom>> = node.valueOption();
   return Option.match(loaded, {
     onNone: () => false,
-    onSome: (thread) =>
-      threadHasCaughtUpTo(message, {
+    onSome: (thread) => {
+      const data = Option.getOrUndefined(thread.data);
+      return threadHasCaughtUpTo(message, {
         sequence: thread.sequence,
-        messages: Option.getOrUndefined(thread.data)?.messages,
-      }),
+        messages: data?.messages,
+        visibleTurnItems: data?.visibleTurnItems,
+      });
+    },
   });
 }
 

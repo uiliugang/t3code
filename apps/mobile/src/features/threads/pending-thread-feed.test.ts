@@ -6,8 +6,10 @@ import {
   ProjectId,
   RunId,
   ThreadId,
+  TrimmedNonEmptyString,
   TurnItemId,
 } from "@t3tools/contracts";
+import { buildThreadFeed } from "@t3tools/client-runtime/work-log/thread-feed";
 import * as DateTime from "effect/DateTime";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
@@ -206,5 +208,54 @@ describe("pending timeline messages", () => {
     expect(appendPendingThreadMessages([], [], shown).map((entry) => entry.id)).toEqual([
       "waiting",
     ]);
+  });
+
+  it("drops a pending or acknowledged message once a Bot mention receipt arrives", () => {
+    const mentioned = pending("bot-mention-1");
+    const now = DateTime.makeUnsafe("2027-01-02T14:36:15.934Z");
+    const receiptItemId = TurnItemId.make(`turn-item:bot-mention:${mentioned.messageId}`);
+    const receiptRow = {
+      position: 0,
+      visibility: "local" as const,
+      sourceThreadId: mentioned.threadId,
+      sourceItemId: receiptItemId,
+      item: {
+        id: receiptItemId,
+        threadId: mentioned.threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed" as const,
+        title: "Sent to Bot",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "system_notice" as const,
+        level: "info" as const,
+        message: "Sent to Bot",
+        botMentionReceipt: {
+          botName: TrimmedNonEmptyString.make("Bot"),
+          botThreadId: ThreadId.make("bot:1"),
+          excerpt: "record todo",
+        },
+      },
+    };
+
+    expect(
+      selectPendingAcknowledgedMessages([mentioned], {
+        threadKey: "env:thread",
+        queuedMessages: [],
+        sequence: 0,
+        projectedMessages: [],
+        visibleTurnItems: [receiptRow],
+      }),
+    ).toEqual([]);
+
+    const feed = buildThreadFeed([receiptRow]);
+    expect(appendPendingThreadMessages(feed, feed, [mentioned])).toEqual(feed);
   });
 });

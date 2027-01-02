@@ -17,6 +17,7 @@ interface AttachmentPreviewHandoffInput {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly serverVisibleTurnItems: ReturnType<typeof useQuietThreadVisibleTurnItems>;
+  readonly botMentionReceiptMessageIds?: ReadonlySet<MessageId> | undefined;
   /** Blob preview slots of acknowledged messages, by message id; they stand in for the server's copy. */
   readonly handoff: OptimisticUserMessages["handoff"];
   readonly blobPreviews: OptimisticBlobPreviews;
@@ -47,7 +48,8 @@ export function useAttachmentPreviewHandoff(input: AttachmentPreviewHandoffInput
   const receiptReplacedHandoffsKey = JSON.stringify(
     findReceiptReplacedHandoffs(
       handoffByMessageId,
-      deriveBotMentionReceiptMessageIds(serverVisibleTurnItems),
+      input.botMentionReceiptMessageIds ??
+        deriveBotMentionReceiptMessageIds(serverVisibleTurnItems),
     ),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revokes optimistic blob preview URLs replaced by a Bot mention receipt that has no server user_message

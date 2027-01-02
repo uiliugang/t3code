@@ -1,3 +1,4 @@
+import { botMentionReceiptMessageId } from "@t3tools/shared/botMention";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -312,8 +313,15 @@ export function useThreadComposerState(input: {
     pruneCaughtUpAcknowledgedThreadMessages(selectedThreadKey, {
       sequence: selectedThreadSequence,
       messages: selectedThreadMessages,
+      visibleTurnItems: selectedThreadVisibleTurnItems,
     });
-  }, [acknowledgedMessages, selectedThreadKey, selectedThreadSequence, selectedThreadMessages]);
+  }, [
+    acknowledgedMessages,
+    selectedThreadKey,
+    selectedThreadSequence,
+    selectedThreadMessages,
+    selectedThreadVisibleTurnItems,
+  ]);
   // A thread whose creation has not delivered its turn yet: the prompt only
   // exists in the outbox, so it is appended to whatever the server has. The
   // detail is usually present but empty during a worktree checkout, so this
@@ -325,11 +333,17 @@ export function useThreadComposerState(input: {
     queuedMessages: selectedThreadQueuedMessages,
     sequence: selectedThreadSequence,
     projectedMessages: selectedThreadMessages,
+    visibleTurnItems: selectedThreadVisibleTurnItems,
   });
   const selectedThreadFeed = (() => {
-    const pendingCreation =
+    const pendingCreationCommitted =
       pendingCreationMessage !== null &&
-      !selectedThreadMessages?.some((message) => message.id === pendingCreationMessage.messageId)
+      (selectedThreadMessages?.some((message) => message.id === pendingCreationMessage.messageId) ||
+        selectedThreadVisibleTurnItems.some(
+          ({ item }) => botMentionReceiptMessageId(item) === pendingCreationMessage.messageId,
+        ));
+    const pendingCreation =
+      pendingCreationMessage !== null && !pendingCreationCommitted
         ? [pendingThreadCreationMessage(pendingCreationMessage)]
         : [];
     const feed = buildThreadFeed(selectedThreadVisibleTurnItems, {

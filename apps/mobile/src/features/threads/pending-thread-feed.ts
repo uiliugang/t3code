@@ -16,6 +16,7 @@ function isAsyncFeedMessage(message: ThreadFeedMessage): boolean {
     message.projectedItem.item.delivery === "async"
   );
 }
+import { botMentionReceiptMessageId } from "@t3tools/shared/botMention";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
@@ -53,6 +54,7 @@ export function selectPendingAcknowledgedMessages(
     readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
     readonly sequence: number;
     readonly projectedMessages: ReadonlyArray<{ readonly id: string }> | undefined;
+    readonly visibleTurnItems?: Parameters<typeof threadHasCaughtUpTo>[1]["visibleTurnItems"];
   },
 ): ReadonlyArray<AcknowledgedThreadMessage> {
   return acknowledged.filter(
@@ -62,6 +64,7 @@ export function selectPendingAcknowledgedMessages(
       !threadHasCaughtUpTo(message, {
         sequence: thread.sequence,
         messages: thread.projectedMessages,
+        visibleTurnItems: thread.visibleTurnItems,
       }),
   );
 }
@@ -178,7 +181,14 @@ export function appendPendingThreadMessages(
 ): ReadonlyArray<PendingThreadFeedEntry> {
   if (queuedMessages.length === 0) return presentedFeed;
   const deliveredIds = new Set(
-    feed.flatMap((entry) => (entry.type === "message" ? [entry.message.id] : [])),
+    feed.flatMap((entry) => {
+      if (entry.type === "message") return [entry.message.id];
+      if (entry.type !== "activity-group") return [];
+      return entry.activities.flatMap((activity) => {
+        const receiptMessageId = botMentionReceiptMessageId(activity.projectedItem.item);
+        return receiptMessageId === null ? [] : [receiptMessageId];
+      });
+    }),
   );
   return [
     ...presentedFeed.map((entry): PendingThreadFeedEntry => {
