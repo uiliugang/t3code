@@ -6941,7 +6941,21 @@ const zhCN: Readonly<Record<string, string>> = {
   "Auto-merge & settle on pass": "CI 通过后自动合并并结束",
   "#{number} will merge and settle when checks pass": "#{number} 将在 CI 通过后自动合并并结束对话",
   "Merged #{number} and settled": "已合并 #{number} 并结束对话",
+  "Merged #{number}; will settle when turn ends": "已合并 #{number}，当前回合结束后将自动结束对话",
+  "Merged #{number}; thread left open": "已合并 #{number}，对话保持打开",
   "#{number} is already merged; thread settled": "#{number} 已合并，对话已结束",
+  "#{number} is already merged; will settle when turn ends":
+    "#{number} 已合并，当前回合结束后将自动结束对话",
+  "#{number} is already merged; thread left open": "#{number} 已合并，对话保持打开",
+  "Answer the pending approval or question before settling.":
+    "结束对话前请先处理待审批或待回复的问题。",
+  "The thread is still running. Stop it or wait for it to finish before settling.":
+    "对话仍在运行中，请等待完成或停止后再结束对话。",
+  "Send or remove the queued message before settling.": "结束对话前请先发送或移除排队中的消息。",
+  "Wait for background agents or commands to finish before settling.":
+    "结束对话前请先等待后台任务或命令完成。",
+  "Could not settle the thread automatically. You can settle it manually.":
+    "未能自动结束对话，可稍后手动结束。",
   "Auto-merge cancelled": "已取消自动合并并结束",
   "Auto-merge cancelled for #{number}": "已取消 #{number} 的自动合并并结束",
   "Could not cancel auto-merge": "无法取消自动合并并结束",

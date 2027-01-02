@@ -596,7 +596,7 @@ const layerPullRequestService = PullRequestService.layer.pipe(
 );
 
 const layerPullRequestWatchService = PullRequestWatchService.layer.pipe(
-  Layer.provide(layerPullRequestService),
+  Layer.provide(Layer.merge(layerPullRequestService, ProjectionStoreV2.layer)),
 );
 
 // Both read the one registry, so a standalone tracker connected in Settings is the same

@@ -117,11 +117,31 @@ export const ThreadPullRequestWatchAutoMerge = Schema.Struct({
 });
 export type ThreadPullRequestWatchAutoMerge = typeof ThreadPullRequestWatchAutoMerge.Type;
 
+export const PullRequestAutoMergeSettlementStatus = Schema.Literals([
+  "settled",
+  "deferred",
+  "skipped",
+]);
+export type PullRequestAutoMergeSettlementStatus = typeof PullRequestAutoMergeSettlementStatus.Type;
+
+export const PullRequestAutoMergeSettlementSkipReason = Schema.Literals([
+  "waiting-on-user",
+  "running",
+  "queued-message",
+  "background-work",
+  "unknown",
+]);
+export type PullRequestAutoMergeSettlementSkipReason =
+  typeof PullRequestAutoMergeSettlementSkipReason.Type;
+
 export const ThreadPullRequestAutoMergeOutcome = Schema.Struct({
   status: Schema.Literals(["merged", "cancelled"]),
   at: IsoDateTime,
   reason: Schema.optional(PullRequestAutoMergeStopReason),
   detail: Schema.optional(TrimmedNonEmptyString),
+  /** How thread settlement completed after merge; omitted when settled immediately. */
+  settlement: Schema.optional(PullRequestAutoMergeSettlementStatus),
+  settlementReason: Schema.optional(PullRequestAutoMergeSettlementSkipReason),
 });
 export type ThreadPullRequestAutoMergeOutcome = typeof ThreadPullRequestAutoMergeOutcome.Type;
 
@@ -145,6 +165,9 @@ export const PullRequestAutoMergeSettleResult = Schema.Struct({
   number: PositiveInt,
   url: TrimmedNonEmptyString,
   mergeMethod: Schema.optional(PullRequestMergeMethod),
+  /** How thread settlement completed after merge; omitted when settled immediately or not applicable. */
+  settlement: Schema.optional(PullRequestAutoMergeSettlementStatus),
+  settlementReason: Schema.optional(PullRequestAutoMergeSettlementSkipReason),
 });
 export type PullRequestAutoMergeSettleResult = typeof PullRequestAutoMergeSettleResult.Type;
 

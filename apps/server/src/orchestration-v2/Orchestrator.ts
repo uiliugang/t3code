@@ -236,6 +236,11 @@ import {
   runOutcome,
 } from "./RestartBackgroundNote.ts";
 import {
+  evaluateThreadSettleState,
+  THREAD_SETTLE_RECORD_FIELDS,
+  THREAD_SETTLE_RECORD_FILTER,
+} from "./threadSettleState.ts";
+import {
   isBufferedProviderNotification,
   isDelegatedResultItem,
   isLaunchCompletion,
@@ -6261,15 +6266,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.settle") {
       const projection = yield* loadProjectionForCommand(
         command,
-        ["runs", "runtimeRequests", "providerThreads", "turnItems"],
-        {
-          // Background work ignores rolled-back runs, so it has to see them.
-          runStatuses: ["preparing", "starting", "running", "waiting", "queued", "rolled_back"],
-          latestRunLimit: 1,
-          runtimeRequestStatuses: ["pending"],
-          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-          turnItemStatuses: ["pending", "running", "waiting"],
-        },
+        THREAD_SETTLE_RECORD_FIELDS,
+        THREAD_SETTLE_RECORD_FILTER,
       );
       if (
         command.expectedLatestRunId !== undefined &&
@@ -6298,48 +6296,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           queuedRuns.map((run) => run.userMessageId),
         )
         .pipe(mapDispatchError(command));
-      const automaticMessageIds = new Set(
-        [...queuedMessages.values()]
-          .filter(
-            (message) =>
-              message.role === "user" &&
-              (message.createdBy !== "user" ||
-                message.scheduledTaskId !== undefined ||
-                message.notification !== undefined ||
-                message.delegatedCompletion !== undefined),
-          )
-          .map((message) => message.id),
-      );
-      const automaticQueuedRuns = projection.runs.filter(
-        (run) => run.status === "queued" && automaticMessageIds.has(run.userMessageId),
-      );
-      const runningRunExists = projection.runs.some((run) =>
-        ["preparing", "starting", "running", "waiting"].includes(run.status),
-      );
-      const queuedMessageExists = projection.runs.some(
-        (run) => run.status === "queued" && !automaticQueuedRuns.includes(run),
-      );
-      const pendingRequests = projection.runtimeRequests.filter(
-        (request) => request.status === "pending",
-      );
-      const blockingRequestExists = pendingRequests.some(
-        (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
-      );
-      // Settling detaches the provider session, which ends the work running inside it. Hold for
-      // the work auto-settle waits on. Delegated tasks run in their own thread and survive.
-      const awaitedSessionWorkExists =
-        !runningRunExists &&
-        backgroundWorkHoldsCompletion(
-          derivePendingBackgroundWork({
-            latestRun: latestStartedRun,
-            providerThreads: projection.providerThreads,
-            turnItems: projection.turnItems.filter(
-              (item) => item.type !== "subagent" || item.origin !== "app_owned",
-            ),
-            activeProviderThreadId: projection.thread.activeProviderThreadId,
-            runs: projection.runs,
-          }),
-        );
+      const {
+        pendingRequests,
+        automaticQueuedRuns,
+        blockingRequestExists,
+        runningRunExists,
+        queuedMessageExists,
+        awaitedSessionWorkExists,
+      } = evaluateThreadSettleState({
+        runs: projection.runs,
+        latestStartedRun,
+        queuedMessages,
+        runtimeRequests: projection.runtimeRequests,
+        providerThreads: projection.providerThreads,
+        turnItems: projection.turnItems,
+        activeProviderThreadId: projection.thread.activeProviderThreadId,
+      });
       const blocker = blockingRequestExists
         ? "is waiting on an approval or question. Answer it before settling."
         : runningRunExists

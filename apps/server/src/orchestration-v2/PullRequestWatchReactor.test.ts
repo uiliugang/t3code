@@ -20,6 +20,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -30,9 +31,12 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -42,6 +46,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -2944,6 +2949,279 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.equal(landed.thread.settledOverride, "settled");
       assert.equal(landed.thread.pullRequests?.[0]?.autoMergeOutcome?.status, "merged");
     }),
+  );
+
+  it.effect(
+    "defers settlement when background auto-merge lands during an active run and settles when the run completes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const projectId = ProjectId.make("project:auto-merge-running-reactor");
+          const threadId = ThreadId.make("thread:auto-merge-running-reactor");
+          const key = {
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: 81,
+          };
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`${threadId}-create`),
+            threadId,
+            projectId,
+            title: "Auto-merge while running",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: "feature",
+            worktreePath: "/workspace/watch",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${threadId}-arm`),
+            threadId,
+            ...key,
+            watching: true,
+            until: "merged",
+            checksPending: true,
+            headSha: "abc1234def",
+            link: { url: "https://github.com/pingdotgg/t3code/pull/81", source: "manual" },
+            autoMerge: {
+              settleOnMerge: true,
+              pinnedHeadSha: "abc1234def",
+              armedAt: now,
+            },
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}-run`),
+            threadId,
+            messageId: MessageId.make(`${threadId}-msg`),
+            text: "Wrap up summary",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          const activeRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+
+          const mergedCalls: Array<unknown> = [];
+          const threadManagementContext = yield* Layer.build(
+            ThreadManagementService.layer.pipe(
+              Layer.provide(DocumentText.layer),
+              Layer.provide(Layer.succeed(Orchestrator.OrchestratorV2, orchestrator)),
+              Layer.provide(Layer.succeed(ProjectionStore.ProjectionStoreV2, projections)),
+              Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+              Layer.provide(layerDatabase),
+              Layer.provide(ServerSettings.layerTest({})),
+              Layer.provide(NodeServices.layer),
+              Layer.provide(NodeCrypto.layer),
+            ),
+          );
+          const threadManagementLayer = Layer.succeed(
+            ThreadManagementService.ThreadManagementService,
+            Context.get(threadManagementContext, ThreadManagementService.ThreadManagementService),
+          );
+          const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor.pipe(
+            Effect.provide(
+              Layer.effect(
+                PullRequestWatchReactor.PullRequestWatchReactor,
+                PullRequestWatchReactor.makeFromSource,
+              ).pipe(
+                Layer.provide(threadManagementLayer),
+                Layer.provide(NodeCrypto.layer),
+                Layer.provide(
+                  layerWatchSource({
+                    detail: () =>
+                      Effect.succeed({
+                        ...watchedPullRequestDetail({ projectId, number: 81, at: now }),
+                        capabilities: {
+                          ...watchedPullRequestDetail({ projectId, number: 81, at: now })
+                            .capabilities,
+                          actions: ["merge"],
+                          mergeMethods: ["merge", "squash"],
+                        },
+                        viewerPermissions: {
+                          ...watchedPullRequestDetail({ projectId, number: 81, at: now })
+                            .viewerPermissions,
+                          actions: ["merge"],
+                        },
+                        checks: [{ name: "ci", status: "success", description: null, url: null }],
+                      }),
+                    runAction: (input) =>
+                      Effect.sync(() => {
+                        mergedCalls.push(input);
+                        return undefined;
+                      }),
+                  }),
+                ),
+              ),
+            ),
+          );
+
+          const settledEvent = yield* orchestrator
+            .streamStoredEventsFrom({
+              threadId,
+              afterSequence: 0,
+              eventType: "thread.settled",
+            })
+            .pipe(Stream.runHead, Effect.forkChild);
+
+          yield* reactor.sweep;
+          assert.equal(mergedCalls.length, 1);
+          const whileRunning = yield* orchestrator.getThreadProjection(threadId);
+          assert.isNull(whileRunning.thread.settledOverride);
+          assert.isUndefined(whileRunning.thread.pullRequests?.[0]?.watch);
+          assert.equal(whileRunning.thread.pullRequests?.[0]?.autoMergeOutcome?.status, "merged");
+          assert.equal(
+            whileRunning.thread.pullRequests?.[0]?.autoMergeOutcome?.settlement,
+            "deferred",
+          );
+
+          const completedAt = yield* DateTime.now;
+          yield* eventSink.write({
+            commandId: CommandId.make(`${threadId}-complete`),
+            events: [
+              {
+                id: EventId.make(`${threadId}-complete`),
+                type: "run.updated",
+                threadId,
+                runId: activeRun.id,
+                occurredAt: completedAt,
+                payload: { ...activeRun, status: "completed", completedAt },
+              },
+            ],
+          });
+          yield* Fiber.join(settledEvent);
+          const settled = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(settled.thread.settledOverride, "settled");
+        }),
+      ),
+  );
+
+  it.effect(
+    "merges and leaves the thread open when background auto-merge lands with a queued user message",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const projectId = ProjectId.make("project:auto-merge-queued-reactor");
+        const threadId = ThreadId.make("thread:auto-merge-queued-reactor");
+        const key = {
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+          number: 82,
+        };
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}-create`),
+          threadId,
+          projectId,
+          title: "Auto-merge with queued message",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feature",
+          worktreePath: "/workspace/watch",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`${threadId}-arm`),
+          threadId,
+          ...key,
+          watching: true,
+          until: "merged",
+          checksPending: true,
+          headSha: "abc1234def",
+          link: { url: "https://github.com/pingdotgg/t3code/pull/82", source: "manual" },
+          autoMerge: {
+            settleOnMerge: true,
+            pinnedHeadSha: "abc1234def",
+            armedAt: now,
+          },
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-run-1`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-msg-1`),
+          text: "First",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-run-2`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-msg-2`),
+          text: "Queued follow-up",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+
+        const mergedCalls: Array<unknown> = [];
+        const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor.pipe(
+          Effect.provide(
+            Layer.effect(
+              PullRequestWatchReactor.PullRequestWatchReactor,
+              PullRequestWatchReactor.makeFromSource,
+            ).pipe(
+              Layer.provide(NodeCrypto.layer),
+              Layer.provide(
+                layerWatchSource({
+                  detail: () =>
+                    Effect.succeed({
+                      ...watchedPullRequestDetail({ projectId, number: 82, at: now }),
+                      capabilities: {
+                        ...watchedPullRequestDetail({ projectId, number: 82, at: now })
+                          .capabilities,
+                        actions: ["merge"],
+                        mergeMethods: ["merge", "squash"],
+                      },
+                      viewerPermissions: {
+                        ...watchedPullRequestDetail({ projectId, number: 82, at: now })
+                          .viewerPermissions,
+                        actions: ["merge"],
+                      },
+                      checks: [{ name: "ci", status: "success", description: null, url: null }],
+                    }),
+                  runAction: (input) =>
+                    Effect.sync(() => {
+                      mergedCalls.push(input);
+                      return undefined;
+                    }),
+                }),
+              ),
+            ),
+          ),
+        );
+
+        yield* reactor.sweep;
+        assert.equal(mergedCalls.length, 1);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.isNull(after.thread.settledOverride);
+        assert.isUndefined(after.thread.pullRequests?.[0]?.watch);
+        assert.equal(after.thread.pullRequests?.[0]?.autoMergeOutcome?.status, "merged");
+        assert.equal(after.thread.pullRequests?.[0]?.autoMergeOutcome?.settlement, "skipped");
+        assert.equal(
+          after.thread.pullRequests?.[0]?.autoMergeOutcome?.settlementReason,
+          "queued-message",
+        );
+      }),
   );
 
   it.effect("invokes maybeAutoAssignDefaultReviewers when sweeping an open watched PR", () =>

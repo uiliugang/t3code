@@ -58,7 +58,9 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
+import { inspectThreadSettleBlocker, settleThreadAfterMerge } from "./threadSettleState.ts";
 import {
   combinePullRequestWatchWakes,
   evaluatePullRequestAutoMerge,
@@ -376,6 +378,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 ) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threadManagement = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
@@ -495,23 +500,92 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         .pipe(Effect.ignore),
     );
 
-  const settleThreadAfterMerge = Effect.fn("PullRequestWatchReactor.settleThreadAfterMerge")(
-    function* (threadId: ThreadId) {
-      const uuid = yield* random.uuidV4();
-      yield* engine.dispatch({
-        type: "thread.settle",
-        commandId: CommandId.make(`server:pr-auto-merge-settle:${threadId}:${uuid}`),
-        threadId,
-      });
-    },
-  );
-
   const completeAutoMergeAndSettle = Effect.fn(
     "PullRequestWatchReactor.completeAutoMergeAndSettle",
   )(function* (target: WatchTarget) {
     const at = yield* nowIso;
+    const blocker = yield* inspectThreadSettleBlocker(projections, target.thread.id);
+    if (blocker.kind === "already-closed" || blocker.kind === "already-settled") {
+      yield* record(target, null).pipe(Effect.ignore);
+      yield* ended(target, "merged");
+      return;
+    }
+    if (blocker.kind === "blocked") {
+      yield* record(target, null, undefined, undefined, {
+        status: "merged",
+        at,
+        settlement: "skipped",
+        settlementReason: blocker.reason,
+      });
+      yield* markThreadUnreadBestEffort(target.thread.id);
+      yield* ended(target, "merged");
+      return;
+    }
+    if (blocker.kind === "running") {
+      if (Option.isNone(threadManagement)) {
+        yield* record(target, null, undefined, undefined, {
+          status: "merged",
+          at,
+          settlement: "skipped",
+          settlementReason: "running",
+        });
+        yield* markThreadUnreadBestEffort(target.thread.id);
+        yield* ended(target, "merged");
+        return;
+      }
+      yield* record(target, null, undefined, undefined, {
+        status: "merged",
+        at,
+        settlement: "deferred",
+      });
+      const uuid = yield* random.uuidV4().pipe(Effect.orDie);
+      const deferExit = yield* Effect.exit(
+        threadManagement.value.closeThread({
+          action: "settle",
+          threadId: target.thread.id,
+          commandId: CommandId.make(
+            `server:pr-auto-merge-settle-defer:${target.thread.id}:${uuid}`,
+          ),
+          byOwnAgent: false,
+          deferRunId: blocker.runId,
+        }),
+      );
+      if (Exit.isFailure(deferExit)) {
+        if (Cause.hasInterruptsOnly(deferExit.cause)) {
+          return yield* Effect.interrupt;
+        }
+        const shellAfter = yield* engine
+          .getThreadShell(target.thread.id)
+          .pipe(Effect.orElseSucceed(() => null));
+        const closedOrSettled =
+          shellAfter === null ||
+          shellAfter.deletedAt !== null ||
+          shellAfter.archivedAt !== null ||
+          shellAfter.settledOverride === "settled" ||
+          shellAfter.settledAt !== null;
+        if (!closedOrSettled) {
+          yield* Effect.logWarning("could not schedule deferred post-merge thread settlement", {
+            threadId: target.thread.id,
+            runId: blocker.runId,
+            cause: deferExit.cause,
+          });
+          yield* markThreadUnreadBestEffort(target.thread.id);
+        }
+      }
+      yield* ended(target, "merged");
+      return;
+    }
     yield* record(target, null, undefined, undefined, { status: "merged", at });
-    yield* settleThreadAfterMerge(target.thread.id);
+    const outcome = yield* settleThreadAfterMerge({
+      engine,
+      projectionStore: Option.some(projections),
+      threadManagement,
+      random,
+      threadId: target.thread.id,
+    });
+    if (outcome.status === "skipped") {
+      yield* markThreadUnreadBestEffort(target.thread.id);
+    }
     yield* ended(target, "merged");
   });
 

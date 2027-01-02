@@ -26,6 +26,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  settleThreadAfterMerge,
+  type PostMergeSettlementOutcome,
+} from "../orchestration-v2/threadSettleState.ts";
 import {
   describeAutoMergeBlock,
   evaluatePullRequestAutoMerge,
@@ -144,6 +150,10 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const projectionStore = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const threadManagement = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
   const random = yield* SecureRandom.SecureRandom;
   // Calls are ordered as they arrive. A start must not register its watch after a later stop
   // for the same thread and pull request, or it would undo a stop that already returned.
@@ -502,27 +512,60 @@ const make = Effect.gen(function* () {
     };
   }, Effect.scoped);
 
+  const stopMergedWatchBestEffort = Effect.fn("PullRequestWatchService.stopMergedWatchBestEffort")(
+    function* (
+      threadId: ThreadId,
+      key: ThreadPullRequestKey,
+      fallbackTarget: ResolvedTarget["target"],
+    ) {
+      const current = yield* engine.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+      if (current === null || current.deletedAt !== null || current.archivedAt !== null) return;
+      const currentLink = threadPullRequestsOf(current).find(
+        (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key),
+      );
+      if (currentLink?.watch === undefined) return;
+      const uuid = yield* random.uuidV4().pipe(Effect.orDie);
+      yield* engine
+        .dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`server:pr-auto-merge-clear-watch:${threadId}:${uuid}`),
+          threadId,
+          host: key.host,
+          target: currentLink.target ?? fallbackTarget,
+          repository: key.repository,
+          number: key.number,
+          watching: false,
+          expectedWatchStartedAt: currentLink.watch.startedAt,
+        })
+        .pipe(Effect.ignore);
+    },
+  );
+
   const settleThread = Effect.fn("PullRequestWatchService.settleThread")(function* (
     threadId: ThreadId,
+    key: ThreadPullRequestKey,
+    fallbackTarget: ResolvedTarget["target"],
   ) {
-    const uuid = yield* random.uuidV4().pipe(Effect.orDie);
-    yield* engine
-      .dispatch({
-        type: "thread.settle",
-        commandId: CommandId.make(`server:pr-auto-merge-settle:${threadId}:${uuid}`),
-        threadId,
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new PullRequestOperationError({
-              operation: "setAutoMergeSettle",
-              detail: "Could not settle the thread after merging the pull request.",
-              cause,
-            }),
-        ),
-      );
+    const outcome = yield* settleThreadAfterMerge({
+      engine,
+      projectionStore,
+      threadManagement,
+      random,
+      threadId,
+    });
+    if (outcome.status !== "settled") {
+      // Clear any watch on the merged PR so the watch reactor does not wake the agent later.
+      yield* stopMergedWatchBestEffort(threadId, key, fallbackTarget);
+    }
+    return outcome;
   });
+
+  const settlementResultFields = (outcome: PostMergeSettlementOutcome) =>
+    outcome.status === "settled"
+      ? {}
+      : outcome.status === "deferred"
+        ? { settlement: "deferred" as const }
+        : { settlement: "skipped" as const, settlementReason: outcome.reason };
 
   const setAutoMergeSettle = Effect.fn("PullRequestWatchService.setAutoMergeSettle")(function* (
     input: PullRequestAutoMergeSettleInput,
@@ -814,13 +857,14 @@ const make = Effect.gen(function* () {
     );
     const decision = evaluatePullRequestAutoMerge({ detail, isArmTime: true });
     if (decision.kind === "already-merged") {
-      yield* settleThread(thread.id);
+      const settlement = yield* settleThread(thread.id, key, target.target);
       return {
         status: "already-merged" as const,
         host: key.host,
         repository: key.repository,
         number: key.number,
         url: target.url,
+        ...settlementResultFields(settlement),
       };
     }
     if (decision.kind === "blocked") {
@@ -839,7 +883,7 @@ const make = Effect.gen(function* () {
       });
       yield* pullRequests.invalidate({ reference }, { notifyReaders: true }).pipe(Effect.ignore);
       if (mergeSummary === undefined || mergeSummary.state === "merged") {
-        yield* settleThread(thread.id);
+        const settlement = yield* settleThread(thread.id, key, target.target);
         return {
           status: "merged" as const,
           host: key.host,
@@ -847,6 +891,7 @@ const make = Effect.gen(function* () {
           number: key.number,
           url: target.url,
           ...(mergeMethod !== undefined ? { mergeMethod } : {}),
+          ...settlementResultFields(settlement),
         };
       }
       // Enqueueing into a merge queue leaves the PR open; fall through to arm the watch until merged.

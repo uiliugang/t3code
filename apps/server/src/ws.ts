@@ -6152,6 +6152,7 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const router = yield* HttpRouter.HttpRouter;
     const projectionStore = yield* ProjectionStoreV2;
+    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const threadPrediction = yield* ThreadPrediction.ThreadPrediction;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
@@ -6196,7 +6197,13 @@ export const layer = Layer.unwrap(
       // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
       Layer.succeed(PullRequestService.PullRequestService, pullRequests),
       PullRequestWatchService.layer.pipe(
-        Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(PullRequestService.PullRequestService, pullRequests),
+            Layer.succeed(ProjectionStoreV2, projectionStore),
+            Layer.succeed(ThreadManagementService.ThreadManagementService, threadManagement),
+          ),
+        ),
       ),
       Layer.succeed(IssueService.IssueService, issues),
       Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues),
