@@ -1364,28 +1364,38 @@ const make = Effect.gen(function* () {
     // does one its parent here was stopped after, for what followed there.
     if (task.result !== null) {
       if (needsRemoteStop(task)) {
-        const count = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
-        // Named for its run too: a follow-up task shares the thread there and counts its own stops.
-        const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
-        yield* stopTaskThere(scope, remote, key).pipe(
-          // Its thread there now runs above what this side may touch, say
-          // because the parent here was lowered since; no retry changes that.
-          Effect.catchIf(isModeRefusal, (error) =>
-            Effect.logWarning("A linked environment refused to stop a delegated task", {
+        yield* withThreadLock(
+          remote.environmentId,
+          remote.threadId,
+          Effect.gen(function* () {
+            // A direct cancel may already have stopped the thread while we waited.
+            const { task: latest } = yield* readTask(parentThreadId, taskId);
+            if (!latest?.remoteChild || latest.result === null || !needsRemoteStop(latest)) return;
+            const child = latest.remoteChild;
+            const count = child.stopCount === undefined ? "stop" : `stop-${child.stopCount}`;
+            // Named for its run too: a follow-up task shares the thread there and counts its own stops.
+            const key = child.runId === undefined ? count : `${count}:${child.runId}`;
+            yield* stopTaskThere(scope, child, key).pipe(
+              // Its thread there now runs above what this side may touch, say
+              // because the parent here was lowered since; no retry changes that.
+              Effect.catchIf(isModeRefusal, (error) =>
+                Effect.logWarning("A linked environment refused to stop a delegated task", {
+                  taskId,
+                  reason: error.message,
+                }),
+              ),
+            );
+            yield* complete(
+              parentThreadId,
               taskId,
-              reason: error.message,
-            }),
-          ),
+              terminalStatus(latest.status),
+              latest.result,
+              "stopped",
+              child.stopCount,
+            );
+            yield* reconcileFinished(scope, child, taskId);
+          }),
         );
-        yield* complete(
-          parentThreadId,
-          taskId,
-          terminalStatus(task.status),
-          task.result,
-          "stopped",
-          remote.stopCount,
-        );
-        yield* reconcileFinished(scope, remote, taskId);
         return yield* settled(parentThreadId, taskId);
       }
       return true;
@@ -1633,68 +1643,74 @@ const make = Effect.gen(function* () {
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
-      if (task.result !== null) {
-        // Best effort: the result stands whether or not the stop gets there.
-        // This direct cancel has no pending stop in the projection for a board wake to see.
-        yield* withThreadLock(
-          remote.environmentId,
-          remote.threadId,
-          stopThere(there, remote, key, reason).pipe(
-            Effect.andThen(
-              complete(
-                task.threadId,
-                task.id,
-                terminalStatus(task.status),
-                task.result,
-                "stopped",
-                remote.stopCount,
+      return yield* withThreadLock(
+        remote.environmentId,
+        remote.threadId,
+        Effect.gen(function* () {
+          if (task.result !== null) {
+            // Best effort: the result stands whether or not the stop gets there.
+            yield* stopThere(there, remote, key, reason).pipe(
+              Effect.andThen(
+                complete(
+                  task.threadId,
+                  task.id,
+                  terminalStatus(task.status),
+                  task.result,
+                  "stopped",
+                  remote.stopCount,
+                ),
               ),
+              Effect.andThen(reconcileFinished(there, remote, task.id)),
+              Effect.ignoreCause({ log: true }),
+            );
+            return {
+              taskId: task.id,
+              status:
+                task.status === "completed" ||
+                task.status === "failed" ||
+                task.status === "interrupted"
+                  ? task.status
+                  : "cancelled",
+            } satisfies OrchestratorMcpTaskCancelResult;
+          }
+          // A link that is gone or a machine that is down still cancels the task
+          // here; its follower keeps trying to stop it there, across restarts.
+          const unstopped = yield* stopTaskThere(there, remote, key, reason).pipe(
+            Effect.as(undefined),
+            Effect.catch((error) => Effect.succeed(error.message)),
+          );
+          const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
+          yield* complete(
+            task.threadId,
+            task.id,
+            "cancelled",
+            unstopped === undefined
+              ? cancelled
+              : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`,
+            unstopped === undefined ? "stopped" : undefined,
+            remote.stopCount,
+          ).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("remote-delegation.cancel-record-failed", {
+                taskId: task.id,
+                cause,
+              }),
             ),
-            Effect.andThen(reconcileFinished(there, remote, task.id)),
-            Effect.ignoreCause({ log: true }),
-          ),
-        );
-        return {
-          taskId: task.id,
-          status:
-            task.status === "completed" || task.status === "failed" || task.status === "interrupted"
-              ? task.status
-              : "cancelled",
-        } satisfies OrchestratorMcpTaskCancelResult;
-      }
-      // A link that is gone or a machine that is down still cancels the task
-      // here; its follower keeps trying to stop it there, across restarts.
-      const unstopped = yield* stopTaskThere(there, remote, key, reason).pipe(
-        Effect.as(undefined),
-        Effect.catch((error) => Effect.succeed(error.message)),
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Unable to record the cancellation.",
+                }),
+            ),
+          );
+          if (unstopped === undefined) yield* reconcileFinished(there, remote, task.id);
+          return {
+            taskId: task.id,
+            status: "cancel_requested",
+          } satisfies OrchestratorMcpTaskCancelResult;
+        }),
       );
-      const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
-      yield* complete(
-        task.threadId,
-        task.id,
-        "cancelled",
-        unstopped === undefined
-          ? cancelled
-          : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`,
-        unstopped === undefined ? "stopped" : undefined,
-        remote.stopCount,
-      ).pipe(
-        Effect.tapError((cause) =>
-          Effect.logWarning("remote-delegation.cancel-record-failed", { taskId: task.id, cause }),
-        ),
-        Effect.mapError(
-          () =>
-            new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: "Unable to record the cancellation.",
-            }),
-        ),
-      );
-      if (unstopped === undefined) yield* reconcileFinished(there, remote, task.id);
-      return {
-        taskId: task.id,
-        status: "cancel_requested",
-      } satisfies OrchestratorMcpTaskCancelResult;
     },
   );
 
