@@ -139,8 +139,6 @@ export class WorkspaceProvisioner extends Context.Service<
         readonly workspace: ThreadWorkspaceRevision;
         readonly completion: Effect.Effect<void, WorkspacePreparationError>;
         readonly cancel: Effect.Effect<void>;
-        readonly confirmWorktreeReuse?: Effect.Effect<void>;
-        readonly abortWorktreeReuse?: Effect.Effect<void>;
       },
       WorkspacePreparationError | GitCommandError
     >;
@@ -244,7 +242,6 @@ export const layer = Layer.effect(
         function* (input) {
           const terminalIds: string[] = [];
           let activeReusedTransferId: string | null = null;
-          let persistedReusedResource = false;
           return yield* withWorkspaceLease(
             `prepare:${input.threadId}`,
             Effect.gen(function* () {
@@ -993,10 +990,20 @@ export const layer = Layer.effect(
                       name: item.source.name,
                       ownership: "managed",
                     },
-                  });
-                  if (activeReusedTransferId !== null) {
-                    persistedReusedResource = true;
-                  }
+                  }).pipe(
+                    // Confirm the transfer atomically with durable `$.resource` persistence so no
+                    // interrupt window can strand the transfer row after preparation ownership transfers.
+                    Effect.tap(() =>
+                      activeReusedTransferId !== null && Option.isSome(worktreeReuse)
+                        ? Effect.suspend(() => {
+                            const transferId = activeReusedTransferId!;
+                            activeReusedTransferId = null;
+                            return worktreeReuse.value.confirmTransfer(transferId);
+                          })
+                        : Effect.void,
+                    ),
+                    Effect.uninterruptible,
+                  );
                 }
                 yield* resolver.verify(item.resource!.identity);
               }
@@ -1234,18 +1241,9 @@ export const layer = Layer.effect(
                     .pipe(Effect.ignore),
                 { discard: true },
               );
-              const transferIdToFinalize = activeReusedTransferId;
               return {
                 workspace,
                 cancel,
-                confirmWorktreeReuse:
-                  transferIdToFinalize !== null && Option.isSome(worktreeReuse)
-                    ? worktreeReuse.value.confirmTransfer(transferIdToFinalize)
-                    : Effect.void,
-                abortWorktreeReuse:
-                  transferIdToFinalize !== null && Option.isSome(worktreeReuse)
-                    ? worktreeReuse.value.abortTransfer(transferIdToFinalize)
-                    : Effect.void,
                 completion: Effect.gen(function* () {
                   let failure: WorkspacePreparationError | undefined;
                   yield* Effect.forEach(
@@ -1274,12 +1272,9 @@ export const layer = Layer.effect(
             Effect.onError((cause) =>
               Effect.gen(function* () {
                 if (activeReusedTransferId !== null && Option.isSome(worktreeReuse)) {
-                  if (Cause.hasInterruptsOnly(cause) || !persistedReusedResource) {
-                    yield* worktreeReuse.value.abortTransfer(activeReusedTransferId);
-                  } else {
-                    yield* worktreeReuse.value.confirmTransfer(activeReusedTransferId);
-                  }
+                  const transferId = activeReusedTransferId;
                   activeReusedTransferId = null;
+                  yield* worktreeReuse.value.abortTransfer(transferId);
                 }
                 yield* Effect.forEach(
                   terminalIds,

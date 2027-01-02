@@ -1096,7 +1096,6 @@ const make = Effect.gen(function* () {
             ),
           );
         let naming: Fiber.Fiber<unknown> | null = null;
-        let workspaceBound = false;
         yield* Effect.gen(function* () {
           yield* threads
             .dispatch({
@@ -1108,8 +1107,6 @@ const make = Effect.gen(function* () {
               workspace: prepared.workspace,
             })
             .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
-          workspaceBound = true;
-          yield* prepared.confirmWorktreeReuse ?? Effect.void;
           if (branchName !== null) {
             naming = yield* Fiber.join(branchName).pipe(
               Effect.matchEffect({
@@ -1204,7 +1201,6 @@ const make = Effect.gen(function* () {
           ),
           Effect.onError((cause) =>
             Effect.gen(function* () {
-              if (!workspaceBound) yield* prepared.abortWorktreeReuse ?? Effect.void;
               if (naming !== null) yield* Fiber.interrupt(naming);
               if (branchName !== null) yield* Fiber.interrupt(branchName);
               yield* skipRunningNaming;
@@ -2841,7 +2837,11 @@ const make = Effect.gen(function* () {
       const parentThreadId = thread.lineage.parentThreadId;
       if (message?.scheduledTaskId !== undefined) {
         resolvedReuseOrigin = "scheduled-task";
-      } else if (parentThreadId !== null) {
+      } else if (
+        thread.createdBy === "agent" &&
+        thread.lineage.relationshipToParent !== "fork" &&
+        parentThreadId !== null
+      ) {
         const currentSettings = yield* serverSettings.getSettings.pipe(
           Effect.orElseSucceed(() => null),
         );

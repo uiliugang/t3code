@@ -686,6 +686,10 @@ describe("WorktreeReuseService", () => {
             args: ["worktree", "add", "-b", "t3/tracked-old", wt2, base2],
           });
           const canonicalWt2 = yield* fs.realPath(wt2);
+          // Seed an untracked `.t3/setup-running` marker so post-checkout removal actually runs
+          // while leaving the tracked `.t3/setup-done` introduced by the target commit intact.
+          yield* fs.makeDirectory(path.join(canonicalWt2, ".t3"), { recursive: true });
+          yield* fs.writeFileString(path.join(canonicalWt2, ".t3", "setup-running"), "1");
           const oldId2 = ThreadId.make("thread-tracked-marker-old");
           const projectId2 = ProjectId.make("project-tracked-marker");
           yield* insertThreadProjection({
@@ -711,6 +715,9 @@ describe("WorktreeReuseService", () => {
             origin: "bot-launch",
           });
           assert.isNotNull(acquiredTracked);
+          assert.isFalse(
+            yield* fs.exists(path.join(acquiredTracked!.worktreePath, ".t3", "setup-running")),
+          );
           assert.equal(
             yield* fs.readFileString(path.join(acquiredTracked!.worktreePath, ".t3", "setup-done")),
             "tracked-content\n",
@@ -937,7 +944,8 @@ describe("WorktreeReuseService", () => {
           });
           assert.notEqual(startShaAfterAbort.exitCode, 0);
 
-          // Now simulate a mismatched replacement checkout at targetPath: recovery must NOT move it.
+          // Now simulate a same-path replacement checkout whose directory identity (inode/birthtime)
+          // differs while paths match: recovery must NOT move it and must retain the transfer row.
           const unrelatedPath = path.join(harness.worktreesDir, "workspace-unrelated", "repo");
           yield* fs.makeDirectory(path.dirname(unrelatedPath), { recursive: true });
           yield* git.execute({
@@ -946,8 +954,10 @@ describe("WorktreeReuseService", () => {
             args: ["worktree", "add", "-b", "t3/unrelated", unrelatedPath, firstCommit],
           });
           const canonicalUnrelated = yield* fs.realPath(unrelatedPath);
+          const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
+          const liveIdentity = yield* resolver.inspect(canonicalUnrelated);
           const missingSource = path.join(harness.worktreesDir, "workspace-gone", "repo");
-          const fakeIdentity = JSON.stringify({ dev: 0, ino: 0, birthtimeMs: 0 });
+          const mismatchedIdentity = JSON.stringify("0:0:0");
           yield* sql`
             INSERT INTO worktree_reuse_transfers (
               transfer_id, source_thread_id, target_thread_id, source_path, target_path,
@@ -958,7 +968,8 @@ describe("WorktreeReuseService", () => {
             ) VALUES (
               'tx-mismatch', 'old', 'new', ${missingSource}, ${canonicalUnrelated},
               't3/unrelated', ${firstCommit}, 't3/target', ${firstCommit},
-              '/wrong/common/dir', '/wrong/git/dir', ${fakeIdentity}, ${fakeIdentity},
+              ${liveIdentity.commonDir}, ${liveIdentity.gitDir},
+              ${JSON.stringify(liveIdentity.commonDirIdentity)}, ${mismatchedIdentity},
               NULL, NULL, 'moved', '2027-01-01T00:00:00.000Z'
             )
           `;
@@ -971,6 +982,100 @@ describe("WorktreeReuseService", () => {
               .length,
             1,
           );
+          yield* sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = 'tx-mismatch'`;
+
+          // Verify rollback refuses to overwrite a conflicting ignored file created after switching
+          // branches (`--no-overwrite-ignore`) and retains the transfer row for manual inspection.
+          const repoIgnore = path.join(harness.temp, "repo-no-overwrite-ignore");
+          yield* fs.makeDirectory(repoIgnore, { recursive: true });
+          yield* initGitRepo(repoIgnore);
+          const srcCommit = yield* commitFile(
+            repoIgnore,
+            "user-cfg.txt",
+            "tracked-v1\n",
+            "track cfg",
+          );
+          const wtIgn = path.join(harness.worktreesDir, "repo-no-overwrite-ignore", "cand-ign");
+          yield* fs.makeDirectory(path.dirname(wtIgn), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: repoIgnore,
+            args: ["worktree", "add", "-b", "t3/ign-old", wtIgn, srcCommit],
+          });
+          const canonicalWtIgn = yield* fs.realPath(wtIgn);
+          const ignThreadId = ThreadId.make("thread-ign-old");
+          const ignProjectId = ProjectId.make("project-ign");
+          yield* insertThreadProjection({
+            threadId: ignThreadId,
+            projectId: ignProjectId,
+            worktreePath: canonicalWtIgn,
+            branch: "t3/ign-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: ignThreadId,
+            origin: "bot-launch",
+            projectId: ignProjectId,
+          });
+          // Target commit removes `user-cfg.txt` and adds it to `.gitignore`.
+          yield* git.execute({
+            operation: "test",
+            cwd: repoIgnore,
+            args: ["rm", "user-cfg.txt"],
+          });
+          yield* fs.writeFileString(
+            path.join(repoIgnore, ".gitignore"),
+            "node_modules/\n.env.local\n.env.link\n.t3/\nuser-cfg.txt\n",
+          );
+          yield* git.execute({ operation: "test", cwd: repoIgnore, args: ["add", ".gitignore"] });
+          yield* git.execute({
+            operation: "test",
+            cwd: repoIgnore,
+            args: [
+              "-c",
+              "user.name=Test",
+              "-c",
+              "user.email=test@example.com",
+              "commit",
+              "-m",
+              "remove and ignore user-cfg.txt",
+            ],
+          });
+          // Install post-checkout hook that writes user data into the newly ignored `user-cfg.txt`
+          // and fails checkout on `t3/ign-fail`.
+          const ignHooksDir = path.join(harness.temp, "ign-hooks");
+          yield* fs.makeDirectory(ignHooksDir, { recursive: true });
+          const ignHook = path.join(ignHooksDir, "post-checkout");
+          yield* fs.writeFileString(
+            ignHook,
+            '#!/bin/sh\nbranch=$(git symbolic-ref --short HEAD 2>/dev/null || true)\nif [ "$branch" = "t3/ign-fail" ]; then printf "USER_DATA\\n" > user-cfg.txt; exit 1; fi\nexit 0\n',
+          );
+          yield* fs.chmod(ignHook, 0o755);
+          yield* git.execute({
+            operation: "test",
+            cwd: repoIgnore,
+            args: ["config", "core.hooksPath", ignHooksDir],
+          });
+          const ignTarget = path.join(
+            harness.worktreesDir,
+            "repo-no-overwrite-ignore",
+            "target-ign",
+          );
+          const ignFailed = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-ign-new"),
+            projectId: ignProjectId,
+            repositoryCwd: repoIgnore,
+            targetBaseRef: "main",
+            newBranch: "t3/ign-fail",
+            targetPath: ignTarget,
+            origin: "bot-launch",
+          });
+          assert.isNull(ignFailed);
+          // Ignored file created after branch switch must NOT be overwritten by rollback checkout.
+          assert.equal(
+            yield* fs.readFileString(path.join(ignTarget, "user-cfg.txt")),
+            "USER_DATA\n",
+          );
+          assert.equal((yield* sql`SELECT transfer_id FROM worktree_reuse_transfers`).length, 1);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );

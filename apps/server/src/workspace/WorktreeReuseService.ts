@@ -483,12 +483,40 @@ const make = Effect.gen(function* () {
   });
 
   // Small internal helper called inside traced service operations.
+  // Returns true once the branch is confirmed absent (deleted at expectedCommit or already gone)
+  // and transfer-owned branch metadata has been cleared.
   const deleteBranchIfAtCommit = Effect.fnUntraced(function* (
     commonDir: string,
     branch: string,
     expectedCommit: string,
-  ) {
+  ): Effect.fn.Return<boolean> {
     const fullRef = `refs/heads/${branch}`;
+    const branchState = yield* withWorkspaceLease(
+      commonDir,
+      git
+        .execute({
+          operation: "WorktreeReuseService.checkBranchBeforeDelete",
+          cwd: commonDir,
+          args: ["--git-dir", commonDir, "show-ref", "--verify", "--quiet", fullRef],
+          allowNonZeroExit: true,
+          routine: true,
+        })
+        .pipe(
+          Effect.map((res) =>
+            res.exitCode === 0
+              ? ("present" as const)
+              : res.exitCode === 1
+                ? ("absent" as const)
+                : ("error" as const),
+          ),
+          Effect.orElseSucceed(() => "error" as const),
+        ),
+    );
+    if (branchState === "error") return false;
+    if (branchState === "absent") {
+      yield* unsetTransferBranchMetadata(commonDir, branch);
+      return true;
+    }
     const deleted = yield* withWorkspaceLease(
       commonDir,
       git
@@ -503,9 +531,9 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => false),
         ),
     );
-    if (deleted) {
-      yield* unsetTransferBranchMetadata(commonDir, branch);
-    }
+    if (!deleted) return false;
+    yield* unsetTransferBranchMetadata(commonDir, branch);
+    return true;
   });
 
   // Small internal helper called inside traced service operations.
@@ -763,6 +791,27 @@ const make = Effect.gen(function* () {
           });
           return;
         }
+        // If rollback was interrupted after moving back (or switching branches), ensure the
+        // transfer-owned target branch and metadata are cleaned before clearing the journal.
+        if (
+          row.target_branch !== row.source_branch &&
+          (row.stage === "rolling_back" || row.stage === "checked_out")
+        ) {
+          const branchCleaned = yield* deleteBranchIfAtCommit(
+            row.expected_common_dir,
+            row.target_branch,
+            row.target_base_commit,
+          );
+          if (!branchCleaned) {
+            yield* Effect.logWarning("worktree_reuse_recovered", {
+              transferId: row.transfer_id,
+              action: "retained_uncleaned_target_branch",
+              sourcePath,
+              targetBranch: row.target_branch,
+            });
+            return;
+          }
+        }
         yield* rollbackPreservedRecovery({
           commonDir: row.expected_common_dir,
           recoveryGroupId: row.recovery_group_id,
@@ -822,14 +871,44 @@ const make = Effect.gen(function* () {
         return;
       }
 
-      let switchedBranchToDelete: string | null = null;
+      let needsTargetBranchCleanup =
+        row.target_branch !== row.source_branch &&
+        (row.stage === "rolling_back" || row.stage === "checked_out");
       if (head.branch === row.source_branch && head.headSha === row.source_head_sha) {
-        // Crashed after `git worktree move` and before switching branches.
+        if (!(yield* isWorkingTreeClean(targetPath))) {
+          yield* Effect.logWarning("worktree_reuse_recovered", {
+            transferId: row.transfer_id,
+            action: "retained_dirty_moved_transfer",
+            sourcePath,
+            targetPath,
+          });
+          return;
+        }
       } else if (head.branch === row.target_branch && head.headSha === row.target_base_commit) {
         if (!(yield* isWorkingTreeClean(targetPath))) {
           yield* Effect.logWarning("worktree_reuse_recovered", {
             transferId: row.transfer_id,
             action: "retained_dirty_post_checkout_transfer",
+            sourcePath,
+            targetPath,
+          });
+          return;
+        }
+        // Persist rollback progress before switching branches so a crash after checkout still
+        // knows to clean up `target_branch` and its metadata on restart.
+        const markedRollingBack = yield* sql<{ readonly transfer_id: string }>`
+          UPDATE worktree_reuse_transfers
+          SET stage = 'rolling_back'
+          WHERE transfer_id = ${row.transfer_id}
+          RETURNING transfer_id
+        `.pipe(
+          Effect.map((rows) => rows.length === 1),
+          Effect.orElseSucceed(() => false),
+        );
+        if (!markedRollingBack) {
+          yield* Effect.logWarning("worktree_reuse_recovered", {
+            transferId: row.transfer_id,
+            action: "retained_failed_rollback_journal",
             sourcePath,
             targetPath,
           });
@@ -841,7 +920,7 @@ const make = Effect.gen(function* () {
             .execute({
               operation: "WorktreeReuseService.recoverRestoreSourceBranch",
               cwd: targetPath,
-              args: ["checkout", "--quiet", row.source_branch],
+              args: ["checkout", "--no-overwrite-ignore", "--quiet", row.source_branch],
             })
             .pipe(
               Effect.as(true),
@@ -864,7 +943,7 @@ const make = Effect.gen(function* () {
           return;
         }
         if (row.target_branch !== row.source_branch) {
-          switchedBranchToDelete = row.target_branch;
+          needsTargetBranchCleanup = true;
         }
       } else {
         yield* Effect.logWarning("worktree_reuse_recovered", {
@@ -919,12 +998,21 @@ const make = Effect.gen(function* () {
         return;
       }
 
-      if (switchedBranchToDelete !== null) {
-        yield* deleteBranchIfAtCommit(
+      if (needsTargetBranchCleanup) {
+        const branchCleaned = yield* deleteBranchIfAtCommit(
           row.expected_common_dir,
-          switchedBranchToDelete,
+          row.target_branch,
           row.target_base_commit,
         );
+        if (!branchCleaned) {
+          yield* Effect.logWarning("worktree_reuse_recovered", {
+            transferId: row.transfer_id,
+            action: "retained_uncleaned_target_branch",
+            sourcePath,
+            targetBranch: row.target_branch,
+          });
+          return;
+        }
       }
       yield* rollbackPreservedRecovery({
         commonDir: row.expected_common_dir,
@@ -970,8 +1058,10 @@ const make = Effect.gen(function* () {
   const confirmTransfer: WorktreeReuseService["Service"]["confirmTransfer"] = Effect.fn(
     "WorktreeReuseService.confirmTransfer",
   )(function* (transferId) {
-    yield* sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = ${transferId}`.pipe(
-      Effect.ignore({ log: true }),
+    yield* Effect.uninterruptible(
+      sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = ${transferId}`.pipe(
+        Effect.ignore({ log: true }),
+      ),
     );
   });
 
@@ -2218,10 +2308,13 @@ const make = Effect.gen(function* () {
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
 
-                      const markedMoved = yield* sql`
-                        UPDATE worktree_reuse_transfers SET stage = 'moved' WHERE transfer_id = ${transferId}
+                      const markedMoved = yield* sql<{ readonly transfer_id: string }>`
+                        UPDATE worktree_reuse_transfers
+                        SET stage = 'moved'
+                        WHERE transfer_id = ${transferId} AND stage = 'moving'
+                        RETURNING transfer_id
                       `.pipe(
-                        Effect.as(true),
+                        Effect.map((rows) => rows.length === 1),
                         Effect.orElseSucceed(() => false),
                       );
                       if (!markedMoved) {
@@ -2229,7 +2322,7 @@ const make = Effect.gen(function* () {
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
 
-                      // Never use `-f` or `reset --hard` so unexpected files cannot be overwritten.
+                      // Never use `-f` or `reset --hard`, and refuse overwriting ignored files.
                       const checkedOut = yield* restore(
                         withWorkspaceLease(
                           targetCommonDir,
@@ -2237,7 +2330,13 @@ const make = Effect.gen(function* () {
                             .execute({
                               operation: "WorktreeReuseService.checkoutNewBranch",
                               cwd: allocatedTargetPath,
-                              args: ["checkout", "-b", targetBranch, targetBaseCommit],
+                              args: [
+                                "checkout",
+                                "--no-overwrite-ignore",
+                                "-b",
+                                targetBranch,
+                                targetBaseCommit,
+                              ],
                               env: { LANGUAGE: "C" },
                             })
                             .pipe(
@@ -2251,12 +2350,13 @@ const make = Effect.gen(function* () {
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
 
-                      const markedCheckedOut = yield* sql`
+                      const markedCheckedOut = yield* sql<{ readonly transfer_id: string }>`
                         UPDATE worktree_reuse_transfers
                         SET stage = 'checked_out'
-                        WHERE transfer_id = ${transferId}
+                        WHERE transfer_id = ${transferId} AND stage = 'moved'
+                        RETURNING transfer_id
                       `.pipe(
-                        Effect.as(true),
+                        Effect.map((rows) => rows.length === 1),
                         Effect.orElseSucceed(() => false),
                       );
                       if (!markedCheckedOut) {
