@@ -114,6 +114,7 @@ export interface BuildSidebarGroupedSectionsInput<TThread extends ProjectionThre
   readonly collapsedKeys?: ReadonlySet<string>;
   readonly showAllKeys?: ReadonlySet<string>;
   readonly selectedThreadKey?: string | null;
+  readonly previousThreadKey?: string | null;
   readonly isUnread?: (thread: TThread) => boolean;
   readonly scratchLabel?: string;
   readonly previewCount?: number;
@@ -410,6 +411,7 @@ function finalizeSection<TThread extends ProjectionThread>(input: {
   readonly collapsedKeys: ReadonlySet<string>;
   readonly showAllKeys: ReadonlySet<string>;
   readonly selectedThreadKey: string | null;
+  readonly previousThreadKey?: string | null;
   readonly previewCount: number;
   readonly isUnread?: ((thread: TThread) => boolean) | undefined;
 }): SidebarGroupSection<TThread> {
@@ -418,15 +420,16 @@ function finalizeSection<TThread extends ProjectionThread>(input: {
   const showAll = !collapsed && input.showAllKeys.has(input.key);
   const sliceCount = collapsed ? 0 : input.previewCount;
   const tail = input.entries.slice(sliceCount);
-  const isSelected = (entry: SidebarGroupEntry<TThread>) =>
-    input.selectedThreadKey !== null && entry.threadKey === input.selectedThreadKey;
-  const hidden = tail.filter((entry) => !isSelected(entry));
+  const isPinnedVisible = (entry: SidebarGroupEntry<TThread>) =>
+    (input.selectedThreadKey !== null && entry.threadKey === input.selectedThreadKey) ||
+    (input.previousThreadKey != null && entry.threadKey === input.previousThreadKey);
+  const hidden = tail.filter((entry) => !isPinnedVisible(entry));
   const listsAll = showAll || hidden.length === 0;
   const visibleEntries = collapsed
     ? []
     : listsAll
       ? input.entries
-      : [...input.entries.slice(0, sliceCount), ...tail.filter(isSelected)];
+      : [...input.entries.slice(0, sliceCount), ...tail.filter(isPinnedVisible)];
   const hiddenEntries = collapsed ? input.entries : listsAll ? [] : hidden;
   const isUnread = input.isUnread;
   return {
@@ -460,6 +463,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
   const collapsedKeys = input.collapsedKeys ?? new Set<string>();
   const showAllKeys = input.showAllKeys ?? new Set<string>();
   const selectedThreadKey = input.selectedThreadKey ?? null;
+  const previousThreadKey = input.previousThreadKey ?? null;
   const previewCount = input.previewCount ?? TAG_GROUP_PREVIEW_COUNT;
   const resolveMessage = input.resolveMessage ?? mSource;
   const scratchLabel = input.scratchLabel ?? resolveMessage(msg("No project"));
@@ -650,6 +654,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
           collapsedKeys,
           showAllKeys,
           selectedThreadKey,
+          previousThreadKey,
           previewCount,
           isUnread: input.isUnread,
         }),
@@ -680,6 +685,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
               collapsedKeys,
               showAllKeys,
               selectedThreadKey,
+              previousThreadKey,
               previewCount,
               isUnread: input.isUnread,
             }),
@@ -844,6 +850,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
       collapsedKeys,
       showAllKeys,
       selectedThreadKey,
+      previousThreadKey,
       previewCount,
       isUnread: input.isUnread,
     });
@@ -880,6 +887,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
         collapsedKeys,
         showAllKeys,
         selectedThreadKey,
+        previousThreadKey,
         previewCount,
         isUnread: input.isUnread,
       }),
@@ -908,6 +916,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
         collapsedKeys,
         showAllKeys,
         selectedThreadKey,
+        previousThreadKey,
         previewCount,
         isUnread: input.isUnread,
       }),

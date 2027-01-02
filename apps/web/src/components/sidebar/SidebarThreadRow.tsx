@@ -1214,6 +1214,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     "relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
       !props.isActive &&
+      props.previousHighlight == null &&
       "group-[:not(:hover):not(:focus-within)]/sidebar-row:[&_*:not(.live-activity-focus_*)]:text-secondary-label",
     props.isActive
       ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
@@ -1274,6 +1275,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
+    previousLabel: !props.isActive && props.previousHighlight != null ? gt`Previous thread` : null,
   });
 
   // A spacer on the title's line takes the free space, so the title keeps its natural width.

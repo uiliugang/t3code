@@ -223,6 +223,8 @@ export interface ComposerPromptEditorProps {
   draftKey?: string;
   /** The value is a question answer that temporarily replaces the draft. */
   answeringQuestion?: boolean;
+  /** When provided by ChatComposer, mirrors whether the composer has no non-text content or active voice/edit state. */
+  composerEmpty?: boolean;
   value: string;
   cursor: number;
   richTextEnabled?: boolean;
@@ -1433,6 +1435,7 @@ function ComposerPromptEditorTiptapInner(
   },
 ) {
   const {
+    composerEmpty,
     value,
     cursor,
     richTextEnabled,
@@ -1632,8 +1635,14 @@ function ComposerPromptEditorTiptapInner(
       className,
     ),
     "data-testid": "composer-editor",
-    "data-composer-empty":
-      isEmpty && value.trim().length === 0 && contextRecords.size === 0 ? "true" : "false",
+    ...(composerEmpty !== undefined
+      ? {
+          "data-composer-empty":
+            composerEmpty && isEmpty && value.trim().length === 0 && contextRecords.size === 0
+              ? "true"
+              : "false",
+        }
+      : {}),
     "data-composer-rich-text": richText ? "true" : "false",
     role: "textbox",
     "aria-multiline": "true",

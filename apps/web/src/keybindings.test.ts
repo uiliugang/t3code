@@ -559,11 +559,12 @@ describe("resolveShortcutCommand", () => {
         context: { editableFocus: true, composerFocus: true, composerEmpty: false },
       }),
     );
-    assert.isNull(
+    assert.strictEqual(
       resolveShortcutCommand(back, DEFAULT_RESOLVED_KEYBINDINGS, {
         platform: "MacIntel",
         context: { previewFocus: true },
       }),
+      "navigation.back",
     );
     assert.strictEqual(
       resolveShortcutCommand(back, DEFAULT_RESOLVED_KEYBINDINGS, {

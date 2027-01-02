@@ -54,23 +54,18 @@ const observerScopes: CommandScope[] = [];
 function readFocusedComposerEditor(target: EventTarget | null): Element | null {
   let element = isElementOfAnyWindow(target) ? target : null;
   while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
-  return element?.closest('[data-testid="composer-editor"]') ?? null;
+  return element?.closest('[data-testid="composer-editor"][data-composer-empty]') ?? null;
 }
 
 function readFocusContext(event: KeyboardEvent): Partial<ShortcutMatchContext> {
   const doc = eventDocument(event);
   const composerEditor = readFocusedComposerEditor(event.target ?? doc.activeElement);
-  const composerEmptyAttr = composerEditor?.getAttribute("data-composer-empty") ?? null;
   return {
     terminalFocus: isTerminalFocused(doc),
     previewFocus: isPreviewFocused(doc),
     editableFocus: isEditableFocused(event.target),
     composerFocus: composerEditor !== null,
-    composerEmpty:
-      composerEditor !== null &&
-      (composerEmptyAttr !== null
-        ? composerEmptyAttr === "true"
-        : (composerEditor.textContent?.trim().length ?? 0) === 0),
+    composerEmpty: composerEditor?.getAttribute("data-composer-empty") === "true",
     modelPickerOpen: isModelPickerOpen(doc),
   };
 }

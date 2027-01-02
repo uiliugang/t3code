@@ -1856,6 +1856,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         collapsedKeys: collapsedTagGroupKeys,
         showAllKeys: showAllTagGroupKeys,
         selectedThreadKey: routeRowThreadKey,
+        previousThreadKey: rawPreviousThreadKey,
         isUnread: (thread) => {
           const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
           return hasUnseenCompletion({

@@ -70,12 +70,12 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   {
     key: "mod+arrowleft",
     command: "navigation.back",
-    when: "!terminalFocus && !previewFocus && (!editableFocus || (composerFocus && composerEmpty))",
+    when: "!terminalFocus && (!editableFocus || (composerFocus && composerEmpty))",
   },
   {
     key: "mod+arrowright",
     command: "navigation.forward",
-    when: "!terminalFocus && !previewFocus && (!editableFocus || (composerFocus && composerEmpty))",
+    when: "!terminalFocus && (!editableFocus || (composerFocus && composerEmpty))",
   },
   { key: "mod+j", command: "terminal.toggle" },
   { key: "mod+alt+b", command: "rightPanel.toggle" },

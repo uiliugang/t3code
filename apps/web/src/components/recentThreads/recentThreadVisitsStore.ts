@@ -26,22 +26,20 @@ export function resolvePreviousVisitedThreadKey(
   normalizeKey?: (key: string) => string | null,
 ): string | null {
   if (activeThreadKey === null) return null;
-  const normalizedVisits: string[] = [];
+  let firstNormalized: string | null = null;
+  let seenActive = false;
   for (const rawKey of threadVisits) {
     if (rawKey.startsWith(":draft:")) continue;
     const key = normalizeKey ? normalizeKey(rawKey) : rawKey;
     if (key === null) continue;
-    if (normalizedVisits.at(-1) !== key) normalizedVisits.push(key);
-  }
-  const activeIndex = normalizedVisits.indexOf(activeThreadKey);
-  if (activeIndex !== -1) {
-    for (let index = activeIndex + 1; index < normalizedVisits.length; index += 1) {
-      const key = normalizedVisits[index]!;
+    if (firstNormalized === null) firstNormalized = key;
+    if (seenActive) {
       if (key !== activeThreadKey) return key;
+    } else if (key === activeThreadKey) {
+      seenActive = true;
     }
-    return null;
   }
-  return normalizedVisits[0] ?? null;
+  return seenActive ? null : firstNormalized;
 }
 
 const noopSubscribe = () => () => {};
