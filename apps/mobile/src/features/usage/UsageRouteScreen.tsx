@@ -412,18 +412,6 @@ function UsageScreen(props: {
           </View>
         ) : undefined
       }
-      actions={
-        showingLimits || canReadDiagnostics
-          ? [
-              {
-                icon: "arrow.clockwise",
-                accessibilityLabel: showingLimits ? gt`Refresh limits` : gt`Refresh usage`,
-                disabled: showingLimits ? limits.refreshing || !limits.canRefresh : refreshingUsage,
-                onPress: showingLimits ? () => void limits.refresh() : refreshWindow,
-              },
-            ]
-          : undefined
-      }
       trailing={
         props.headerTrailing || (Platform.OS === "android" && props.workspace) ? (
           <>
