@@ -305,7 +305,7 @@ function resolveSkillsConfigPath(
 
 /** Keep read errors typed so workspace snapshots cannot cache partial results. */
 export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(function* (input: {
-  readonly cwd: string;
+  readonly cwd?: string | undefined;
   readonly userHome: string;
   /** The instance's GEMINI_HOME, where agy loads plugins from. */
   readonly profileDirectory: string;
@@ -338,10 +338,24 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   });
   const roots = [
     { directory: yield* userSkillRoot(profileConfigSkills, configSkills), scope: "user" },
-    { directory: path.resolve(input.cwd, ".gemini", "skills"), scope: "project" },
+    ...(input.cwd === undefined
+      ? []
+      : [{ directory: path.resolve(input.cwd, ".gemini", "skills"), scope: "project" }]),
     { directory: yield* userSkillRoot(profileCliSkills, cliSkills), scope: "user" },
-    { directory: path.resolve(input.cwd, ".agents", "skills"), scope: "project", agentRoot: true },
-    { directory: path.resolve(input.cwd, ".agent", "skills"), scope: "project", agentRoot: true },
+    ...(input.cwd === undefined
+      ? []
+      : [
+          {
+            directory: path.resolve(input.cwd, ".agents", "skills"),
+            scope: "project",
+            agentRoot: true,
+          },
+          {
+            directory: path.resolve(input.cwd, ".agent", "skills"),
+            scope: "project",
+            agentRoot: true,
+          },
+        ]),
   ];
   const budget: ScanBudget = {
     remainingBytes: MAX_SCAN_BYTES,
@@ -575,18 +589,22 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   }
 
   for (const config of [
-    {
-      configPath: path.resolve(input.cwd, ".agents", "skills.json"),
-      baseDir: input.cwd,
-      home: undefined,
-      scope: "project",
-    },
-    {
-      configPath: path.resolve(input.cwd, ".agent", "skills.json"),
-      baseDir: input.cwd,
-      home: undefined,
-      scope: "project",
-    },
+    ...(input.cwd === undefined
+      ? []
+      : [
+          {
+            configPath: path.resolve(input.cwd, ".agents", "skills.json"),
+            baseDir: input.cwd,
+            home: undefined,
+            scope: "project",
+          },
+          {
+            configPath: path.resolve(input.cwd, ".agent", "skills.json"),
+            baseDir: input.cwd,
+            home: undefined,
+            scope: "project",
+          },
+        ]),
     // agy loads this one (GEMINI_HOME); ~/.gemini's is linked or copied in only at launch.
     {
       configPath: path.join(input.profileDirectory, "config", "skills.json"),

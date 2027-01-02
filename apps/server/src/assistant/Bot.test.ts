@@ -146,7 +146,7 @@ import * as BotSweeper from "./BotSweeper.ts";
 import * as BotWatchReactor from "./BotWatchReactor.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
-import { readBotStatus } from "./botStatus.ts";
+import { readBotDiagnostics, readBotStatus } from "./botStatus.ts";
 import { buildBotAgentsMd } from "./botCharter.ts";
 
 // Keep every Bot.test.ts FileSystem handle synchronous so TestClock-driven tests
@@ -6971,6 +6971,117 @@ describe("t3_bot_status MCP tool", () => {
           scopedStatus.supervisedThreads.map((thread) => thread.threadId),
           [watchedA],
         );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "merges deduplicated active lane watched pull requests onto target threads in status and diagnostics",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-status-lane-pr-" });
+        const projectId = ProjectId.make("project:lane-pr");
+        const botThreadId = ThreadId.make("thread:bot-status-lane-main");
+        const targetWithBothPr = ThreadId.make("thread:bot-status-lane-target-both");
+        const targetWithLaneOnlyPr = ThreadId.make("thread:bot-status-lane-target-only");
+        const idleWithoutPr = ThreadId.make("thread:bot-status-idle");
+        const laneForBoth = botLaneThreadIdFor(targetWithBothPr);
+        const laneForOnly = botLaneThreadIdFor(targetWithLaneOnlyPr);
+        const prShared = makePullRequestLink(41, "open", { watched: true, watchUntil: "merged" });
+        const prLaneExtra = makePullRequestLink(42, "open", {
+          watched: true,
+          watchUntil: "merged",
+        });
+        const prLaneOnly = makePullRequestLink(43, "open", { watched: true, watchUntil: "merged" });
+        const oldestAt = DateTime.makeUnsafe("2026-08-18T00:00:00.000Z");
+        const olderAt = DateTime.makeUnsafe("2026-08-19T00:00:00.000Z");
+        const newerAt = DateTime.makeUnsafe("2026-08-21T00:00:00.000Z");
+        const allShells: ReadonlyArray<OrchestrationV2ThreadShell> = [
+          makeThreadShell({
+            id: botThreadId,
+            projectId,
+            title: "Bot",
+            status: "completed",
+            worktreePath: baseDir,
+          }),
+          makeThreadShell({
+            id: targetWithBothPr,
+            projectId,
+            title: "Target + lane PR thread",
+            status: "completed",
+            updatedAt: olderAt,
+            pullRequests: [prShared],
+          }),
+          makeThreadShell({
+            id: laneForBoth,
+            projectId,
+            title: "Supervision lane (both)",
+            status: "completed",
+            updatedAt: olderAt,
+            pullRequests: [prShared, prLaneExtra],
+          }),
+          makeThreadShell({
+            id: targetWithLaneOnlyPr,
+            projectId,
+            title: "Lane-only PR thread",
+            status: "completed",
+            updatedAt: oldestAt,
+            pullRequests: [],
+          }),
+          makeThreadShell({
+            id: laneForOnly,
+            projectId,
+            title: "Supervision lane (lane-only)",
+            status: "completed",
+            updatedAt: oldestAt,
+            pullRequests: [prLaneOnly],
+          }),
+          makeThreadShell({
+            id: idleWithoutPr,
+            projectId,
+            title: "Newer idle thread",
+            status: "completed",
+            updatedAt: newerAt,
+          }),
+        ];
+        const testLayer = Layer.mergeAll(
+          ServerConfig.layerTest(baseDir, baseDir),
+          ServerSettings.layerTest({
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          }),
+          Layer.succeed(ThreadManagementService.ThreadManagementService, {
+            getShellSnapshot: () =>
+              Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                threads: allShells,
+                archivedThreads: [],
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+        ).pipe(Layer.provideMerge(NodeServices.layer));
+
+        const status = yield* readBotStatus({ environmentId: ENV_ID, client: undefined }).pipe(
+          Effect.provide(testLayer),
+        );
+        // Merging lane-only PR #43 promotes targetWithLaneOnlyPr (tier 3) ahead of the newer idle thread (tier 4).
+        assert.deepEqual(
+          status.supervisedThreads.map((entry) => entry.threadId),
+          [targetWithBothPr, targetWithLaneOnlyPr, idleWithoutPr],
+        );
+        assert.deepEqual(
+          status.supervisedThreads[0]?.watchedPullRequests.map((pr) => pr.number),
+          [41, 42],
+        );
+        assert.deepEqual(
+          status.supervisedThreads[1]?.watchedPullRequests.map((pr) => pr.number),
+          [43],
+        );
+
+        const diagnostics = yield* readBotDiagnostics().pipe(Effect.provide(testLayer));
+        assert.equal(diagnostics.bot.watchedPullRequestCount, 3);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
@@ -16032,6 +16143,7 @@ interface RecordedPullRequestWatchCall {
   readonly watching: boolean;
   readonly until?: "checks" | "merged" | undefined;
   readonly requireExistingLink?: boolean | undefined;
+  readonly requireActiveWatchOnThreadId?: ThreadId | undefined;
 }
 
 function makeRecordedPullRequestWatchLayer(
@@ -44793,7 +44905,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                     ...shell,
                     pullRequests: [
                       ...(shell.pullRequests ?? []),
-                      makePullRequestLink(input.target.number, "open", { watched: true }),
+                      makePullRequestLink(input.target.number, "open", {
+                        watched: true,
+                        ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                      }),
                     ],
                   });
                 }
@@ -44969,7 +45084,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                     ...shell,
                     pullRequests: [
                       ...(shell.pullRequests ?? []),
-                      makePullRequestLink(input.target.number, "open", { watched: true }),
+                      makePullRequestLink(input.target.number, "open", {
+                        watched: true,
+                        ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                      }),
                     ],
                   });
                 }
@@ -45045,7 +45163,9 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
               botWorktreePath,
               projectId,
               createdBy: "agent",
-              pullRequests: [makePullRequestLink(33, "open", { watched: true })],
+              pullRequests: [
+                makePullRequestLink(33, "open", { watched: true, watchUntil: "merged" }),
+              ],
             }),
             makeThreadShell({
               id: targetThreadId,
@@ -45115,7 +45235,9 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
             botWorktreePath,
             projectId,
             createdBy: "agent",
-            pullRequests: [makePullRequestLink(34, "open", { watched: true })],
+            pullRequests: [
+              makePullRequestLink(34, "open", { watched: true, watchUntil: "merged" }),
+            ],
           }),
           makeThreadShell({
             id: targetThreadId,
@@ -45237,7 +45359,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                         ...bot,
                         pullRequests: [
                           ...(bot.pullRequests ?? []),
-                          makePullRequestLink(35, "open", { watched: true }),
+                          makePullRequestLink(35, "open", {
+                            watched: true,
+                            ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                          }),
                         ],
                       });
                     }
@@ -45316,7 +45441,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                         ...bot,
                         pullRequests: [
                           ...(bot.pullRequests ?? []),
-                          makePullRequestLink(36, "open", { watched: true }),
+                          makePullRequestLink(36, "open", {
+                            watched: true,
+                            ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                          }),
                         ],
                       });
                     }
@@ -46447,7 +46575,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                     ...shell,
                     pullRequests: [
                       ...(shell.pullRequests ?? []),
-                      makePullRequestLink(input.target.number, "open", { watched: true }),
+                      makePullRequestLink(input.target.number, "open", {
+                        watched: true,
+                        ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                      }),
                     ],
                   });
                 }
@@ -46788,6 +46919,279 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           assert.lengthOf(watchCalls, 1);
           assert.equal(watchCalls[0]?.target.number, 26);
         }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "routes open PR handoffs conservatively to an existing initialized supervision lane when global supervision and auto-remediate are enabled",
+    () =>
+      Effect.gen(function* () {
+        const { baseDir, botWorktreePath } = yield* initTempBaseDir("bot-handoff-lane-routing-");
+        const botThreadId = ThreadId.make("bot:handoff-lane-routing");
+        const projectId = ProjectId.make("project:app");
+        const initializedTarget = ThreadId.make("thread:lane-routing-init");
+        const initializedLane = botLaneThreadIdFor(initializedTarget);
+        const uninitializedTarget = ThreadId.make("thread:lane-routing-uninit");
+        const uninitializedLane = botLaneThreadIdFor(uninitializedTarget);
+        const botOwnedTarget = ThreadId.make("thread:lane-routing-bot-owned");
+        const botOwnedLane = botLaneThreadIdFor(botOwnedTarget);
+        const laneRunId = RunId.make("run:lane-init-done");
+        const laneProviderThreadId = ProviderThreadId.make("provider:lane-init");
+        const makeInitializedLaneShell = (id: ThreadId): OrchestrationV2ThreadShell => ({
+          ...makeThreadShell({
+            id,
+            projectId,
+            title: "Initialized lane",
+            status: "completed",
+            latestRunId: laneRunId,
+          }),
+          activeProviderThreadId: laneProviderThreadId,
+        });
+        const makeCompletedLaneRecord = (laneId: ThreadId = initializedLane) => ({
+          runs: [
+            {
+              id: laneRunId,
+              threadId: laneId,
+              ordinal: 1,
+              userMessageId: MessageId.make("msg:lane-init"),
+              rootNodeId: NodeId.make("node:lane-init"),
+              providerInstanceId: CODEX_INSTANCE_ID,
+              providerThreadId: laneProviderThreadId,
+              modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+              status: "completed" as const,
+              activeAttemptId: null,
+              requestedAt: NOW_UTC,
+              startedAt: NOW_UTC,
+              completedAt: NOW_UTC,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          ],
+        });
+
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        let fixtureShells: Map<ThreadId, OrchestrationV2ThreadShell> | undefined;
+        const watchLayer = Layer.succeed(
+          PullRequestWatchService.PullRequestWatchService,
+          PullRequestWatchService.PullRequestWatchService.of({
+            setWatching: (
+              input: Parameters<
+                PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+              >[0],
+            ) =>
+              Effect.sync(() => {
+                watchCalls.push(input);
+                const shell = fixtureShells?.get(input.threadId);
+                if (input.watching && input.target.number !== undefined && shell !== undefined) {
+                  fixtureShells!.set(input.threadId, {
+                    ...shell,
+                    pullRequests: [
+                      ...(shell.pullRequests ?? []),
+                      makePullRequestLink(input.target.number, "open", {
+                        watched: true,
+                        ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                      }),
+                    ],
+                  });
+                }
+                return {
+                  ...input.target,
+                  watching: input.watching,
+                  wasWatching: false,
+                } as never;
+              }),
+          } as never),
+        );
+
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: makeBotSettings(botThreadId, {
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          }),
+          shells: [
+            makeRouterShell({
+              botThreadId,
+              botWorktreePath,
+              projectId,
+              pullRequests: [
+                makePullRequestLink(53, "open", { watched: true, watchUntil: "merged" }),
+              ],
+            }),
+            makeThreadShell({
+              id: initializedTarget,
+              projectId,
+              title: "Initialized target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(51, "open", { watched: true })],
+            }),
+            makeInitializedLaneShell(initializedLane),
+            makeThreadShell({
+              id: uninitializedTarget,
+              projectId,
+              title: "Uninitialized target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(52, "open", { watched: true })],
+            }),
+            makeThreadShell({
+              id: uninitializedLane,
+              projectId,
+              title: "Uninitialized lane",
+              status: "idle",
+            }),
+            makeThreadShell({
+              id: botOwnedTarget,
+              projectId,
+              title: "Bot-owned target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(53, "open", { watched: true })],
+            }),
+            makeInitializedLaneShell(botOwnedLane),
+          ],
+          recordsByThread: new Map([
+            [initializedLane, makeCompletedLaneRecord(initializedLane)],
+            [botOwnedLane, makeCompletedLaneRecord(botOwnedLane)],
+          ]),
+          pullRequestWatchLayer: watchLayer,
+        });
+        fixtureShells = fixture.shells;
+
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          // 1. Existing initialized lane takes ownership and clears duplicate source watch with requireActiveWatchOnThreadId = lane.
+          const routed = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: initializedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(routed.handedOffCount, 1);
+          assert.deepEqual(
+            watchCalls.map((call) => ({
+              threadId: call.threadId,
+              number: call.target.number,
+              watching: call.watching,
+              until: call.until,
+              requireActiveWatchOnThreadId: call.requireActiveWatchOnThreadId,
+            })),
+            [
+              {
+                threadId: initializedLane,
+                number: 51,
+                watching: true,
+                until: "merged",
+                requireActiveWatchOnThreadId: undefined,
+              },
+              {
+                threadId: initializedTarget,
+                number: 51,
+                watching: false,
+                until: undefined,
+                requireActiveWatchOnThreadId: initializedLane,
+              },
+            ],
+          );
+
+          // 2. Uninitialized lane falls back to Bot router (no silent lane creation/use).
+          watchCalls.length = 0;
+          const uninitResult = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: uninitializedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(uninitResult.handedOffCount, 1);
+          assert.equal(watchCalls[0]?.threadId, botThreadId);
+          assert.equal(watchCalls[1]?.threadId, uninitializedTarget);
+          assert.equal(watchCalls[1]?.requireActiveWatchOnThreadId, botThreadId);
+
+          // 3. Existing Bot long-term owner stays owner instead of migrating to the lane.
+          watchCalls.length = 0;
+          const botOwnedResult = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: botOwnedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(botOwnedResult.handedOffCount, 0);
+          assert.deepEqual(
+            watchCalls.map((call) => ({
+              threadId: call.threadId,
+              number: call.target.number,
+              watching: call.watching,
+              requireActiveWatchOnThreadId: call.requireActiveWatchOnThreadId,
+            })),
+            [
+              {
+                threadId: botOwnedTarget,
+                number: 53,
+                watching: false,
+                requireActiveWatchOnThreadId: botThreadId,
+              },
+            ],
+          );
+        }).pipe(Effect.provide(fixture.layer));
+
+        // 4. Turning off botAutoRemediate forces fallback to Bot even when an initialized lane exists.
+        const fallbackCalls: Array<RecordedPullRequestWatchCall> = [];
+        const fallbackFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: makeBotSettings(botThreadId, {
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          }),
+          shells: [
+            makeRouterShell({ botThreadId, botWorktreePath, projectId }),
+            makeThreadShell({
+              id: initializedTarget,
+              projectId,
+              title: "Initialized target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(54, "open", { watched: true })],
+            }),
+            makeInitializedLaneShell(initializedLane),
+          ],
+          recordsByThread: new Map([[initializedLane, makeCompletedLaneRecord()]]),
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(fallbackCalls),
+        });
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const res = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: initializedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(res.handedOffCount, 1);
+          assert.equal(fallbackCalls[0]?.threadId, botThreadId);
+        }).pipe(Effect.provide(fallbackFixture.layer));
+
+        // 5. If the owner already holds a short-lived checks watch, skip takeover and keep the source watch intact.
+        const shortWatchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const shortWatchFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: makeBotSettings(botThreadId, {
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          }),
+          shells: [
+            makeRouterShell({ botThreadId, botWorktreePath, projectId }),
+            makeThreadShell({
+              id: initializedTarget,
+              projectId,
+              title: "Initialized target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(55, "open", { watched: true })],
+            }),
+            {
+              ...makeInitializedLaneShell(initializedLane),
+              pullRequests: [makePullRequestLink(55, "open", { watched: true })],
+            },
+          ],
+          recordsByThread: new Map([[initializedLane, makeCompletedLaneRecord()]]),
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(shortWatchCalls),
+        });
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const res = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: initializedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(res.handedOffCount, 0);
+          assert.lengthOf(shortWatchCalls, 0);
+        }).pipe(Effect.provide(shortWatchFixture.layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 

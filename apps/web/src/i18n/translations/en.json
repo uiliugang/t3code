@@ -15881,6 +15881,7 @@
   "bfe31dadc9126bc6": "Clipboard API is unavailable while copying Codex feedback thread ID.",
   "bfe64d19a9ab2aa8": "Merge readiness",
   "bfe8496c33b2169d": "Background compaction",
+  "8fd395ca99031949": "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. “Before the cache expires” also compacts an idle Antigravity Bot router thread over 120,000 tokens. Each Claude provider can override this.",
   "bfea440b9c1f4c9d": "Save changes",
   "bfec903268f98568": "failed",
   "bff148052d4f9ff3": ["On ", ["label"], " via ", ["via"]],
@@ -17517,7 +17518,6 @@
       "v": "v"
     }
   ],
-  "d0f59e3bd18a620a": "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.",
   "d0fc32ed0bc10add": "Install managed runtime",
   "d0ffdce542456c62": "Checking relay status…",
   "d10ae4f171f06a8f": "Skill files",
