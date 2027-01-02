@@ -612,6 +612,10 @@
       "types": "./src/state/tags.ts",
       "default": "./src/state/tags.ts"
     },
+    "./state/coordination-boards": {
+      "types": "./src/state/coordinationBoards.ts",
+      "default": "./src/state/coordinationBoards.ts"
+    },
     "./state/botPets": {
       "types": "./src/state/botPets.ts",
       "default": "./src/state/botPets.ts"
@@ -1035,6 +1039,10 @@
     "./issue-presentation": {
       "types": "./src/issuePresentation.ts",
       "default": "./src/issuePresentation.ts"
+    },
+    "./coordination-board-presentation": {
+      "types": "./src/coordinationBoardPresentation.ts",
+      "default": "./src/coordinationBoardPresentation.ts"
     },
     "./issue-list": {
       "types": "./src/issueList.ts",

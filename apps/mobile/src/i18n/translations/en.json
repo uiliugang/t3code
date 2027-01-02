@@ -543,7 +543,6 @@
   "530fa328a39e4351": "Create an item or adjust your filters.",
   "0bb31efa69b62247": "View environment",
   "0bb45e49433354bd": "That message already started, so the edit was discarded.",
-  "0bb818106171a477": "WeChat connected",
   "0bb9f236205a2fd7": ["Could not obtain environment link proof: ", ["detail"]],
   "0bbbf11cb77ddc50": [
     [
@@ -587,7 +586,6 @@
   "0beaafddbbdc15ea": "The provider failed its startup checks.",
   "0bf893cf81f4d690": "Start a T3 thread",
   "0bfeccb3889fefd7": "Comment",
-  "0c0513669ae7dea5": "Could not update WeChat",
   "0c081aa150cccda2": [
     "The t3@",
     ["version"],
@@ -927,7 +925,6 @@
   "133d7c7d7e275e56": "Edit title",
   "134dda79db45a126": "Copy ID",
   "135da465e56d2ce3": [["count"], " of ", ["total"]],
-  "136be6b713d83168": "WeChat bound",
   "136e886dfbe5951a": "The voice recorder isn’t ready. Try again.",
   "1375fbce39327151": ["↻ +", ["percent"], "% in ", ["duration"]],
   "1381f649a54865d2": "Name",
@@ -967,7 +964,6 @@
   "146f0153eea600a0": "Project name",
   "14818869352bed1b": "Voice transcription could not prepare this language.",
   "148bd28258dc8545": "Use a client you registered with the server, for servers such as Google's that don't let T3 Code register one.",
-  "148cfb944af8c002": "WeChat paused",
   "1492ec5f1b946150": "The branch could not be checked out.",
   "149b7764c5cbf7b3": [["title"], ", ", ["kind"], ", ", ["position"], " of ", ["count"]],
   "14a6a3829120a098": "Checks",
@@ -2151,12 +2147,6 @@
   ],
   "285a81db1c306669": "Could not un-settle thread",
   "287c3a4af473530e": "Docs",
-  "2881df481342efb5": [["machine"], ": Auto-fix issues before reporting"],
-  "f33394d811e7d388": "Watchdog",
-  "8236b82e12043256": "Semantic check on",
-  "9b20686f86e54e54": "Basic check",
-  "f0ba935804c9bee4": "Enabled",
-  "482a66fd55800329": "Off",
   "e1f6aee0226e58a2": "Could not attach image",
   "28876a1af0f91aaf": [["name"], " (setup)"],
   "289a225a6b746ff3": "Close a preview tab",
@@ -2213,6 +2203,7 @@
   "2a2f509dc02395c0": "Click in the preview browser",
   "2a2fa55f8a6965af": "Goal objective",
   "2a61b633ec5035a5": "No agents yet",
+  "62840eb11235f5d4": "Breaker open",
   "2a69e5a7c987613a": "Computer use",
   "2a84feba2a5a0f50": "Could not start T3 Chat linking:",
   "2a893576c31d168f": "No tags yet. Group repositories across machines by business domain.",
@@ -2632,7 +2623,6 @@
   "31de93afb846448c": "Test files included",
   "31e04598b19a2d2d": "Address",
   "31e290fc869d43cb": "Git action failed",
-  "31e590c025103fc6": "Watch active threads automatically unless paused.",
   "31e93d3950dd4548": "Metadata only",
   "31f9b9adac633168": "No reset credit left.",
   "32021d835fb856bd": "Font",
@@ -3127,7 +3117,6 @@
   "3b2899028d662baa": ["Suggested skills (", ["count"], ")"],
   "3b2d9ef9d4799c03": "Opening threads",
   "3b3e92c2b7d50036": "Use template",
-  "3b42ebead24a1d8a": ["WeChat is now bound to ", ["name"], "."],
   "3b4898f66a3a5b0a": [
     "Digest locked to ",
     ["digest"],
@@ -3220,6 +3209,24 @@
   "4c6d37f663e3031a": ["Fallback from ", ["model"]],
   "85781d6546426524": ["Local diff attached (", ["count"], " files, truncated)"],
   "9257a93aaf06c07c": ["Local diff attached (", ["count"], " files)"],
+  "c7924a57cb4ecc30": "0-token sleep",
+  "cc694b0d1e54b3ba": "No messages yet",
+  "4b6fcafd351f47a2": ["Members (", ["count"], ")"],
+  "2ff5f6e91a134f61": ["Board ", ["seq"]],
+  "eb8b9a89d1fc830f": ["Breaker open ", ["streak"], "/", ["limit"]],
+  "1878c0e6f443c88a": "Board closed",
+  "fca257ba33e2b5c9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " member"],
+        "other": [["count"], " members"]
+      }
+    ],
+    " · Board ",
+    ["seq"]
+  ],
   "6e1ef476e3817764": [
     "Inherited parent context (",
     [
@@ -3334,6 +3341,19 @@
   ],
   "3cf2fa389e1d366c": "Filtered by tag",
   "3cf5edff32d8b019": "Dismiss usage limits",
+  "509671b47cbc1c3c": "Broadcast mentions (@all, @everyone, @here) are not allowed on coordination boards.",
+  "73c0f08250fe25a2": ["You can mention at most ", ["max"], " members per message."],
+  "6f083e2058ff32f3": "Board paused",
+  "eb37a4361fb81122": "Resume auto-wake",
+  "101a6807faf124bb": "Resume board",
+  "033514db84a4788a": "Pause board",
+  "90f1b73235478908": "Close board",
+  "755efd4b63e8d58f": ["Mention @", ["handle"]],
+  "0b0b8787baa5be34": "Message the board",
+  "3c1b66a2c683daa3": "Send",
+  "97ecdf780daca0e2": ["Open @", ["handle"], " thread"],
+  "4ce790ef62122a4e": "Relay",
+  "e5ca4536d806d0cb": "No board messages yet.",
   "3cf7b570ee237caa": "Automatic recovery requires your confirmation before resuming.",
   "338d305935fe6937": [
     "Auto-remediation stopped retrying. Open the thread to guide the fix, or inspect ",
@@ -3668,7 +3688,6 @@
   "4377c622a7ac4705": "Source unreachable",
   "4381c94345c4140e": "No matching commands.",
   "43824d37b162ab38": "Could not consolidate memory",
-  "4392c6489e7cf233": "WeChat not bound",
   "43958d41c4759e96": "Version unknown",
   "43a4f3d9d06615c9": "Could not get relay environment status:",
   "43b375c4fb0fbc84": "Nothing needs your call yet",
@@ -4249,6 +4268,8 @@
   "65be55ab7a5695a0": "Labs",
   "fb73abf0a389fb8d": "Prompt history",
   "aa915fe1bf69bf17": "Search your sent prompts and reuse favorites in a draft.",
+  "0631524fc16fd151": "Sidebar actionable triage",
+  "2a7ba73e18712cc0": "Keep read completed threads clear and add a Needs my action filter.",
   "4f53d02f0c3fe305": "Scope confirmed",
   "4f612bf1873cfdc6": "Retrying…",
   "4f62bdd48ed8f5bd": ["You don't have ", ["repository"]],
@@ -4419,7 +4440,6 @@
   "f18c00ce232a1c06": ["Offline · ", ["url"]],
   "51bc0e376d49308f": "1 hour",
   "51be347f869ce7c8": "Try another search or environment.",
-  "51c22d916321553a": "Wake coding threads to fix failing checks or review feedback.",
   "51cf77004985633a": "Connecting to DaXiang",
   "51d1e328cda18a2f": [["count"], "d left"],
   "51dba0dc3fafe4af": "Organize a thread",
@@ -4787,7 +4807,6 @@
     ]
   ],
   "051835d4a88450cd": "Mission & supervision",
-  "3c8d843947422918": ["Open ", ["name"], " chat"],
   "5963543c7c6a2c47": "Feedback",
   "59663bc2895bd020": "Thread not found",
   "5986a583df122852": "View access",
@@ -4882,7 +4901,6 @@
     ]
   ],
   "5af6e43fb2e80520": "resize image attachments",
-  "5b33a61b8aef7aee": "Could not update Bot setting",
   "5b391681a87cebb2": "access",
   "5b3f232fefb17efc": "repositories",
   "5b477f9fe68cfe61": ["Saved for ", ["hosts"], "."],
@@ -4957,9 +4975,8 @@
   "5d32a2f2dc3fa825": "Use default",
   "5d3da5cb08b16c80": ["Couldn't load output: ", ["error"]],
   "5d43b696c498ec9b": "Show all environments",
-  "68259292d37bca39": "Decisions",
-  "887e4965e97e172e": "Active",
-  "4fcd61df3d6d84f0": "Brain",
+  "60d9364d8a5a6678": ["Latest from ", ["name"]],
+  "2d40920f0a953173": "Continue chat",
   "5d4b16777d8d0444": "Cancelling…",
   "5d4bc25be26e6736": "Delete old tool calls",
   "5d4dcc8a1fbee6bf": "Preview",
@@ -5021,6 +5038,7 @@
   "5e946a2bd66ec004": "Blockquote",
   "5eaae12d8b0208db": "gateway",
   "5eb143fcfce2f9c5": "Milestone",
+  "4cdd32d86a0e9af1": "Briefing",
   "5ed58f4bd714f5b2": "The task could not be saved to the outbox.",
   "5edb480669e67bb7": "Local CLI export",
   "5ede12d8455e7071": "Earlier work",
@@ -5268,6 +5286,7 @@
   "3a660ded2a1c26f1": "Review and confirm this delivery scope?",
   "3575c09c050f5729": "Confirm creating this issue?",
   "d598a1175e9ee661": "Milestone ready for review",
+  "ec444f87f134f13d": "Key takeaway",
   "760d51ddb7f124be": "New mention in this thread",
   "ce332f7146f5a9dd": [
     "PR #",
@@ -5638,6 +5657,16 @@
   ],
   "6958c12e7c5bf16f": "Retry",
   "695fae0ffb06a5c3": "No active supervised threads right now.",
+  "1b860f77fd99f982": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " active"]
+      }
+    ]
+  ],
   "69643c4709fff61e": [["hours"], "h ", ["minutes"], "m ", ["seconds"], "s"],
   "696d4f99ef8a6902": "Custom instructions",
   "6979c1e59fade2f9": "Usage sources",
@@ -5828,7 +5857,6 @@
       }
     ]
   ],
-  "6b9377d71189c479": "Resume WeChat",
   "6b9d2b7e175ebfa0": "Checking stack membership…",
   "6baeb0fe98143590": ["Upload failed for ''", ["name"], "''."],
   "6bb464666d35beac": "Roll back",
@@ -5916,7 +5944,6 @@
   "62a776ac9ab7457f": "Copy CSV",
   "dc1b43699598f321": "Table",
   "a224b6bfeb437676": [["rows"], "×", ["cols"]],
-  "6d0f490869e0b79f": [["machine"], ": Supervise all active threads"],
   "6d105eb6d0655ea7": [
     [
       "count",
@@ -6411,6 +6438,8 @@
       }
     ]
   ],
+  "956bea1492d29bb2": ["Needs my action (", ["count"], ")"],
+  "6276c151069dfd03": "Needs my action",
   "4cde99c3c6972059": "Filter and view",
   "767c5d67fe1a1da5": [["label"], ", ", ["value"]],
   "7680872380257a67": "Wrap lines",
@@ -6655,6 +6684,7 @@
       }
     ]
   ],
+  "1fa376ccf3a4a370": "Open coordination board",
   "7a12d0cdae17179b": [
     [
       "count",
@@ -6832,7 +6862,6 @@
   "7e5ae6b7615b70f6": "Pinned environments come first in environment pickers.",
   "7e6a42242727cb0a": ["Unsupported file type for '", ["name"], "'."],
   "7e7a4e7ffc8d6526": "Diff too large to display. Tap to load it.",
-  "7e7d816fcb4d5f7f": "Pause WeChat",
   "7e9756c206a36d27": "Local only",
   "7eaa841d81fefcf1": "Stop recording the preview browser",
   "7eb7d22f232d5a47": ["Hide ", ["item"]],
@@ -6925,6 +6954,7 @@
   "7fc9b5db11995463": "After the turn",
   "7fcd2323ff2d0db8": "It may be incomplete or damaged. Save the ZIP to open it in another app.",
   "7fd508716da071e1": "Compact idle threads",
+  "3b0084202a721cef": "For Claude threads over 200,000 tokens. “Before cache expires” (beta) also compacts an idle Antigravity Bot router thread over 120,000 tokens.",
   "7fecb313008b2173": [
     [
       "count",
@@ -7278,7 +7308,6 @@
   "8589743dd6d95593": "The environment's T3 Connect tunnel is still being set up.",
   "8594db67359d5fac": ["Answered ", ["choice"]],
   "8596c2ed86e11334": "Invalid speech stream response.",
-  "85a695899f0fee37": "For Claude threads over 200,000 tokens. “Before cache expires” is in beta.",
   "85bc02790a389d5b": "Tried to check linked issues",
   "85c008045c774474": ["Connecting to ", ["machine"], "…"],
   "85cec19205032d9a": "Usage",
@@ -7386,6 +7415,17 @@
       }
     ]
   ],
+  "88ccbecdba23e145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " update"],
+        "other": [["count"], " updates"]
+      }
+    ]
+  ],
+  "8a361de4f8a86dcd": "Key updates",
   "88371b74f569f3ce": ["Time, ", ["time"], " ", ["zone"]],
   "883cb1fd1467ce6f": "Usage",
   "883d489d2c10e9c0": ["Accepted for ", ["machine"]],
@@ -7850,6 +7890,9 @@
     ["query"],
     "\". Change the search to try again."
   ],
+  "25d570fe2e27277d": "No threads needing your action",
+  "8b8c1ea0a08ed27f": "All active threads are currently working, waiting, or settled.",
+  "9d86aa16167ae06e": "Show all threads",
   "8ecb601325fea12b": ["Open ", ["title"]],
   "8ecfa2d0860e1232": [
     [
@@ -7984,7 +8027,6 @@
   "8f4547d7366e4b98": "(detached HEAD)",
   "8f4c4946ba647529": ["Upload failed for '", ["name"], "' (", ["status"], ")."],
   "8f761dd2e82d6d3d": "Syncing…",
-  "8f82fdf045957cdd": "Manage WeChat",
   "8f8642c009bcb299": [["environment"], " is switched off"],
   "8f87dd57633cf866": "Needs approval",
   "8f8ba5038bf094fa": [["count"], "s"],
@@ -8311,6 +8353,46 @@
     ["variable"],
     " on the server."
   ],
+  "92809a8d90ae12aa": "Working",
+  "cae28d050b01cc41": "Waiting",
+  "9b8377cc62072d13": "Completed",
+  "4469940f63f6852c": "Blocked on approval",
+  "818281dd084970f3": "Offline",
+  "6bb4cf8185c9fb2c": ["Queued wake for @", ["handle"]],
+  "26d199dd1347e6e8": ["Woke @", ["handle"], " · 0-token sleep"],
+  "af10a7464ba592ba": ["@", ["handle"], " is already working"],
+  "94e4215d15fc9b80": "Skipped self-mention",
+  "d24c17145ccb8763": "Board paused, wake skipped",
+  "5a3a7f2ef1afa76a": "Board closed, wake skipped",
+  "3772af0474d3d759": ["Wake not requested for @", ["handle"]],
+  "b62fd2d42a526ea9": "Circuit breaker open, wake blocked",
+  "2b30663cb143de92": "Ping-pong limit reached",
+  "51c328a0c3a58f86": ["Ping-pong limit (", ["count"], "/", ["limit"], ")"],
+  "5a9af396f57ef119": ["Too many auto-wakes in one post for @", ["handle"]],
+  "6be597718e09eea0": "Board auto-wake budget reached",
+  "b549b0e32fd7fb24": ["Board auto-wake budget (", ["count"], "/", ["limit"], ")"],
+  "f3c6c8b7abfba647": ["@", ["handle"], " is cooling down"],
+  "9f190b4f95fd7591": ["Wake blocked by mode limit: @", ["handle"], " cannot be escalated"],
+  "596fe894f303c3e5": ["Wake blocked: permission denied for @", ["handle"]],
+  "6b5ec681f359ee3f": ["Wake blocked by permission or mode limit for @", ["handle"]],
+  "d23fd1c9224186d6": ["@", ["handle"], " is waiting for human input"],
+  "b7f821e677a2323c": ["@", ["handle"], " is unreachable"],
+  "b8bd85728bb2a3fe": ["@", ["handle"], " is offline"],
+  "128beca80b1a6483": ["Wake failed for @", ["handle"]],
+  "c0ac41116c21312d": [
+    "@",
+    ["a"],
+    " ↔ @",
+    ["b"],
+    " ping-pong limit (",
+    ["streak"],
+    "/",
+    ["limit"],
+    ")"
+  ],
+  "6caacc4438580ae3": ["Ping-pong limit (", ["streak"], "/", ["limit"], ")"],
+  "cb20d7cdcd340d03": ["Board auto-wake budget reached (", ["count"], "/", ["limit"], ")"],
+  "92f848c37359440c": "Circuit breaker open",
   "951e70898eeb43b4": [
     [
       "count",
@@ -10589,7 +10671,6 @@
   "bcf3678c7b69f65d": "One shared item was not a supported image.",
   "bd07ccc79ad985fc": "Limited support",
   "bd0e479a7d43b093": [["name"], " diagram"],
-  "bd125d1883f4a594": "Auto-fix issues before reporting",
   "bd145f3772eb978d": [
     "Shrinks on its own over time. Reclaiming it now restarts T3 Code there. It will be offline for about ",
     ["minutes"],
@@ -10668,7 +10749,6 @@
     ["names"],
     " looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for 24 hours."
   ],
-  "be749b80adeb08e3": "WeChat offline",
   "be76cdbc306079a9": [
     "The MCP gateway is off on ",
     ["environments"],
@@ -11921,7 +12001,7 @@
     ]
   ],
   "d5a4d22466b43d86": "Quick task handoff",
-  "09cb01b705623a18": ["Hand off a task or attach an image to ", ["name"], "…"],
+  "8746b9f4160039cd": ["Hand off a task or attach an image for ", ["name"], "…"],
   "53756aed2ba6b289": "Send",
   "d5b0e09ba936e07b": "Working",
   "d5bd9f385954e282": [
@@ -13405,7 +13485,6 @@
   ],
   "eb6ece736b73c30b": "No DPoP signer is available to authorize the environment request.",
   "eb94b23fe20192fe": "Provider update did not finish.",
-  "eb9931b61fd9d558": "Connect WeChat",
   "eb9a5eca00ab1289": "Set up an MCP server",
   "ebabfd5ade14ab44": "Review comment",
   "ebb18a7a7d62c401": "Approved",
@@ -13774,8 +13853,14 @@
   "f2377bd6fc122a43": "Attachment URL unavailable",
   "f2435b5aff67d882": "Relay is offline.",
   "f24ca5c9523b4aa0": "Handled",
-  "9dc15b1cc789df52": ["Recent updates (", ["count"], ")"],
+  "9b6508414d225974": "Standing by",
+  "65fa0b1f44aaffa6": "Nothing waiting",
+  "9dbb1980b891edfd": "Needs your call now",
+  "20fac084e25bd255": "Background progress",
   "5984337e1afa96de": "Dismiss update",
+  "047e1b72b10a5c18": "Show fewer updates",
+  "b44da1e88f0af981": ["Show ", ["count"], " more updates"],
+  "05ab28878f288d39": "Only",
   "f24e1d71b62d1ed7": "Media actions",
   "f26408ec993a0ee4": "vs full input rates",
   "f26da703ea1d3843": "No subscription limits available.",
@@ -14094,7 +14179,6 @@
     ]
   ],
   "f81af2be65a75afd": "Accept remote",
-  "f81e6ac19b95535a": "WeChat awaiting activation",
   "f821e2d5a7b9f13b": "The voice connection closed. Please record again.",
   "f82afa7fcd46d6f0": "Could not pin thread",
   "f85063dff043ecce": ["Address ", ["url"], ". Show the browser controls"],

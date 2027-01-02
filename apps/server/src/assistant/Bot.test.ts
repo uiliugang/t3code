@@ -146,7 +146,7 @@ import * as BotSweeper from "./BotSweeper.ts";
 import * as BotWatchReactor from "./BotWatchReactor.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
-import { readBotStatus } from "./botStatus.ts";
+import { readBotDiagnostics, readBotStatus } from "./botStatus.ts";
 import { buildBotAgentsMd } from "./botCharter.ts";
 
 // Keep every Bot.test.ts FileSystem handle synchronous so TestClock-driven tests
@@ -6973,6 +6973,117 @@ describe("t3_bot_status MCP tool", () => {
         );
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "merges deduplicated active lane watched pull requests onto target threads in status and diagnostics",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-status-lane-pr-" });
+        const projectId = ProjectId.make("project:lane-pr");
+        const botThreadId = ThreadId.make("thread:bot-status-lane-main");
+        const targetWithBothPr = ThreadId.make("thread:bot-status-lane-target-both");
+        const targetWithLaneOnlyPr = ThreadId.make("thread:bot-status-lane-target-only");
+        const idleWithoutPr = ThreadId.make("thread:bot-status-idle");
+        const laneForBoth = botLaneThreadIdFor(targetWithBothPr);
+        const laneForOnly = botLaneThreadIdFor(targetWithLaneOnlyPr);
+        const prShared = makePullRequestLink(41, "open", { watched: true, watchUntil: "merged" });
+        const prLaneExtra = makePullRequestLink(42, "open", {
+          watched: true,
+          watchUntil: "merged",
+        });
+        const prLaneOnly = makePullRequestLink(43, "open", { watched: true, watchUntil: "merged" });
+        const oldestAt = DateTime.makeUnsafe("2026-08-18T00:00:00.000Z");
+        const olderAt = DateTime.makeUnsafe("2026-08-19T00:00:00.000Z");
+        const newerAt = DateTime.makeUnsafe("2026-08-21T00:00:00.000Z");
+        const allShells: ReadonlyArray<OrchestrationV2ThreadShell> = [
+          makeThreadShell({
+            id: botThreadId,
+            projectId,
+            title: "Bot",
+            status: "completed",
+            worktreePath: baseDir,
+          }),
+          makeThreadShell({
+            id: targetWithBothPr,
+            projectId,
+            title: "Target + lane PR thread",
+            status: "completed",
+            updatedAt: olderAt,
+            pullRequests: [prShared],
+          }),
+          makeThreadShell({
+            id: laneForBoth,
+            projectId,
+            title: "Supervision lane (both)",
+            status: "completed",
+            updatedAt: olderAt,
+            pullRequests: [prShared, prLaneExtra],
+          }),
+          makeThreadShell({
+            id: targetWithLaneOnlyPr,
+            projectId,
+            title: "Lane-only PR thread",
+            status: "completed",
+            updatedAt: oldestAt,
+            pullRequests: [],
+          }),
+          makeThreadShell({
+            id: laneForOnly,
+            projectId,
+            title: "Supervision lane (lane-only)",
+            status: "completed",
+            updatedAt: oldestAt,
+            pullRequests: [prLaneOnly],
+          }),
+          makeThreadShell({
+            id: idleWithoutPr,
+            projectId,
+            title: "Newer idle thread",
+            status: "completed",
+            updatedAt: newerAt,
+          }),
+        ];
+        const testLayer = Layer.mergeAll(
+          ServerConfig.layerTest(baseDir, baseDir),
+          ServerSettings.layerTest({
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          }),
+          Layer.succeed(ThreadManagementService.ThreadManagementService, {
+            getShellSnapshot: () =>
+              Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                threads: allShells,
+                archivedThreads: [],
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+        ).pipe(Layer.provideMerge(NodeServices.layer));
+
+        const status = yield* readBotStatus({ environmentId: ENV_ID, client: undefined }).pipe(
+          Effect.provide(testLayer),
+        );
+        // Merging lane-only PR #43 promotes targetWithLaneOnlyPr (tier 3) ahead of the newer idle thread (tier 4).
+        assert.deepEqual(
+          status.supervisedThreads.map((entry) => entry.threadId),
+          [targetWithBothPr, targetWithLaneOnlyPr, idleWithoutPr],
+        );
+        assert.deepEqual(
+          status.supervisedThreads[0]?.watchedPullRequests.map((pr) => pr.number),
+          [41, 42],
+        );
+        assert.deepEqual(
+          status.supervisedThreads[1]?.watchedPullRequests.map((pr) => pr.number),
+          [43],
+        );
+
+        const diagnostics = yield* readBotDiagnostics().pipe(Effect.provide(testLayer));
+        assert.equal(diagnostics.bot.watchedPullRequestCount, 3);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("resolveBotModelSelection", () => {
@@ -10706,6 +10817,7 @@ function makeLaneMock(input: {
           updatedAt: NOW_ISO,
         };
       }),
+    reportBriefing: () => Effect.die("reportBriefing is not used by this mock"),
     notifyOverviewChanged: () =>
       Effect.gen(function* () {
         if (input.notifyOverviewChangedRef !== undefined) {
@@ -12510,6 +12622,161 @@ describe("BotSupervisionLaneService", () => {
               (item) => item.targetThreadId === threadC && item.kind === "mention",
             ),
           );
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "persists, dedupes, preserves custom title/multiline/non-supervised briefing cards, and gates latestRouterMessage",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-briefing-" });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:briefing-router");
+        const projectId = ProjectId.make("project:briefing");
+        const delegatedId = ThreadId.make("thread:briefing-delegated");
+        const settledId = ThreadId.make("thread:briefing-settled");
+        const createdAt = DateTime.makeUnsafe(WATCHDOG_NOW_MS);
+        const makeMsg = (input: {
+          readonly id: MessageId;
+          readonly threadId: ThreadId;
+          readonly role: "user" | "assistant";
+          readonly text: string;
+          readonly streaming?: boolean;
+        }): OrchestrationV2ConversationMessage => ({
+          id: input.id,
+          threadId: input.threadId,
+          runId: null,
+          nodeId: null,
+          role: input.role,
+          text: input.text,
+          attachments: [],
+          streaming: input.streaming ?? false,
+          createdAt,
+          updatedAt: createdAt,
+          createdBy: input.role === "user" ? "user" : "agent",
+          creationSource: "web",
+        });
+        const recordsByThread = new Map<ThreadId, Partial<Omit<WatchdogThreadRecords, "thread">>>([
+          [
+            delegatedId,
+            {
+              messages: [
+                makeMsg({
+                  id: MessageId.make("msg:delegated-reply"),
+                  threadId: delegatedId,
+                  role: "assistant",
+                  text: "A very long raw reply from the delegated thread that should never attach to briefings.",
+                }),
+              ],
+            },
+          ],
+          [
+            botThreadId,
+            {
+              messages: [
+                makeMsg({
+                  id: MessageId.make("msg:bot-final"),
+                  threadId: botThreadId,
+                  role: "assistant",
+                  text: "Settled router answer",
+                  streaming: false,
+                }),
+                makeMsg({
+                  id: MessageId.make("msg:bot-streaming"),
+                  threadId: botThreadId,
+                  role: "assistant",
+                  text: "In-flight partial token",
+                  streaming: true,
+                }),
+              ],
+            },
+          ],
+        ]);
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+          },
+          shells: [
+            makeThreadShell({ id: botThreadId, projectId, title: "Router" }),
+            makeThreadShell({
+              id: delegatedId,
+              projectId,
+              title: "Live Delegated Title",
+              delegatedFrom: {
+                environmentId: ENV_ID,
+                threadId: ThreadId.make("thread:parent"),
+                title: "Parent",
+              },
+            }),
+            makeThreadShell({
+              id: settledId,
+              projectId,
+              title: "Settled Thread Title",
+              settledOverride: "settled",
+            }),
+          ],
+          recordsByThread,
+        });
+
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const settings = yield* ServerSettings.ServerSettingsService;
+
+          const first = yield* lane.reportBriefing({
+            title: "Audit summary",
+            summary: "Line one\r\n\r\n\r\nLine two",
+            detail: "Detail one\n\n\n\nDetail two",
+            targetThreadId: botLaneThreadIdFor(delegatedId),
+            dedupeKey: "audit-1",
+          });
+          assert.equal(first.targetThreadId, delegatedId);
+          assert.equal(first.targetTitle, "Audit summary");
+          assert.equal(first.summary, "Line one\n\nLine two");
+          assert.equal(first.detail, "Detail one\n\nDetail two");
+
+          const updated = yield* lane.reportBriefing({
+            title: "Audit summary updated",
+            summary: `${"a".repeat(599)}😀tail`,
+            detail: "Updated detail",
+            targetThreadId: delegatedId,
+            dedupeKey: "audit-1",
+          });
+          assert.equal(updated.id, first.id);
+          assert.equal(updated.targetTitle, "Audit summary updated");
+          assert.isFalse(updated.summary.slice(-2, -1) === "\uD83D");
+
+          yield* lane.reportBriefing({
+            title: "Settled report",
+            summary: "Still visible",
+            targetThreadId: settledId,
+            dedupeKey: "settled-1",
+          });
+
+          const readOnly = yield* lane.getRouterOverviewReadOnly();
+          assert.equal(readOnly.latestRouterMessage, undefined);
+          assert.equal(readOnly.inboxItems.filter((entry) => entry.kind === "briefing").length, 2);
+
+          const overview = yield* lane.getRouterOverview();
+          assert.equal(overview.latestRouterMessage?.text, "Settled router answer");
+          const delegatedCard = overview.inboxItems.find((entry) => entry.id === first.id);
+          assert.isDefined(delegatedCard);
+          assert.equal(delegatedCard?.targetTitle, "Audit summary updated");
+          assert.equal(delegatedCard?.recentMessages, undefined);
+          assert.isTrue(
+            overview.inboxItems.some(
+              (entry) => entry.kind === "briefing" && entry.targetThreadId === settledId,
+            ),
+          );
+
+          yield* settings.updateSettings({ botEnabled: false });
+          const disabledOverview = yield* lane.getRouterOverview();
+          assert.equal(disabledOverview.latestRouterMessage, undefined);
         }).pipe(Effect.provide(fixture.layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -14537,6 +14804,92 @@ describe("BotWatchReactor supervision routing", () => {
             );
           }
 
+          // Completing a run on the Bot Router thread publishes an overview refresh notification.
+          const refreshFiber = yield* lane.subscribeOverviewRefreshes.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeRunEvent({
+              type: "run.updated",
+              threadId: botThreadId,
+              runId: RunId.make("run:bot-reply-1"),
+              status: "completed",
+              suffix: "bot-reply-complete",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          assert.equal((yield* Fiber.join(refreshFiber)).length, 1);
+
+          // message.updated only refreshes overview on finalized non-notification assistant messages.
+          const assistantRefreshQueue = yield* Queue.unbounded<number>();
+          const assistantRefreshFiber = yield* lane.subscribeOverviewRefreshes.pipe(
+            Stream.runForEach((revision) => Queue.offer(assistantRefreshQueue, revision)),
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust(0);
+          const makeAssistantMessageEvent = (input: {
+            readonly id: string;
+            readonly text: string;
+            readonly streaming: boolean;
+            readonly notification?: { readonly source: "system_notice" };
+          }): OrchestrationV2DomainEvent => ({
+            id: EventId.make(`evt:${input.id}`),
+            type: "message.updated",
+            threadId: botThreadId,
+            occurredAt: NOW_UTC,
+            payload: {
+              id: MessageId.make(input.id),
+              threadId: botThreadId,
+              runId: null,
+              nodeId: null,
+              role: "assistant",
+              text: input.text,
+              attachments: [],
+              streaming: input.streaming,
+              createdAt: NOW_UTC,
+              updatedAt: NOW_UTC,
+              createdBy: "agent",
+              creationSource: "provider",
+              ...(input.notification !== undefined
+                ? { notification: input.notification as never }
+                : {}),
+            },
+          });
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeAssistantMessageEvent({
+              id: "msg:bot-streaming-skip",
+              text: "Partial",
+              streaming: true,
+            }),
+          );
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeAssistantMessageEvent({
+              id: "msg:bot-notif-skip",
+              text: "Notice",
+              streaming: false,
+              notification: { source: "system_notice" },
+            }),
+          );
+          yield* TestClock.adjust(0);
+          assert.equal(yield* Queue.size(assistantRefreshQueue), 0);
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeAssistantMessageEvent({
+              id: "msg:bot-final-refresh",
+              text: "Final reply",
+              streaming: false,
+            }),
+          );
+          yield* TestClock.adjust(0);
+          assert.equal(yield* Queue.size(assistantRefreshQueue), 1);
+          yield* Fiber.interrupt(assistantRefreshFiber);
+
           // Archiving or deleting a supervised thread resolves all of its supervision inbox cards.
           for (const eventType of ["thread.archived", "thread.deleted"] as const) {
             yield* seedCards;
@@ -16031,6 +16384,7 @@ interface RecordedPullRequestWatchCall {
   readonly watching: boolean;
   readonly until?: "checks" | "merged" | undefined;
   readonly requireExistingLink?: boolean | undefined;
+  readonly requireActiveWatchOnThreadId?: ThreadId | undefined;
 }
 
 function makeRecordedPullRequestWatchLayer(
@@ -22140,6 +22494,7 @@ describe("supervision lane MCP permissions", () => {
               };
             }),
           syncLaneModels: () => Effect.void,
+          reportBriefing: () => Effect.die("reportBriefing is not used by this mock"),
           notifyOverviewChanged: () => Effect.void,
         } as never),
       );
@@ -23318,6 +23673,11 @@ describe("Bot delivery blockers and zero-form Todos", () => {
           { projectId: codeProjectId, title: "Sneak" },
           codingScope,
         ),
+        yield* denial(
+          "t3_bot_report",
+          { title: "Sneak", summary: "Should be denied" },
+          codingScope,
+        ),
       ]) {
         assert.isTrue(denied.denied, denied.text);
       }
@@ -23338,16 +23698,32 @@ describe("Bot delivery blockers and zero-form Todos", () => {
           { projectId: codeProjectId, title: "Sneak" },
           noBotScope,
         ),
+        yield* denial("t3_bot_report", { title: "Sneak", summary: "No bot" }, noBotScope),
       ]) {
         assert.isTrue(denied.denied, denied.text);
         assert.match(denied.text, /Only the Bot or its supervision lanes/u);
       }
+
+      // A fenced linked caller gets a briefing-specific refusal message, not scheduled-task copy.
+      const linkedScope: McpInvocationScope = {
+        ...scope,
+        requestNamespace: "bot-report-linked",
+        client: { sessionId: "peer", label: "peer", access: "auto", linked: true },
+      };
+      const linkedDenied = yield* denial(
+        "t3_bot_report",
+        { title: "Cross-env", summary: "Should be refused" },
+        linkedScope,
+      );
+      assert.isTrue(linkedDenied.denied, linkedDenied.text);
+      assert.match(linkedDenied.text, /post a Bot overview briefing/u);
 
       // With the Bot off, the tools are refused too.
       const offScope: McpInvocationScope = { ...scope, botThreadId: null };
       for (const denied of [
         yield* denial("t3_bot_todo", { action: "list" }, offScope),
         yield* denial("t3_bot_propose_issue", { projectId: botProjectId, title: "Off" }, offScope),
+        yield* denial("t3_bot_report", { title: "Off", summary: "Bot disabled" }, offScope),
       ]) {
         assert.isTrue(denied.denied, denied.text);
       }
@@ -44791,7 +45167,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                     ...shell,
                     pullRequests: [
                       ...(shell.pullRequests ?? []),
-                      makePullRequestLink(input.target.number, "open", { watched: true }),
+                      makePullRequestLink(input.target.number, "open", {
+                        watched: true,
+                        ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                      }),
                     ],
                   });
                 }
@@ -44967,7 +45346,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                     ...shell,
                     pullRequests: [
                       ...(shell.pullRequests ?? []),
-                      makePullRequestLink(input.target.number, "open", { watched: true }),
+                      makePullRequestLink(input.target.number, "open", {
+                        watched: true,
+                        ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                      }),
                     ],
                   });
                 }
@@ -45043,7 +45425,9 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
               botWorktreePath,
               projectId,
               createdBy: "agent",
-              pullRequests: [makePullRequestLink(33, "open", { watched: true })],
+              pullRequests: [
+                makePullRequestLink(33, "open", { watched: true, watchUntil: "merged" }),
+              ],
             }),
             makeThreadShell({
               id: targetThreadId,
@@ -45113,7 +45497,9 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
             botWorktreePath,
             projectId,
             createdBy: "agent",
-            pullRequests: [makePullRequestLink(34, "open", { watched: true })],
+            pullRequests: [
+              makePullRequestLink(34, "open", { watched: true, watchUntil: "merged" }),
+            ],
           }),
           makeThreadShell({
             id: targetThreadId,
@@ -45235,7 +45621,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                         ...bot,
                         pullRequests: [
                           ...(bot.pullRequests ?? []),
-                          makePullRequestLink(35, "open", { watched: true }),
+                          makePullRequestLink(35, "open", {
+                            watched: true,
+                            ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                          }),
                         ],
                       });
                     }
@@ -45314,7 +45703,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                         ...bot,
                         pullRequests: [
                           ...(bot.pullRequests ?? []),
-                          makePullRequestLink(36, "open", { watched: true }),
+                          makePullRequestLink(36, "open", {
+                            watched: true,
+                            ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                          }),
                         ],
                       });
                     }
@@ -46445,7 +46837,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
                     ...shell,
                     pullRequests: [
                       ...(shell.pullRequests ?? []),
-                      makePullRequestLink(input.target.number, "open", { watched: true }),
+                      makePullRequestLink(input.target.number, "open", {
+                        watched: true,
+                        ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                      }),
                     ],
                   });
                 }
@@ -46786,6 +47181,279 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           assert.lengthOf(watchCalls, 1);
           assert.equal(watchCalls[0]?.target.number, 26);
         }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "routes open PR handoffs conservatively to an existing initialized supervision lane when global supervision and auto-remediate are enabled",
+    () =>
+      Effect.gen(function* () {
+        const { baseDir, botWorktreePath } = yield* initTempBaseDir("bot-handoff-lane-routing-");
+        const botThreadId = ThreadId.make("bot:handoff-lane-routing");
+        const projectId = ProjectId.make("project:app");
+        const initializedTarget = ThreadId.make("thread:lane-routing-init");
+        const initializedLane = botLaneThreadIdFor(initializedTarget);
+        const uninitializedTarget = ThreadId.make("thread:lane-routing-uninit");
+        const uninitializedLane = botLaneThreadIdFor(uninitializedTarget);
+        const botOwnedTarget = ThreadId.make("thread:lane-routing-bot-owned");
+        const botOwnedLane = botLaneThreadIdFor(botOwnedTarget);
+        const laneRunId = RunId.make("run:lane-init-done");
+        const laneProviderThreadId = ProviderThreadId.make("provider:lane-init");
+        const makeInitializedLaneShell = (id: ThreadId): OrchestrationV2ThreadShell => ({
+          ...makeThreadShell({
+            id,
+            projectId,
+            title: "Initialized lane",
+            status: "completed",
+            latestRunId: laneRunId,
+          }),
+          activeProviderThreadId: laneProviderThreadId,
+        });
+        const makeCompletedLaneRecord = (laneId: ThreadId = initializedLane) => ({
+          runs: [
+            {
+              id: laneRunId,
+              threadId: laneId,
+              ordinal: 1,
+              userMessageId: MessageId.make("msg:lane-init"),
+              rootNodeId: NodeId.make("node:lane-init"),
+              providerInstanceId: CODEX_INSTANCE_ID,
+              providerThreadId: laneProviderThreadId,
+              modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+              status: "completed" as const,
+              activeAttemptId: null,
+              requestedAt: NOW_UTC,
+              startedAt: NOW_UTC,
+              completedAt: NOW_UTC,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          ],
+        });
+
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        let fixtureShells: Map<ThreadId, OrchestrationV2ThreadShell> | undefined;
+        const watchLayer = Layer.succeed(
+          PullRequestWatchService.PullRequestWatchService,
+          PullRequestWatchService.PullRequestWatchService.of({
+            setWatching: (
+              input: Parameters<
+                PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+              >[0],
+            ) =>
+              Effect.sync(() => {
+                watchCalls.push(input);
+                const shell = fixtureShells?.get(input.threadId);
+                if (input.watching && input.target.number !== undefined && shell !== undefined) {
+                  fixtureShells!.set(input.threadId, {
+                    ...shell,
+                    pullRequests: [
+                      ...(shell.pullRequests ?? []),
+                      makePullRequestLink(input.target.number, "open", {
+                        watched: true,
+                        ...(input.until === "merged" ? { watchUntil: "merged" } : {}),
+                      }),
+                    ],
+                  });
+                }
+                return {
+                  ...input.target,
+                  watching: input.watching,
+                  wasWatching: false,
+                } as never;
+              }),
+          } as never),
+        );
+
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: makeBotSettings(botThreadId, {
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          }),
+          shells: [
+            makeRouterShell({
+              botThreadId,
+              botWorktreePath,
+              projectId,
+              pullRequests: [
+                makePullRequestLink(53, "open", { watched: true, watchUntil: "merged" }),
+              ],
+            }),
+            makeThreadShell({
+              id: initializedTarget,
+              projectId,
+              title: "Initialized target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(51, "open", { watched: true })],
+            }),
+            makeInitializedLaneShell(initializedLane),
+            makeThreadShell({
+              id: uninitializedTarget,
+              projectId,
+              title: "Uninitialized target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(52, "open", { watched: true })],
+            }),
+            makeThreadShell({
+              id: uninitializedLane,
+              projectId,
+              title: "Uninitialized lane",
+              status: "idle",
+            }),
+            makeThreadShell({
+              id: botOwnedTarget,
+              projectId,
+              title: "Bot-owned target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(53, "open", { watched: true })],
+            }),
+            makeInitializedLaneShell(botOwnedLane),
+          ],
+          recordsByThread: new Map([
+            [initializedLane, makeCompletedLaneRecord(initializedLane)],
+            [botOwnedLane, makeCompletedLaneRecord(botOwnedLane)],
+          ]),
+          pullRequestWatchLayer: watchLayer,
+        });
+        fixtureShells = fixture.shells;
+
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          // 1. Existing initialized lane takes ownership and clears duplicate source watch with requireActiveWatchOnThreadId = lane.
+          const routed = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: initializedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(routed.handedOffCount, 1);
+          assert.deepEqual(
+            watchCalls.map((call) => ({
+              threadId: call.threadId,
+              number: call.target.number,
+              watching: call.watching,
+              until: call.until,
+              requireActiveWatchOnThreadId: call.requireActiveWatchOnThreadId,
+            })),
+            [
+              {
+                threadId: initializedLane,
+                number: 51,
+                watching: true,
+                until: "merged",
+                requireActiveWatchOnThreadId: undefined,
+              },
+              {
+                threadId: initializedTarget,
+                number: 51,
+                watching: false,
+                until: undefined,
+                requireActiveWatchOnThreadId: initializedLane,
+              },
+            ],
+          );
+
+          // 2. Uninitialized lane falls back to Bot router (no silent lane creation/use).
+          watchCalls.length = 0;
+          const uninitResult = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: uninitializedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(uninitResult.handedOffCount, 1);
+          assert.equal(watchCalls[0]?.threadId, botThreadId);
+          assert.equal(watchCalls[1]?.threadId, uninitializedTarget);
+          assert.equal(watchCalls[1]?.requireActiveWatchOnThreadId, botThreadId);
+
+          // 3. Existing Bot long-term owner stays owner instead of migrating to the lane.
+          watchCalls.length = 0;
+          const botOwnedResult = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: botOwnedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(botOwnedResult.handedOffCount, 0);
+          assert.deepEqual(
+            watchCalls.map((call) => ({
+              threadId: call.threadId,
+              number: call.target.number,
+              watching: call.watching,
+              requireActiveWatchOnThreadId: call.requireActiveWatchOnThreadId,
+            })),
+            [
+              {
+                threadId: botOwnedTarget,
+                number: 53,
+                watching: false,
+                requireActiveWatchOnThreadId: botThreadId,
+              },
+            ],
+          );
+        }).pipe(Effect.provide(fixture.layer));
+
+        // 4. Turning off botAutoRemediate forces fallback to Bot even when an initialized lane exists.
+        const fallbackCalls: Array<RecordedPullRequestWatchCall> = [];
+        const fallbackFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: makeBotSettings(botThreadId, {
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          }),
+          shells: [
+            makeRouterShell({ botThreadId, botWorktreePath, projectId }),
+            makeThreadShell({
+              id: initializedTarget,
+              projectId,
+              title: "Initialized target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(54, "open", { watched: true })],
+            }),
+            makeInitializedLaneShell(initializedLane),
+          ],
+          recordsByThread: new Map([[initializedLane, makeCompletedLaneRecord()]]),
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(fallbackCalls),
+        });
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const res = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: initializedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(res.handedOffCount, 1);
+          assert.equal(fallbackCalls[0]?.threadId, botThreadId);
+        }).pipe(Effect.provide(fallbackFixture.layer));
+
+        // 5. If the owner already holds a short-lived checks watch, skip takeover and keep the source watch intact.
+        const shortWatchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const shortWatchFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: makeBotSettings(botThreadId, {
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          }),
+          shells: [
+            makeRouterShell({ botThreadId, botWorktreePath, projectId }),
+            makeThreadShell({
+              id: initializedTarget,
+              projectId,
+              title: "Initialized target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(55, "open", { watched: true })],
+            }),
+            {
+              ...makeInitializedLaneShell(initializedLane),
+              pullRequests: [makePullRequestLink(55, "open", { watched: true })],
+            },
+          ],
+          recordsByThread: new Map([[initializedLane, makeCompletedLaneRecord()]]),
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(shortWatchCalls),
+        });
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const res = yield* lane.handoffOpenPullRequestsToBot({
+            sourceThreadId: initializedTarget,
+            reason: "milestone_ready",
+          });
+          assert.equal(res.handedOffCount, 0);
+          assert.lengthOf(shortWatchCalls, 0);
+        }).pipe(Effect.provide(shortWatchFixture.layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 

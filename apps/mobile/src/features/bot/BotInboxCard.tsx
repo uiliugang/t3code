@@ -40,6 +40,7 @@ const KIND_PILL_CLASS: Readonly<Record<BotRouterInboxItem["kind"], string>> = {
   triage_proposal: "bg-subtle text-foreground-muted",
   delivery_attention: "bg-primary/15 text-primary",
   issue_create_confirm: "bg-subtle text-foreground-muted",
+  briefing: "bg-primary/15 text-primary",
   milestone_ready: "bg-subtle text-foreground-muted",
   mention: "bg-subtle text-foreground-muted",
 };

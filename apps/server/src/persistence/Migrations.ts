@@ -260,7 +260,11 @@ import Migration0240 from "./Migrations/240_DeveloperIncidents.ts";
 import Migration0241 from "./Migrations/241_VerificationOptimization.ts";
 import Migration0242 from "./Migrations/242_VerificationBlindReview.ts";
 import Migration0243 from "./Migrations/243_VerificationParallelTracks.ts";
+import Migration0244 from "./Migrations/244_CoordinationBoards.ts";
 
+const verificationRunsMigration = [230, "VerificationRuns", Migration0230] as const;
+const personalPromptsMigration = [232, "PersonalPrompts", Migration0232] as const;
+const modelComparisonsMigration = [233, "ModelComparisons", Migration0233] as const;
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
 const migrationEntries = [
@@ -494,10 +498,10 @@ const migrationEntries = [
   [227, "PeerRouteDecisions", Migration0227],
   [228, "SharedSessionSubagentIndexes", Migration0228],
   [229, "LaunchNotices", Migration0229],
-  [230, "VerificationRuns", Migration0230],
+  verificationRunsMigration,
   [231, "ScheduledTaskSilentWhenNoOp", Migration0231],
-  [232, "PersonalPrompts", Migration0232],
-  [233, "ModelComparisons", Migration0233],
+  personalPromptsMigration,
+  modelComparisonsMigration,
   [234, "TaskBudgets", Migration0234],
   [235, "PullRequestReviewProgress", Migration0235],
   [236, "MessageBookmarks", Migration0236],
@@ -508,6 +512,7 @@ const migrationEntries = [
   [241, "VerificationOptimization", Migration0241],
   [242, "VerificationBlindReview", Migration0242],
   [243, "VerificationParallelTracks", Migration0243],
+  [244, "CoordinationBoards", Migration0244],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -580,6 +585,13 @@ export function checkMigrationHistory(
     latest <= 242 &&
     throughId > latest &&
     normalized.some((row) => row.id === 232 && row.name === "ModelComparisons");
+  // These board previews ended at an id now used by main. The board tables are reusable.
+  const boardConflict =
+    head?.name === "CoordinationBoards" && head.id <= throughId
+      ? [verificationRunsMigration, personalPromptsMigration, modelComparisonsMigration].find(
+          ([id]) => id === head.id,
+        )
+      : undefined;
   const history = comparisonConflict
     ? [
         ...normalized.filter((row) => row.id < 232),
@@ -588,7 +600,9 @@ export function checkMigrationHistory(
       ]
     : promptConflict
       ? [...normalized.slice(0, -1), { id: 231, name: "ScheduledTaskSilentWhenNoOp" }]
-      : normalized;
+      : boardConflict
+        ? [...normalized.slice(0, -1), { id: boardConflict[0], name: boardConflict[1] }]
+        : normalized;
   const validatedThrough = comparisonConflict ? latest + 1 : latest;
   const names = new Map(history.map(({ id, name }) => [id, name]));
   for (const [id, name] of migrationManifest) {
@@ -607,6 +621,7 @@ export function checkMigrationHistory(
     outboxConflict,
     promptConflict,
     comparisonConflict,
+    boardConflict,
   };
 }
 
@@ -622,6 +637,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       outboxConflict: false,
       promptConflict: false,
       comparisonConflict: false,
+      boardConflict: undefined,
     };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
@@ -645,6 +661,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
     outboxConflict: result.outboxConflict,
     promptConflict: result.promptConflict,
     comparisonConflict: result.comparisonConflict,
+    boardConflict: result.boardConflict,
   };
 });
 
@@ -694,19 +711,25 @@ const reconcilePromptConflict = Effect.fn("reconcilePromptConflict")(function* (
   );
 });
 
-const reconcileV2OutboxConflict = Effect.fn("reconcileV2OutboxConflict")(function* () {
+const reconcileMigrationConflict = Effect.fn("reconcileMigrationConflict")(function* (
+  [id, name, install]:
+    | typeof outboxPruneMigration
+    | typeof verificationRunsMigration
+    | typeof personalPromptsMigration
+    | typeof modelComparisonsMigration,
+  previousName: string,
+) {
   const sql = yield* SqlClient.SqlClient;
-  const [outboxId, outboxName, installOutboxIndex] = outboxPruneMigration;
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       const changed = yield* sql`
-        UPDATE effect_sql_migrations SET name = ${outboxName}
-        WHERE migration_id = ${outboxId} AND name = 'WorkflowOpenedRunReceipts'
+        UPDATE effect_sql_migrations SET name = ${name}
+        WHERE migration_id = ${id} AND name = ${previousName}
         RETURNING migration_id
       `;
       if (changed.length === 0) return [];
-      yield* installOutboxIndex;
-      return [[outboxId, outboxName]] as const;
+      yield* install;
+      return [[id, name]] as const;
     }),
   );
 });
@@ -750,17 +773,24 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     outboxConflict,
     promptConflict,
     comparisonConflict,
+    boardConflict,
   } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   if (
     preview ||
     outboxConflict ||
+    boardConflict ||
     latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)
   ) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   }
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
-  const reconciled = outboxConflict ? yield* reconcileV2OutboxConflict() : [];
+  const reconciled = outboxConflict
+    ? yield* reconcileMigrationConflict(outboxPruneMigration, "WorkflowOpenedRunReceipts")
+    : [];
+  const reconciledBoards = boardConflict
+    ? yield* reconcileMigrationConflict(boardConflict, "CoordinationBoards")
+    : [];
   const promptMigrations = promptConflict ? yield* reconcilePromptConflict() : [];
   const comparisonMigrations = comparisonConflict
     ? yield* reconcileComparisonConflict(latestRecordedId)
@@ -779,6 +809,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [
     ...previewMigrations,
     ...reconciled,
+    ...reconciledBoards,
     ...promptMigrations,
     ...comparisonMigrations,
   ];

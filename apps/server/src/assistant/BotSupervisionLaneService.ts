@@ -133,6 +133,7 @@ const APPROVAL_REASON_MAX_CHARS = 600;
 const INBOX_RECENT_MESSAGES_MAX = 2;
 const INBOX_RECENT_MESSAGE_FETCH_LIMIT = 6;
 const INBOX_RECENT_MESSAGE_MAX_CHARS = 280;
+const LATEST_ROUTER_MESSAGE_MAX_CHARS = 560;
 
 const isoFromMillisSafe = (ms: number): IsoDateTime | null =>
   Option.match(DateTime.make(ms), {
@@ -148,13 +149,15 @@ const boundedOptionalText = (value: string | undefined, maxChars: number): strin
 
 const extractRecentInboxMessages = (
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  maxChars: number = INBOX_RECENT_MESSAGE_MAX_CHARS,
 ): ReadonlyArray<BotRouterInboxRecentMessage> => {
   const collected: Array<BotRouterInboxRecentMessage> = [];
   for (const message of messages) {
     if (message.role !== "user" && message.role !== "assistant") continue;
+    if (message.streaming === true) continue;
     if (message.notification !== undefined || message.workflowScript === true) continue;
     const normalized = message.text.trim().replace(/\n{3,}/g, "\n\n");
-    const bounded = boundedOptionalText(normalized, INBOX_RECENT_MESSAGE_MAX_CHARS);
+    const bounded = boundedOptionalText(normalized, maxChars);
     if (bounded === undefined) continue;
     const createdAt = DateTime.isDateTime(message.createdAt)
       ? IsoDateTime.make(DateTime.formatIso(message.createdAt))
@@ -327,6 +330,14 @@ export interface BotNotifyBotLaunchedMilestoneInput {
   readonly summary?: string | undefined;
 }
 
+export interface BotReportBriefingInput {
+  readonly title: string;
+  readonly summary: string;
+  readonly detail?: string | null | undefined;
+  readonly targetThreadId?: ThreadId | null | undefined;
+  readonly dedupeKey?: string | undefined;
+}
+
 export class BotSupervisionLaneService extends Context.Service<
   BotSupervisionLaneService,
   {
@@ -370,6 +381,8 @@ export class BotSupervisionLaneService extends Context.Service<
     readonly proposeIssueCreate: (
       input: BotRouterInboxIssueCreatePayload,
     ) => Effect.Effect<BotRouterInboxItem>;
+    /** Record a concise key-takeaway briefing card in the Router overview. */
+    readonly reportBriefing: (input: BotReportBriefingInput) => Effect.Effect<BotRouterInboxItem>;
     /** Claim and execute one `issue_create_confirm` card, idempotently. */
     readonly confirmIssueCreate: (
       itemId: string,
@@ -528,7 +541,10 @@ function detailMatchesTerminalPullRequestRefs(
 
 function usesLiveThreadTitle(kind: BotRouterInboxItemKind): boolean {
   return (
-    kind !== "issue_create_confirm" && kind !== "delivery_attention" && kind !== "triage_proposal"
+    kind !== "issue_create_confirm" &&
+    kind !== "delivery_attention" &&
+    kind !== "triage_proposal" &&
+    kind !== "briefing"
   );
 }
 
@@ -568,6 +584,19 @@ function targetThreadIdOf(threadId: ThreadId): ThreadId {
 function truncate(value: string, max: number): string {
   const normalized = value.trim().replace(/\s+/gu, " ");
   return normalized.length <= max ? normalized : `${normalized.slice(0, max)}…`;
+}
+
+function truncateMultiline(value: string, max: number): string {
+  const normalized = value
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (normalized.length <= max) return normalized;
+  const end =
+    max > 0 && normalized.charCodeAt(max - 1) >= 0xd800 && normalized.charCodeAt(max - 1) <= 0xdbff
+      ? max - 1
+      : max;
+  return `${normalized.slice(0, end)}…`;
 }
 
 const make = Effect.gen(function* () {
@@ -1301,6 +1330,59 @@ const make = Effect.gen(function* () {
         resolvedAtMs: null,
         updatedSeq: inboxMutationSeq,
         issueCreate: resolvedInput,
+      };
+      inbox.push(entry);
+      trimInbox();
+      return toInboxItemOf(entry);
+    });
+    yield* notifyOverviewChanged;
+    yield* persistInboxNow();
+    return item;
+  });
+
+  const reportBriefing: BotSupervisionLaneService["Service"]["reportBriefing"] = Effect.fn(
+    "BotSupervisionLaneService.reportBriefing",
+  )(function* (input) {
+    const title = truncate(input.title, 120);
+    const summary = truncateMultiline(input.summary, 600);
+    const detail =
+      input.detail === undefined || input.detail === null
+        ? null
+        : truncateMultiline(input.detail, 2000) || null;
+    const targetThreadId =
+      input.targetThreadId === undefined || input.targetThreadId === null
+        ? null
+        : targetThreadIdOf(input.targetThreadId);
+    const dedupeKey = `briefing\0${targetThreadId === null ? "" : String(targetThreadId)}\0${(input.dedupeKey?.trim() || title).slice(0, 120)}`;
+    yield* loadInbox();
+    const atMs = yield* nowMs();
+    const newId = yield* nextInboxId();
+    const item = yield* Effect.sync(() => {
+      const existing = inbox.find(
+        (entry) => entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null,
+      );
+      inboxMutationSeq += 1;
+      if (existing !== undefined) {
+        existing.targetTitle = title;
+        existing.summary = summary;
+        existing.detail = detail;
+        existing.createdAtMs = atMs;
+        existing.updatedSeq = inboxMutationSeq;
+        return toInboxItemOf(existing);
+      }
+      const entry: InboxEntry = {
+        id: newId,
+        kind: "briefing",
+        dedupeKey,
+        targetThreadId,
+        targetTitle: title,
+        laneThreadId: null,
+        summary,
+        detail,
+        requestId: null,
+        createdAtMs: atMs,
+        resolvedAtMs: null,
+        updatedSeq: inboxMutationSeq,
       };
       inbox.push(entry);
       trimInbox();
@@ -2587,6 +2669,51 @@ const make = Effect.gen(function* () {
         threadPullRequestKeysEqual(link, candidate),
     );
 
+  const isPullRequestLongTermWatchedOn = (
+    candidate: BotPullRequestHandoffPullRequest,
+    links: ReadonlyArray<ThreadPullRequestLink>,
+  ): boolean =>
+    links.some(
+      (link) =>
+        link.source !== "stack-dismissed" &&
+        link.watch?.until === "merged" &&
+        threadPullRequestKeysEqual(link, candidate),
+    );
+
+  const isInitializedLaneForWatch = Effect.fnUntraced(function* (
+    laneShell: OrchestrationV2ThreadShell | null,
+    settings: Pick<ServerSettings, "botGlobalSupervision" | "botAutoRemediate">,
+  ) {
+    if (
+      !settings.botGlobalSupervision ||
+      !settings.botAutoRemediate ||
+      laneShell === null ||
+      laneShell.deletedAt !== null ||
+      laneShell.archivedAt !== null ||
+      isSettledTarget(laneShell) ||
+      laneShell.latestRunId === null
+    ) {
+      return false;
+    }
+    const now = yield* DateTime.now;
+    if (laneShell.snoozedUntil != null && DateTime.isGreaterThan(laneShell.snoozedUntil, now)) {
+      return false;
+    }
+    if (typeof projections.getThreadRecords !== "function") {
+      return false;
+    }
+    const records = yield* projections
+      .getThreadRecords(laneShell.id, ["runs"], { runStatuses: ["completed"] })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (records === null) return false;
+    return records.runs.some(
+      (run) =>
+        run.status === "completed" &&
+        (laneShell.activeProviderThreadId === null ||
+          run.providerThreadId === laneShell.activeProviderThreadId),
+    );
+  });
+
   const isPullRequestAutoMergeWatchedOn = (
     candidate: BotPullRequestHandoffPullRequest,
     links: ReadonlyArray<ThreadPullRequestLink>,
@@ -2792,10 +2919,12 @@ const make = Effect.gen(function* () {
       const laneThreadId = botLaneThreadIdFor(targetThreadId);
       const excludedThreadIds = new Set<ThreadId>([botThreadId, targetThreadId, laneThreadId]);
       const botActiveLinks = threadPullRequestsOf(botShell);
+      const laneActiveLinks = laneShell === null ? [] : threadPullRequestsOf(laneShell);
       const otherActiveLinks = yield* readActiveWatchedLinksSafe([], {
         excludeThreadIds: excludedThreadIds,
       });
       const botLinks = botActiveLinks;
+      const laneInitiallyEligible = yield* isInitializedLaneForWatch(laneShell, settings);
       const projectServiceForLists =
         Option.isSome(projectService) && typeof projectService.value.listShells === "function"
           ? projectService.value
@@ -2838,35 +2967,52 @@ const make = Effect.gen(function* () {
           requestedAt: matchingLink.watch.requestedAt ?? matchingLink.watch.startedAt,
         };
       };
-      const isBotStillWatchingCandidate = Effect.fnUntraced(function* (
+      const isOwnerStillWatchingCandidate = Effect.fnUntraced(function* (
+        ownerThreadId: ThreadId,
         candidate: BotPullRequestHandoffPullRequest,
       ) {
-        // The Bot can lose its watch while this handoff awaits its queries; the source watch is
-        // only a duplicate if the Bot still holds the PR when we stop it.
-        const freshBot = yield* readShellSafe(botThreadId);
-        if (freshBot === null || freshBot.deletedAt !== null || freshBot.archivedAt !== null) {
+        // The owner can lose or downgrade its watch while handoff awaits queries; the source watch
+        // is only a duplicate if the owner still holds a long-term until-merged watch.
+        const freshOwner = yield* readShellSafe(ownerThreadId);
+        if (
+          freshOwner === null ||
+          freshOwner.deletedAt !== null ||
+          freshOwner.archivedAt !== null
+        ) {
           return false;
+        }
+        if (ownerThreadId === laneThreadId) {
+          const latest = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+          if (
+            latest === null ||
+            !latest.botEnabled ||
+            latest.botThreadId !== botThreadId ||
+            !(yield* isInitializedLaneForWatch(freshOwner, latest))
+          ) {
+            return false;
+          }
         }
         const now = yield* DateTime.now;
         const snoozed =
-          freshBot.snoozedUntil != null && DateTime.isGreaterThan(freshBot.snoozedUntil, now);
-        return threadPullRequestsOf(freshBot).some(
+          freshOwner.snoozedUntil != null && DateTime.isGreaterThan(freshOwner.snoozedUntil, now);
+        return threadPullRequestsOf(freshOwner).some(
           (link) =>
             link.source !== "stack-dismissed" &&
-            link.watch !== undefined &&
+            link.watch?.until === "merged" &&
             (!snoozed || link.watch.autoMerge !== undefined) &&
             threadPullRequestKeysEqual(link, candidate),
         );
       });
       const stopDuplicateSourceWatches = Effect.fnUntraced(function* (
         candidate: BotPullRequestHandoffPullRequest,
+        ownerThreadId: ThreadId,
       ) {
-        if (!(yield* isBotStillWatchingCandidate(candidate))) return;
+        if (!(yield* isOwnerStillWatchingCandidate(ownerThreadId, candidate))) return;
         for (const shell of [sourceShell, laneShell]) {
-          if (shell === null) continue;
+          if (shell === null || shell.id === ownerThreadId) continue;
           const original = originalWatchStampFor(shell, candidate);
           if (original === null) continue;
-          // Re-read: the user can arm auto-merge or replace the watch while the Bot watch starts.
+          // Re-read: the user can arm auto-merge or replace the watch while the owner watch starts.
           const freshShell = yield* readShellSafe(shell.id);
           if (freshShell === null) continue;
           const links = threadPullRequestsOf(freshShell);
@@ -2887,8 +3033,8 @@ const make = Effect.gen(function* () {
           ) {
             continue;
           }
-          // The Bot watch can also be cancelled while the shell is re-read or between shells.
-          if (!(yield* isBotStillWatchingCandidate(candidate))) return;
+          // The owner watch can also be cancelled while the shell is re-read or between shells.
+          if (!(yield* isOwnerStillWatchingCandidate(ownerThreadId, candidate))) return;
           yield* pullRequestWatches.value
             .setWatching({
               threadId: freshShell.id,
@@ -2904,8 +3050,8 @@ const make = Effect.gen(function* () {
               expectedWatchStartedAt: original.startedAt,
               expectedWatchRequestedAt: original.requestedAt,
               skipIfAutoMerge: true,
-              requireActiveWatchOnThreadId: botThreadId,
-              verifyStillEligible: () => isBotStillWatchingCandidate(candidate),
+              requireActiveWatchOnThreadId: ownerThreadId,
+              verifyStillEligible: () => isOwnerStillWatchingCandidate(ownerThreadId, candidate),
             })
             .pipe(
               Effect.catchCause((cause) =>
@@ -2921,23 +3067,42 @@ const make = Effect.gen(function* () {
             );
         }
       });
+      const isWatchDismissedOrEndedOn = (
+        candidate: BotPullRequestHandoffPullRequest,
+        links: ReadonlyArray<ThreadPullRequestLink>,
+      ) =>
+        links.some(
+          (link) =>
+            threadPullRequestKeysEqual(link, candidate) &&
+            (link.source === "stack-dismissed" ||
+              (link.watch === undefined &&
+                link.endedWatch !== undefined &&
+                !isRewatchableAutoMergeCancellation(link))),
+        );
       const handedOffUrls: Array<string> = [];
       for (const candidate of candidates) {
         const prKey = threadPullRequestKeyOf(candidate);
         if (prHandoffInFlight.has(prKey)) continue;
         if (isPullRequestAutoMergeWatchedOn(candidate, sourceShellLinks)) continue;
         if (isPullRequestActivelyWatchedOn(candidate, otherActiveLinks)) continue;
-        if (isPullRequestActivelyWatchedOn(candidate, botActiveLinks)) {
-          yield* stopDuplicateSourceWatches(candidate);
+        if (isPullRequestLongTermWatchedOn(candidate, botActiveLinks)) {
+          yield* stopDuplicateSourceWatches(candidate, botThreadId);
+          continue;
+        }
+        if (laneInitiallyEligible && isPullRequestLongTermWatchedOn(candidate, laneActiveLinks)) {
+          yield* stopDuplicateSourceWatches(candidate, laneThreadId);
+          continue;
+        }
+        const ownerThreadId = laneInitiallyEligible ? laneThreadId : botThreadId;
+        const ownerLinks = ownerThreadId === laneThreadId ? laneActiveLinks : botLinks;
+        // If the target owner already holds a short-lived watch (e.g. user-started "checks"),
+        // skip takeover rather than overwriting it or clearing the source watch.
+        if (isPullRequestActivelyWatchedOn(candidate, ownerLinks)) {
           continue;
         }
         if (
-          botLinks.some(
-            (link) =>
-              threadPullRequestKeysEqual(link, candidate) &&
-              (link.source === "stack-dismissed" ||
-                (link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link))),
-          )
+          isWatchDismissedOrEndedOn(candidate, botLinks) ||
+          (ownerThreadId === laneThreadId && isWatchDismissedOrEndedOn(candidate, ownerLinks))
         ) {
           continue;
         }
@@ -2960,7 +3125,13 @@ const make = Effect.gen(function* () {
           ) {
             return false;
           }
-          const freshLane = yield* readShellSafe(botLaneThreadIdFor(targetThreadId));
+          const freshLane = yield* readShellSafe(laneThreadId);
+          if (
+            ownerThreadId === laneThreadId &&
+            !(yield* isInitializedLaneForWatch(freshLane, latest))
+          ) {
+            return false;
+          }
           if (
             isPullRequestAutoMergeWatchedOn(candidate, [
               ...threadPullRequestsOf(freshSource),
@@ -2972,14 +3143,24 @@ const make = Effect.gen(function* () {
           const currentOtherWatchedLinks = yield* readActiveWatchedLinksSafe([], {
             excludeThreadIds: excludedThreadIds,
           });
-          return (
-            !isPullRequestActivelyWatchedOn(candidate, threadPullRequestsOf(freshBot)) &&
-            !isPullRequestActivelyWatchedOn(candidate, currentOtherWatchedLinks)
-          );
+          if (isPullRequestActivelyWatchedOn(candidate, currentOtherWatchedLinks)) {
+            return false;
+          }
+          if (isPullRequestActivelyWatchedOn(candidate, threadPullRequestsOf(freshBot))) {
+            return false;
+          }
+          if (
+            ownerThreadId === laneThreadId &&
+            freshLane !== null &&
+            isPullRequestActivelyWatchedOn(candidate, threadPullRequestsOf(freshLane))
+          ) {
+            return false;
+          }
+          return true;
         });
         const registered = yield* pullRequestWatches.value
           .setWatching({
-            threadId: botThreadId,
+            threadId: ownerThreadId,
             projectId: resolvedProjectId,
             target: {
               url: candidate.url,
@@ -2999,6 +3180,7 @@ const make = Effect.gen(function* () {
                 ? Effect.interrupt
                 : Effect.logWarning("Bot pull request handoff failed", {
                     sourceThreadId: targetThreadId,
+                    ownerThreadId,
                     prUrl: candidate.url,
                     reason: input.reason,
                     cause,
@@ -3011,7 +3193,7 @@ const make = Effect.gen(function* () {
             ),
           );
         if (registered !== null && registered.watching === true) {
-          yield* stopDuplicateSourceWatches(candidate);
+          yield* stopDuplicateSourceWatches(candidate, ownerThreadId);
         }
         if (
           registered !== null &&
@@ -4493,6 +4675,7 @@ const make = Effect.gen(function* () {
           entry.resolvedAtMs === null &&
           entry.updatedSeq <= snapshotSeq &&
           entry.kind !== "issue_create_confirm" &&
+          entry.kind !== "briefing" &&
           entry.targetThreadId !== null &&
           // BotWatchdogService records bot_router self-health cards against botThreadId, which
           // isSupervisedTarget intentionally excludes and may be missing/archived when unhealthy.
@@ -4563,6 +4746,7 @@ const make = Effect.gen(function* () {
     if (mutate && typeof projections.getThreadRecords === "function") {
       const threadIdsToRead = new Set<ThreadId>();
       for (const item of sortedInboxItems) {
+        if (item.kind === "briefing") continue;
         const previewThreadId =
           item.kind === "approval" || item.kind === "user_input"
             ? (item.requestThreadId ?? item.targetThreadId)
@@ -4601,6 +4785,7 @@ const make = Effect.gen(function* () {
     }
 
     const inboxItems = sortedInboxItems.map((item) => {
+      if (item.kind === "briefing") return item;
       const previewThreadId =
         item.kind === "approval" || item.kind === "user_input"
           ? (item.requestThreadId ?? item.targetThreadId)
@@ -4609,6 +4794,30 @@ const make = Effect.gen(function* () {
         previewThreadId !== null ? recentMessagesByThreadId.get(previewThreadId) : undefined;
       return recentMessages !== undefined ? { ...item, recentMessages } : item;
     });
+
+    let latestRouterMessage: BotRouterInboxRecentMessage | undefined;
+    if (
+      mutate &&
+      settings?.botEnabled === true &&
+      botThreadId !== null &&
+      typeof projections.getThreadRecords === "function"
+    ) {
+      latestRouterMessage = yield* projections
+        .getThreadRecords(botThreadId, ["messages"], {
+          messageRoles: ["assistant"],
+          recentMessageLimit: INBOX_RECENT_MESSAGE_FETCH_LIMIT,
+        })
+        .pipe(
+          Effect.map((records) => {
+            const messages = extractRecentInboxMessages(
+              records?.messages ?? [],
+              LATEST_ROUTER_MESSAGE_MAX_CHARS,
+            );
+            return messages.findLast((message) => message.role === "assistant");
+          }),
+          Effect.orElseSucceed(() => undefined),
+        );
+    }
 
     return {
       enabled: settings?.botEnabled ?? false,
@@ -4621,6 +4830,7 @@ const make = Effect.gen(function* () {
       totalEscalatedEventCount: NonNegativeInt.make(escalatedTotal),
       inboxItems,
       lanes: lanesOut,
+      ...(latestRouterMessage === undefined ? {} : { latestRouterMessage }),
       updatedAt: IsoDateTime.make(DateTime.formatIso(now)),
     } satisfies BotRouterOverviewSnapshot;
   });
@@ -4653,6 +4863,7 @@ const make = Effect.gen(function* () {
     getRouterOverview,
     getRouterOverviewReadOnly,
     proposeIssueCreate,
+    reportBriefing,
     confirmIssueCreate,
     executeIssueCreateProposal,
     actOnTriageProposal,

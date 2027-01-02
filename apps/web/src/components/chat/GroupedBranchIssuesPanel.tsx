@@ -254,7 +254,6 @@ export function GroupedBranchIssuesPanel({
   environmentId,
   cwds,
   repositoryNames,
-  separate = false,
   currentCwd,
   creationControl,
   projectId,
@@ -263,7 +262,6 @@ export function GroupedBranchIssuesPanel({
   environmentId: EnvironmentId;
   cwds: readonly string[];
   repositoryNames?: ReadonlyMap<string, string>;
-  separate?: boolean;
   currentCwd: string | null;
   creationControl?: ReactNode;
   projectId?: ProjectId | undefined;
@@ -433,11 +431,7 @@ export function GroupedBranchIssuesPanel({
   )
     return null;
   return (
-    <section
-      aria-label={t("Linked issues")}
-      data-branch-issues-panel
-      className={cn("min-w-0", separate && "dropdown-glass shrink-0 rounded-2xl p-2")}
-    >
+    <section aria-label={t("Linked issues")} data-branch-issues-panel className="min-w-0">
       <div className="flex min-w-0 items-center gap-1 pe-1">
         <ThreadDetailsControl
           part="row"

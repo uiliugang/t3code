@@ -215,6 +215,55 @@ export const actsAsCaller = <P, A, E, R>(
     undefined,
   );
 
+const threadOrLinkedCaller = Effect.fnUntraced(function* (operation: string) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (!scope.capabilities.has("orchestration")) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "This credential cannot control threads.",
+    });
+  }
+  if (
+    scope.thread === undefined &&
+    !(scope.client?.linked === true && scope.client.senderThread !== undefined)
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "thread_credential_required",
+      message: `${operation} acts as the calling T3 thread, or a thread forwarded from a linked environment, so it needs an agent running inside T3 Code.`,
+    });
+  }
+  return yield* loadCaller();
+});
+
+const readingThreadOrLinkedCaller = threadOrLinkedCaller("This tool");
+const writingThreadOrLinkedCaller = Effect.gen(function* () {
+  yield* refuseReadOnlyClient;
+  const caller = yield* threadOrLinkedCaller("This tool");
+  if (caller.scope.thread !== undefined) {
+    yield* assertLiveCaller(caller);
+    yield* refuseReadOnlyThreadWrites(caller);
+  }
+  return caller;
+});
+
+/** Local thread callers and threads forwarded from a linked environment may read this. */
+export const readsAsThreadOrLinkedCaller = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) => readingThreadOrLinkedCaller.pipe(Effect.flatMap(() => handle(params))),
+    () => readingThreadOrLinkedCaller,
+  );
+
+/** Local live thread callers and threads forwarded from a linked environment may write this. */
+export const writesAsThreadOrLinkedCaller = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) => writingThreadOrLinkedCaller.pipe(Effect.flatMap(() => handle(params))),
+    () => writingThreadOrLinkedCaller,
+  );
+
 // WorkItemService checks execution ownership; reporting does not grant other side-chat writes.
 export const reportsWorkItem = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(

@@ -27,6 +27,7 @@ import {
   migrationManifest,
   runMigrations,
 } from "./Migrations.ts";
+import CoordinationBoards from "./Migrations/244_CoordinationBoards.ts";
 import personalPrompts from "./Migrations/232_PersonalPrompts.ts";
 import modelComparisons from "./Migrations/233_ModelComparisons.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -896,6 +897,7 @@ describe("runMigrations", () => {
         [241, "VerificationOptimization"],
         [242, "VerificationBlindReview"],
         [243, "VerificationParallelTracks"],
+        [244, "CoordinationBoards"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
       assert.deepStrictEqual(yield* sql`SELECT revision FROM personal_prompt_favorites`, []);
@@ -995,6 +997,157 @@ describe("runMigrations", () => {
         yield* sql`PRAGMA query_only = ON`;
         assert.deepStrictEqual(yield* runMigrations(), []);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect.each([230, 232, 233])(
+    "preserves boards from the preview that used migration %s",
+    (id) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: id - 1 });
+        yield* CoordinationBoards;
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${id}, 'CoordinationBoards')`;
+        yield* sql`
+        INSERT INTO coordination_boards (
+          board_id, host_environment_id, owner_thread_id, project_id, title, status,
+          mode_ceiling_json, guardrails_json, circuit_state_json, created_at, updated_at
+        ) VALUES ('preview', 'host', 'owner', 'project', 'handoff', 'active', '{}', '{}', '{}', 't', 't')
+      `;
+        yield* sql`PRAGMA query_only = ON`;
+        assert.strictEqual((yield* checkMigrations()).latest, id);
+        yield* sql`PRAGMA query_only = OFF`;
+        assert.deepStrictEqual(
+          yield* runMigrations(),
+          migrationManifest.filter(([step]) => step >= id),
+        );
+        assert.deepStrictEqual(yield* history, migrationManifest);
+        assert.deepStrictEqual(yield* sql`SELECT title FROM coordination_boards`, [
+          { title: "handoff" },
+        ]);
+        assert.deepStrictEqual(yield* sql`SELECT id FROM model_comparisons`, []);
+        assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
+        assert.deepStrictEqual(yield* sql`SELECT id FROM verification_runs`, []);
+        assert.deepStrictEqual(yield* sql`SELECT silent_when_no_op FROM scheduled_tasks`, []);
+        assert.deepStrictEqual(yield* runMigrations(), []);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("upgrades from 243 to 244 with coordination board tables and indexes", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 243 });
+      assert.deepStrictEqual(yield* runMigrations(), [[244, "CoordinationBoards"]]);
+
+      const tables = yield* sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_master
+          WHERE type = 'table'
+            AND name IN (
+              'coordination_boards',
+              'coordination_board_members',
+              'coordination_board_events',
+              'coordination_board_commands',
+              'coordination_board_wake_outbox'
+            )
+          ORDER BY name
+        `;
+      assert.deepStrictEqual(
+        tables.map((table) => table.name),
+        [
+          "coordination_board_commands",
+          "coordination_board_events",
+          "coordination_board_members",
+          "coordination_board_wake_outbox",
+          "coordination_boards",
+        ],
+      );
+
+      const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
+          SELECT name, sql FROM sqlite_master
+          WHERE type = 'index'
+            AND name IN (
+              'idx_coordination_board_members_active_thread',
+              'idx_coordination_board_members_thread',
+              'idx_coordination_board_events_message',
+              'idx_coordination_board_events_type',
+              'idx_coordination_board_wake_outbox_pending',
+              'idx_coordination_board_wake_outbox_source'
+            )
+          ORDER BY name
+        `;
+      assert.deepStrictEqual(
+        indexes.map((index) => index.name),
+        [
+          "idx_coordination_board_events_message",
+          "idx_coordination_board_events_type",
+          "idx_coordination_board_members_active_thread",
+          "idx_coordination_board_members_thread",
+          "idx_coordination_board_wake_outbox_pending",
+          "idx_coordination_board_wake_outbox_source",
+        ],
+      );
+      const byName = new Map(indexes.map((index) => [index.name, index.sql]));
+      assert.include(
+        byName.get("idx_coordination_board_members_active_thread") ?? "",
+        "WHERE removed_at IS NULL",
+      );
+      assert.include(
+        byName.get("idx_coordination_board_members_thread") ?? "",
+        "WHERE removed_at IS NULL",
+      );
+      assert.include(
+        byName.get("idx_coordination_board_events_message") ?? "",
+        "WHERE message_seq IS NOT NULL",
+      );
+      assert.include(
+        byName.get("idx_coordination_board_wake_outbox_pending") ?? "",
+        "WHERE status = 'pending'",
+      );
+
+      const memberColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(coordination_board_members)
+        `;
+      assert.deepStrictEqual(
+        memberColumns.map((column) => column.name),
+        [
+          "board_id",
+          "handle",
+          "role",
+          "environment_id",
+          "thread_id",
+          "provider_instance_id",
+          "driver",
+          "model",
+          "last_read_seq",
+          "joined_at",
+          "removed_at",
+          "is_owner",
+          "environment_label",
+        ],
+      );
+      const outboxColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(coordination_board_wake_outbox)
+        `;
+      assert.deepStrictEqual(
+        outboxColumns.map((column) => column.name),
+        [
+          "wake_id",
+          "board_id",
+          "source_seq",
+          "from_handle",
+          "target_handle",
+          "target_environment_id",
+          "target_thread_id",
+          "effective_mode_limit_json",
+          "sender_thread_json",
+          "status",
+          "attempt_count",
+          "next_attempt_at",
+          "last_error",
+          "created_at",
+          "updated_at",
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });
 

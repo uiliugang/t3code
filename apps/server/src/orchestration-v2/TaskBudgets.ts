@@ -2,6 +2,7 @@ import * as IncidentLog from "../diagnostics/IncidentLog.ts";
 import {
   LinkedTaskUsage,
   type OrchestrationV2AppThread,
+  type OrchestrationV2LinkedSender,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
@@ -331,6 +332,7 @@ export class TaskBudgets extends Context.Service<
       threadId: ThreadId,
       action?: "agents" | "retries",
       incomingUserTurn?: boolean,
+      linkedSender?: OrchestrationV2LinkedSender,
     ) => Effect.Effect<string | null, TaskBudgetError>;
     readonly reserveRemote: (
       threadId: ThreadId,
@@ -860,6 +862,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     action?: "agents" | "retries",
     incomingUserTurn = false,
+    linkedSender?: OrchestrationV2LinkedSender,
   ) {
     const known = yield* read(threadId);
     if (!known) return null;
@@ -870,13 +873,23 @@ const make = Effect.gen(function* () {
         ? "Task subagent limit reached."
         : "Task automatic retry limit reached.";
     if (!known.ownerAdmission) return null;
-    if (
-      !action &&
-      threadId === known.view.threadId &&
-      drained(known) &&
-      (incomingUserTurn || (yield* localTurn(threadId)))
-    )
-      return null;
+    if (!action && threadId === known.view.threadId && drained(known)) {
+      if (incomingUserTurn || (yield* localTurn(threadId))) return null;
+      // The parent can start its next follower only after send returns a run id.
+      // Admit the message here. begin still requires a grant before provider work.
+      if (
+        linkedSender &&
+        (yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId} AND deleted_at IS NULL
+          AND json_extract(payload_json, '$.delegatedFrom.budgetAdmission') = 1
+          AND json_extract(payload_json, '$.delegatedFrom.environmentId') = ${linkedSender.environmentId}
+          AND json_extract(payload_json, '$.delegatedFrom.threadId') = ${linkedSender.threadId}
+        LIMIT 1
+      `).length > 0
+      )
+        return null;
+    }
     return yield* askOwner(known.view.threadId, action ?? "turn");
   }, Effect.mapError(storageError));
 

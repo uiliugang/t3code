@@ -21462,3 +21462,197 @@ it.effect(
       assert.isFalse(ProjectionStore.isSilentNoOpAssistantText("发现 2 个失败任务"));
     }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("reads lightweight run timeline metadata with executedModel and stopRequested", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:run-timeline");
+    const childThreadId = ThreadId.make("thread:run-timeline-child");
+    const deletedThreadId = ThreadId.make("thread:run-timeline-deleted");
+
+    const insertThread = (id: string, deletedAt: string | null) =>
+      sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+        ) VALUES (
+          ${id}, 'project:tl', ${id}, 'codex', 'full-access', 'default', NULL, '2027-01-02T06:00:00.000Z', '2027-01-02T06:15:00.000Z', NULL, ${deletedAt}, '{}'
+        )
+      `;
+    yield* insertThread(threadId, null);
+    yield* insertThread(childThreadId, null);
+    yield* insertThread(deletedThreadId, "2027-01-02T06:20:00.000Z");
+
+    const insertRun = (row: {
+      runId: string;
+      threadId: string;
+      ordinal: number;
+      status: string;
+      requestedAt: string;
+      startedAt: string | null;
+      completedAt: string | null;
+      model: string;
+      activeAttemptId: string | null;
+    }) =>
+      sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, provider_instance_id, provider_thread_id, status, requested_at, completed_at, payload_json
+        ) VALUES (
+          ${row.runId},
+          ${row.threadId},
+          ${row.ordinal},
+          'codex',
+          'codex_default',
+          NULL,
+          ${row.status},
+          ${row.requestedAt},
+          ${row.completedAt},
+          ${JSON.stringify({
+            modelSelection: { instanceId: "codex_default", model: row.model },
+            startedAt: row.startedAt,
+            activeAttemptId: row.activeAttemptId,
+          })}
+        )
+      `;
+
+    yield* insertRun({
+      runId: "run:tl:1",
+      threadId,
+      ordinal: 1,
+      status: "completed",
+      requestedAt: "2027-01-02T06:00:00.000Z",
+      startedAt: "2027-01-02T06:11:00.000Z",
+      completedAt: "2027-01-02T06:11:30.000Z",
+      model: "gpt-5",
+      activeAttemptId: "attempt:tl:1",
+    });
+    yield* insertRun({
+      runId: "run:tl:2",
+      threadId,
+      ordinal: 2,
+      status: "interrupted",
+      requestedAt: "2027-01-02T06:05:00.000Z",
+      startedAt: "2027-01-02T06:05:05.000Z",
+      completedAt: "2027-01-02T06:05:35.000Z",
+      model: "gpt-5",
+      activeAttemptId: "attempt:tl:2",
+    });
+    yield* insertRun({
+      runId: "run:tl:3",
+      threadId,
+      ordinal: 3,
+      status: "failed",
+      requestedAt: "2027-01-02T06:10:00.000Z",
+      startedAt: "2027-01-02T06:10:02.000Z",
+      completedAt: "2027-01-02T06:10:22.000Z",
+      model: "gpt-5-mini",
+      activeAttemptId: "attempt:tl:3",
+    });
+    yield* insertRun({
+      runId: "run:tl:4-out-of-order",
+      threadId,
+      ordinal: 4,
+      status: "completed",
+      requestedAt: "2027-01-02T05:59:00.000Z",
+      startedAt: "2027-01-02T06:04:00.000Z",
+      completedAt: "2027-01-02T06:04:20.000Z",
+      model: "gpt-5",
+      activeAttemptId: null,
+    });
+    yield* insertRun({
+      runId: "run:tl:child:1",
+      threadId: childThreadId,
+      ordinal: 1,
+      status: "completed",
+      requestedAt: "2027-01-02T06:12:00.000Z",
+      startedAt: "2027-01-02T06:12:01.000Z",
+      completedAt: "2027-01-02T06:12:30.000Z",
+      model: "claude-sonnet",
+      activeAttemptId: null,
+    });
+    yield* insertRun({
+      runId: "run:tl:deleted:1",
+      threadId: deletedThreadId,
+      ordinal: 1,
+      status: "completed",
+      requestedAt: "2027-01-02T06:12:00.000Z",
+      startedAt: "2027-01-02T06:12:01.000Z",
+      completedAt: "2027-01-02T06:12:30.000Z",
+      model: "claude-sonnet",
+      activeAttemptId: null,
+    });
+
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_provider_turns (
+        provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status, started_at, completed_at, payload_json
+      ) VALUES (
+        'pt:tl:3', ${threadId}, 'pth:tl', 'node:tl:3', 'attempt:tl:3', 1, 'failed', '2027-01-02T06:10:02.000Z', '2027-01-02T06:10:22.000Z',
+        ${JSON.stringify({ model: "gpt-5-executed" })}
+      )
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id, parent_item_id, ordinal, type, status, updated_at, payload_json
+      ) VALUES (
+        'ti:tl:stop', ${threadId}, 'run:tl:2', 'node:tl:2', NULL, NULL, NULL, 1, 'run_interrupt_request', 'completed', '2027-01-02T06:05:35.000Z', '{}'
+      )
+    `;
+
+    const all = yield* store.getThreadRunTimeline(threadId, 10);
+    assert.equal(all.totalCount, 4);
+    assert.deepEqual(
+      all.runs.map((run) => ({
+        id: run.id,
+        ordinal: run.ordinal,
+        status: run.status,
+        model: run.model,
+        executedModel: run.executedModel,
+        stopRequested: run.stopRequested,
+      })),
+      [
+        {
+          id: RunId.make("run:tl:1"),
+          ordinal: 1,
+          status: "completed",
+          model: "gpt-5",
+          executedModel: undefined,
+          stopRequested: undefined,
+        },
+        {
+          id: RunId.make("run:tl:3"),
+          ordinal: 3,
+          status: "failed",
+          model: "gpt-5-mini",
+          executedModel: "gpt-5-executed",
+          stopRequested: undefined,
+        },
+        {
+          id: RunId.make("run:tl:2"),
+          ordinal: 2,
+          status: "interrupted",
+          model: "gpt-5",
+          executedModel: undefined,
+          stopRequested: true,
+        },
+        {
+          id: RunId.make("run:tl:4-out-of-order"),
+          ordinal: 4,
+          status: "completed",
+          model: "gpt-5",
+          executedModel: undefined,
+          stopRequested: undefined,
+        },
+      ],
+    );
+
+    const limited = yield* store.getThreadRunTimeline(threadId, 2);
+    assert.equal(limited.totalCount, 4);
+    assert.deepEqual(
+      limited.runs.map((run) => run.id),
+      [RunId.make("run:tl:1"), RunId.make("run:tl:3")],
+    );
+
+    const deleted = yield* store.getThreadRunTimeline(deletedThreadId, 10);
+    assert.deepEqual(deleted, { runs: [], totalCount: 0 });
+  }).pipe(Effect.provide(layerTest)),
+);

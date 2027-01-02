@@ -8,7 +8,6 @@ export function BranchIssuesPanel({
 }: {
   environmentId: EnvironmentId;
   cwd: string;
-  separate?: boolean;
   creationControl?: ReactNode;
   projectId?: ProjectId | undefined;
   threadId?: ThreadId | undefined;

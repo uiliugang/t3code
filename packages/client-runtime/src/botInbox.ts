@@ -4,6 +4,7 @@ import {
   type BotRouterInboxItem,
   type BotRouterInboxItemKind,
   type BotRouterInboxLaneAttentionPayload,
+  type BotRouterInboxRecentMessage,
   type BotRouterOverviewSnapshot,
   type BotSupervisionLaneSummary,
   type EnvironmentId,
@@ -28,6 +29,7 @@ export const BOT_ROUTER_INBOX_KIND_LABELS: Readonly<Record<BotRouterInboxItemKin
     approval: msg`Approval`,
     user_input: msg`Question`,
     milestone_ready: msg`Milestone`,
+    briefing: msg({ context: "bot inbox label for a structured key takeaway" })`Briefing`,
     watchdog_circuit_open: msg`Auto-retry paused`,
     watchdog_confirmation: msg`Needs confirmation`,
     lane_attention: msg`Supervision`,
@@ -43,7 +45,7 @@ export const BOT_ROUTER_INBOX_KIND_LABELS: Readonly<Record<BotRouterInboxItemKin
 
 /** Low-urgency status notifications that fold per thread rather than competing with blockers. */
 function isBotUpdateInboxKind(kind: BotRouterInboxItemKind): boolean {
-  return kind === "milestone_ready" || kind === "mention";
+  return kind === "milestone_ready" || kind === "mention" || kind === "briefing";
 }
 
 export interface BotRouterUpdateGroup {
@@ -56,6 +58,7 @@ export interface BotRouterUpdateGroup {
   readonly itemIds: readonly string[];
   readonly milestoneCount: number;
   readonly mentionCount: number;
+  readonly briefingCount: number;
 }
 
 export interface BotRouterInboxBuckets {
@@ -88,9 +91,105 @@ export function rankBotRouterInboxItems(
     });
 }
 
+const BOT_LATEST_MESSAGE_ACTIVE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** Flattens markdown syntax and blank lines so brief takeaways read cleanly inside line clamps. */
+export function formatBotBriefPlainText(raw: string): string {
+  const codeSpans: string[] = [];
+  let sentinel = "\uE000";
+  while (raw.includes(sentinel)) {
+    sentinel += "\uE001";
+  }
+  const stash = (code: string): string => {
+    const index = codeSpans.push(code) - 1;
+    return `${sentinel}${index}${sentinel}`;
+  };
+  const placeholderRe = new RegExp(`${sentinel}(\\d+)${sentinel}`, "g");
+
+  const lines = raw.split(/\r?\n/);
+  const processed: string[] = [];
+  let inFence = false;
+  for (let line of lines) {
+    while (line.length > 0) {
+      if (inFence) {
+        const closeMatch = line.match(/^[ \t]*```(?:[ \t]+(.*)|[ \t]*)$/);
+        if (closeMatch === null) {
+          processed.push(stash(line));
+          break;
+        }
+        inFence = false;
+        const remainder = closeMatch[1] ?? "";
+        if (remainder.length === 0) break;
+        line = remainder;
+        continue;
+      }
+      if (/^[ \t]*```[^\r\n`]*$/.test(line)) {
+        inFence = true;
+        break;
+      }
+      processed.push(line);
+      break;
+    }
+  }
+
+  return processed
+    .join("\n")
+    .replace(/```([^\r\n`]+)```/g, (_, code: string) => stash(code))
+    .replace(/`([^`\r\n]+)`/g, (_, code: string) => stash(code))
+    .replace(/!\[([^\]]*)\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)/g, "$1")
+    .replace(/\[([^\]]+)\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/\*\*(\S(?:[^\r\n*]*\S)?)\*\*/g, "$1")
+    .replace(/(?<![\w])__(\S(?:[^\r\n_]*\S)?)__(?![\w]|\.\w)/g, "$1")
+    .replace(placeholderRe, (_, index: string) => codeSpans[Number(index)] ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+
+/** Whether a Bot router message has visible content recent enough to keep a machine out of quiet standby. */
+export function isBotLatestMessageRecent(
+  message: BotRouterInboxRecentMessage | null | undefined,
+  nowMs: number,
+  windowMs: number = BOT_LATEST_MESSAGE_ACTIVE_WINDOW_MS,
+): boolean {
+  if (message === null || message === undefined) return false;
+  if (formatBotBriefPlainText(message.text) === "") return false;
+  if (!message.createdAt) return false;
+  const createdMs = Date.parse(message.createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs <= windowMs;
+}
+
+/**
+ * Picks the display takeaway for a Bot update row. Briefings always keep their curated summary
+ * instead of being replaced by a longer raw reply from a linked thread.
+ */
+export function resolveBotUpdateTakeaway(group: BotRouterUpdateGroup, resolve: M): string {
+  const first = group.items[0];
+  if (first === undefined) return "";
+  const summary = formatBotInboxSummary(first, resolve).trim();
+  if (first.kind === "briefing") {
+    return formatBotBriefPlainText(summary);
+  }
+  const latestAssistant = first.recentMessages?.findLast((entry) => entry.role === "assistant");
+  const assistantText = latestAssistant?.text.trim() ?? "";
+  if (
+    assistantText !== "" &&
+    assistantText !== group.targetTitle.trim() &&
+    (summary === "" || assistantText.length > summary.length)
+  ) {
+    return formatBotBriefPlainText(assistantText);
+  }
+  return formatBotBriefPlainText(summary);
+}
+
 /**
  * Splits ranked inbox items into actionable blockers (`needsYou`) and per-thread grouped updates
- * (`milestone_ready` + `mention`), so repeated mentions on one thread collapse to one row.
+ * (`milestone_ready` + `mention`), keeping every `briefing` card independent so summaries never
+ * shadow each other or get dismissed together.
  */
 export function partitionBotRouterInboxItems(
   items: readonly BotRouterInboxItem[],
@@ -107,6 +206,7 @@ export function partitionBotRouterInboxItems(
       items: BotRouterInboxItem[];
       milestoneCount: number;
       mentionCount: number;
+      briefingCount: number;
     }
   >();
 
@@ -115,7 +215,10 @@ export function partitionBotRouterInboxItems(
       needsYou.push(item);
       continue;
     }
-    const key = item.targetThreadId !== null ? `thread:${item.targetThreadId}` : `item:${item.id}`;
+    const key =
+      item.kind !== "briefing" && item.targetThreadId !== null
+        ? `thread:${item.targetThreadId}`
+        : `item:${item.id}`;
     const existing = updateGroups.get(key);
     if (existing === undefined) {
       updateGroups.set(key, {
@@ -126,6 +229,7 @@ export function partitionBotRouterInboxItems(
         items: [item],
         milestoneCount: item.kind === "milestone_ready" ? 1 : 0,
         mentionCount: item.kind === "mention" ? 1 : 0,
+        briefingCount: item.kind === "briefing" ? 1 : 0,
       });
       continue;
     }
@@ -142,6 +246,7 @@ export function partitionBotRouterInboxItems(
     }
     if (item.kind === "milestone_ready") existing.milestoneCount += 1;
     if (item.kind === "mention") existing.mentionCount += 1;
+    if (item.kind === "briefing") existing.briefingCount += 1;
   }
 
   const updates: BotRouterUpdateGroup[] = Array.from(updateGroups.entries())
@@ -155,6 +260,7 @@ export function partitionBotRouterInboxItems(
       itemIds: group.items.map((entry) => entry.id),
       milestoneCount: group.milestoneCount,
       mentionCount: group.mentionCount,
+      briefingCount: group.briefingCount,
     }))
     .sort((left, right) => right.latestCreatedAt.localeCompare(left.latestCreatedAt));
 
@@ -596,6 +702,8 @@ export function formatBotInboxHeadline(item: BotRouterInboxItem, resolve: M = mS
       return resolve(msg`Confirm creating this issue?`);
     case "milestone_ready":
       return resolve(msg`Milestone ready for review`);
+    case "briefing":
+      return item.targetTitle.trim() || resolve(msg`Key takeaway`);
     case "mention":
       return resolve(msg`New mention in this thread`);
     case "lane_attention": {
@@ -920,6 +1028,7 @@ export function formatBotInboxSummary(item: BotRouterInboxItem, resolve: M = mSo
       }
     }
     case "milestone_ready":
+    case "briefing":
     case "mention":
       return item.summary.trim() || item.detail?.trim() || "";
   }

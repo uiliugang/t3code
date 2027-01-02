@@ -36,6 +36,12 @@ import {
   useThreadListOnScreen,
 } from "../../state/threads";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
+import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
+import {
+  toggleMobileActionableFilter,
+  useMobileActionableFilterActive,
+  useMobileSidebarTriageEnabled,
+} from "../../state/sidebarTriage";
 import { useWorkspaceState } from "../../state/workspace";
 import {
   useAdaptiveWorkspaceLayout,
@@ -52,6 +58,8 @@ import {
 } from "./home-route-visibility";
 import {
   buildHomeProjectScopes,
+  countActionableThreads,
+  createHomeProjectFilterMatcher,
   resolveHomeProjectFilterSelection,
   shouldBatchThreadUpdates,
   sortHomeProjectScopes,
@@ -236,6 +244,9 @@ export function HomeRouteScreen() {
   const hasUnfilteredThreads =
     nonBotThreads.some((thread) => thread.archivedAt === null) || pendingTasks.length > 0;
   const shelfCountNow = useThreadListNow(visibleThreads);
+  const triageEnabled = useMobileSidebarTriageEnabled();
+  const actionableFilterActive = useMobileActionableFilterActive();
+  const actionableOnly = triageEnabled && actionableFilterActive;
   const headerShelfCounts = useMemo(() => {
     let working = 0;
     let snoozed = 0;
@@ -299,6 +310,31 @@ export function HomeRouteScreen() {
         projectGroupingMode,
       }),
     [projectScopes, visibleProjects, selectedProjectKeys, projectGroupingMode],
+  );
+  const matchesProjectScope = useMemo(
+    () => createHomeProjectFilterMatcher(selectedProjectScopes, visibleProjects),
+    [selectedProjectScopes, visibleProjects],
+  );
+  const queuedThreadKeys = useQueuedThreadKeys();
+  const actionableCounts = useMemo(
+    () =>
+      triageEnabled
+        ? countActionableThreads({
+            threads: visibleThreads,
+            environmentId: selectedEnvironmentId,
+            matchesProjectScope,
+            now: shelfCountNow,
+            queuedThreadKeys,
+          })
+        : { count: 0, hasPendingAttention: false },
+    [
+      matchesProjectScope,
+      queuedThreadKeys,
+      selectedEnvironmentId,
+      shelfCountNow,
+      triageEnabled,
+      visibleThreads,
+    ],
   );
   useThreadListOnScreen(
     visible &&
@@ -421,6 +457,18 @@ export function HomeRouteScreen() {
               onGroupByChange: setSidebarGroupBy,
               onMembershipModeChange: setSidebarTagMembershipMode,
             },
+            ...(triageEnabled
+              ? {
+                  actionableFilter: {
+                    active: actionableOnly,
+                    count: actionableCounts.count,
+                    hasPendingAttention: actionableCounts.hasPendingAttention,
+                    onToggle: () => {
+                      toggleMobileActionableFilter();
+                    },
+                  },
+                }
+              : {}),
           }}
         />
 

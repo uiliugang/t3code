@@ -24,6 +24,7 @@ import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
+import { SKILL_RELEASE_CACHE_FILE } from "../skills/SkillPackages.ts";
 
 export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
   "Open the following link to authenticate the ACP server: ";
@@ -323,6 +324,13 @@ const MAX_SYNC_FILES_PER_SKILL = 1_000;
 const MAX_SYNC_BYTES_PER_SKILL = 25 * 1024 * 1024;
 const MAX_SYNC_BYTES_PER_ROOT = 256 * 1024 * 1024;
 const SKIPPED_SKILL_SUBENTRIES = new Set([".git", "node_modules"]);
+
+export interface AntigravitySyncedSkillEntry {
+  readonly sourceRoot: string;
+  readonly destinationRoot: string;
+  readonly entryName: string;
+  readonly packageDigest: string;
+}
 const ManagedSkillsManifest = Schema.Struct({
   version: Schema.Literal(1),
   entries: Schema.Record(Schema.String, Schema.String),
@@ -358,6 +366,7 @@ class AntigravitySkillSyncError extends Schema.TaggedError<
 type SkillDigestSummary = {
   readonly kind: "file" | "directory";
   readonly digest: string;
+  readonly packageDigest?: string | undefined;
   readonly totalBytes: number;
 };
 
@@ -372,6 +381,7 @@ type MaterializedSkillSnapshot =
   | {
       readonly kind: "directory";
       readonly digest: string;
+      readonly packageDigest: string;
       readonly totalBytes: number;
       readonly directories: ReadonlyArray<string>;
       readonly files: ReadonlyArray<{
@@ -490,6 +500,7 @@ const walkSkillEntry = Effect.fnUntraced(function* (
   }
 
   const hashes: Array<string> = [];
+  const packageHashes: Array<string> = [];
   let entryCount = 0;
   let skillBytes = 0;
 
@@ -499,6 +510,7 @@ const walkSkillEntry = Effect.fnUntraced(function* (
     relativePath: string,
     posixRelative: string,
     info: FileSystem.File.Info,
+    includeInPackageDigest: boolean,
   ) {
     const declaredSize = Number(info.size);
     if (declaredSize > skillByteLimit || skillBytes + declaredSize > skillByteLimit) {
@@ -519,6 +531,9 @@ const walkSkillEntry = Effect.fnUntraced(function* (
     const mode = (info.mode & 0o777) | 0o600;
     collector?.addFile(relativePath, bytes, mode);
     hashes.push(`file\0${posixRelative}\0${mode & 0o111}\0${hash}`);
+    if (includeInPackageDigest) {
+      packageHashes.push(`${posixRelative}\0${info.mode & 0o111}\0${hash}`);
+    }
   });
 
   const visitDirectoryEntry = Effect.fnUntraced(function* (
@@ -527,6 +542,7 @@ const walkSkillEntry = Effect.fnUntraced(function* (
     relativePath: string,
     posixRelative: string,
     nextAncestors: ReadonlySet<string>,
+    inPackageExcludedDir: boolean,
   ): Effect.fn.Return<void, AntigravitySkillSyncError | PlatformError.PlatformError> {
     if (++entryCount > MAX_SYNC_FILES_PER_SKILL) {
       return yield* new AntigravitySkillSyncError({
@@ -536,7 +552,7 @@ const walkSkillEntry = Effect.fnUntraced(function* (
     }
     collector?.addDirectory(relativePath);
     hashes.push(`dir\0${posixRelative}`);
-    yield* visit(childPath, relativePath, nextAncestors, childReal);
+    yield* visit(childPath, relativePath, nextAncestors, childReal, inPackageExcludedDir);
   });
 
   const visit = Effect.fnUntraced(function* (
@@ -544,6 +560,7 @@ const walkSkillEntry = Effect.fnUntraced(function* (
     relative: string,
     ancestors: ReadonlySet<string>,
     real: string,
+    inPackageExcludedDir: boolean,
   ): Effect.fn.Return<void, AntigravitySkillSyncError | PlatformError.PlatformError> {
     if (!isInsideRoot(path, entryRealRoot, real) || ancestors.has(real)) {
       return yield* new AntigravitySkillSyncError({
@@ -557,6 +574,14 @@ const walkSkillEntry = Effect.fnUntraced(function* (
       const childPath = path.join(directory, dirent.name);
       const relativePath = relative ? path.join(relative, dirent.name) : dirent.name;
       const posixRelative = relativePath.split(path.sep).join("/");
+      const isRootReleaseCache = relative === "" && dirent.name === SKILL_RELEASE_CACHE_FILE;
+      const childPackageExcludedDir =
+        inPackageExcludedDir || isRootReleaseCache || dirent.name === ".cache";
+      const excludedFileForPackageDigest =
+        inPackageExcludedDir ||
+        isRootReleaseCache ||
+        dirent.name === ".DS_Store" ||
+        (path.basename(relative) === "__pycache__" && dirent.name.endsWith(".pyc"));
 
       if (dirent.isDirectory()) {
         yield* visitDirectoryEntry(
@@ -565,6 +590,7 @@ const walkSkillEntry = Effect.fnUntraced(function* (
           relativePath,
           posixRelative,
           nextAncestors,
+          childPackageExcludedDir,
         );
       } else if (dirent.isFile()) {
         const childReal = path.join(real, dirent.name);
@@ -575,7 +601,14 @@ const walkSkillEntry = Effect.fnUntraced(function* (
             reason: "unexpected-type",
           });
         }
-        yield* recordFileEntry(childReal, childPath, relativePath, posixRelative, info);
+        yield* recordFileEntry(
+          childReal,
+          childPath,
+          relativePath,
+          posixRelative,
+          info,
+          !excludedFileForPackageDigest,
+        );
       } else {
         const childReal = yield* fs.realPath(childPath);
         if (!isInsideRoot(path, entryRealRoot, childReal)) {
@@ -592,9 +625,17 @@ const walkSkillEntry = Effect.fnUntraced(function* (
             relativePath,
             posixRelative,
             nextAncestors,
+            childPackageExcludedDir,
           );
         } else if (info.type === "File") {
-          yield* recordFileEntry(childReal, childPath, relativePath, posixRelative, info);
+          yield* recordFileEntry(
+            childReal,
+            childPath,
+            relativePath,
+            posixRelative,
+            info,
+            !excludedFileForPackageDigest,
+          );
         } else {
           return yield* new AntigravitySkillSyncError({
             destination: childPath,
@@ -605,9 +646,10 @@ const walkSkillEntry = Effect.fnUntraced(function* (
     }
   });
 
-  yield* visit(entryRealRoot, "", new Set(), entryRealRoot);
+  yield* visit(entryRealRoot, "", new Set(), entryRealRoot, false);
   const digest = yield* sha256Hex(textEncoder.encode(`dir\0${hashes.join("\0")}`));
-  return { kind: "directory", digest, totalBytes: skillBytes };
+  const packageDigest = yield* sha256Hex(textEncoder.encode(packageHashes.join("\0")));
+  return { kind: "directory", digest, packageDigest, totalBytes: skillBytes };
 });
 
 const snapshotSkillDigest = (sourceEntryPath: string, maxBytes: number) =>
@@ -652,6 +694,7 @@ const snapshotSkillEntry = Effect.fnUntraced(function* (
     : {
         kind: "directory",
         digest: summary.digest,
+        packageDigest: summary.packageDigest ?? "",
         totalBytes: summary.totalBytes,
         directories,
         files,
@@ -756,11 +799,16 @@ export const syncAntigravityUserSkills = Effect.fn("syncAntigravityUserSkills")(
   readonly profileDirectory: string;
   readonly userHome: string;
   readonly maxBytesPerRoot?: number;
-}): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+}): Effect.fn.Return<
+  ReadonlyArray<AntigravitySyncedSkillEntry>,
+  never,
+  FileSystem.FileSystem | Path.Path
+> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const destinations = antigravityUserSkillDirectories(path, input.profileDirectory);
   const sources = antigravityUserSkillDirectories(path, path.join(input.userHome, ".gemini"));
+  const verifiedEntries: Array<AntigravitySyncedSkillEntry> = [];
 
   for (const [destination, source] of [
     [destinations[0], sources[0]],
@@ -853,6 +901,7 @@ export const syncAntigravityUserSkills = Effect.fn("syncAntigravityUserSkills")(
       const sourceNames = allSourceNames.slice(0, MAX_SYNC_SKILLS_PER_ROOT);
       const truncatedSourceNames = allSourceNames.slice(MAX_SYNC_SKILLS_PER_ROOT);
       const nextEntries: Record<string, string> = {};
+      const rootVerifiedPackageDigests = new Map<string, string>();
       const preservedNames = new Set<string>();
       const preservePrevious = Effect.fnUntraced(function* (name: string) {
         preservedNames.add(name);
@@ -886,6 +935,7 @@ export const syncAntigravityUserSkills = Effect.fn("syncAntigravityUserSkills")(
             readonly targetPath: string;
             readonly status: "up-to-date";
             readonly digest: string;
+            readonly packageDigest?: string | undefined;
             readonly totalBytes: number;
           }
         | {
@@ -931,14 +981,29 @@ export const syncAntigravityUserSkills = Effect.fn("syncAntigravityUserSkills")(
                     ? existingTarget.isDirectory()
                     : existingTarget.isFile();
                 if (matchesKind && summary.digest === previousDigest) {
-                  return {
-                    name,
-                    sourceEntryPath,
+                  // Verify the materialized copy itself so in-place edits or replaced symlinks trigger re-sync instead of falsely attesting.
+                  const targetSummaryResult = yield* snapshotSkillDigest(
                     targetPath,
-                    status: "up-to-date",
-                    digest: summary.digest,
-                    totalBytes: summary.totalBytes,
-                  } satisfies PreparedSkillSync;
+                    batchBudget,
+                  ).pipe(Effect.result);
+                  if (
+                    targetSummaryResult._tag === "Success" &&
+                    targetSummaryResult.success.kind === summary.kind &&
+                    targetSummaryResult.success.digest === summary.digest &&
+                    targetSummaryResult.success.packageDigest === summary.packageDigest
+                  ) {
+                    return {
+                      name,
+                      sourceEntryPath,
+                      targetPath,
+                      status: "up-to-date",
+                      digest: summary.digest,
+                      ...(summary.packageDigest === undefined
+                        ? {}
+                        : { packageDigest: summary.packageDigest }),
+                      totalBytes: summary.totalBytes,
+                    } satisfies PreparedSkillSync;
+                  }
                 }
               }
               return {
@@ -989,6 +1054,9 @@ export const syncAntigravityUserSkills = Effect.fn("syncAntigravityUserSkills")(
             }
             remainingRootBytes -= entry.totalBytes;
             nextEntries[entry.name] = entry.digest;
+            if (entry.packageDigest !== undefined) {
+              rootVerifiedPackageDigests.set(entry.name, entry.packageDigest);
+            }
             continue;
           }
 
@@ -1027,6 +1095,9 @@ export const syncAntigravityUserSkills = Effect.fn("syncAntigravityUserSkills")(
           }
 
           nextEntries[entry.name] = snapshot.digest;
+          if (snapshot.kind === "directory") {
+            rootVerifiedPackageDigests.set(entry.name, snapshot.packageDigest);
+          }
         }
       }
 
@@ -1039,6 +1110,24 @@ export const syncAntigravityUserSkills = Effect.fn("syncAntigravityUserSkills")(
       if (!manifestEntriesEqual(previousManifest.entries, nextEntries)) {
         yield* writeManifest(nextEntries);
       }
+
+      if (rootVerifiedPackageDigests.size > 0) {
+        const canonicalSource = yield* fs
+          .realPath(source)
+          .pipe(Effect.orElseSucceed(() => path.resolve(source)));
+        const canonicalDestination = yield* fs
+          .realPath(destination)
+          .pipe(Effect.orElseSucceed(() => path.resolve(destination)));
+        for (const [entryName, packageDigest] of rootVerifiedPackageDigests) {
+          if (preservedNames.has(entryName)) continue;
+          verifiedEntries.push({
+            sourceRoot: canonicalSource,
+            destinationRoot: canonicalDestination,
+            entryName,
+            packageDigest,
+          });
+        }
+      }
     }).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Antigravity user skills could not be synced into the profile.", {
@@ -1049,6 +1138,7 @@ export const syncAntigravityUserSkills = Effect.fn("syncAntigravityUserSkills")(
       ),
     );
   }
+  return verifiedEntries;
 });
 
 class AntigravitySkillLinkError extends Schema.TaggedError<

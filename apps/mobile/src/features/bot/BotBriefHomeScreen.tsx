@@ -5,7 +5,6 @@ import { StackActions, useNavigation } from "@react-navigation/native";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import { use, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
-import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GlobalEnvironmentPill } from "../../components/GlobalEnvironmentPickerSheet";
@@ -40,14 +39,7 @@ import {
 import { appReturningAtom } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
-import {
-  BRIEF_PET_DOT,
-  BotBriefSegmentedControl,
-  BotBriefTabBody,
-  BotQuickHandoffBar,
-  resolveBotBriefPetVisualState,
-  type BotBriefTab,
-} from "./BotBriefShared";
+import { BRIEF_PET_DOT, BotBriefContent, resolveBotBriefPetVisualState } from "./BotBriefShared";
 import { BotMemorySheet } from "./BotMemorySheet";
 import { BotPetIcon } from "./BotPetIcon";
 import { buildMobileBriefActiveThreads, localizedBotName, type ActiveBotTarget } from "./bot.logic";
@@ -78,7 +70,6 @@ export function BotBriefHomeScreen() {
   const insets = useSafeAreaInsets();
   const { colors } = useControlTheme();
   const workspaceTabs = useWorkspaceTabs();
-  const keyboardOpen = useKeyboardState((state) => state.height > 0);
   const tabActivity = use(NativeWorkspaceTabActivityContext);
   const headerOnly = tabActivity?.headerOnly === true;
 
@@ -92,8 +83,6 @@ export function BotBriefHomeScreen() {
   const threadShells = useQuietThreadShells(!headerOnly);
   const projects = useProjects();
 
-  const [activeTab, setActiveTab] = useState<BotBriefTab>("decisions");
-  const [handoffEnvironmentId, setHandoffEnvironmentId] = useState<EnvironmentId | null>(null);
   const [memoryTargetEnvId, setMemoryTargetEnvId] = useState<EnvironmentId | null>(null);
 
   const knownEnvironmentIds: EnvironmentId[] = [];
@@ -128,9 +117,6 @@ export function BotBriefHomeScreen() {
   const showEnvironmentMeta = visibleTargets.length > 1;
 
   const dispatchTarget: ActiveBotTarget | null =
-    (handoffEnvironmentId !== null
-      ? visibleTargets.find((target) => target.environmentId === handoffEnvironmentId)
-      : undefined) ??
     (activeTarget !== null
       ? visibleTargets.find((target) => target.environmentId === activeTarget.environmentId)
       : undefined) ??
@@ -177,14 +163,6 @@ export function BotBriefHomeScreen() {
       StackActions.push("BotSupervision", {
         environmentId,
         botName: targetBotName,
-      }),
-    );
-  };
-
-  const handleOpenWechat = (environmentId: EnvironmentId) => {
-    navigation.dispatch(
-      StackActions.push("SettingsSharingAccess", {
-        environmentId,
       }),
     );
   };
@@ -265,7 +243,6 @@ export function BotBriefHomeScreen() {
 
   const dateLabel = formatEditorialDate(locale);
   const bottomClearance = Math.max(workspaceTabs?.bottomClearance ?? 0, insets.bottom, 12);
-  const dockBottomPadding = keyboardOpen ? 10 : bottomClearance;
 
   const overflowActions: MenuAction[] =
     activeEnvironmentId !== null
@@ -342,7 +319,7 @@ export function BotBriefHomeScreen() {
           >
             <View className="size-8 items-center justify-center rounded-lg border border-border bg-screen">
               <SymbolView
-                name="gearshape"
+                name="ellipsis"
                 size={16}
                 tintColorClassName="accent-foreground"
                 type="monochrome"
@@ -466,84 +443,60 @@ export function BotBriefHomeScreen() {
           />
         </View>
       ) : (
-        <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
-          <ScreenScrollView
-            className="flex-1 bg-screen"
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 24 }}
-          >
-            <View className="flex-row items-center gap-3 pb-3">
-              <View className="relative size-10 shrink-0 items-center justify-center rounded-xl border border-border bg-subtle">
-                <BotPetIcon
-                  petStyle={petStyle}
-                  visualState={visualState}
-                  animated
-                  size={23}
-                  color={colors["--color-foreground"]}
-                />
-                <View
-                  className={cn(
-                    "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-screen",
-                    BRIEF_PET_DOT[visualState],
-                  )}
-                />
-              </View>
-              <View className="min-w-0 flex-1 gap-0.5">
-                <Text className="text-xs font-t3-medium text-foreground-muted">{dateLabel}</Text>
-                <Text
-                  numberOfLines={2}
-                  className="text-base font-t3-semibold tracking-tight text-foreground"
-                >
-                  {summaryLine}
-                </Text>
-              </View>
-            </View>
-
-            {visibleTargets.map(({ environmentId }) => (
-              <TaskBudgetNotice key={environmentId} environmentId={environmentId} />
-            ))}
-            <View className="pb-2">
-              <BotBriefSegmentedControl
-                activeTab={activeTab}
-                onChangeTab={setActiveTab}
-                decisionsCount={visibleNeedsYou.length}
-                decisionsHasDanger={visibleHasDanger}
-                activeCount={activeThreads.length}
+        <ScreenScrollView
+          className="flex-1 bg-screen"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 14,
+            paddingBottom: bottomClearance + 24,
+          }}
+        >
+          <View className="flex-row items-center gap-3 pb-3">
+            <View className="relative size-10 shrink-0 items-center justify-center rounded-xl border border-border bg-subtle">
+              <BotPetIcon
+                petStyle={petStyle}
+                visualState={visualState}
+                animated
+                size={23}
+                color={colors["--color-foreground"]}
+              />
+              <View
+                className={cn(
+                  "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-screen",
+                  BRIEF_PET_DOT[visualState],
+                )}
               />
             </View>
-
-            <View className="pt-2">
-              <BotBriefTabBody
-                activeTab={activeTab}
-                visibleTargets={visibleTargets}
-                showEnvironmentMeta={showEnvironmentMeta}
-                needsYou={visibleNeedsYou}
-                settledReceipts={visibleSettledReceipts}
-                updates={visibleUpdates}
-                inbox={inbox}
-                activeThreads={activeThreads}
-                dispatchTarget={dispatchTarget}
-                onOpenThread={handleOpenThread}
-                onOpenMemory={(envId) => setMemoryTargetEnvId(envId)}
-                onOpenSettings={(envId) => handleOpenSettings(envId)}
-                onOpenSupervision={handleOpenSupervision}
-                onOpenWechat={handleOpenWechat}
-                onOpenChat={(envId) => handleOpenChat(envId)}
-              />
+            <View className="min-w-0 flex-1 gap-0.5">
+              <Text className="text-xs font-t3-medium text-foreground-muted">{dateLabel}</Text>
+              <Text
+                numberOfLines={2}
+                className="text-base font-t3-semibold tracking-tight text-foreground"
+              >
+                {summaryLine}
+              </Text>
             </View>
-          </ScreenScrollView>
+          </View>
 
-          <BotQuickHandoffBar
-            targets={visibleTargets}
+          {visibleTargets.map(({ environmentId }) => (
+            <TaskBudgetNotice key={environmentId} environmentId={environmentId} />
+          ))}
+
+          <BotBriefContent
+            visibleTargets={visibleTargets}
+            showEnvironmentMeta={showEnvironmentMeta}
+            needsYou={visibleNeedsYou}
+            settledReceipts={visibleSettledReceipts}
+            updates={visibleUpdates}
+            inbox={inbox}
+            activeThreads={activeThreads}
             dispatchTarget={dispatchTarget}
-            onSelectTargetEnvironment={(envId) => setHandoffEnvironmentId(envId)}
             overviewsByEnv={overviewsByEnv}
-            onDispatched={(targetEnvId) => handleOpenChat(targetEnvId)}
-            bottomPadding={dockBottomPadding}
-            surface="screen"
+            onOpenThread={handleOpenThread}
+            onOpenChat={(envId) => handleOpenChat(envId)}
           />
-        </KeyboardAvoidingView>
+        </ScreenScrollView>
       )}
 
       {memoryTargetEnvId !== null ? (

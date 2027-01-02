@@ -621,6 +621,7 @@ export interface ThreadManagementServiceShape {
   readonly findAppOwnedTaskThreadId: Orchestrator.OrchestratorV2["Service"]["findAppOwnedTaskThreadId"];
   readonly getThreadLinkMetadata: Orchestrator.OrchestratorV2["Service"]["getThreadLinkMetadata"];
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
+  readonly getThreadRunTimeline: Orchestrator.OrchestratorV2["Service"]["getThreadRunTimeline"];
   /** Omit `projectId` to list every project's threads. Side chats and workflow steps are never listed. */
   readonly listProjectThreads: (input: {
     readonly threadId?: ThreadId | undefined;
@@ -678,12 +679,13 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
   }) => Effect.Effect<void, ThreadManagementFailure>;
-  /** Settles or archives a thread; from its own running agent, only once the turn ends. */
+  /** Settles or archives a thread; from its own running agent or when `deferRunId` is given, only once the turn ends. */
   readonly closeThread: (input: {
     readonly action: "settle" | "archive";
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
+    readonly deferRunId?: RunId | undefined;
   }) => Effect.Effect<
     | { readonly sequence: number }
     | { readonly settlesWhenTurnEnds: true }
@@ -2131,6 +2133,7 @@ const make = Effect.gen(function* () {
     const tryAction = Effect.gen(function* () {
       const sequence = yield* orchestrator.getThreadEventSequence(input.threadId);
       const records = yield* getProjectThreadRecords(input, ["runs"]);
+      if (records.thread.archivedAt !== null || records.thread.deletedAt !== null) return true;
       // An explicit unsettle after the request cancels it, even on an active thread. A new run's
       // dispatch also emits thread.unsettled, but clears the override instead of pinning it active.
       const unsettled = yield* orchestrator
@@ -2256,13 +2259,38 @@ const make = Effect.gen(function* () {
   const closeThread: ThreadManagementServiceShape["closeThread"] = Effect.fn(
     "orchestrationV2.threadManagement.closeThread",
   )(function* (input) {
-    const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
-    if (shell != null && shell.activeRunId !== null) {
+    const deferTarget =
+      input.deferRunId !== undefined
+        ? yield* orchestrator
+            .getThreadShell(input.threadId)
+            .pipe(
+              Effect.map((shell) =>
+                shell != null &&
+                shell.deletedAt === null &&
+                shell.archivedAt === null &&
+                (input.action !== "settle" ||
+                  (shell.settledOverride !== "settled" && shell.settledAt === null))
+                  ? { projectId: shell.projectId, runId: input.deferRunId! }
+                  : null,
+              ),
+            )
+        : input.byOwnAgent
+          ? yield* orchestrator
+              .getThreadShell(input.threadId)
+              .pipe(
+                Effect.map((shell) =>
+                  shell != null && shell.activeRunId !== null
+                    ? { projectId: shell.projectId, runId: shell.activeRunId }
+                    : null,
+                ),
+              )
+          : null;
+    if (deferTarget !== null) {
       yield* closeAfterRun({
         action: input.action,
-        projectId: shell.projectId,
-        threadId: shell.id,
-        runId: shell.activeRunId,
+        projectId: deferTarget.projectId,
+        threadId: input.threadId,
+        runId: deferTarget.runId,
       }).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(layerScope));
       return input.action === "archive"
         ? ({ archivesWhenTurnEnds: true } as const)
@@ -3113,6 +3141,7 @@ const make = Effect.gen(function* () {
     ),
     getThreadTitles: orchestrator.getThreadTitles,
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
+    getThreadRunTimeline: orchestrator.getThreadRunTimeline,
     listProjectThreads,
     sendToThread,
     steerQueuedRun,

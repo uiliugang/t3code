@@ -1,3 +1,4 @@
+import { getClientSettings } from "./hooks/useSettings";
 import {
   type KeybindingCommand,
   type KeybindingShortcut,
@@ -430,8 +431,11 @@ export function isThreadNavigationShortcut(
   options?: ShortcutMatchOptions,
 ): boolean {
   const command = resolveShortcutCommand(event, keybindings, options);
+  const triageShortcutsActive = getClientSettings().sidebarTriageEnabled;
   return (
     threadTraversalDirectionFromCommand(command) !== null ||
+    (triageShortcutsActive &&
+      (command === "thread.nextActionable" || command === "sidebar.toggleActionableFilter")) ||
     threadJumpIndexFromCommand(command ?? "") !== null
   );
 }
