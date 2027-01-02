@@ -14,6 +14,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -30,6 +31,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { readPackedHeadRefs, resolveWorktreeHeadFastPath } from "./linkedWorktreeFastPath.ts";
 import { trackFindings, type Finding } from "./parallelEditFindings.ts";
 import { focus, overlaps, parseBlocks } from "./parallelEditRanges.ts";
 import { worktreeStartShaConfigKey } from "./worktreeBranchConfig.ts";
@@ -63,6 +65,20 @@ function canScopePathspecs(paths: readonly string[]) {
     if (!entry || entry.includes("\0") || entry.includes("\uFFFD")) return false;
     totalLength += entry.length + 1;
     if (totalLength > MAX_SCOPED_PATHSPEC_BYTES) return false;
+  }
+  return true;
+}
+
+function isAllModifiedWithoutRenames(tracked: string): boolean {
+  if (!tracked) return true;
+  const fields = tracked.split("\0");
+  if (fields.length < 3 || fields[fields.length - 1] !== "" || (fields.length - 1) % 2 !== 0) {
+    return false;
+  }
+  for (let i = 0; i < fields.length - 1; i += 2) {
+    if (fields[i] !== "M" || !fields[i + 1] || fields[i + 1]!.includes("\uFFFD")) {
+      return false;
+    }
   }
   return true;
 }
@@ -152,6 +168,7 @@ const make = Effect.gen(function* () {
   const repositories = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
   const folders = yield* TaskFolderStore.TaskFolderStore;
   const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const settings = yield* ServerSettings.ServerSettingsService;
   const secrets = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
@@ -330,8 +347,24 @@ const make = Effect.gen(function* () {
         run(cwd, args).pipe(
           Effect.map((r) => (r && !r.stdoutTruncated && r.exitCode === 0 ? r.stdout : null)),
         );
-      const revision = Effect.fn("ParallelEdits.revision")(function* (c: Checkout) {
-        const head = (yield* text(c.checkoutRoot, ["rev-parse", "--verify", "HEAD"]))?.trim();
+      const packedHeadRefsCache = yield* Cache.make({
+        capacity: 64,
+        timeToLive: Duration.infinity,
+        lookup: (commonDir: string) =>
+          readPackedHeadRefs(commonDir).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+          ),
+      });
+      const loadPackedHeadRefs = (commonDir: string) => Cache.get(packedHeadRefsCache, commonDir);
+      const resolveRevision = Effect.fn("ParallelEdits.revision")(function* (c: Checkout) {
+        const fastHead = yield* resolveWorktreeHeadFastPath(c, { loadPackedHeadRefs }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        );
+        const head =
+          fastHead?.commitSha ??
+          (yield* text(c.checkoutRoot, ["rev-parse", "--verify", "HEAD"]))?.trim();
         if (!head || !sha.test(head)) return null;
         const start =
           c.start ??
@@ -354,8 +387,50 @@ const make = Effect.gen(function* () {
         }
         return { start: null, head };
       });
+      const revisionInputs = new Map<string, Checkout>();
+      const revisionCache = yield* Cache.make({
+        capacity: 512,
+        timeToLive: Duration.infinity,
+        lookup: (key: string) => {
+          const checkout = revisionInputs.get(key);
+          if (!checkout) return Effect.succeed(null);
+          return resolveRevision(checkout);
+        },
+      });
+      const revision = (c: Checkout) =>
+        Effect.suspend(() => {
+          const key = [c.checkoutRoot, c.gitDir, c.commonDir, c.branch ?? "", c.start ?? ""].join(
+            "\0",
+          );
+          if (!revisionInputs.has(key)) revisionInputs.set(key, c);
+          return Cache.get(revisionCache, key);
+        });
       // Shares the enclosing ParallelEdits.list span while avoiding repeated full working-tree scans.
-      const trackedChanges = Effect.fnUntraced(function* (cwd: string, head: string, base: string) {
+      const trackedChanges = Effect.fnUntraced(function* (
+        cwd: string,
+        head: string,
+        base: string,
+        scopedPaths?: readonly string[],
+      ) {
+        if (scopedPaths && canScopePathspecs(scopedPaths)) {
+          // A `--no-renames` pathspec probe matches every change on `scopedPaths` (including
+          // renames out of a path, which report as `D`). Empty or all-`M` outputs are identical
+          // to unscoped `-M`, while `D`/`A`/etc. fall through for full rename resolution.
+          const scopedResult = yield* run(cwd, [
+            "diff",
+            ...diffOptions,
+            "--no-renames",
+            "--name-status",
+            "-z",
+            base,
+            "--",
+            ...scopedPaths,
+          ]);
+          if (!scopedResult || scopedResult.exitCode !== 0) return null;
+          if (!scopedResult.stdoutTruncated && isAllModifiedWithoutRenames(scopedResult.stdout)) {
+            return scopedResult.stdout;
+          }
+        }
         const wtResult = yield* run(cwd, [
           "diff",
           ...diffOptions,
@@ -419,14 +494,17 @@ const make = Effect.gen(function* () {
         cwd: string,
         head: string,
         base: string,
-        untrackedPathspecs?: readonly string[],
+        scopedPaths?: readonly string[],
       ) {
-        const untrackedArgs =
-          untrackedPathspecs && canScopePathspecs(untrackedPathspecs)
-            ? ["ls-files", "--others", "--exclude-standard", "-z", "--", ...untrackedPathspecs]
-            : ["ls-files", "--others", "--exclude-standard", "-z"];
+        const canScope = scopedPaths !== undefined && canScopePathspecs(scopedPaths);
+        const untrackedArgs = canScope
+          ? ["ls-files", "--others", "--exclude-standard", "-z", "--", ...scopedPaths]
+          : ["ls-files", "--others", "--exclude-standard", "-z"];
         const [tracked, newFiles] = yield* Effect.all(
-          [trackedChanges(cwd, head, base), text(cwd, untrackedArgs)],
+          [
+            trackedChanges(cwd, head, base, canScope ? scopedPaths : undefined),
+            text(cwd, untrackedArgs),
+          ],
           { concurrency: 2 },
         );
         return tracked === null || newFiles === null ? null : changes(tracked, newFiles);
