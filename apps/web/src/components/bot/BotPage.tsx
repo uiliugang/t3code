@@ -886,7 +886,7 @@ function BotRouterView({
         {showingFallback ? (
           <BotMissionFallbackPopover
             environmentId={environmentId}
-            threadId={activeThreadId}
+            threadId={readyThreadId}
             anchor={fallbackHeaderRef}
             open={fallbackDetailsOpen}
             onOpenChange={setFallbackDetailsOpen}

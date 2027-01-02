@@ -102,46 +102,18 @@ export function resolveBotDetailsOrder(
   return order;
 }
 
-/**
- * Moves a block to where `target` is; an order equal to the default saves as `[]`.
- * When `groupedIds` are rendered together as one card section, moving either the group or another
- * block across it keeps the grouped ids contiguous so the section never snaps back or splits.
- */
+/** Moves a block to where `target` is; an order equal to the default saves as `[]`. */
 export function moveBotDetailsBlock(
   order: ReadonlyArray<BotDetailsItemId>,
   id: BotDetailsItemId,
   target: BotDetailsItemId,
-  groupedIds?: ReadonlyArray<BotDetailsItemId>,
 ): ClientSettings["botDetailsOrder"] {
   const activeIndex = order.indexOf(id);
   const targetIndex = order.indexOf(target);
   if (activeIndex < 0 || targetIndex < 0 || activeIndex === targetIndex) {
     return isDefaultBotDetailsOrder(order) ? [] : [...order];
   }
-  const groupSet = groupedIds && groupedIds.length > 1 ? new Set(groupedIds) : null;
-  let next: Array<BotDetailsItemId>;
-  if (groupSet?.has(id)) {
-    const group = order.filter((item) => groupSet.has(item));
-    const rest = order.filter((item) => !groupSet.has(item));
-    const restTargetIndex = rest.indexOf(target);
-    if (restTargetIndex < 0) return isDefaultBotDetailsOrder(order) ? [] : [...order];
-    const insertAt = activeIndex < targetIndex ? restTargetIndex + 1 : restTargetIndex;
-    rest.splice(insertAt, 0, ...group);
-    next = rest;
-  } else if (groupSet?.has(target)) {
-    const group = order.filter((item) => groupSet.has(item));
-    const rest = order.filter((item) => item !== id && !groupSet.has(item));
-    const beforeTargetCount = order
-      .slice(0, targetIndex)
-      .filter((item) => item !== id && !groupSet.has(item)).length;
-    rest.splice(beforeTargetCount, 0, ...group);
-    const insertAt =
-      activeIndex < targetIndex ? beforeTargetCount + group.length : beforeTargetCount;
-    rest.splice(insertAt, 0, id);
-    next = rest;
-  } else {
-    next = arrayMove([...order], activeIndex, targetIndex);
-  }
+  const next = arrayMove([...order], activeIndex, targetIndex);
   return isDefaultBotDetailsOrder(next) ? [] : next;
 }
 

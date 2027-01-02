@@ -27,7 +27,7 @@ import {
 } from "../chat/threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
 import { BotDetailsItemsMenuItems } from "./BotDetailsItemsMenu";
-import { BotBackgroundWorkCard, type BotPanelBackgroundWork } from "./BotSupervisedThreadsPanel";
+import { BotBackgroundWorkCard, type BotPanelBackgroundWork } from "./BotBackgroundWorkCard";
 import {
   BotSupervisedThreadsBlock,
   BotTodosDeliveriesBlock,
@@ -96,9 +96,7 @@ function StandaloneBotWatchingProvider({
   const navigate = useNavigate();
   const serverConfig = useServerConfigs().get(environmentId);
   const overviewQuery = useEnvironmentQuery(
-    loadWatchdog || loadWorkItems
-      ? serverEnvironment.botRouterOverview({ environmentId, input: {} })
-      : null,
+    loadWatchdog ? serverEnvironment.botRouterOverview({ environmentId, input: {} }) : null,
   );
   const threadShells = useQuietThreadShells();
   const reconciledOverview = reconcileBotRouterOverviewWithShells(
@@ -169,9 +167,7 @@ export function BotDetailsPanelBody({
       visible.lineage && (backgroundWork !== null || threadId !== null) ? (
         <>
           {backgroundWork !== null ? (
-            <div className="px-0.5 pt-2">
-              <BotBackgroundWorkCard environmentId={environmentId} work={backgroundWork} />
-            </div>
+            <BotBackgroundWorkCard environmentId={environmentId} work={backgroundWork} />
           ) : null}
           {threadId !== null ? (
             <ThreadRelationshipsPanel
@@ -188,7 +184,7 @@ export function BotDetailsPanelBody({
         </>
       ) : null,
     automations:
-      visible.automations && threadId !== null && density === "full" ? (
+      visible.automations && threadId !== null ? (
         <ThreadAutomationsPanel environmentId={environmentId} threadId={threadId} />
       ) : null,
     tasks:

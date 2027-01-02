@@ -602,8 +602,9 @@ const clientSettingsBaseFields = {
   threadDetailsItems: Schema.Record(Schema.String, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  // Retired: linked issues always render inline; kept for settings/backup compatibility.
   branchIssuesPlacement: Schema.Literals(["inline", "separate"]).pipe(
-    Schema.withDecodingDefault(Effect.succeed("separate")),
+    Schema.withDecodingDefault(Effect.succeed("inline")),
   ),
   branchIssuesExpanded: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   branchIssuesShowEmpty: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),

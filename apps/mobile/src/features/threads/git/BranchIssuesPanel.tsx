@@ -13,6 +13,7 @@ import { Linking, View } from "react-native";
 import { AppText, AppTextInput } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { ListRow } from "../../../components/ui/ListRow";
+import { ListSection } from "../../../components/ui/ListSection";
 import { IconButton } from "../../../components/ui/IconButton";
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { SelectableMarkdownText } from "../../../native/SelectableMarkdownText";
@@ -98,10 +99,14 @@ export function BranchIssuesPanel({
   target,
   provider,
   creationControl,
+  fallbackCreationControl,
+  asSection = false,
 }: {
   target: Target;
   provider: string;
   creationControl?: ReactNode;
+  fallbackCreationControl?: ReactNode;
+  asSection?: boolean;
 }) {
   const t = useUiTranslation();
   const config = useEnvironmentServerConfig(target.environmentId);
@@ -163,9 +168,11 @@ export function BranchIssuesPanel({
     !enabled ||
     preferences.branchIssuesVisible === false ||
     (preferences.branchIssuesShowEmpty === false && query.data && !issues.length && !adding)
-  )
+  ) {
+    if (asSection) return fallbackCreationControl ?? null;
     return creationControl ? <View className="px-4 pb-2">{creationControl}</View> : null;
-  return (
+  }
+  const body = (
     <View>
       <View className="flex-row items-center justify-between gap-2 px-4 py-2">
         <AppText>
@@ -252,4 +259,5 @@ export function BranchIssuesPanel({
       ) : null}
     </View>
   );
+  return asSection ? <ListSection>{body}</ListSection> : body;
 }

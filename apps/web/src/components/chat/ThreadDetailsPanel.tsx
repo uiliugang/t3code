@@ -475,7 +475,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                     composerTarget={props.composerDraftTarget}
                   />
                 ) : null}
-                {!(offersGit && folderIsRepo) && showIssues ? (
+                {!(showSummary && show.branch) && showIssues ? (
                   <ThreadDetailsThreadIssueRows threadRef={activeThreadRef} />
                 ) : null}
                 {!workspace && props.gitCwd && showIssues ? (
@@ -511,6 +511,12 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                   key={`${workspace.id}:${resource.id}`}
                   environmentId={props.environmentId}
                   threadId={props.threadId}
+                  projectId={resource.id === summaryResourceId ? props.projectId : undefined}
+                  issueThreadId={
+                    resource.id === summaryResourceId && props.isServerThread
+                      ? props.threadId
+                      : undefined
+                  }
                   workspace={workspace}
                   resource={resource}
                   openInOptions={{

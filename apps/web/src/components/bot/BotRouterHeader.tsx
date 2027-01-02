@@ -123,13 +123,11 @@ export function BotViewModeToggle({
 
 export function BotRouterOverflowMenu({
   environmentId,
-  onOpenMemory,
   onOpenLedger,
   onOpenWatchdog,
   triggerVariant = "router",
 }: {
   readonly environmentId?: EnvironmentId | undefined;
-  readonly onOpenMemory?: (() => void) | undefined;
   readonly onOpenLedger?: (() => void) | undefined;
   readonly onOpenWatchdog: () => void;
   readonly triggerVariant?: "router" | "brief" | undefined;
@@ -158,10 +156,6 @@ export function BotRouterOverflowMenu({
       <MenuPopup align="end">
         <MenuItem
           onClick={() => {
-            if (onOpenMemory !== undefined) {
-              onOpenMemory();
-              return;
-            }
             void navigate({
               to: "/settings/bot",
               hash: "bot-memory",

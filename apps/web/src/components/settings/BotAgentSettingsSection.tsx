@@ -1567,12 +1567,11 @@ function BotAgentSettingsSection({
         </SettingsRow>
 
         <SettingsRow
-          serverScoped
           {...searchableSetting("bot-memory")}
           title={gt({ context: "bot details item: persistent MEMORY.md notes" })`Memory`}
           description={gt`Manage persistent notes, repository lessons, and preferences remembered by ${{ name: botDisplayName }}.`}
         >
-          <BotMemoryPanel environmentId={environmentId} variant="settings" />
+          <BotMemoryPanel environmentId={environmentId} />
         </SettingsRow>
 
         <AdvancedSettings

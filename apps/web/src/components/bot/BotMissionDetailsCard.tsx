@@ -14,7 +14,7 @@ import {
   BotDetailsPanelBody,
   shouldOpenBotDetailsContextMenu,
 } from "./BotDetailsPanel";
-import type { BotPanelBackgroundWork } from "./BotSupervisedThreadsPanel";
+import type { BotPanelBackgroundWork } from "./BotBackgroundWorkCard";
 import type { BotWatchingRuntime } from "./BotWatchingPanel";
 
 export interface BotMissionDetailsState {
@@ -142,16 +142,18 @@ export function BotMissionFallbackPopover({
               setMenuPosition({ x: event.clientX, y: event.clientY });
             }}
           >
-            <ScrollArea scrollFade className="min-h-0">
-              <BotDetailsPanelBody
-                environmentId={environmentId}
-                threadId={threadId}
-                density="full"
-                runtime={details.runtime}
-                onOpenWatchdog={details.onOpenWatchdog}
-                onHandoffStarted={onHandoffStarted}
-                onOpenCustomizeMenu={setMenuPosition}
-              />
+            <ScrollArea className="min-h-0">
+              <div className="min-w-0 overflow-x-clip will-change-transform">
+                <BotDetailsPanelBody
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  density="full"
+                  runtime={details.runtime}
+                  onOpenWatchdog={details.onOpenWatchdog}
+                  onHandoffStarted={onHandoffStarted}
+                  onOpenCustomizeMenu={setMenuPosition}
+                />
+              </div>
             </ScrollArea>
           </div>
           <BotDetailsContextMenu

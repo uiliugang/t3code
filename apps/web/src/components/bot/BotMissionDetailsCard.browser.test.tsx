@@ -17,7 +17,6 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
-import { BotMemoryInstructionsPanel } from "./BotMemoryInstructionsPanel";
 import { BotMissionFallbackPopover } from "./BotMissionDetailsCard";
 import { BotReviewView } from "./BotReviewView";
 import { BotRouterHeaderTrailing, BotRouterOverflowMenu } from "./BotRouterHeader";
@@ -381,28 +380,6 @@ it("renders the configurable Bot details inside the fallback popover, expands ro
     hash: "bot-memory",
     search: { machine: ENV },
   });
-});
-
-it("renders Memory & instructions as a panel, switches tabs, and returns via Back", async () => {
-  reset();
-  const onBack = vi.fn();
-  await using _screen = await render(
-    <BotMemoryInstructionsPanel environmentId={ENV} onBack={onBack} />,
-    {
-      router: false,
-    },
-  );
-
-  await expect
-    .element(page.getByRole("tab", { name: "Memory" }))
-    .toHaveAttribute("aria-selected", "true");
-  await expect.element(page.getByText("Remember the deploy checklist")).toBeVisible();
-
-  await userEvent.click(page.getByRole("tab", { name: "Standing instructions" }));
-  await expect.element(page.getByText("Always keep changes small.")).toBeVisible();
-
-  await userEvent.click(page.getByRole("button", { name: "Back" }));
-  expect(onBack).toHaveBeenCalledTimes(1);
 });
 
 it("shows a collapsed pending badge and toggles the mission panel from the header", async () => {

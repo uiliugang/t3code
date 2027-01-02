@@ -39,7 +39,6 @@ import { serverEnvironment } from "../../state/server";
 import { resolveProjectRepositoryKey, useMergedTagRegistry } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
-import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -53,7 +52,6 @@ import {
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -103,25 +101,11 @@ function parseScopeValue(value: string): {
   return { scopeKind, scopeKey };
 }
 
-export function BotMemoryPanel({
-  environmentId,
-  variant = "panel",
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly variant?: "panel" | "settings" | undefined;
-}) {
-  return (
-    <BotMemoryPanelContent key={environmentId} environmentId={environmentId} variant={variant} />
-  );
+export function BotMemoryPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  return <BotMemoryPanelContent key={environmentId} environmentId={environmentId} />;
 }
 
-function BotMemoryPanelContent({
-  environmentId,
-  variant,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly variant: "panel" | "settings";
-}) {
+function BotMemoryPanelContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const m = useMessages();
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
@@ -665,11 +649,7 @@ function BotMemoryPanelContent({
   ];
 
   const memoryBody = (
-    <div
-      className={
-        variant === "settings" ? "flex flex-col gap-2.5" : "flex flex-col gap-2 px-2.5 pb-0.5"
-      }
-    >
+    <div className="flex flex-col gap-2.5">
       {adding ? (
         <form onSubmit={(event) => void handleQuickAdd(event)} className="flex flex-col gap-2">
           <Input
@@ -1127,7 +1107,7 @@ function BotMemoryPanelContent({
                             </span>
                           </div>
                           {canMutate ? (
-                            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100">
                               <ThreadDetailsControl
                                 size="icon-xs"
                                 variant="ghost"
@@ -1240,105 +1220,36 @@ function BotMemoryPanelContent({
 
   return (
     <>
-      {variant === "settings" ? (
-        <div data-bot-memory-panel className="mt-2 flex flex-col gap-2.5">
-          {canUpdate ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button size="xs" variant="outline" onClick={() => setAdding((value) => !value)}>
-                <PlusIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                {gt`Add memory note`}
+      <div data-bot-memory-panel className="mt-2 flex flex-col gap-2.5">
+        {canUpdate ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="xs" variant="outline" onClick={() => setAdding((value) => !value)}>
+              <PlusIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+              {gt`Add memory note`}
+            </Button>
+            {hasStructured && canMutate && structuredItems.length > 0 ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={dreaming}
+                onClick={() => void handleConsolidate()}
+              >
+                {dreaming ? (
+                  <Spinner size="xs" />
+                ) : (
+                  <LayersIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                )}
+                {gt`Consolidate memories`}
               </Button>
-              {hasStructured && canMutate && structuredItems.length > 0 ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={dreaming}
-                  onClick={() => void handleConsolidate()}
-                >
-                  {dreaming ? (
-                    <Spinner size="xs" />
-                  ) : (
-                    <LayersIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                  )}
-                  {gt`Consolidate memories`}
-                </Button>
-              ) : null}
-              <Button size="xs" variant="outline" disabled={snapshot === null} onClick={openEditor}>
-                <PencilIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                {gt`Edit MEMORY.md`}
-              </Button>
-            </div>
-          ) : null}
-          {memoryBody}
-        </div>
-      ) : (
-        <ThreadDetailsSection
-          headingId="bot-details-memory-heading"
-          title={gt({ context: "bot details item: persistent MEMORY.md notes" })`Memory`}
-          data-bot-memory-panel
-          actions={
-            canUpdate ? (
-              <div className="flex items-center gap-0.5">
-                <SharedTooltipTrigger
-                  label={gt`Add memory note`}
-                  side="left"
-                  render={
-                    <ThreadDetailsControl
-                      size="icon-xs"
-                      variant="ghost"
-                      part="icon"
-                      aria-label={gt`Add memory note`}
-                      onClick={() => setAdding((value) => !value)}
-                    >
-                      <PlusIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                    </ThreadDetailsControl>
-                  }
-                />
-                {hasStructured && canMutate && structuredItems.length > 0 ? (
-                  <SharedTooltipTrigger
-                    label={gt`Consolidate memories`}
-                    side="left"
-                    render={
-                      <ThreadDetailsControl
-                        size="icon-xs"
-                        variant="ghost"
-                        part="icon"
-                        disabled={dreaming}
-                        aria-label={gt`Consolidate memories`}
-                        onClick={() => void handleConsolidate()}
-                      >
-                        {dreaming ? (
-                          <Spinner size="xs" />
-                        ) : (
-                          <LayersIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                        )}
-                      </ThreadDetailsControl>
-                    }
-                  />
-                ) : null}
-                <SharedTooltipTrigger
-                  label={gt`Edit MEMORY.md`}
-                  side="left"
-                  render={
-                    <ThreadDetailsControl
-                      size="icon-xs"
-                      variant="ghost"
-                      part="icon"
-                      disabled={snapshot === null}
-                      aria-label={gt`Edit MEMORY.md`}
-                      onClick={openEditor}
-                    >
-                      <PencilIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                    </ThreadDetailsControl>
-                  }
-                />
-              </div>
-            ) : null
-          }
-        >
-          {memoryBody}
-        </ThreadDetailsSection>
-      )}
+            ) : null}
+            <Button size="xs" variant="outline" disabled={snapshot === null} onClick={openEditor}>
+              <PencilIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+              {gt`Edit MEMORY.md`}
+            </Button>
+          </div>
+        ) : null}
+        {memoryBody}
+      </div>
 
       <Dialog
         open={dialogOpen}

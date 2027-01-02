@@ -950,7 +950,7 @@ export function BotTodosDeliveriesBlock() {
                   >
                     {todo.title}
                   </button>
-                  <div className="flex shrink-0 items-center gap-1 transition-opacity sm:opacity-0 sm:group-hover/todo:opacity-100 sm:group-focus-within/todo:opacity-100">
+                  <div className="flex shrink-0 items-center gap-1 transition-opacity sm:opacity-0 sm:group-hover/todo:opacity-100 sm:group-focus-within/todo:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100">
                     <ThreadDetailsControl
                       part="meta"
                       disabled={workItemBlockedByVerification(todo)}

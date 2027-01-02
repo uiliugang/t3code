@@ -142,52 +142,5 @@ describe("bot details items", () => {
         "tasks",
       ),
     ).toEqual([]);
-
-    const missionGroup = ["supervisedThreads", "inbox"] as const;
-    const movedDown = moveBotDetailsBlock(order, "supervisedThreads", "machineLoad", missionGroup);
-    expect(movedDown).toEqual([
-      "lineage",
-      "automations",
-      "tasks",
-      "machineLoad",
-      "supervisedThreads",
-      "inbox",
-    ]);
-    const movedUp = moveBotDetailsBlock(
-      resolveBotDetailsOrder({ botDetailsOrder: movedDown }),
-      "supervisedThreads",
-      "lineage",
-      missionGroup,
-    );
-    expect(movedUp).toEqual([]);
-    const crossedDown = moveBotDetailsBlock(
-      ["machineLoad", "supervisedThreads", "inbox", "lineage", "automations", "tasks"],
-      "machineLoad",
-      "supervisedThreads",
-      missionGroup,
-    );
-    expect(crossedDown).toEqual([
-      "supervisedThreads",
-      "inbox",
-      "machineLoad",
-      "lineage",
-      "automations",
-      "tasks",
-    ]);
-
-    const crossedSplit = moveBotDetailsBlock(
-      ["tasks", "supervisedThreads", "lineage", "automations", "machineLoad", "inbox"],
-      "tasks",
-      "supervisedThreads",
-      missionGroup,
-    );
-    expect(crossedSplit).toEqual([
-      "supervisedThreads",
-      "inbox",
-      "tasks",
-      "lineage",
-      "automations",
-      "machineLoad",
-    ]);
   });
 });
