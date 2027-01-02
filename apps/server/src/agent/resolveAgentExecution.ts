@@ -451,7 +451,7 @@ export function buildAgentRouteEnvironments(input: {
         ? {}
         : { projectMatched: input.matchingRepoEnvironmentIds.has(peer.environmentId) }),
       providers,
-      ...(peer.availableSkills === undefined ? {} : { availableSkills: peer.availableSkills }),
+      // Peer catalog lacks target project/tag/workspace context; defer remote skill checks to launch.
       ...(peer.availableMcpServers === undefined
         ? {}
         : { availableMcpServers: peer.availableMcpServers }),

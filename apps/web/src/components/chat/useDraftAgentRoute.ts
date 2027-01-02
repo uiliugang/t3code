@@ -5,6 +5,9 @@ import {
   type AgentSnapshot,
   type EnvironmentId,
   type ModelSelection,
+  type PeerCatalogQuotaStatus,
+  type ServerProvider,
+  type UsageLimitSourceSnapshots,
   type VirtualModelStrategy,
 } from "@t3tools/contracts";
 import {
@@ -15,6 +18,7 @@ import {
   type ResolveAgentRouteResult,
 } from "@t3tools/shared/agentRouting";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { exhaustedProviderQuota } from "@t3tools/shared/usageLimits";
 import { virtualModelTargets } from "@t3tools/shared/virtualModels";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -122,6 +126,40 @@ export interface DraftAgentRouteState {
   readonly resolvedEnvironmentId: EnvironmentId | null;
   readonly warningText: string | null;
   readonly blockedText: string | null;
+}
+
+export function buildDirectProviderQuotaState(input: {
+  readonly provider: ServerProvider;
+  readonly usageLimitSources: UsageLimitSourceSnapshots;
+  readonly nowMs: number;
+}): {
+  readonly quotaStatus: PeerCatalogQuotaStatus;
+  readonly modelQuotaStatuses?: Readonly<Record<string, PeerCatalogQuotaStatus>>;
+} {
+  const providerExhausted =
+    exhaustedProviderQuota({
+      provider: input.provider,
+      model: null,
+      usageLimitSources: input.usageLimitSources,
+      now: input.nowMs,
+    }) !== undefined;
+  const modelQuotaStatuses: Record<string, PeerCatalogQuotaStatus> = {};
+  for (const model of input.provider.models) {
+    if (
+      exhaustedProviderQuota({
+        provider: input.provider,
+        model: model.slug,
+        usageLimitSources: input.usageLimitSources,
+        now: input.nowMs,
+      }) !== undefined
+    ) {
+      modelQuotaStatuses[model.slug] = "exhausted";
+    }
+  }
+  return {
+    quotaStatus: providerExhausted ? "exhausted" : "unknown",
+    ...(Object.keys(modelQuotaStatuses).length > 0 ? { modelQuotaStatuses } : {}),
+  };
 }
 
 function hashDraftCursor(draftId: string | null | undefined): number {
@@ -232,6 +270,25 @@ export function useDraftAgentRoute(input: {
       const providers: Record<string, AgentRouteProviderState> = {};
 
       const directProviders = providersByEnv.get(candidateEnvId);
+      const usageLimitSources = connectedEnv?.serverConfig?.usageLimitSources ?? [];
+      let quotaNowMs = loadState.nowMs;
+      if (directProviders) {
+        for (const provider of directProviders) {
+          const checkedAt = provider.usageLimits?.checkedAt;
+          if (checkedAt) {
+            const parsed = Date.parse(checkedAt);
+            if (Number.isFinite(parsed) && parsed > quotaNowMs) {
+              quotaNowMs = parsed;
+            }
+          }
+        }
+      }
+      for (const source of usageLimitSources) {
+        const parsed = Date.parse(source.checkedAt);
+        if (Number.isFinite(parsed) && parsed > quotaNowMs) {
+          quotaNowMs = parsed;
+        }
+      }
       if (directProviders) {
         for (const provider of directProviders) {
           const settings = connectedEnv?.serverConfig?.settings;
@@ -249,17 +306,31 @@ export function useDraftAgentRoute(input: {
             provider.status !== "disabled" &&
             provider.auth.status !== "unauthenticated" &&
             provider.availability !== "unavailable";
+          const quota = buildDirectProviderQuotaState({
+            provider,
+            usageLimitSources,
+            nowMs: quotaNowMs,
+          });
           providers[provider.instanceId] = {
             ready,
             models: provider.models.map((model) => model.slug),
+            quotaStatus: quota.quotaStatus,
+            ...(quota.modelQuotaStatuses ? { modelQuotaStatuses: quota.modelQuotaStatuses } : {}),
           };
         }
       } else if (peerEnv) {
         for (const provider of peerEnv.providers) {
+          const modelQuotaStatuses: Record<string, PeerCatalogQuotaStatus> = {};
+          for (const model of provider.models) {
+            if (model.quotaStatus !== undefined) {
+              modelQuotaStatuses[model.slug] = model.quotaStatus;
+            }
+          }
           providers[provider.providerInstanceId] = {
             ready: provider.canRunChildTask,
             models: provider.models.map((model) => model.slug),
             quotaStatus: provider.quotaStatus,
+            ...(Object.keys(modelQuotaStatuses).length > 0 ? { modelQuotaStatuses } : {}),
           };
         }
       }
@@ -276,6 +347,7 @@ export function useDraftAgentRoute(input: {
       const enabledManagedNames = managedEntries.flatMap((entry) =>
         disabledManagedSkillIdSet.has(entry.skillId) ? [] : entry.names,
       );
+      // Peer catalog lacks target project/tag/workspace context, so leave non-direct peer skills unknown.
       const availableSkills = directProviders
         ? [
             ...new Set([
@@ -288,7 +360,7 @@ export function useDraftAgentRoute(input: {
               ...(candidateEnvId === environmentId ? (activeManagedSkillNames ?? []) : []),
             ]),
           ]
-        : peerEnv?.availableSkills;
+        : undefined;
       const availableMcpServers = resolvedProject
         ? Object.entries(resolvedProject.mcpServers)
             .filter(([, server]) => server.enabled)

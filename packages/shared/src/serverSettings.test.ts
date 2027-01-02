@@ -1157,6 +1157,34 @@ describe("virtual model role selections", () => {
       targets: [],
     });
   });
+
+  it("preserves an existing remote-only virtual model pool when re-importing settings", () => {
+    const codex = ProviderInstanceId.make("codex");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const remotePool = {
+      binding: null,
+      strategy: "balanced" as const,
+      targets: [{ environmentId: remoteEnv, instanceId: codex, model: "gpt-6.3-astra" }],
+    };
+    const target: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      virtualModels: {
+        "remote-pool": remotePool,
+      },
+    };
+    expect(importVirtualBindings(target.virtualModels, target, () => true)).toEqual({});
+
+    const patched = applyServerSettingsPatch(target, {
+      importVirtualModels: {
+        "remote-pool": {
+          binding: null,
+          strategy: "balanced",
+          targets: [],
+        },
+      },
+    });
+    expect(patched.virtualModels?.["remote-pool"]).toEqual(remotePool);
+  });
 });
 
 describe("resolveReviewGuideModelSelection", () => {

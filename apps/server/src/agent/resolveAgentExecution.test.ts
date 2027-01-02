@@ -142,33 +142,39 @@ describe("resolveAgentExecution", () => {
     expect(worktreeRoute.fallbacks.map((candidate) => candidate.environmentId)).toEqual([envLocal]);
   });
 
-  it("eliminates candidates missing required skills", () => {
+  it("eliminates local candidates missing required skills while deferring remote peer skill checks to launch", () => {
     const resolved = resolveAgentDefinition({
       ref: { ownerEnvironmentId: envLocal, agentId: localAgent.id },
       localEnvironmentId: envLocal,
       localSettings: baseSettings,
       peerCatalogs: [remoteCatalog({ availableSkills: [] })],
     })!;
+    // Local candidate lacks required skill -> excluded immediately; remote peer omits project/tag
+    // skill context in global catalog so it stays eligible and target launch enforces required skills.
     const environments = buildAgentRouteEnvironments({
       localEnvironmentId: envLocal,
       localProviders: [localProvider],
-      localAvailableSkills: ["review-skill"],
+      localAvailableSkills: [],
       peerCatalogs: [remoteCatalog({ availableSkills: [] })],
       matchingRepoEnvironmentIds: new Set([envRemote]),
     });
+    expect(environments[envRemote]?.availableSkills).toBeUndefined();
     const route = routeResolvedAgent({
       resolved,
       localEnvironmentId: envLocal,
       workspaceMode: "worktree_from_origin",
       environments,
     });
-    expect(route.selected?.environmentId).toBe(envLocal);
+    expect(route.selected?.environmentId).toBe(envRemote);
     expect(
       route.excludedReasons.some(
         (entry) =>
-          entry.candidate.environmentId === envRemote && entry.reason === "missing_required_skills",
+          entry.candidate.environmentId === envLocal && entry.reason === "missing_required_skills",
       ),
     ).toBe(true);
+    expect(route.excludedReasons.some((entry) => entry.candidate.environmentId === envRemote)).toBe(
+      false,
+    );
   });
 
   it("resolves agent definitions and virtualModels owned by a linked peer catalog", () => {

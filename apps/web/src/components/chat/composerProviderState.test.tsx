@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
+import { resolveAgentRoute } from "@t3tools/shared/agentRouting";
 import { getComposerProviderState, getComposerReasoningStep } from "./composerProviderState";
+import { buildDirectProviderQuotaState } from "./useDraftAgentRoute";
 
 const PROVIDER: ProviderDriverKind = ProviderDriverKind.make("codex");
 const MODEL = "test-model";
@@ -191,5 +195,85 @@ describe("getComposerReasoningStep", () => {
         modelOptions: selections(["contextWindow", "1m"], ["reasoningEffort", to]),
       });
     }
+  });
+});
+
+describe("buildDirectProviderQuotaState", () => {
+  it("marks only the exhausted model on a shared provider so agent routing fails over to the healthy model", () => {
+    const envId = EnvironmentId.make("env-local");
+    const instanceId = ProviderInstanceId.make("codex");
+    const provider = {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      auth: { status: "authenticated" },
+      availability: "available",
+      models: [
+        { slug: "model-exhausted", name: "Exhausted", isCustom: false, capabilities: {} },
+        { slug: "model-healthy", name: "Healthy", isCustom: false, capabilities: {} },
+      ],
+      usageLimits: {
+        checkedAt: "2027-01-02T00:00:00.000Z",
+        windows: [
+          {
+            id: "w-exhausted",
+            label: "model-exhausted",
+            modelIds: ["model-exhausted"],
+            usedPercent: 100,
+            resetsAt: "2027-01-02T05:00:00.000Z",
+          },
+          {
+            id: "w-healthy",
+            label: "model-healthy",
+            modelIds: ["model-healthy"],
+            usedPercent: 20,
+            resetsAt: "2027-01-02T05:00:00.000Z",
+          },
+        ],
+      },
+      skills: [],
+    } as unknown as ServerProvider;
+
+    const quota = buildDirectProviderQuotaState({
+      provider,
+      usageLimitSources: [],
+      nowMs: Date.parse("2027-01-02T01:00:00.000Z"),
+    });
+    expect(quota.quotaStatus).toBe("unknown");
+    expect(quota.modelQuotaStatuses).toEqual({ "model-exhausted": "exhausted" });
+
+    const route = resolveAgentRoute({
+      candidates: [
+        { environmentId: envId, instanceId, model: "model-exhausted", weight: 1 },
+        { environmentId: envId, instanceId, model: "model-healthy", weight: 1 },
+      ],
+      strategy: "failover",
+      environmentSelection: "manual",
+      lockedEnvironmentId: envId,
+      workspaceMode: "local",
+      currentEnvironmentId: envId,
+      environments: {
+        [envId]: {
+          online: true,
+          providers: {
+            [instanceId]: {
+              ready: true,
+              models: ["model-exhausted", "model-healthy"],
+              quotaStatus: quota.quotaStatus,
+              modelQuotaStatuses: quota.modelQuotaStatuses,
+            },
+          },
+        },
+      },
+    });
+    expect(route.selected?.model).toBe("model-healthy");
+    expect(route.excludedReasons).toEqual([
+      expect.objectContaining({
+        candidate: expect.objectContaining({ model: "model-exhausted" }),
+        reason: "quota_exhausted",
+      }),
+    ]);
   });
 });

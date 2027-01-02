@@ -269,6 +269,8 @@ import Migration0248 from "./Migrations/248_ScheduledTaskAgentRef.ts";
 const verificationRunsMigration = [230, "VerificationRuns", Migration0230] as const;
 const personalPromptsMigration = [232, "PersonalPrompts", Migration0232] as const;
 const modelComparisonsMigration = [233, "ModelComparisons", Migration0233] as const;
+const coordinationBoardsMigration = [244, "CoordinationBoards", Migration0244] as const;
+const subagentThreadIndexMigration = [245, "SubagentThreadIndex", Migration0245] as const;
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
 const migrationEntries = [
@@ -516,8 +518,8 @@ const migrationEntries = [
   [241, "VerificationOptimization", Migration0241],
   [242, "VerificationBlindReview", Migration0242],
   [243, "VerificationParallelTracks", Migration0243],
-  [244, "CoordinationBoards", Migration0244],
-  [245, "SubagentThreadIndex", Migration0245],
+  coordinationBoardsMigration,
+  subagentThreadIndexMigration,
   [246, "RunInstanceExecutionOrder", Migration0246],
   [247, "FewerTurnItemIndexes", Migration0247],
   [248, "ScheduledTaskAgentRef", Migration0248],
@@ -600,6 +602,11 @@ export function checkMigrationHistory(
           ([id]) => id === head.id,
         )
       : undefined;
+  // Earlier PR previews recorded ScheduledTaskAgentRef at 244 or 245 before main claimed those slots.
+  const scheduledTaskAgentRefConflict =
+    head?.name === "ScheduledTaskAgentRef" && head.id <= throughId
+      ? [coordinationBoardsMigration, subagentThreadIndexMigration].find(([id]) => id === head.id)
+      : undefined;
   const history = comparisonConflict
     ? [
         ...normalized.filter((row) => row.id < 232),
@@ -610,7 +617,12 @@ export function checkMigrationHistory(
       ? [...normalized.slice(0, -1), { id: 231, name: "ScheduledTaskSilentWhenNoOp" }]
       : boardConflict
         ? [...normalized.slice(0, -1), { id: boardConflict[0], name: boardConflict[1] }]
-        : normalized;
+        : scheduledTaskAgentRefConflict
+          ? [
+              ...normalized.slice(0, -1),
+              { id: scheduledTaskAgentRefConflict[0], name: scheduledTaskAgentRefConflict[1] },
+            ]
+          : normalized;
   const validatedThrough = comparisonConflict ? latest + 1 : latest;
   const names = new Map(history.map(({ id, name }) => [id, name]));
   for (const [id, name] of migrationManifest) {
@@ -630,6 +642,7 @@ export function checkMigrationHistory(
     promptConflict,
     comparisonConflict,
     boardConflict,
+    scheduledTaskAgentRefConflict,
   };
 }
 
@@ -646,6 +659,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       promptConflict: false,
       comparisonConflict: false,
       boardConflict: undefined,
+      scheduledTaskAgentRefConflict: undefined,
     };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
@@ -670,6 +684,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
     promptConflict: result.promptConflict,
     comparisonConflict: result.comparisonConflict,
     boardConflict: result.boardConflict,
+    scheduledTaskAgentRefConflict: result.scheduledTaskAgentRefConflict,
   };
 });
 
@@ -718,6 +733,28 @@ const reconcilePromptConflict = Effect.fn("reconcilePromptConflict")(function* (
     }),
   );
 });
+
+const reconcileScheduledTaskAgentRefConflict = Effect.fn("reconcileScheduledTaskAgentRefConflict")(
+  function* ([id, name, install]:
+    | typeof coordinationBoardsMigration
+    | typeof subagentThreadIndexMigration) {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        // Reject a mismatched preview layout before claiming the column is already installed.
+        yield* sql`SELECT agent_ref_json FROM scheduled_tasks LIMIT 0`;
+        const changed = yield* sql`
+        UPDATE effect_sql_migrations SET name = ${name}
+        WHERE migration_id = ${id} AND name = 'ScheduledTaskAgentRef'
+        RETURNING migration_id
+      `;
+        if (changed.length === 0) return [];
+        yield* install;
+        return [[id, name]] as const;
+      }),
+    );
+  },
+);
 
 const reconcileMigrationConflict = Effect.fn("reconcileMigrationConflict")(function* (
   [id, name, install]:
@@ -782,12 +819,14 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     promptConflict,
     comparisonConflict,
     boardConflict,
+    scheduledTaskAgentRefConflict,
   } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   if (
     preview ||
     outboxConflict ||
     boardConflict ||
+    scheduledTaskAgentRefConflict ||
     latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)
   ) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
@@ -798,6 +837,9 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     : [];
   const reconciledBoards = boardConflict
     ? yield* reconcileMigrationConflict(boardConflict, "CoordinationBoards")
+    : [];
+  const reconciledScheduledTaskAgentRef = scheduledTaskAgentRefConflict
+    ? yield* reconcileScheduledTaskAgentRefConflict(scheduledTaskAgentRefConflict)
     : [];
   const promptMigrations = promptConflict ? yield* reconcilePromptConflict() : [];
   const comparisonMigrations = comparisonConflict
@@ -818,6 +860,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     ...previewMigrations,
     ...reconciled,
     ...reconciledBoards,
+    ...reconciledScheduledTaskAgentRef,
     ...promptMigrations,
     ...comparisonMigrations,
   ];

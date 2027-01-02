@@ -273,7 +273,7 @@ const make = Effect.gen(function* () {
       ...(syncedState === undefined ? {} : { syncedState }),
       ...(selfInvocation === undefined ? {} : { selfInvocation }),
     });
-    const { availableMcpServers, availableSkills } = localCapabilities;
+    const { availableMcpServers } = localCapabilities;
     const agents = settings?.agents ? Object.values(settings.agents) : undefined;
     const virtualModels = settings?.virtualModels ?? undefined;
 
@@ -285,7 +285,6 @@ const make = Effect.gen(function* () {
       ...(agents === undefined ? {} : { agents }),
       ...(virtualModels === undefined ? {} : { virtualModels }),
       availableMcpServers,
-      availableSkills,
     };
   });
   const localCatalog: PeerModelCatalogService["Service"]["localCatalog"] = Effect.suspend(() =>

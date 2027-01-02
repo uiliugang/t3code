@@ -99,6 +99,13 @@ export const loadVirtualGeneratorCatalog = Effect.fn(
   );
 });
 
+function isVirtualModelConfigured(entry: VirtualModel | undefined): boolean {
+  return (
+    entry !== undefined &&
+    (entry.binding != null || (entry.targets !== undefined && entry.targets.length > 0))
+  );
+}
+
 export function importVirtualBindings(
   models: ServerSettings["virtualModels"] | undefined,
   target: ServerSettings,
@@ -127,7 +134,7 @@ export function importVirtualBindings(
     );
   };
   for (const [id, entry] of Object.entries(models ?? {})) {
-    if (target.virtualModels?.[id]?.binding != null) continue;
+    if (isVirtualModelConfigured(target.virtualModels?.[id])) continue;
     const binding = entry.binding;
     const available = !binding || typeof binding === "string" || isBindingAvailable(binding);
     const fallbackAvailable =
@@ -456,7 +463,7 @@ function mergeSettingsEntries<Value>(
 function mergeVirtualModels(current: ServerSettings, patch: ServerSettingsPatch) {
   const entries = new Map(Object.entries(current.virtualModels ?? {}));
   for (const [id, imported] of Object.entries(patch.importVirtualModels ?? {})) {
-    if (entries.get(id)?.binding == null) entries.set(id, imported);
+    if (!isVirtualModelConfigured(entries.get(id))) entries.set(id, imported);
   }
   for (const [id, change] of Object.entries(patch.virtualModels ?? {})) {
     if (change === null) entries.delete(id);

@@ -9999,6 +9999,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 readonly include?: ReadonlyArray<string>;
                 readonly required?: ReadonlyArray<string>;
               };
+              readonly skills?: {
+                readonly mode: "inherit" | "allowlist";
+                readonly include?: ReadonlyArray<string>;
+                readonly required?: ReadonlyArray<string>;
+              };
             };
             readonly virtualModel: {
               readonly binding: null;
@@ -10010,9 +10015,20 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 readonly weight?: number;
               }>;
             };
+            readonly delegationProfiles?: ReadonlyArray<{
+              readonly id: string;
+              readonly name: string;
+              readonly prompt: string;
+              readonly environmentId?: EnvironmentId;
+              readonly modelSelection?: {
+                readonly instanceId: ProviderInstanceId;
+                readonly model: string;
+              };
+            }>;
             readonly parentOverrides?: { readonly mcpServers?: Readonly<Record<string, boolean>> };
             readonly failFirstRemote?: boolean;
             readonly providers?: ReadonlyArray<ServerProvider>;
+            readonly wrapProviderRegistry?: McpServiceOverrides["wrapProviderRegistry"];
             readonly remoteCalls?: Array<{
               readonly envId: EnvironmentId;
               readonly sourceProjectId: ProjectId | undefined;
@@ -10040,6 +10056,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               Effect.provide(
                 layerOrchestratorMcp({
                   providers: options.providers ?? [agentCodexProvider, agentClaudeProvider],
+                  ...(options.wrapProviderRegistry === undefined
+                    ? {}
+                    : { wrapProviderRegistry: options.wrapProviderRegistry }),
                   adapterInstanceIds: [codexInstanceId, claudeInstanceId],
                   settings: {
                     mcpServers: {
@@ -10048,6 +10067,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                         transport: { type: "http", url: "https://gh.example/mcp", headers: [] },
                       },
                     },
+                    ...(options.delegationProfiles === undefined
+                      ? {}
+                      : { delegationProfiles: options.delegationProfiles as never }),
                     agents: {
                       [options.agentId]: options.agent as never,
                     },
@@ -10480,6 +10502,181 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   assert.equal(explicitErr.code, "provider_unavailable");
                   assert.include(explicitErr.message, "github");
                 }
+              }),
+          });
+
+          // P1 #2 (profile): Explicit local environmentId lock + remote profile still stays local.
+          const lockProfileAgentId = AgentId.make("agent-lock-local-profile");
+          const lockProfileLocal: Array<{
+            readonly modelSelection: {
+              readonly instanceId: ProviderInstanceId;
+              readonly model: string;
+            };
+          }> = [];
+          const lockProfileRemote: Array<{
+            readonly envId: EnvironmentId;
+            readonly sourceProjectId: ProjectId | undefined;
+            readonly remoteProjectId: ProjectId | undefined;
+            readonly targetProjectId: ProjectId | undefined;
+          }> = [];
+          yield* runAgentTest({
+            agentId: lockProfileAgentId,
+            agent: {
+              id: lockProfileAgentId,
+              name: "Lock Local With Remote Profile",
+              model: { kind: "virtual", virtualModelId: "vm-lock-profile" },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: peerA, instanceId: codexInstanceId, model: "gpt-remote" },
+                { environmentId: localEnvId, instanceId: codexInstanceId, model: "gpt-local-a" },
+              ],
+            },
+            delegationProfiles: [
+              {
+                id: "remote-peer-profile",
+                name: "Remote Peer Profile",
+                prompt: "Be thorough.",
+                environmentId: peerA,
+                modelSelection: { instanceId: codexInstanceId, model: "gpt-remote" },
+              },
+            ],
+            localCommands: lockProfileLocal,
+            remoteCalls: lockProfileRemote,
+            run: (service) =>
+              Effect.gen(function* () {
+                yield* service.delegateTask(agentScope, {
+                  task: "Stay local despite remote profile",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: lockProfileAgentId },
+                  profile: "remote-peer-profile",
+                  target: { environmentId: localEnvId },
+                  isolation: "worktree",
+                  mode: "async",
+                });
+                assert.lengthOf(lockProfileRemote, 0);
+                assert.deepEqual(lockProfileLocal, [
+                  { modelSelection: { instanceId: codexInstanceId, model: "gpt-local-a" } },
+                ]);
+              }),
+          });
+
+          // P2 #2 (final quota recheck): When primary exhausts quota right before dispatch, fall over to next healthy candidate.
+          const finalQuotaAgentId = AgentId.make("agent-final-quota-fallback");
+          const finalQuotaLocal: Array<{
+            readonly modelSelection: {
+              readonly instanceId: ProviderInstanceId;
+              readonly model: string;
+            };
+          }> = [];
+          let providerReads = 0;
+          yield* runAgentTest({
+            agentId: finalQuotaAgentId,
+            agent: {
+              id: finalQuotaAgentId,
+              name: "Final Quota Fallback",
+              model: { kind: "virtual", virtualModelId: "vm-final-quota" },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: localEnvId, instanceId: codexInstanceId, model: "gpt-local-a" },
+                { environmentId: localEnvId, instanceId: codexInstanceId, model: "gpt-local-b" },
+              ],
+            },
+            wrapProviderRegistry: (real) => ({
+              ...real,
+              getProviders: Effect.sync(() => {
+                providerReads += 1;
+                if (providerReads >= 2) {
+                  return [
+                    {
+                      ...agentCodexProvider,
+                      usageLimits: {
+                        checkedAt: "2027-01-02T00:00:00.000Z",
+                        windows: [
+                          {
+                            id: "w-a",
+                            label: "gpt-local-a",
+                            modelIds: ["gpt-local-a"],
+                            usedPercent: 100,
+                            resetsAt: "2099-01-02T05:00:00.000Z",
+                          },
+                          {
+                            id: "w-b",
+                            label: "gpt-local-b",
+                            modelIds: ["gpt-local-b"],
+                            usedPercent: 10,
+                            resetsAt: "2099-01-02T05:00:00.000Z",
+                          },
+                        ],
+                      },
+                    },
+                    agentClaudeProvider,
+                  ] as ReadonlyArray<ServerProvider>;
+                }
+                return [agentCodexProvider, agentClaudeProvider];
+              }),
+            }),
+            localCommands: finalQuotaLocal,
+            run: (service) =>
+              Effect.gen(function* () {
+                yield* service.delegateTask(agentScope, {
+                  task: "Failover on fresh quota check",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: finalQuotaAgentId },
+                  mode: "async",
+                });
+                assert.deepEqual(finalQuotaLocal, [
+                  { modelSelection: { instanceId: codexInstanceId, model: "gpt-local-b" } },
+                ]);
+              }),
+          });
+
+          // P2 #4 (explicit model): Required skill check evaluates against the resolved target instance, not parent's instance.
+          const explicitSkillAgentId = AgentId.make("agent-explicit-resolved-skill");
+          const explicitSkillLocal: Array<{
+            readonly modelSelection: {
+              readonly instanceId: ProviderInstanceId;
+              readonly model: string;
+            };
+          }> = [];
+          yield* runAgentTest({
+            agentId: explicitSkillAgentId,
+            agent: {
+              id: explicitSkillAgentId,
+              name: "Claude Skill Agent",
+              model: { kind: "virtual", virtualModelId: "vm-claude-skill" },
+              skills: { mode: "allowlist", include: ["claude-only"], required: ["claude-only"] },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: localEnvId, instanceId: claudeInstanceId, model: "claude-local" },
+              ],
+            },
+            providers: [
+              { ...agentCodexProvider, skills: [] },
+              {
+                ...agentClaudeProvider,
+                skills: [{ name: "claude-only", path: "/skills/claude-only", enabled: true }],
+              },
+            ],
+            localCommands: explicitSkillLocal,
+            run: (service) =>
+              Effect.gen(function* () {
+                // Parent runs on codex (lacks claude-only); explicit model resolves to claudeAgent (has claude-only).
+                yield* service.delegateTask(agentScope, {
+                  task: "Use explicit claude model",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: explicitSkillAgentId },
+                  target: { model: "claude-local" },
+                  mode: "async",
+                });
+                assert.deepEqual(explicitSkillLocal, [
+                  { modelSelection: { instanceId: claudeInstanceId, model: "claude-local" } },
+                ]);
               }),
           });
         }),

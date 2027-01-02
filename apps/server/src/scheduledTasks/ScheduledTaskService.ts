@@ -78,8 +78,11 @@ import { resolveOptionalSelfInvocation } from "../meituan/meituanSsoMcpRegistrat
 import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { resolveThreadEffectiveTags } from "../skills/EffectiveSkillResolver.ts";
 import * as SkillManager from "../skills/SkillManager.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -91,6 +94,7 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as TagService from "../tags/TagService.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -607,11 +611,23 @@ export const layer = Layer.effect(
       PeerModelCatalogService.PeerModelCatalogService,
     );
     const skillManager = yield* Effect.serviceOption(SkillManager.SkillManager);
+    const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+    const repositoryIdentityResolver = yield* Effect.serviceOption(
+      RepositoryIdentityResolver.RepositoryIdentityResolver,
+    );
+    const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
     const resolveScheduledAgentLaunch = Effect.fn("ScheduledTaskService.resolveAgentLaunch")(
       function* (
         task: ScheduledTask,
         workspaceStrategy: ScheduledTask["workspaceStrategy"],
         isScratchTask: boolean,
+        scheduledScratchTags:
+          | {
+              readonly tagIds: ReadonlyArray<TagId>;
+              readonly source: "manual";
+              readonly updatedAt: IsoDateTime;
+            }
+          | undefined,
       ): Effect.fn.Return<
         { readonly modelSelection: ModelSelection; readonly agent: AgentSnapshot | undefined },
         ScheduledTaskError
@@ -655,13 +671,49 @@ export const layer = Layer.effect(
         const syncedState = Option.isSome(skillManager)
           ? yield* skillManager.value.listSyncedState.pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
+        const localUsageLimitSources = Option.isSome(usageLimitSources)
+          ? yield* usageLimitSources.value.current.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        const projectRecord = Option.isSome(projectService)
+          ? Option.getOrUndefined(
+              yield* projectService.value
+                .getById(task.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            )
+          : undefined;
+        const tagSnapshot = Option.isSome(tagService)
+          ? yield* tagService.value.snapshot.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        const activeTagIds =
+          tagSnapshot !== undefined
+            ? (yield* resolveThreadEffectiveTags({
+                thread: {
+                  projectId: task.projectId,
+                  workspace: undefined,
+                  workspaceConfiguration: undefined,
+                  scratchTags: scheduledScratchTags,
+                  inheritedTagIds: undefined,
+                },
+                environmentId: localEnvId,
+                tagSnapshot,
+                project: projectRecord,
+                isScratch: isScratchTask,
+                resolveRepositoryIdentity: Option.isSome(repositoryIdentityResolver)
+                  ? (workspaceRoot) => repositoryIdentityResolver.value.resolve(workspaceRoot)
+                  : undefined,
+              })).activeTagIds
+            : undefined;
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const selfInvocation = yield* resolveOptionalSelfInvocation;
         const localCapabilities = collectLocalAgentCapabilities({
           localEnvironmentId: localEnvId,
           settings: localSettings,
           projectId: task.projectId,
           providers,
+          ...(projectRecord === undefined ? {} : { cwd: projectRecord.workspaceRoot }),
           ...(syncedState === undefined ? {} : { syncedState }),
+          ...(tagSnapshot === undefined ? {} : { tagSnapshot }),
+          ...(activeTagIds === undefined ? {} : { activeTagIds }),
           ...(selfInvocation === undefined ? {} : { selfInvocation }),
         });
         const environments = buildAgentRouteEnvironments({
@@ -669,11 +721,16 @@ export const layer = Layer.effect(
           localProviders: providers,
           localSettings,
           localProjectId: task.projectId,
+          localUsageLimitSources,
+          nowMs,
           localAvailableSkills: localCapabilities.availableSkills,
           localAvailableMcpServers: localCapabilities.availableMcpServers,
           localProjectDisabledSkills: localCapabilities.projectDisabledSkills,
           localProjectDisabledMcpServers: localCapabilities.projectDisabledMcpServers,
+          ...(projectRecord === undefined ? {} : { localCwd: projectRecord.workspaceRoot }),
           ...(syncedState === undefined ? {} : { localSyncedState: syncedState }),
+          ...(tagSnapshot === undefined ? {} : { localTagSnapshot: tagSnapshot }),
+          ...(activeTagIds === undefined ? {} : { localActiveTagIds: activeTagIds }),
           peerCatalogs,
         });
         const workspaceMode = isScratchTask
@@ -689,7 +746,7 @@ export const layer = Layer.effect(
           environmentSelection: "manual",
           lockedEnvironmentId: localEnvId,
           selectionCursor: task.runCount,
-          nowMs: DateTime.toEpochMillis(yield* DateTime.now),
+          nowMs,
         });
         if (route.selected === null) {
           const reasons = route.excludedReasons
@@ -1933,7 +1990,9 @@ export const layer = Layer.effect(
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         // Align with Orchestrator's thread.setScratchTags: only Scratch projects carry scratchTags.
         const needsScratchTagSync =
-          boundThreadId !== null || (active.tagIds !== undefined && active.tagIds.length > 0);
+          boundThreadId !== null ||
+          (active.tagIds !== undefined && active.tagIds.length > 0) ||
+          active.agentRef !== undefined;
         const isScratchTask = needsScratchTagSync
           ? yield* managedFolders.isScratchProject(active.projectId)
           : false;
@@ -1954,7 +2013,12 @@ export const layer = Layer.effect(
             ? yield* Effect.exit(
                 resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
                   Effect.flatMap((workspaceStrategy) =>
-                    resolveScheduledAgentLaunch(active, workspaceStrategy, isScratchTask).pipe(
+                    resolveScheduledAgentLaunch(
+                      active,
+                      workspaceStrategy,
+                      isScratchTask,
+                      scheduledScratchTags,
+                    ).pipe(
                       Effect.flatMap(({ modelSelection, agent }) =>
                         threadLaunch.launch({
                           commandId,
