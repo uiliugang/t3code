@@ -1774,6 +1774,9 @@ const make = Effect.gen(function* () {
                   reusedTransferId = null;
                   const confirmed = yield* worktreeReuse.value.confirmTransfer(id);
                   if (!confirmed) {
+                    workspaceRecorded = false;
+                    createdWorktreePath = null;
+                    createdBranch = null;
                     yield* threads
                       .dispatch({
                         type: "thread.metadata.update",

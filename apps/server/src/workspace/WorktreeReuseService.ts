@@ -390,6 +390,23 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const verifyMoveDestinationReady = Effect.fnUntraced(function* (
+    destPath: string,
+    managedRoots: ReadonlyArray<string>,
+  ) {
+    const parentDir = path.dirname(destPath);
+    const parentStat = yield* fs.lstat(parentDir).pipe(Effect.orElseSucceed(() => null));
+    if (parentStat === null || parentStat.type !== "Directory") return false;
+    const realParent = yield* fs.realPath(parentDir).pipe(Effect.orElseSucceed(() => null));
+    if (
+      realParent !== parentDir ||
+      !managedRoots.some((root) => contains(root, realParent) && root !== destPath)
+    ) {
+      return false;
+    }
+    return (yield* statPathPresence(destPath)) === "missing";
+  });
+
   const allocateLegacyTargetPath = Effect.fn("WorktreeReuseService.allocateLegacyTargetPath")(
     function* (repositoryCwd: string, commonDir: string, branch: string, worktreesSetting: string) {
       const rawParentDir = resolveWorktreesDirectory(
@@ -1391,14 +1408,7 @@ const make = Effect.gen(function* () {
       }
 
       yield* fs.makeDirectory(path.dirname(sourcePath), { recursive: true }).pipe(Effect.ignore);
-      const realSourceParent = yield* fs
-        .realPath(path.dirname(sourcePath))
-        .pipe(Effect.orElseSucceed(() => null));
-      if (
-        realSourceParent !== path.dirname(sourcePath) ||
-        !managedRoots.some((root) => contains(root, realSourceParent)) ||
-        (yield* statPathPresence(sourcePath)) !== "missing"
-      ) {
+      if (!(yield* verifyMoveDestinationReady(sourcePath, managedRoots))) {
         yield* Effect.logWarning("worktree_reuse_recovered", {
           transferId: row.transfer_id,
           action: "retained_invalid_rollback_source_path",
@@ -1410,24 +1420,29 @@ const make = Effect.gen(function* () {
       yield* git.stopWorktreeIndexRefresh(targetPath).pipe(Effect.ignore);
       const movedBack = yield* withWorkspaceLease(
         row.expected_common_dir,
-        git
-          .execute({
-            operation: "WorktreeReuseService.recoverMoveBack",
-            cwd: row.expected_common_dir,
-            args: [
-              "--git-dir",
-              row.expected_common_dir,
-              "worktree",
-              "move",
-              "--",
-              targetPath,
-              sourcePath,
-            ],
-          })
-          .pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          ),
+        Effect.gen(function* () {
+          if (!(yield* verifyMoveDestinationReady(sourcePath, managedRoots))) {
+            return false;
+          }
+          return yield* git
+            .execute({
+              operation: "WorktreeReuseService.recoverMoveBack",
+              cwd: row.expected_common_dir,
+              args: [
+                "--git-dir",
+                row.expected_common_dir,
+                "worktree",
+                "move",
+                "--",
+                targetPath,
+                sourcePath,
+              ],
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+        }),
       );
       const verifiedRestored = movedBack ? yield* readHeadBranchAndSha(sourcePath) : null;
       const verifiedIdentity = movedBack ? yield* matchesTransferIdentity(sourcePath, row) : false;
@@ -1552,7 +1567,13 @@ const make = Effect.gen(function* () {
                   pendingSetupMarkerCleanups.delete(transferId);
                   return false;
                 }
-                if (!(yield* matchesTransferIdentity(row.target_path, row))) {
+                const verifiedHead = yield* readHeadBranchAndSha(row.target_path);
+                if (
+                  !(yield* matchesTransferIdentity(row.target_path, row)) ||
+                  verifiedHead === null ||
+                  verifiedHead.branch !== row.target_branch ||
+                  verifiedHead.headSha !== row.target_base_commit
+                ) {
                   pendingSetupMarkerCleanups.delete(transferId);
                   yield* Effect.logWarning("worktree_reuse_recovered", {
                     transferId,
@@ -1562,6 +1583,15 @@ const make = Effect.gen(function* () {
                   });
                   return false;
                 }
+                const deleted = yield* sql<{ readonly transfer_id: string }>`
+                  DELETE FROM worktree_reuse_transfers
+                  WHERE transfer_id = ${transferId}
+                  RETURNING transfer_id
+                `.pipe(
+                  Effect.map((rows) => rows.length === 1),
+                  Effect.orElseSucceed(() => false),
+                );
+                if (!deleted) return false;
                 const pendingCleanup = pendingSetupMarkerCleanups.get(transferId);
                 if (pendingCleanup !== undefined) {
                   pendingSetupMarkerCleanups.delete(transferId);
@@ -1570,14 +1600,7 @@ const make = Effect.gen(function* () {
                     pendingCleanup.markers,
                   );
                 }
-                return yield* sql<{ readonly transfer_id: string }>`
-                  DELETE FROM worktree_reuse_transfers
-                  WHERE transfer_id = ${transferId}
-                  RETURNING transfer_id
-                `.pipe(
-                  Effect.map((deleted) => deleted.length === 1),
-                  Effect.orElseSucceed(() => false),
-                );
+                return true;
               }),
             ),
           ),
@@ -2979,16 +3002,9 @@ const make = Effect.gen(function* () {
                           Effect.as(true),
                           Effect.orElseSucceed(() => false),
                         );
-                      const realTargetParent = parentReady
-                        ? yield* fs
-                            .realPath(path.dirname(allocatedTargetPath))
-                            .pipe(Effect.orElseSucceed(() => null))
-                        : null;
                       if (
                         !parentReady ||
-                        realTargetParent !== path.dirname(allocatedTargetPath) ||
-                        !managedRoots.some((root) => contains(root, realTargetParent)) ||
-                        (yield* statPathPresence(allocatedTargetPath)) !== "missing"
+                        !(yield* verifyMoveDestinationReady(allocatedTargetPath, managedRoots))
                       ) {
                         yield* rollbackCurrentTransfer;
                         return { ok: false as const, reason: "checkout_failed" as const };
@@ -2998,16 +3014,26 @@ const make = Effect.gen(function* () {
                       const moved = yield* restore(
                         withWorkspaceLease(
                           targetCommonDir,
-                          git
-                            .execute({
-                              operation: "WorktreeReuseService.moveWorktree",
-                              cwd: input.repositoryCwd,
-                              args: ["worktree", "move", "--", sourcePath, allocatedTargetPath],
-                            })
-                            .pipe(
-                              Effect.as(true),
-                              Effect.orElseSucceed(() => false),
-                            ),
+                          Effect.gen(function* () {
+                            if (
+                              !(yield* verifyMoveDestinationReady(
+                                allocatedTargetPath,
+                                managedRoots,
+                              ))
+                            ) {
+                              return false;
+                            }
+                            return yield* git
+                              .execute({
+                                operation: "WorktreeReuseService.moveWorktree",
+                                cwd: input.repositoryCwd,
+                                args: ["worktree", "move", "--", sourcePath, allocatedTargetPath],
+                              })
+                              .pipe(
+                                Effect.as(true),
+                                Effect.orElseSucceed(() => false),
+                              );
+                          }),
                         ),
                       );
                       if (!moved) {

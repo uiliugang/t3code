@@ -1738,8 +1738,21 @@ describe("WorktreeReuseService", () => {
           assert.isFalse(yield* fs.exists(escapedOutside));
           assert.isTrue(acquiredConfirm!.worktreePath.startsWith(canonicalWorktreesDir));
           assert.notEqual(acquiredConfirm!.worktreePath, danglingTarget);
-          // Replace the checkout at `acquiredConfirm.worktreePath` with a different repo before confirm.
+          // Detaching HEAD before confirmation must be rejected without deleting markers or clearing journal.
           const replacedConfirmPath = acquiredConfirm!.worktreePath;
+          yield* git.execute({
+            operation: "test",
+            cwd: replacedConfirmPath,
+            args: ["checkout", "--detach", "HEAD"],
+          });
+          assert.isFalse(yield* reuse.confirmTransfer(acquiredConfirm!.transferId));
+          assert.isTrue(yield* fs.exists(path.join(replacedConfirmPath, ".t3", "setup-done")));
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${acquiredConfirm!.transferId}`)
+              .length,
+            1,
+          );
+          // Replace the checkout at `acquiredConfirm.worktreePath` with a different repo before confirm.
           yield* git.execute({
             operation: "test",
             cwd: confirmRepo,
