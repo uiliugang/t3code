@@ -356,8 +356,7 @@ const HTTP_ROUTER_CONFIG = {
 // Skip Effect's default 20 s grace; WebSocket scope finalizers already close connections gracefully.
 const HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS = 0;
 const layerResourceAttribution = ResourceAttribution.layer;
-const layerApplicationObservability = EventLoopMonitor.layer.pipe(
-  Layer.provideMerge(Observability.layer),
+const layerApplicationObservability = Observability.layer.pipe(
   Layer.provideMerge(layerResourceAttribution),
 );
 
@@ -412,6 +411,8 @@ const layerHostPowerMonitor = HostPowerMonitor.layer.pipe(
   Layer.provide(layerDesktopTelemetryReceiver),
 );
 
+const layerEventLoopMonitor = EventLoopMonitor.layer.pipe(Layer.provide(layerHostPowerMonitor));
+
 // A fresh receiver layer would open a second reader on the desktop telemetry fd.
 const layerDesktopAppUpdate = DesktopAppUpdate.layer.pipe(
   Layer.provide(layerDesktopTelemetryReceiver),
@@ -419,6 +420,7 @@ const layerDesktopAppUpdate = DesktopAppUpdate.layer.pipe(
 
 const layerBackground = BackgroundPolicy.layer.pipe(
   Layer.provide(layerHostPowerMonitor),
+  Layer.provide(layerEventLoopMonitor),
   Layer.provideMerge(layerServerSettings),
 );
 
@@ -1861,6 +1863,7 @@ const layerMakeServer = Layer.unwrap(
         Layer.provideMerge(AgentMcpServers.layer),
         Layer.provideMerge(McpServerIcons.layer),
         Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
+        Layer.provide(layerEventLoopMonitor),
         Layer.provide(layerServerSettings),
       )
       .pipe(
