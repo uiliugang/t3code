@@ -621,6 +621,7 @@ export interface ThreadManagementServiceShape {
   readonly findAppOwnedTaskThreadId: Orchestrator.OrchestratorV2["Service"]["findAppOwnedTaskThreadId"];
   readonly getThreadLinkMetadata: Orchestrator.OrchestratorV2["Service"]["getThreadLinkMetadata"];
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
+  readonly getThreadRunTimeline: Orchestrator.OrchestratorV2["Service"]["getThreadRunTimeline"];
   /** Omit `projectId` to list every project's threads. Side chats and workflow steps are never listed. */
   readonly listProjectThreads: (input: {
     readonly threadId?: ThreadId | undefined;
@@ -3113,6 +3114,7 @@ const make = Effect.gen(function* () {
     ),
     getThreadTitles: orchestrator.getThreadTitles,
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
+    getThreadRunTimeline: orchestrator.getThreadRunTimeline,
     listProjectThreads,
     sendToThread,
     steerQueuedRun,

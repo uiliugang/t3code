@@ -3698,6 +3698,15 @@ const WsOrchestrationV2GetThreadLinkMetadataRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2GetThreadRunTimelineRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getThreadRunTimeline,
+  {
+    payload: OrchestrationV2RpcSchemas.getThreadRunTimeline.input,
+    success: OrchestrationV2RpcSchemas.getThreadRunTimeline.output,
+    error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2GetWorktreeThreadIdsRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds,
   {
@@ -4557,6 +4566,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetThreadFamilyRpc,
   WsOrchestrationV2GetThreadTitlesRpc,
   WsOrchestrationV2GetThreadLinkMetadataRpc,
+  WsOrchestrationV2GetThreadRunTimelineRpc,
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,

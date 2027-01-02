@@ -675,6 +675,7 @@ const clientSettingsBaseFields = {
   broadcastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   personalPromptsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  sidebarHoverCardTimeline: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 };
 
 const ClientSettingsSchemaBase = Schema.Struct({
@@ -3505,5 +3506,6 @@ export const ClientSettingsPatch = Schema.Struct({
   broadcastMode: Schema.optionalKey(Schema.Boolean),
   personalPromptsEnabled: Schema.optionalKey(Schema.Boolean),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarHoverCardTimeline: Schema.optionalKey(Schema.Boolean),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

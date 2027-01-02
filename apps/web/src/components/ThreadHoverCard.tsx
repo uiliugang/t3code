@@ -30,6 +30,7 @@ export function ThreadHoverCardTrigger({
       align={align}
       sideOffset={sideOffset}
       variant="glass"
+      interactive
       className={HOVER_CARD_CLASS_NAME}
     />
   );
@@ -39,13 +40,20 @@ export function ThreadHoverCard({
   title,
   children,
   footer,
+  className,
 }: {
   title: string;
   children: ReactNode;
   footer?: ReactNode;
+  className?: string | undefined;
 }) {
   return (
-    <div className="flex min-w-0 max-w-80 flex-col gap-2 px-1 py-2">
+    <div
+      className={cn(
+        "flex min-w-0 max-w-80 max-h-[min(32rem,calc(var(--available-height,32rem)-8px))] flex-col gap-2 overflow-y-auto px-1 py-2",
+        className,
+      )}
+    >
       <div
         data-privacy="title"
         className="min-w-0 truncate text-xs leading-tight font-medium text-foreground"

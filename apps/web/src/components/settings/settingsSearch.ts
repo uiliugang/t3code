@@ -683,6 +683,15 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("beta boring sidebar folder rows multiline branch pull request details")],
   },
   {
+    id: "sidebar-hover-card-timeline",
+    title: msg("Session agent timeline"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("sidebar hover card tooltip timeline runs duration model history"),
+      "时间线 悬浮卡 运行记录 模型",
+    ],
+  },
+  {
     id: "broadcast-mode",
     title: msg("Broadcast mode"),
     to: "/settings/appearance",

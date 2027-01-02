@@ -5,6 +5,7 @@ import {
 } from "./managedExecutionThread.ts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
+  OrchestrationV2ThreadRunTimeline,
   GuestShareId,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -909,6 +910,10 @@ export interface OrchestratorV2Shape {
   readonly getThreadTitles: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, string>, OrchestratorV2Error>;
+  readonly getThreadRunTimeline: (
+    threadId: ThreadId,
+    limit?: number,
+  ) => Effect.Effect<OrchestrationV2ThreadRunTimeline, OrchestratorV2Error>;
   readonly getThreadEventSequence: (
     threadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
@@ -23706,6 +23711,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     getThreadTitles: Effect.fn("OrchestratorV2.getThreadTitles")(function (threadIds) {
       return projectionStore.getThreadTitles(threadIds).pipe(Effect.mapError(shellProjectionError));
     }),
+    getThreadRunTimeline: Effect.fn("OrchestratorV2.getThreadRunTimeline")(
+      function (threadId, limit) {
+        return projectionStore
+          .getThreadRunTimeline(threadId, limit)
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     getThreadEventSequence: Effect.fn("OrchestratorV2.getThreadEventSequence")(function (threadId) {
       return eventSink
         .latestSequence({ threadId })
