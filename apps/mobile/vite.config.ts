@@ -1,3 +1,7 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite config hashes local Babel config files synchronously at load time.
+import * as NodeCrypto from "node:crypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite config hashes local Babel config files synchronously at load time.
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 import { defineConfig, normalizePath } from "vite-plus";
@@ -127,17 +131,38 @@ const babel: {
   ) => Promise<{ code?: string | null; map?: { mappings: string } | null } | null>;
 } = require("@babel/core");
 const babelConfig = require("./babel.config.js")({ cache: () => {} });
+// babel.config.js and package.json (reanimated / expo preset flags) are loaded dynamically, so
+// Vite does not add them to configFileDependencies; fold their digest into the plugin name so
+// Vitest's FileSystemModuleCache invalidates whenever Babel transform settings change.
+const babelConfigDigest = NodeCrypto.createHash("sha256")
+  .update(NodeFS.readFileSync(new URL("./babel.config.js", import.meta.url)))
+  .update("\0")
+  .update(NodeFS.readFileSync(new URL("./package.json", import.meta.url)))
+  .digest("hex")
+  .slice(0, 12);
 const testPlatform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
 
-// The CI package step always sets TEST_PACKAGES, including for a full run.
-// Keep local file filters on the single Vitest command.
+// Keep local `vp run --filter @t3tools/mobile test` on one Vitest command unless TEST_PACKAGES is set.
 const splitCompiler = process.env.TEST_PACKAGES !== undefined;
+const mobileTestShard = process.env.T3_MOBILE_TEST_SHARD?.trim() || "";
+if (mobileTestShard) {
+  const match = /^(\d+)\/(\d+)$/.exec(mobileTestShard);
+  const index = match ? Number(match[1]) : 0;
+  const total = match ? Number(match[2]) : 0;
+  if (!match || index < 1 || total < 1 || index > total) {
+    throw new Error(`Invalid T3_MOBILE_TEST_SHARD: ${mobileTestShard}`);
+  }
+}
 const testCache = {
   // Vitest reads and rewrites these caches while running otherwise unchanged tests.
   input: [{ auto: true }, "!**/node_modules/.vite/**", "!**/node_modules/.vitest-cache/**"],
   output: [],
   env: ["T3_MOBILE_TEST_PLATFORM"],
   untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],
+};
+const runtimeTestCache = {
+  ...testCache,
+  env: [...testCache.env, "T3_MOBILE_TEST_SHARD"],
 };
 
 export default defineConfig({
@@ -147,8 +172,10 @@ export default defineConfig({
         ? { command: [], dependsOn: ["test:compiler", "test:runtime"] }
         : { command: "vp test run", cache: testCache },
       "test:runtime": {
-        command: "vp test run --project unit --project react",
-        cache: testCache,
+        command: mobileTestShard
+          ? `vp test run --project unit --project react --shard ${mobileTestShard}`
+          : "vp test run --project unit --project react",
+        cache: runtimeTestCache,
       },
       "test:compiler": {
         command: "vp test run --project compiler",
@@ -193,7 +220,7 @@ export default defineConfig({
             },
           },
           {
-            name: `mobile-release-react-compiler-${testPlatform}`,
+            name: `mobile-release-react-compiler-${testPlatform}-${babelConfigDigest}`,
             enforce: "pre",
             async transform(code, id) {
               if (

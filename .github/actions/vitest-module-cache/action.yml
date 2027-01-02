@@ -1,0 +1,59 @@
+name: Vitest module cache
+description: Saves Vitest's content-keyed transform cache on main pushes (at most hourly per key hash) and restores it for pull requests.
+inputs:
+  mode:
+    description: 'Action mode: "restore" before tests, or "save" after tests.'
+    required: true
+  suite:
+    description: Cache key label for the job and shard (for example, packages or mobile-runtime-1).
+    required: true
+  key-hash:
+    description: Content hash of lockfile and transform config files that invalidate cached modules.
+    required: true
+runs:
+  using: composite
+  steps:
+    # Pull requests restore main's content-keyed Vitest transform cache. Pushes to
+    # main start clean and save a bounded snapshot so stale entries never accumulate.
+    - name: Restore Vitest module cache from main
+      if: inputs.mode == 'restore' && github.event_name == 'pull_request'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules/.vitest-cache
+        key: vitest-modules-v1-${{ inputs.suite }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.key-hash }}-latest
+        restore-keys: vitest-modules-v1-${{ inputs.suite }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.key-hash }}-
+
+    # Save at most once per hour per key hash: main merges often, and GitHub Actions
+    # caps repository cache storage at 10 GB.
+    - name: Resolve save key
+      id: save
+      if: inputs.mode == 'save' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: |
+        echo "hour=$(date -u +%Y%m%d%H)" >> "$GITHUB_OUTPUT"
+        if test -d node_modules/.vitest-cache; then
+          echo "present=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "present=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Check for this hour's save
+      id: saved
+      if: >-
+        inputs.mode == 'save' && github.event_name == 'push' &&
+        github.ref == 'refs/heads/main' && steps.save.outputs.present == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules/.vitest-cache
+        key: vitest-modules-v1-${{ inputs.suite }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.key-hash }}-${{ steps.save.outputs.hour }}
+        lookup-only: true
+
+    - name: Save Vitest module cache
+      if: >-
+        inputs.mode == 'save' && github.event_name == 'push' &&
+        github.ref == 'refs/heads/main' && steps.save.outputs.present == 'true' &&
+        steps.saved.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules/.vitest-cache
+        key: ${{ steps.saved.outputs.cache-primary-key }}

@@ -1,0 +1,58 @@
+name: Test task cache
+description: Saves Vite+ task cache on main pushes and restores it for pull requests.
+inputs:
+  mode:
+    description: 'Action mode: "restore" before tests, or "save" after tests.'
+    required: true
+  suite:
+    description: Cache key label for the job and shard (for example, mobile-compiler or server-1).
+    required: true
+runs:
+  using: composite
+  steps:
+    # Pull requests restore main's latest task-cache snapshot. Vite+ validates
+    # input content hashes before reusing any cached task result, so tests
+    # affected by the PR still run. Pushes to main never restore this cache, so
+    # each hourly snapshot holds one clean run and stays bounded.
+    - name: Restore test task cache from main
+      if: inputs.mode == 'restore' && github.event_name == 'pull_request'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules/.vite/task-cache
+        key: test-task-cache-v1-${{ inputs.suite }}-${{ runner.os }}-${{ runner.arch }}-latest
+        restore-keys: test-task-cache-v1-${{ inputs.suite }}-${{ runner.os }}-${{ runner.arch }}-
+
+    # Save at most once per hour: main merges often, and GitHub Actions caps
+    # repository cache storage at 10 GB.
+    - name: Resolve save key
+      id: save
+      if: inputs.mode == 'save' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: |
+        echo "hour=$(date -u +%Y%m%d%H)" >> "$GITHUB_OUTPUT"
+        if test -d node_modules/.vite/task-cache; then
+          echo "present=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "present=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Check for this hour's save
+      id: saved
+      if: >-
+        inputs.mode == 'save' && github.event_name == 'push' &&
+        github.ref == 'refs/heads/main' && steps.save.outputs.present == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules/.vite/task-cache
+        key: test-task-cache-v1-${{ inputs.suite }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.save.outputs.hour }}
+        lookup-only: true
+
+    - name: Save test task cache
+      if: >-
+        inputs.mode == 'save' && github.event_name == 'push' &&
+        github.ref == 'refs/heads/main' && steps.save.outputs.present == 'true' &&
+        steps.saved.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules/.vite/task-cache
+        key: ${{ steps.saved.outputs.cache-primary-key }}
