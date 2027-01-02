@@ -6,16 +6,23 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import {
+  AgentId,
   CommandId,
+  EnvironmentId,
   EventId,
   GitCommandError,
+  IsoDateTime,
   MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
+  type Project,
   RunId,
+  SkillId,
+  TagId,
+  TagName,
   ThreadId,
   TrimmedNonEmptyString,
   WorkspaceRootId,
@@ -56,7 +63,10 @@ import * as SourceControlRepositoryService from "../sourceControl/SourceControlR
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SkillManager from "../skills/SkillManager.ts";
+import * as TagService from "../tags/TagService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -116,6 +126,16 @@ const codexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
 
 interface LaunchFixtureOptions {
   readonly workspaceRoot: string;
+  readonly projectOverrides?: Partial<Project>;
+  readonly providers?: ReadonlyArray<import("@t3tools/contracts").ServerProvider>;
+  readonly extraLaunchLayer?: Layer.Layer<
+    | ServerEnvironment.ServerEnvironment
+    | RepositoryIdentityResolver.RepositoryIdentityResolver
+    | TagService.TagService
+    | SkillManager.SkillManager,
+    never,
+    never
+  >;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
@@ -146,6 +166,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     createdAt: "2026-06-20T00:00:00.000Z",
     updatedAt: "2026-06-20T00:00:00.000Z",
     deletedAt: null,
+    ...options.projectOverrides,
   } as const;
 
   const setupCalls: Array<ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput> = [];
@@ -356,7 +377,12 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
             ),
           ]
         : []),
-    ProviderRegistry.layerEmpty,
+    options.providers === undefined
+      ? ProviderRegistry.layerEmpty
+      : Layer.succeed(ProviderRegistry.ProviderRegistry, {
+          getProviders: Effect.succeed(options.providers),
+          streamChanges: Stream.empty,
+        } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
     ProjectCloneTracker.layer.pipe(Layer.provide(layerSourceControlRepos)),
     layerProjects,
     layerSetupScripts,
@@ -400,6 +426,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
         layerProjections,
         IdAllocator.layer,
         ...(layerRuntimePolicy === undefined ? [] : [layerRuntimePolicy]),
+        ...(options.extraLaunchLayer === undefined ? [] : [options.extraLaunchLayer]),
       ).pipe(Layer.provideMerge(layerNode)),
     ),
   );
@@ -3164,5 +3191,279 @@ it.live(
             .pipe(Effect.ignore);
         }).pipe(Effect.provide(fixture.layer));
       }),
+    ),
+);
+
+it.live(
+  "authorizes multi-repository agent required tag skills using RepositoryIdentityResolver canonical keys",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-launch-multirepo-agent-" }),
+        );
+        const repoA = path.join(tmp, "repo-a");
+        const repoB = path.join(tmp, "repo-b");
+        yield* fs.makeDirectory(repoA, { recursive: true });
+        yield* fs.makeDirectory(repoB, { recursive: true });
+
+        const localEnvId = EnvironmentId.make("env-launch-multirepo");
+        const backendTagId = TagId.make("tag-canonical-backend");
+        const nowIso = IsoDateTime.make("2027-01-02T00:00:00.000Z");
+        const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: localEnvId };
+
+        const makeExtraLayer = (bindCanonicalRepo: boolean) =>
+          Layer.mergeAll(
+            Layer.succeed(ServerEnvironment.ServerEnvironment, {
+              getEnvironmentId: Effect.succeed(localEnvId),
+              getDescriptor: Effect.succeed({
+                environmentId: localEnvId,
+                label: "Local",
+                platform: { os: "darwin", arch: "arm64" },
+                serverVersion: "0.0.0",
+                capabilities: {},
+              }),
+            } as unknown as ServerEnvironment.ServerEnvironment["Service"]),
+            Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+              resolve: (workspaceRoot: string) =>
+                Effect.succeed(
+                  workspaceRoot === repoB
+                    ? {
+                        canonicalKey: "github.com/acme/repo-b",
+                        locator: {
+                          source: "git-remote" as const,
+                          remoteName: "origin",
+                          remoteUrl: "https://github.com/acme/repo-b.git",
+                        },
+                      }
+                    : null,
+                ),
+            }),
+            Layer.succeed(TagService.TagService, {
+              snapshot: Effect.succeed({
+                tags: [
+                  {
+                    id: backendTagId,
+                    name: TagName.make("backend"),
+                    normalizedName: "backend",
+                    color: "blue" as const,
+                    sortOrder: 0,
+                    pinnedAt: null,
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                    updatedByEnvironmentId: localEnvId,
+                    deletedAt: null,
+                    mergedIntoTagId: null,
+                  },
+                ],
+                repositoryTags: bindCanonicalRepo
+                  ? [
+                      {
+                        repositoryKey: TrimmedNonEmptyString.make("github.com/acme/repo-b"),
+                        tagId: backendTagId,
+                        updatedAt: nowIso,
+                        updatedByEnvironmentId: localEnvId,
+                        deletedAt: null,
+                      },
+                    ]
+                  : [],
+              }),
+            } as unknown as TagService.TagService["Service"]),
+            Layer.succeed(SkillManager.SkillManager, {
+              listSyncedState: Effect.succeed({
+                environmentId: localEnvId,
+                definitions: [
+                  {
+                    id: SkillId.make("skill-multirepo-tag"),
+                    createdAt: nowIso,
+                    createdByEnvironmentId: localEnvId,
+                    meta: {
+                      value: {
+                        name: "multirepo-tag-skill",
+                        description: "Canonical repo tag skill",
+                        source: {
+                          kind: "local" as const,
+                          sourceId: "local",
+                          locator: "/tmp/multirepo-tag-skill",
+                          requestedSkill: "multirepo-tag-skill",
+                        },
+                        policy: "manual" as const,
+                      },
+                      clock,
+                    },
+                    desiredRelease: {
+                      value: {
+                        digest: "d1",
+                        changeKind: "manual" as const,
+                        updatedByEnvironmentId: localEnvId,
+                      },
+                      clock,
+                    },
+                    propagation: {
+                      value: { mode: "local-only" as const, originEnvironmentId: localEnvId },
+                      clock,
+                    },
+                    scope: {
+                      value: {
+                        environments: { mode: "all" as const },
+                        tags: { mode: "selected" as const, ids: [backendTagId] },
+                      },
+                      clock,
+                    },
+                    deleted: { value: null, clock },
+                  },
+                ],
+                installations: [
+                  {
+                    skillId: SkillId.make("skill-multirepo-tag"),
+                    environmentId: localEnvId,
+                    installedDigest: "d1",
+                    actualDigest: "d1",
+                    availableUpstreamDigest: null,
+                    status: "installed" as const,
+                    failureReason: null,
+                    failureDetail: null,
+                    localVersions: ["d1"],
+                    cliExports: [],
+                    lastSyncedAt: nowIso,
+                  },
+                ],
+                releases: [
+                  {
+                    skillId: SkillId.make("skill-multirepo-tag"),
+                    digest: "d1",
+                    createdAt: nowIso,
+                    declaredName: "multirepo-tag-skill",
+                    description: "Canonical repo tag skill",
+                    capabilities: {
+                      hasScripts: false,
+                      hasReferences: false,
+                      hasHooks: false,
+                      disableModelInvocation: false,
+                      userInvocable: true,
+                      nativeFeaturesRequired: [],
+                    },
+                    fileCount: 1,
+                    totalBytes: 10,
+                  },
+                ],
+              }),
+            } as unknown as SkillManager.SkillManager["Service"]),
+          );
+
+        const multiRepoProjectOverrides: Partial<Project> = {
+          workspaceConfig: {
+            version: 1,
+            primaryRootId: WorkspaceRootId.make("root-a"),
+            roots: [
+              {
+                id: WorkspaceRootId.make("root-a"),
+                alias: TrimmedNonEmptyString.make("repo-a"),
+                sourcePath: TrimmedNonEmptyString.make(repoA),
+                description: "",
+                defaultSelected: true,
+                accessIntent: "write",
+              },
+              {
+                id: WorkspaceRootId.make("root-b"),
+                alias: TrimmedNonEmptyString.make("repo-b"),
+                sourcePath: TrimmedNonEmptyString.make(repoB),
+                description: "",
+                defaultSelected: true,
+                accessIntent: "write",
+              },
+            ],
+          },
+        };
+
+        const agentSnapshot = {
+          ref: { ownerEnvironmentId: localEnvId, agentId: AgentId.make("agent-multirepo") },
+          revision: "rev-multirepo",
+          name: "Multi-Repo Agent",
+          skills: {
+            mode: "allowlist" as const,
+            include: ["multirepo-tag-skill"],
+            required: ["multirepo-tag-skill"],
+          },
+        };
+
+        const providerStub = {
+          instanceId: modelSelection.instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [{ slug: modelSelection.model }],
+          skills: [],
+        } as unknown as import("@t3tools/contracts").ServerProvider;
+
+        // With canonical repo key binding: ThreadLaunchService resolves repo-b's canonical key -> skill authorized.
+        const boundFixture = makeLaunchFixture({
+          workspaceRoot: tmp,
+          projectOverrides: multiRepoProjectOverrides,
+          providers: [providerStub],
+          extraLaunchLayer: makeExtraLayer(true),
+        });
+        yield* Effect.gen(function* () {
+          const launch = yield* ThreadLaunch.ThreadLaunchService;
+          const result = yield* launch.launch({
+            commandId: CommandId.make("command:launch:multirepo-agent-ok"),
+            projectId,
+            title: "Multi-repo agent launch",
+            modelSelection,
+            agent: agentSnapshot,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: MessageId.make("message:launch:multirepo-agent-ok"),
+              text: "Check multi-repo tag skill",
+              attachments: [],
+            },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          assert.isString(result.threadId);
+        }).pipe(Effect.provide(boundFixture.layer));
+
+        // Without canonical repo key binding: launch fails with ThreadLaunchMissingRequiredToolsError.
+        const unboundFixture = makeLaunchFixture({
+          workspaceRoot: tmp,
+          projectOverrides: multiRepoProjectOverrides,
+          providers: [providerStub],
+          extraLaunchLayer: makeExtraLayer(false),
+        });
+        yield* Effect.gen(function* () {
+          const launch = yield* ThreadLaunch.ThreadLaunchService;
+          const exit = yield* Effect.exit(
+            launch.launch({
+              commandId: CommandId.make("command:launch:multirepo-agent-missing"),
+              projectId,
+              title: "Multi-repo agent launch missing tag",
+              modelSelection,
+              agent: agentSnapshot,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              workspaceStrategy: { type: "root" },
+              initialMessage: {
+                messageId: MessageId.make("message:launch:multirepo-agent-missing"),
+                text: "Should fail without canonical repo tag",
+                attachments: [],
+              },
+              createdBy: "user",
+              creationSource: "web",
+            }),
+          );
+          assert.isTrue(Exit.isFailure(exit));
+          if (Exit.isFailure(exit)) {
+            const detail = ThreadLaunch.failureDetail(
+              exit.cause.reasons.find((reason) => reason._tag === "Fail")?.error,
+            );
+            assert.include(detail, "multirepo-tag-skill");
+          }
+        }).pipe(Effect.provide(unboundFixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
     ),
 );

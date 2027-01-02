@@ -26,9 +26,11 @@ import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { expect, it, vi } from "vite-plus/test";
 
 import { makeServerConfig } from "../../../test/fakeEnvironment";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { buildDirectProviderQuotaState, useQuotaNowMs } from "./useDraftAgentRoute";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
+import { resolveAgentRoute } from "@t3tools/shared/agentRouting";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
 
@@ -968,4 +970,85 @@ it("retargets a scratch draft to an agent's connected machine even when load bal
       environmentSelection: "auto",
       loadBalancedEnvironmentId: b,
     });
+});
+
+it("re-evaluates exhausted agent model quota once resetsAt passes without a new provider push", async () => {
+  using _timers = fakeTimers();
+  const startMs = Date.parse("2027-01-02T10:00:00.000Z");
+  vi.setSystemTime(startMs);
+  const envId = EnvironmentId.make("env-quota-clock");
+  const instanceId = ProviderInstanceId.make("codex");
+  const provider = {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    availability: "available",
+    models: [
+      { slug: "model-primary", name: "Primary", isCustom: false, capabilities: {} },
+      { slug: "model-secondary", name: "Secondary", isCustom: false, capabilities: {} },
+    ],
+    usageLimits: {
+      checkedAt: "2027-01-02T10:00:00.000Z",
+      windows: [
+        {
+          id: "w-primary",
+          label: "model-primary",
+          modelIds: ["model-primary"],
+          usedPercent: 100,
+          resetsAt: "2027-01-02T10:05:00.000Z",
+        },
+      ],
+    },
+    skills: [],
+  } as unknown as ServerProvider;
+
+  function QuotaHarness() {
+    const nowMs = useQuotaNowMs({
+      providers: [provider],
+      usageLimitSources: [],
+      fallbackNowMs: startMs,
+    });
+    const quota = buildDirectProviderQuotaState({
+      provider,
+      usageLimitSources: [],
+      nowMs,
+    });
+    const route = resolveAgentRoute({
+      candidates: [
+        { environmentId: envId, instanceId, model: "model-primary", weight: 1 },
+        { environmentId: envId, instanceId, model: "model-secondary", weight: 1 },
+      ],
+      strategy: "failover",
+      environmentSelection: "manual",
+      lockedEnvironmentId: envId,
+      workspaceMode: "local",
+      currentEnvironmentId: envId,
+      environments: {
+        [envId]: {
+          online: true,
+          providers: {
+            [instanceId]: {
+              ready: true,
+              models: ["model-primary", "model-secondary"],
+              quotaStatus: quota.quotaStatus,
+              ...(quota.modelQuotaStatuses ? { modelQuotaStatuses: quota.modelQuotaStatuses } : {}),
+            },
+          },
+        },
+      },
+      nowMs,
+    });
+    return <div data-testid="selected-model">{route.selected?.model ?? "none"}</div>;
+  }
+
+  await using screen = await render(<QuotaHarness />);
+  expect(screen.getByTestId("selected-model").element().textContent).toBe("model-secondary");
+
+  await act(async () => {
+    vi.advanceTimersByTime(6 * 60_000);
+  });
+  expect(screen.getByTestId("selected-model").element().textContent).toBe("model-primary");
 });

@@ -10559,6 +10559,32 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 assert.deepEqual(lockProfileLocal, [
                   { modelSelection: { instanceId: codexInstanceId, model: "gpt-local-a" } },
                 ]);
+
+                // Without agentRef: explicit local lock with a remote-only model and remote profile
+                // must never fall through to cross-environment auto-routing.
+                const lockedRemoteModelExit = yield* Effect.exit(
+                  service.delegateTask(agentScope, {
+                    task: "Stay local even for remote-only model",
+                    profile: "remote-peer-profile",
+                    target: { environmentId: localEnvId, model: "gpt-remote" },
+                    isolation: "worktree",
+                    mode: "async",
+                  }),
+                );
+                assert.isTrue(Exit.isFailure(lockedRemoteModelExit));
+                assert.lengthOf(lockProfileRemote, 0);
+
+                // Without agentRef: explicitly naming the same remote environment as the profile
+                // (omitting model) preserves the profile's remote instance and model.
+                yield* service.delegateTask(agentScope, {
+                  task: "Use remote profile on matching explicit peer",
+                  profile: "remote-peer-profile",
+                  target: { environmentId: peerA },
+                  isolation: "worktree",
+                  mode: "async",
+                });
+                assert.lengthOf(lockProfileRemote, 1);
+                assert.equal(lockProfileRemote[0]?.envId, peerA);
               }),
           });
 

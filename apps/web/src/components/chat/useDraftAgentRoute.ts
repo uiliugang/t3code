@@ -23,8 +23,10 @@ import { virtualModelTargets } from "@t3tools/shared/virtualModels";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
+import { useState } from "react";
 
 import type { DraftSessionState } from "../../composerDraftStore";
+import { useNowAfter } from "../../hooks/useDeadline";
 import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import {
   buildAgentSnapshotFromAgent,
@@ -126,6 +128,69 @@ export interface DraftAgentRouteState {
   readonly resolvedEnvironmentId: EnvironmentId | null;
   readonly warningText: string | null;
   readonly blockedText: string | null;
+}
+
+function earliestActiveQuotaResetMs(input: {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly usageLimitSources: UsageLimitSourceSnapshots;
+  readonly nowMs: number;
+}): number | null {
+  let earliest: number | null = null;
+  const consider = (
+    resetsAt: string | null | undefined,
+    usedPercent: number | null | undefined,
+  ) => {
+    if ((usedPercent ?? 0) < 100 || !resetsAt) return;
+    const ms = Date.parse(resetsAt);
+    if (!Number.isFinite(ms) || ms <= input.nowMs) return;
+    if (earliest === null || ms < earliest) {
+      earliest = ms;
+    }
+  };
+  for (const provider of input.providers) {
+    if (provider.usageLimits?.unavailable?.reason === "unsupported") continue;
+    for (const window of provider.usageLimits?.windows ?? []) {
+      if (window.overageAllowed === true) continue;
+      consider(window.resetsAt, window.usedPercent);
+    }
+  }
+  for (const source of input.usageLimitSources) {
+    if (source.error) continue;
+    if (source.kind === "http") {
+      for (const account of source.quotaAccounts ?? []) {
+        for (const window of account.windows) {
+          consider(window.resetsAt, window.usedPercent);
+        }
+      }
+    } else if (source.kind === "cliproxy") {
+      for (const account of source.accounts) {
+        if (account.usageLimits?.unavailable?.reason === "unsupported") continue;
+        for (const window of account.usageLimits?.windows ?? []) {
+          if (window.overageAllowed === true) continue;
+          consider(window.resetsAt, window.usedPercent);
+        }
+      }
+    }
+  }
+  return earliest;
+}
+
+export function useQuotaNowMs(input: {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly usageLimitSources: UsageLimitSourceSnapshots;
+  readonly fallbackNowMs: number;
+}): number {
+  const [latestMs, setLatestMs] = useState(input.fallbackNowMs);
+  const floorMs = Math.max(input.fallbackNowMs, latestMs);
+  const nextResetMs = earliestActiveQuotaResetMs({
+    providers: input.providers,
+    usageLimitSources: input.usageLimitSources,
+    nowMs: floorMs,
+  });
+  const afterResetMs = useNowAfter(nextResetMs);
+  const nowMs = Math.max(floorMs, afterResetMs);
+  if (nowMs !== latestMs) setLatestMs(nowMs);
+  return nowMs;
 }
 
 export function buildDirectProviderQuotaState(input: {
@@ -253,6 +318,39 @@ export function useDraftAgentRoute(input: {
     MANAGED_SKILL_ENTRIES_ATOM(agentEntry !== null ? candidateEnvIds.join("\n") : ""),
   );
 
+  const allDirectProviders: ServerProvider[] = [];
+  const allUsageLimitSources: Array<UsageLimitSourceSnapshots[number]> = [];
+  let latestQuotaSnapshotMs = loadState.nowMs;
+  for (const candidateEnvId of candidateEnvIds) {
+    const connectedEnv = environments.find((env) => env.environmentId === candidateEnvId);
+    const directProviders = providersByEnv.get(candidateEnvId);
+    if (directProviders) {
+      for (const provider of directProviders) {
+        allDirectProviders.push(provider);
+        const checkedAt = provider.usageLimits?.checkedAt;
+        if (checkedAt) {
+          const parsed = Date.parse(checkedAt);
+          if (Number.isFinite(parsed) && parsed > latestQuotaSnapshotMs) {
+            latestQuotaSnapshotMs = parsed;
+          }
+        }
+      }
+    }
+    const sources = connectedEnv?.serverConfig?.usageLimitSources ?? [];
+    for (const source of sources) {
+      allUsageLimitSources.push(source);
+      const parsed = Date.parse(source.checkedAt);
+      if (Number.isFinite(parsed) && parsed > latestQuotaSnapshotMs) {
+        latestQuotaSnapshotMs = parsed;
+      }
+    }
+  }
+  const quotaNowMs = useQuotaNowMs({
+    providers: allDirectProviders,
+    usageLimitSources: allUsageLimitSources,
+    fallbackNowMs: latestQuotaSnapshotMs,
+  });
+
   let route: ResolveAgentRouteResult | null = null;
   if (draftThread && agentEntry && strategy !== null) {
     const logicalByEnv = new Map(
@@ -268,27 +366,21 @@ export function useDraftAgentRoute(input: {
       const matchedProject = logicalByEnv.get(candidateEnvId);
       const projectMatched = activeProject ? matchedProject !== undefined : undefined;
       const providers: Record<string, AgentRouteProviderState> = {};
+      const isCurrentEnvironment = candidateEnvId === environmentId;
+      const envSettings = connectedEnv?.serverConfig?.settings;
+      const resolvedProject = envSettings
+        ? resolveProjectSettings(envSettings, matchedProject?.projectId ?? null).settings
+        : null;
+      const disabledManagedSkillIdSet = new Set<string>(
+        resolvedProject?.disabledManagedSkillIds ?? [],
+      );
+      const managedEntries = managedSkillEntriesMap.get(candidateEnvId) ?? [];
+      const enabledManagedNames = managedEntries.flatMap((entry) =>
+        disabledManagedSkillIdSet.has(entry.skillId) ? [] : entry.names,
+      );
 
       const directProviders = providersByEnv.get(candidateEnvId);
       const usageLimitSources = connectedEnv?.serverConfig?.usageLimitSources ?? [];
-      let quotaNowMs = loadState.nowMs;
-      if (directProviders) {
-        for (const provider of directProviders) {
-          const checkedAt = provider.usageLimits?.checkedAt;
-          if (checkedAt) {
-            const parsed = Date.parse(checkedAt);
-            if (Number.isFinite(parsed) && parsed > quotaNowMs) {
-              quotaNowMs = parsed;
-            }
-          }
-        }
-      }
-      for (const source of usageLimitSources) {
-        const parsed = Date.parse(source.checkedAt);
-        if (Number.isFinite(parsed) && parsed > quotaNowMs) {
-          quotaNowMs = parsed;
-        }
-      }
       if (directProviders) {
         for (const provider of directProviders) {
           const settings = connectedEnv?.serverConfig?.settings;
@@ -311,11 +403,29 @@ export function useDraftAgentRoute(input: {
             usageLimitSources,
             nowMs: quotaNowMs,
           });
+          // Only current-environment providers have full workspace/tag skill context; remote
+          // direct environments defer required-skill checks to target launch.
+          const providerSkills = isCurrentEnvironment
+            ? [
+                ...new Set([
+                  ...(
+                    provider.workspaceSnapshots?.find(
+                      (snapshot) => snapshot.cwd === activeProject?.workspaceRoot,
+                    )?.skills ?? provider.skills
+                  )
+                    .filter((skill) => skill.enabled !== false)
+                    .map((skill) => skill.name),
+                  ...enabledManagedNames,
+                  ...(activeManagedSkillNames ?? []),
+                ]),
+              ]
+            : undefined;
           providers[provider.instanceId] = {
             ready,
             models: provider.models.map((model) => model.slug),
             quotaStatus: quota.quotaStatus,
             ...(quota.modelQuotaStatuses ? { modelQuotaStatuses: quota.modelQuotaStatuses } : {}),
+            ...(providerSkills !== undefined ? { availableSkills: providerSkills } : {}),
           };
         }
       } else if (peerEnv) {
@@ -336,31 +446,26 @@ export function useDraftAgentRoute(input: {
       }
 
       const load = loadMap.get(candidateEnvId);
-      const envSettings = connectedEnv?.serverConfig?.settings;
-      const resolvedProject = envSettings
-        ? resolveProjectSettings(envSettings, matchedProject?.projectId ?? null).settings
-        : null;
-      const disabledManagedSkillIdSet = new Set<string>(
-        resolvedProject?.disabledManagedSkillIds ?? [],
-      );
-      const managedEntries = managedSkillEntriesMap.get(candidateEnvId) ?? [];
-      const enabledManagedNames = managedEntries.flatMap((entry) =>
-        disabledManagedSkillIdSet.has(entry.skillId) ? [] : entry.names,
-      );
-      // Peer catalog lacks target project/tag/workspace context, so leave non-direct peer skills unknown.
-      const availableSkills = directProviders
-        ? [
-            ...new Set([
-              ...directProviders.flatMap((provider) =>
-                provider.skills
-                  .filter((skill) => skill.enabled !== false)
-                  .map((skill) => skill.name),
-              ),
-              ...enabledManagedNames,
-              ...(candidateEnvId === environmentId ? (activeManagedSkillNames ?? []) : []),
-            ]),
-          ]
-        : undefined;
+      // Remote direct and peer environments lack full target project/tag skill context, so
+      // keep their availableSkills unknown and defer authoritative checks to target launch.
+      const availableSkills =
+        directProviders && isCurrentEnvironment
+          ? [
+              ...new Set([
+                ...directProviders.flatMap((provider) =>
+                  (
+                    provider.workspaceSnapshots?.find(
+                      (snapshot) => snapshot.cwd === activeProject?.workspaceRoot,
+                    )?.skills ?? provider.skills
+                  )
+                    .filter((skill) => skill.enabled !== false)
+                    .map((skill) => skill.name),
+                ),
+                ...enabledManagedNames,
+                ...(activeManagedSkillNames ?? []),
+              ]),
+            ]
+          : undefined;
       const availableMcpServers = resolvedProject
         ? Object.entries(resolvedProject.mcpServers)
             .filter(([, server]) => server.enabled)
@@ -415,7 +520,7 @@ export function useDraftAgentRoute(input: {
       skillsScope: agentEntry.agent.skills,
       mcpScope: agentEntry.agent.mcp,
       selectionCursor: hashDraftCursor(draftId),
-      nowMs: loadState.nowMs,
+      nowMs: quotaNowMs,
     });
   }
 

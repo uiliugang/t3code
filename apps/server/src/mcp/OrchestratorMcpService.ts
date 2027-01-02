@@ -5255,10 +5255,16 @@ const make = Effect.gen(function* () {
                   parent.thread.modelSelection.instanceId,
                   input.profile,
                 );
-          const guardProfileRemoteEnvironmentId =
-            guardProfileMatch === undefined || requestedEnvId !== undefined
+          const rawGuardProfileRemoteEnvId =
+            guardProfileMatch === undefined
               ? undefined
               : PeerForwarding.remoteTarget(callerScope, guardProfileMatch.environmentId);
+          const guardProfileRemoteEnvironmentId =
+            requestedEnvId === undefined ||
+            (rawGuardProfileRemoteEnvId !== undefined &&
+              explicitTargetEnvId === rawGuardProfileRemoteEnvId)
+              ? rawGuardProfileRemoteEnvId
+              : undefined;
           const parentProject = yield* projects.getById(parent.thread.projectId).pipe(
             Effect.map(Option.getOrUndefined),
             Effect.orElseSucceed(() => undefined),
@@ -5283,6 +5289,7 @@ const make = Effect.gen(function* () {
                 ));
           const mayAutoRouteRemote =
             pinnedDecision === undefined &&
+            requestedEnvId === undefined &&
             requestedModelForGuard !== undefined &&
             hasCandidatePeers;
           if (
@@ -5586,9 +5593,13 @@ const make = Effect.gen(function* () {
                 callerScope,
                 matched.environmentId,
               );
-              // Never let a profile override an explicit caller environmentId or a chosen Agent route.
+              const matchesProfileRemoteEnvironment =
+                rawProfileRemoteEnvironmentId !== undefined &&
+                explicitTargetEnvId === rawProfileRemoteEnvironmentId;
+              // Never let a profile override a different explicit caller environmentId or a chosen Agent route.
               const allowProfileRemoteEnvironment =
-                requestedEnvId === undefined && agentRoutedEnvironmentId === undefined;
+                agentRoutedEnvironmentId === undefined &&
+                (requestedEnvId === undefined || matchesProfileRemoteEnvironment);
               profileRemoteEnvironmentId = allowProfileRemoteEnvironment
                 ? rawProfileRemoteEnvironmentId
                 : undefined;
@@ -6070,6 +6081,7 @@ const make = Effect.gen(function* () {
           } else if (
             !isRetryOfLocalDelegation &&
             pinnedDecision === undefined &&
+            requestedEnvId === undefined &&
             input.agentRef === undefined &&
             input.target?.model !== undefined
           ) {

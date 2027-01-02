@@ -72,6 +72,7 @@ import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -475,6 +476,9 @@ const make = Effect.gen(function* () {
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const skillManager = yield* Effect.serviceOption(SkillManager.SkillManager);
   const tagService = yield* Effect.serviceOption(TagService.TagService);
+  const repositoryIdentityResolver = yield* Effect.serviceOption(
+    RepositoryIdentityResolver.RepositoryIdentityResolver,
+  );
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -2305,6 +2309,9 @@ const make = Effect.gen(function* () {
                 isScratch: yield* managedFolders
                   .isScratchProject(input.projectId)
                   .pipe(Effect.orElseSucceed(() => false)),
+                resolveRepositoryIdentity: Option.isSome(repositoryIdentityResolver)
+                  ? (workspaceRoot) => repositoryIdentityResolver.value.resolve(workspaceRoot)
+                  : undefined,
               })).activeTagIds
             : undefined;
         const selfInvocation = yield* resolveOptionalSelfInvocation;
