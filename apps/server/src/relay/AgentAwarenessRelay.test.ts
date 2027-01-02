@@ -4730,4 +4730,260 @@ describe("phone alert hold", () => {
         assert.equal(completedBefore(), 0);
       }),
   );
+
+  it.effect(
+    "uses thread.updatedAt for a cross-run background completion so a visit before delivery does not suppress it",
+    () =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk();
+        const run1At = yield* DateTime.now;
+        yield* desk.show(finished("run-1", run1At));
+        yield* desk.pass("30 seconds");
+
+        const run2CompletedAt = yield* DateTime.now;
+        yield* desk.show(finished("run-2", run2CompletedAt, inBackground));
+        yield* desk.pass("2 seconds");
+
+        const visitedAt = yield* DateTime.now;
+        yield* desk.show(
+          finished("run-2", run2CompletedAt, {
+            ...inBackground,
+            updatedAt: visitedAt,
+            lastVisitedAt: visitedAt,
+          }),
+        );
+        yield* desk.pass("2 seconds");
+
+        const deliveredAt = yield* DateTime.now;
+        yield* desk.show(
+          finished("run-2", run2CompletedAt, {
+            updatedAt: deliveredAt,
+            lastVisitedAt: visitedAt,
+          }),
+        );
+        yield* desk.pass("5 seconds");
+        yield* desk.pass("2 minutes");
+
+        assert.deepEqual(desk.phases(), ["running", "completed"]);
+      }),
+  );
+
+  it.effect.each([
+    { phase: "waiting_for_approval" as const },
+    { phase: "waiting_for_input" as const },
+  ])("preserves earliest unread dueMs across restart while $phase", ({ phase }) =>
+    Effect.gen(function* () {
+      const sharedSecrets = yield* makeSharedSecrets();
+      let run1At = yield* DateTime.now;
+      const waitingShell = () =>
+        shell({
+          latestRunId: RunId.make("run-2"),
+          title: "Needs user",
+          pendingRuntimeRequest:
+            phase === "waiting_for_approval"
+              ? {
+                  id: RuntimeRequestId.make("req-approval"),
+                  kind: "command",
+                  createdAt: run1At,
+                }
+              : {
+                  id: RuntimeRequestId.make("req-input"),
+                  kind: "user_input",
+                  createdAt: run1At,
+                },
+        });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* atDesk({ sharedSecrets });
+          run1At = yield* DateTime.now;
+          yield* before.show(finished("run-1", run1At));
+          yield* before.pass("30 seconds");
+          yield* before.show(waitingShell());
+          assert.deepEqual(before.phases(), ["running", phase]);
+        }),
+      );
+
+      const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([
+        computer(yield* DateTime.now),
+      ]);
+      const after = yield* makeTestRelay({
+        sharedSecrets,
+        holdPhoneAlerts: true,
+        leases,
+        catchUpThreads: [waitingShell()],
+      });
+      yield* Ref.set(after.currentShell, waitingShell());
+      yield* after.relay.start();
+      yield* TestClock.adjust("10 seconds");
+      yield* after.relay.drain;
+
+      // T+40s: run-2 completes unread; must alert at T+120s (run-1's deadline), not T+160s.
+      const run2At = yield* DateTime.now;
+      yield* Ref.set(after.currentShell, finished("run-2", run2At, { title: "Needs user" }));
+      yield* after.relay.publishThread(THREAD_ID);
+
+      yield* TestClock.adjust("79 seconds");
+      yield* after.relay.drain;
+      assert.deepEqual(
+        after.publications.map((publication) => publication.state?.phase ?? null),
+        [phase],
+      );
+      yield* TestClock.adjust("1 second");
+      yield* after.relay.drain;
+      assert.deepEqual(
+        after.publications.map((publication) => publication.state?.phase ?? null),
+        [phase, "completed"],
+      );
+      assert.equal(
+        after.publications[1]?.state?.updatedAt,
+        DateTime.formatIso(DateTime.add(run1At, { minutes: 2 })),
+      );
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "ordinary run-2 visited and renamed",
+      settled: false,
+      visitOffsetMs: 2_000,
+      renameOffsetMs: 4_000,
+      startDelayMs: 22_000,
+      expected: [null] as ReadonlyArray<string | null>,
+    },
+    {
+      name: "ordinary run-2 older than 5 minutes and renamed",
+      settled: false,
+      visitOffsetMs: null,
+      renameOffsetMs: 305_000,
+      startDelayMs: 312_000,
+      expected: [null] as ReadonlyArray<string | null>,
+    },
+    {
+      name: "unread non-quiet settled run-2",
+      settled: true,
+      visitOffsetMs: null,
+      renameOffsetMs: 0,
+      startDelayMs: 12_000,
+      expected: ["completed", null] as ReadonlyArray<string | null>,
+    },
+  ])(
+    "retains unconfirmed run-1 marker across restart for $name",
+    ({ settled, visitOffsetMs, renameOffsetMs, startDelayMs, expected }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("2 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        yield* TestClock.adjust("8 seconds");
+        const run2At = yield* DateTime.now;
+        yield* TestClock.adjust(Duration.millis(startDelayMs));
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", run2At, {
+            title: renameOffsetMs > 0 ? "Renamed" : "Second",
+            updatedAt: DateTime.add(run2At, { milliseconds: renameOffsetMs }),
+            lastVisitedAt:
+              visitOffsetMs === null ? null : DateTime.add(run2At, { milliseconds: visitOffsetMs }),
+            ...(settled ? { settledOverride: "settled" as const } : {}),
+          }),
+        );
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          expected,
+        );
+      }),
+  );
+
+  it.effect.each([
+    { name: "during confirmation window at T+61s", arriveAfter: "1 second" as const },
+    { name: "during hold window at T+66s", arriveAfter: "6 seconds" as const },
+  ])(
+    "invalidates inherited dueMs when a delayed read receipt for run-1 arrives $name",
+    ({ arriveAfter }) =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk();
+        const run1At = yield* DateTime.now;
+        yield* desk.show(finished("run-1", run1At));
+        yield* desk.pass("59900 millis");
+        const visitedAt = yield* DateTime.now;
+        yield* desk.pass("100 millis");
+
+        const run2At = yield* DateTime.now;
+        yield* desk.show(finished("run-2", run2At, { title: "Second" }));
+        yield* desk.pass(arriveAfter);
+
+        yield* Ref.set(
+          desk.currentShell,
+          finished("run-2", run2At, { title: "Second", lastVisitedAt: visitedAt }),
+        );
+        yield* desk.send(visit(visitedAt));
+
+        // Must NOT alert at T+120s (run-1's invalidated deadline); must alert at T+180s (run-2's deadline).
+        const remainingTo179s =
+          arriveAfter === "1 second" ? ("118 seconds" as const) : ("113 seconds" as const);
+        yield* desk.pass(remainingTo179s);
+        assert.deepEqual(desk.phases(), ["running"]);
+
+        yield* desk.pass("1 second");
+        assert.deepEqual(desk.phases(), ["running", "completed"]);
+        assert.equal(
+          desk.publications[1]?.state?.updatedAt,
+          DateTime.formatIso(DateTime.add(run2At, { minutes: 2 })),
+        );
+      }),
+  );
+
+  it.effect(
+    "alerts a non-quiet run-3 that transitions directly from running to settled after reading run-1",
+    () =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk();
+        const run1At = yield* DateTime.now;
+        yield* desk.show(finished("run-1", run1At));
+        yield* desk.pass("60 seconds");
+
+        const run2At = yield* DateTime.now;
+        yield* desk.show(finished("run-2", run2At, { title: "Second" }));
+        yield* desk.pass("1 second");
+
+        const visitedAt = yield* DateTime.now;
+        yield* desk.show(
+          shell({ latestRunId: RunId.make("run-3"), title: "Third", lastVisitedAt: visitedAt }),
+        );
+        yield* desk.pass("2 seconds");
+
+        const run3At = yield* DateTime.now;
+        yield* desk.show(
+          finished("run-3", run3At, {
+            title: "Third",
+            updatedAt: run3At,
+            lastVisitedAt: visitedAt,
+            settledOverride: "settled",
+          }),
+        );
+
+        yield* desk.pass("119 seconds");
+        assert.deepEqual(desk.phases(), ["running", "running"]);
+        yield* desk.pass("1 second");
+        assert.deepEqual(desk.phases(), ["running", "running", "completed"]);
+        yield* desk.pass("5 seconds");
+        assert.deepEqual(desk.phases(), ["running", "running", "completed", null]);
+      }),
+  );
 });
