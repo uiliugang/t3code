@@ -5157,6 +5157,17 @@ describe("BotSweeper", () => {
           replyLanguage: "en",
         });
         assert.include(englishCharter, "in English");
+        assert.notInclude(englishCharter, "Worktree reuse & read-only patrols");
+
+        const reuseCharter = buildBotAgentsMd({
+          botName: "Bot",
+          globalSupervision: true,
+          autoRemediate: true,
+          customInstructions: "",
+          worktreeReuse: true,
+        });
+        assert.include(reuseCharter, "Worktree reuse & read-only patrols");
+        assert.include(reuseCharter, 'role: "research"');
       }),
   );
 

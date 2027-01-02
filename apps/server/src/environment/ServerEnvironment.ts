@@ -270,6 +270,7 @@ export const make = Effect.gen(function* () {
       subagentSettledWorktreeCleanup: true,
       worktreesDirectory: true,
       fastWorktreeCheckout: true,
+      botWorktreeReuse: true,
       createWorktreeAhead: true,
       ...(hostPlatform === "darwin" ? { spotlightExclusion: true } : {}),
       threadAutoSettlementScope: true,

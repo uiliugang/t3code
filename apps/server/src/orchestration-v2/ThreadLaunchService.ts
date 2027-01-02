@@ -1,6 +1,7 @@
 import { VerificationDispatchRun } from "./managedExecutionThread.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
+import * as WorktreeReuseService from "../workspace/WorktreeReuseService.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -36,6 +37,7 @@ import {
   type ScheduledTaskId,
   TaskFolderError,
   ThreadId,
+  isBotLaneThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -184,6 +186,8 @@ export interface ThreadLaunchInput {
   /** The workflow run this thread is an agent step of. */
   readonly verificationRun?: VerificationThreadOrigin;
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
+  /** Trusted server-side automation origin eligible for experimental idle worktree reuse. */
+  readonly worktreeReuseOrigin?: WorktreeReuseService.WorktreeReuseOrigin | undefined;
 }
 
 type PreparationInput = Pick<
@@ -196,6 +200,7 @@ type PreparationInput = Pick<
   | "linkOrigin"
   | "projectCheckStartedAt"
   | "verificationRun"
+  | "worktreeReuseOrigin"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
@@ -206,6 +211,7 @@ export interface ThreadLaunchPreparationInput {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly runId: RunId;
+  readonly worktreeReuseOrigin?: WorktreeReuseService.WorktreeReuseOrigin | undefined;
 }
 
 export interface ThreadLaunchResult {
@@ -433,6 +439,7 @@ const make = Effect.gen(function* () {
   const workspaceProvisioner = yield* Effect.serviceOption(
     WorkspaceProvisioner.WorkspaceProvisioner,
   );
+  const worktreeReuse = yield* Effect.serviceOption(WorktreeReuseService.WorktreeReuseService);
   const sql = yield* SqlClient.SqlClient;
   const loadComparison = yield* makeComparisonLoader;
   const platform = yield* HostProcess.Platform;
@@ -1067,6 +1074,12 @@ const make = Effect.gen(function* () {
             ...(carrySourceThread === null
               ? {}
               : { carrySourceWorktreePath: carrySourceThread.worktreePath }),
+            ...(!input.verificationRun && input.worktreeReuseOrigin !== undefined
+              ? { worktreeReuseOrigin: input.worktreeReuseOrigin }
+              : {}),
+            ...(input.initialMessage?.scheduledTaskId === undefined
+              ? {}
+              : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
           })
           .pipe(
             Effect.mapError(mapError(input, "provision-worktree", threadId)),
@@ -1566,89 +1579,119 @@ const make = Effect.gen(function* () {
               ok ? undefined : (detail ?? "submodule checkout failed"),
             ),
         };
+        let reusedIdleWorktree = false;
+        const reusedAcquisition =
+          taskPlan === null &&
+          !pins &&
+          !carryChanges &&
+          input.verificationRun === undefined &&
+          projectIsRepository &&
+          input.worktreeReuseOrigin !== undefined &&
+          Option.isSome(worktreeReuse)
+            ? yield* worktreeReuse.value.tryAcquire({
+                targetThreadId: threadId,
+                projectId: input.projectId,
+                repositoryCwd: project.workspaceRoot,
+                targetBaseRef: startRef,
+                baseRefName,
+                newBranch: branch!,
+                targetPath: null,
+                origin: input.worktreeReuseOrigin,
+                ...(input.initialMessage?.scheduledTaskId === undefined
+                  ? {}
+                  : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+              })
+            : null;
+        if (reusedAcquisition !== null) {
+          reusedIdleWorktree = true;
+          createdWorktreePath = reusedAcquisition.worktreePath;
+          createdBranch = reusedAcquisition.branch;
+        }
         const worktree =
-          taskPlan === null
-            ? (yield* git
-                .createWorktree(
-                  {
-                    cwd: project.workspaceRoot,
-                    refName: startRef,
-                    newRefName: branch!,
-                    baseRefName,
-                    path: null,
-                  },
-                  {
-                    projectId: input.projectId,
+          reusedAcquisition !== null
+            ? { path: reusedAcquisition.worktreePath, refName: reusedAcquisition.branch }
+            : taskPlan === null
+              ? (yield* git
+                  .createWorktree(
+                    {
+                      cwd: project.workspaceRoot,
+                      refName: startRef,
+                      newRefName: branch!,
+                      baseRefName,
+                      path: null,
+                    },
+                    {
+                      projectId: input.projectId,
+                      ...(carrySourceCwd === null ? {} : { carryChangesFromCwd: carrySourceCwd }),
+                      ...(mainBranchBaseline || (missingCarrySource && inheritedSourceBase)
+                        ? { inheritedSourceBase: true }
+                        : {}),
+                      ...(childWorktree ? { childWorktree: true } : {}),
+                      progress,
+                      preparedCheckout,
+                    },
+                  )
+                  .pipe(
+                    Effect.catchIf(
+                      (error) => error.reason === "ref_not_found",
+                      (cause) =>
+                        Effect.fail(
+                          new ThreadLaunchBaseRefError({
+                            projectId: project.id,
+                            projectTitle: project.title,
+                            workspaceRoot: project.workspaceRoot,
+                            baseRef: requestedBaseRef,
+                            cause,
+                          }),
+                        ),
+                    ),
+                    Effect.mapError(mapError(input, "provision-worktree", threadId)),
+                  )).worktree
+              : yield* taskFolders
+                  .create({
+                    plan: pins ? { ...taskPlan, optionalRepositories: [] } : taskPlan,
+                    ...(pins ? { pinnedCommits: pins, mainBranchBaseline } : {}),
+                    branch: branch!,
+                    ...(rawCarrySourceCwd === null ? {} : { carrySourcePath: rawCarrySourceCwd }),
                     ...(carrySourceCwd === null ? {} : { carryChangesFromCwd: carrySourceCwd }),
+                    ...(carryChanges && carrySourceThread?.branch != null
+                      ? { inheritedSourceBranch: carrySourceThread.branch }
+                      : {}),
                     ...(mainBranchBaseline || (missingCarrySource && inheritedSourceBase)
-                      ? { inheritedSourceBase: true }
+                      ? { inheritedProjectBase: true }
                       : {}),
                     ...(childWorktree ? { childWorktree: true } : {}),
-                    progress,
-                    preparedCheckout,
-                  },
-                )
-                .pipe(
-                  Effect.catchIf(
-                    (error) => error.reason === "ref_not_found",
-                    (cause) =>
-                      Effect.fail(
-                        new ThreadLaunchBaseRefError({
-                          projectId: project.id,
-                          projectTitle: project.title,
-                          workspaceRoot: project.workspaceRoot,
-                          baseRef: requestedBaseRef,
-                          cause,
-                        }),
-                      ),
-                  ),
-                  Effect.mapError(mapError(input, "provision-worktree", threadId)),
-                )).worktree
-            : yield* taskFolders
-                .create({
-                  plan: pins ? { ...taskPlan, optionalRepositories: [] } : taskPlan,
-                  ...(pins ? { pinnedCommits: pins, mainBranchBaseline } : {}),
-                  branch: branch!,
-                  ...(rawCarrySourceCwd === null ? {} : { carrySourcePath: rawCarrySourceCwd }),
-                  ...(carrySourceCwd === null ? {} : { carryChangesFromCwd: carrySourceCwd }),
-                  ...(carryChanges && carrySourceThread?.branch != null
-                    ? { inheritedSourceBranch: carrySourceThread.branch }
-                    : {}),
-                  ...(mainBranchBaseline || (missingCarrySource && inheritedSourceBase)
-                    ? { inheritedProjectBase: true }
-                    : {}),
-                  ...(childWorktree ? { childWorktree: true } : {}),
-                  projectStart: { refName: startRef, baseRefName },
-                  baseBranch: carryChanges ? baseRefName : input.workspaceStrategy.baseRef,
-                  startFromOrigin: carryChanges
-                    ? false
-                    : (input.workspaceStrategy.startFromOrigin ??
-                      settings.newWorktreesStartFromOrigin),
-                  projectCommands: projectCommandsNow,
-                  projectProgress: progress,
-                  onClaimed: (taskFolder, claimedBranch) =>
-                    Effect.sync(() => {
-                      createdTaskFolder = taskFolder.root;
-                      createdWorktreePath = taskFolder.projectPath;
-                      createdBranch = claimedBranch;
+                    projectStart: { refName: startRef, baseRefName },
+                    baseBranch: carryChanges ? baseRefName : input.workspaceStrategy.baseRef,
+                    startFromOrigin: carryChanges
+                      ? false
+                      : (input.workspaceStrategy.startFromOrigin ??
+                        settings.newWorktreesStartFromOrigin),
+                    projectCommands: projectCommandsNow,
+                    projectProgress: progress,
+                    onClaimed: (taskFolder, claimedBranch) =>
+                      Effect.sync(() => {
+                        createdTaskFolder = taskFolder.root;
+                        createdWorktreePath = taskFolder.projectPath;
+                        createdBranch = claimedBranch;
+                      }),
+                    onRepository: ({ name, done, total }) =>
+                      setupTracker.stage(threadId, "checkout", {
+                        detail: `${name} (${done} of ${total})`,
+                      }),
+                  })
+                  .pipe(
+                    Effect.map((created) => {
+                      leftOutDetail = TaskFolders.leftOutRepositoriesDetail(
+                        created.skippedRepositories,
+                      );
+                      return {
+                        path: created.taskFolder.projectPath,
+                        refName: created.branch,
+                      };
                     }),
-                  onRepository: ({ name, done, total }) =>
-                    setupTracker.stage(threadId, "checkout", {
-                      detail: `${name} (${done} of ${total})`,
-                    }),
-                })
-                .pipe(
-                  Effect.map((created) => {
-                    leftOutDetail = TaskFolders.leftOutRepositoriesDetail(
-                      created.skippedRepositories,
-                    );
-                    return {
-                      path: created.taskFolder.projectPath,
-                      refName: created.branch,
-                    };
-                  }),
-                  Effect.mapError(mapError(input, "provision-worktree", threadId)),
-                );
+                    Effect.mapError(mapError(input, "provision-worktree", threadId)),
+                  );
         yield* Scope.close(checkoutScope, Exit.void);
         worktreePath = worktree.path;
         branch = worktree.refName;
@@ -1665,8 +1708,23 @@ const make = Effect.gen(function* () {
           ),
         }));
         yield* leftOutDetail === undefined
-          ? setupTracker.stageStatus(threadId, "checkout", "done")
+          ? setupTracker.stageStatus(
+              threadId,
+              "checkout",
+              "done",
+              reusedIdleWorktree ? WorktreeReuseService.WORKTREE_REUSED_CHECKOUT_DETAIL : undefined,
+            )
           : setupTracker.stageStatus(threadId, "checkout", "warning", leftOutDetail);
+        if (input.worktreeReuseOrigin !== undefined && Option.isSome(worktreeReuse)) {
+          yield* worktreeReuse.value.recordOrigin({
+            threadId,
+            origin: input.worktreeReuseOrigin,
+            projectId: input.projectId,
+            ...(input.initialMessage?.scheduledTaskId === undefined
+              ? {}
+              : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+          });
+        }
       }
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
@@ -2737,6 +2795,30 @@ const make = Effect.gen(function* () {
             reusedWorktree: { baseRef: workspacePreparation.baseRef },
           }
         : null;
+    let resolvedReuseOrigin = input.worktreeReuseOrigin;
+    if (resolvedReuseOrigin === undefined && Option.isSome(worktreeReuse)) {
+      const storedOrigin = yield* worktreeReuse.value.getOrigin(input.threadId);
+      if (storedOrigin !== null) {
+        resolvedReuseOrigin = storedOrigin.origin;
+      }
+    }
+    if (resolvedReuseOrigin === undefined) {
+      const parentThreadId = thread.lineage.parentThreadId;
+      if (message?.scheduledTaskId !== undefined) {
+        resolvedReuseOrigin = "scheduled-task";
+      } else if (parentThreadId !== null) {
+        const currentSettings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (
+          (currentSettings?.botThreadId != null &&
+            parentThreadId === currentSettings.botThreadId) ||
+          isBotLaneThreadId(parentThreadId)
+        ) {
+          resolvedReuseOrigin = "bot-delegation";
+        }
+      }
+    }
     return yield* schedulePreparation(
       {
         commandId: input.commandId,
@@ -2745,6 +2827,7 @@ const make = Effect.gen(function* () {
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
+        ...(resolvedReuseOrigin === undefined ? {} : { worktreeReuseOrigin: resolvedReuseOrigin }),
         ...(message === undefined
           ? {}
           : {

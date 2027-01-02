@@ -14509,5 +14509,8 @@
   "31f96e8cb5535c47": "Use active login",
   "c1645a1ac3027f29": [["cli"], " reports this login as invalid."],
   "bce7d6e2ac5dab6e": "Version control",
-  "3273d954445bbc67": "Could not scan the server environment"
+  "3273d954445bbc67": "Could not scan the server environment",
+  "944f307836edfec5": "Reused idle worktree",
+  "8c74822f138a4da2": "Reuse idle worktrees for Bot (experimental)",
+  "d2374ee043e44baa": "Prefer reusing clean, settled automation worktrees from the same repository for Bot and scheduled tasks instead of creating new ones."
 }

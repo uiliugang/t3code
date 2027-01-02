@@ -1295,6 +1295,8 @@ const make = Effect.gen(function* () {
           AND worktree_path NOT IN live_paths
         EXCEPT SELECT json_extract(r.value, '$.path') FROM workspace_preparations p, json_each(p.payload_json, '$.resources') r
         WHERE json_extract(r.value, '$.ready') IS NOT 1 OR p.thread_id IN busy
+        EXCEPT SELECT source_path FROM worktree_reuse_transfers
+        EXCEPT SELECT target_path FROM worktree_reuse_transfers
         EXCEPT SELECT worktree_path FROM thread_rows
           WHERE thread_id IN busy AND worktree_path IS NOT NULL
       ), live_revisions(revision_id) AS (
@@ -1318,6 +1320,8 @@ const make = Effect.gen(function* () {
             WHERE t.thread_id = p.thread_id
               AND (t.is_deleted = 1 OR t.has_workspace = 1)
           )
+        UNION SELECT source_path, 1 FROM worktree_reuse_transfers
+        UNION SELECT target_path, 1 FROM worktree_reuse_transfers
         UNION SELECT path, 0 FROM removed
       )
       SELECT path AS "worktreePath",

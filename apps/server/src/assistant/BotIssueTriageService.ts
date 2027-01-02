@@ -1954,6 +1954,7 @@ const make = Effect.gen(function* () {
             runtimeMode,
             interactionMode: "default",
             workspaceStrategy,
+            worktreeReuseOrigin: "bot-triage",
             initialMessage: {
               messageId: MessageId.make(`bot-triage-init:${itemId}`),
               text: triageText(proposal, projectShell.title),

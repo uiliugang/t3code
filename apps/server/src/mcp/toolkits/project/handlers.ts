@@ -1463,6 +1463,9 @@ const launchesThread = McpToolAccess.startsThreads(
           ...(linkOrigin === undefined || input.workflowRun === undefined
             ? {}
             : { workflowRun: input.workflowRun }),
+          ...(McpInvocationContext.isBotCaller(scope)
+            ? { worktreeReuseOrigin: "bot-launch" as const }
+            : {}),
         }).pipe(
           Effect.mapError((error) => {
             if (error._tag === "AttachmentClaimError") {

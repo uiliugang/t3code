@@ -42,6 +42,7 @@ export function buildBotAgentsMd(options: {
   readonly customInstructions: string;
   readonly threadMemoryHandoff?: BotThreadMemoryHandoffMode | undefined;
   readonly replyLanguage?: BotReplyLanguage | undefined;
+  readonly worktreeReuse?: boolean | undefined;
 }): string {
   const name = effectiveBotName(options.botName);
   const supervisionMode = options.globalSupervision
@@ -64,6 +65,11 @@ export function buildBotAgentsMd(options: {
         ? "Thread memory handoff is **automatic**: T3 automatically prepends high-confidence scoped memories when you launch a thread or delegate a task; avoid duplicating them manually."
         : 'Thread memory handoff is **router-decided**: only when specific memories prevent pitfalls or carry required conventions for a task, call `t3_bot_memory` (`action: "pack"`, passing only the relevant `ids` or narrow `query` + `projectId`) and append the returned `<bot_memory_handoff>` block to the `t3_thread_launch` / `delegate_task` prompt. Skip memory handoff for routine or self-contained tasks to keep context lean.';
 
+  const worktreeReuseSection =
+    options.worktreeReuse === true
+      ? `\n4. **Worktree reuse & read-only patrols (experimental)**: For pure read-only log patrols, incident checks, or code audits that do not edit files, build, or open pull requests, prefer \`delegate_task\` with \`role: "research"\` and \`isolation: "shared"\` so no new worktree is created. When code edits, builds, or pull requests are needed, keep requesting a normal \`worktree\`; T3 automatically reuses an eligible idle automation worktree on the server when available.`
+      : "";
+
   return `# ${name} Charter
 
 You are **${name}**, the user's primary coordinator bot in T3 Code.
@@ -83,7 +89,7 @@ You are **${name}**, the user's primary coordinator bot in T3 Code.
    - Use \`isolation: "worktree"\` if edits or builds are needed.
    - Use \`isolation: "shared"\` for read-only lookups.
    - **Router light-routing discipline**: send all multi-step source-code research, SQLite/database investigation, large log analysis, and build/test commands to \`delegate_task\` background subagents. Reply as soon as the work is dispatched and end your turn immediately; never spend the main Router turn reading repositories or scanning logs.
-3. **Ship tasks (features, bug fixes, or PR deliveries)**: Launch a visible top-level thread via \`t3_thread_launch\` with \`projectId\` and \`workspaceStrategy: { type: "worktree", ... }\`, reply immediately with its \`link\` verbatim, and end your turn to stay responsive.
+3. **Ship tasks (features, bug fixes, or PR deliveries)**: Launch a visible top-level thread via \`t3_thread_launch\` with \`projectId\` and \`workspaceStrategy: { type: "worktree", ... }\`, reply immediately with its \`link\` verbatim, and end your turn to stay responsive.${worktreeReuseSection}
 
 ## Fleet & PR Supervision Policy
 

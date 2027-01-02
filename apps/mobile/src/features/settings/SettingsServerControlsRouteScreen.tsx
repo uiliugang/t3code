@@ -1039,6 +1039,23 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                         onValueChange={(value) => write({ fastWorktreeCheckout: value })}
                       />
                     )}
+                  {!projectSelected &&
+                    targets.every(
+                      ({ environment }) =>
+                        environment.serverConfig.environment.capabilities.botWorktreeReuse === true,
+                    ) && (
+                      <SettingsSwitchRow
+                        icon="arrow.triangle.2.circlepath"
+                        label={gt`Reuse idle worktrees for Bot (experimental)`}
+                        subtitle={
+                          managed("botWorktreeReuse") ??
+                          gt`Prefer reusing clean, settled automation worktrees from the same repository for Bot and scheduled tasks instead of creating new ones.`
+                        }
+                        value={uniform("botWorktreeReuse")}
+                        disabled={disabledFor("botWorktreeReuse")}
+                        onValueChange={(value) => write({ botWorktreeReuse: value })}
+                      />
+                    )}
                   <SettingsSwitchRow
                     icon="arrow.triangle.branch"
                     label={t("Start from remote")}

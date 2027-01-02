@@ -2369,6 +2369,8 @@ export const ServerSettings = Schema.Struct({
   ),
   botGlobalSupervision: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   botAutoRemediate: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Experimental: reuse eligible idle automation worktrees for Bot and scheduled tasks. */
+  botWorktreeReuse: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Preferred reply language for Bot Router, supervision lanes, and server-initiated reports. */
   botReplyLanguage: BotReplyLanguage.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_REPLY_LANGUAGE)),
@@ -3260,6 +3262,7 @@ export const ServerSettingsPatch = Schema.Struct({
   botLaneModelSelection: Schema.optionalKey(Schema.NullOr(PhysicalModelSelection)),
   botGlobalSupervision: Schema.optionalKey(Schema.Boolean),
   botAutoRemediate: Schema.optionalKey(Schema.Boolean),
+  botWorktreeReuse: Schema.optionalKey(Schema.Boolean),
   botReplyLanguage: Schema.optionalKey(BotReplyLanguage),
   botWatchdogSemanticInspection: Schema.optionalKey(Schema.Boolean),
   botAutoTriageNewIssues: Schema.optionalKey(Schema.Boolean),

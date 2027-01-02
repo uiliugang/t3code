@@ -21506,5 +21506,21 @@
     "Parameter ",
     ["number"],
     " needs a unique name. Use a secret parameter for credentials."
-  ]
+  ],
+  "944f307836edfec5": "Reused idle worktree",
+  "060fbf4b57d1642b": "Worktree reuse (experimental)",
+  "21e9b4f2a9da0275": [
+    "Enabled in Labs. ",
+    ["name"],
+    " and scheduled tasks reuse eligible idle automation worktrees instead of creating new checkouts."
+  ],
+  "b771781a096103a3": [
+    "Configure in Labs to reuse eligible idle automation worktrees and cut disk usage for ",
+    ["name"],
+    " fixes and log patrols."
+  ],
+  "544d8e2fecce4e33": "Open Labs",
+  "dc985a3755d55dd4": "Reuse idle worktrees for Bot & scheduled tasks (experimental)",
+  "6a860b9168b606f8": "bot scheduled task worktree reuse recycle disk space patrol log inspection",
+  "866b9efab0276a90": "Prefer reusing clean, settled automation worktrees from the same repository instead of creating new ones for Bot and scheduled tasks. Each task still gets its own directory path and fresh branch, and pure read-only patrols avoid creating worktrees."
 }

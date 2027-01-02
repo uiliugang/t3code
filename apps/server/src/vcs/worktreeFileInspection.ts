@@ -19,7 +19,7 @@ const errorCode = (error: PlatformError) =>
 
 const WORKTREE_SETUP_MARKER_FILES = new Set(["setup-running", "setup-done", "setup-failed"]);
 // Strictly tool-owned gitignored caches/codegen whose removal cannot lose hand-authored files.
-const DISPOSABLE_IGNORED_DIRECTORY_PATTERN =
+export const DISPOSABLE_IGNORED_DIRECTORY_PATTERN =
   /(^|\/)(?:node_modules|\.vite-hooks|\.generated|\.expo|\.astro|\.turbo|\.next|\.nuxt|\.svelte-kit|\.tanstack|\.vite|\.vitest|\.parcel-cache|\.cxx|\.gradle|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)(\/|$)/;
 const DISPOSABLE_IGNORED_FILE_PATTERN =
   /(^|\/)(?:[^/]+\.tsbuildinfo|\.DS_Store|\.eslintcache|\.oxlintcache|\.stylelintcache)$/;
@@ -324,5 +324,11 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
-  return { localChangesReason, hasSubmoduleFiles, isDisposableIgnoredEntry, collectGitlinks };
+  return {
+    localChangesReason,
+    hiddenTrackedChange,
+    hasSubmoduleFiles,
+    isDisposableIgnoredEntry,
+    collectGitlinks,
+  };
 });

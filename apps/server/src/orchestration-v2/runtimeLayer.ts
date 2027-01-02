@@ -11,6 +11,7 @@ import * as WorkspaceAccess from "../workspace/WorkspaceAccess.ts";
 import * as WorkspaceCheckout from "../workspace/WorkspaceCheckout.ts";
 import * as RunCheckoutReconciler from "../workspace/RunCheckoutReconciler.ts";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
+import * as WorktreeReuseService from "../workspace/WorktreeReuseService.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
@@ -375,9 +376,20 @@ const layerWorkspaceCheckoutProvided = WorkspaceCheckout.layer.pipe(
 const layerRunCheckoutReconcilerProvided = RunCheckoutReconciler.layer.pipe(
   Layer.provide(Layer.merge(layerWorkspaceCheckoutProvided, layerWorkspaceResolver)),
 );
+const layerWorktreeReuseProvided = WorktreeReuseService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(layerProviderSessionManagerProvided, GitVcsDriver.layer, layerWorkspaceResolver),
+  ),
+  Layer.provide(ProjectionStore.layer),
+);
 const layerWorkspaceProvisioner = WorkspaceProvisioner.layer.pipe(
   Layer.provide(
-    Layer.mergeAll(layerWorkspaceResolver, GitVcsDriver.layer, layerProjectSetupScriptRunner),
+    Layer.mergeAll(
+      layerWorkspaceResolver,
+      GitVcsDriver.layer,
+      layerProjectSetupScriptRunner,
+      layerWorktreeReuseProvided,
+    ),
   ),
 );
 const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
@@ -386,6 +398,7 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
       layerProjectSetupScriptRunner,
       layerManagedProjectFoldersProvided,
       layerWorkspaceProvisioner,
+      layerWorktreeReuseProvided,
       layerThreadManagementProvided,
       layerCommandReceiptStoreProvided,
       layerEventSink,
@@ -579,6 +592,7 @@ export const layerProduction = Layer.mergeAll(
   ),
   layerCore.pipe(Layer.provide(layerRunCheckoutReconcilerProvided)),
   layerManagedProjectFoldersProvided,
+  layerWorktreeReuseProvided,
   layerThreadLaunchProvided,
   layerThreadImportProvided,
   layerScheduledTaskProvided,

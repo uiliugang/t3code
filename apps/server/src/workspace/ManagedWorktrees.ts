@@ -824,6 +824,7 @@ const make = Effect.gen(function* () {
     readonly serverDirectory: string;
     readonly activeTerminalCwds: ReadonlyArray<string>;
     readonly liveSessionCwds: ReadonlyArray<string>;
+    readonly activeReuseTransferPaths: ReadonlyArray<string>;
     readonly busyThreadIds: ReadonlySet<string>;
     readonly pendingRestoreThreadIds: ReadonlySet<string>;
     readonly pendingBackgroundTaskThreadIds: ReadonlySet<string>;
@@ -881,6 +882,19 @@ const make = Effect.gen(function* () {
     }>`
       SELECT DISTINCT thread_id FROM (${verificationOwners})
     `.pipe(NodeSqliteClient.readOnly);
+    const activeReuseTransferRows = yield* sql<{
+      readonly source_path: string;
+      readonly target_path: string;
+    }>`SELECT source_path, target_path FROM worktree_reuse_transfers`.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(
+        (): ReadonlyArray<{ readonly source_path: string; readonly target_path: string }> => [],
+      ),
+    );
+    const activeReuseTransferPaths = yield* Effect.forEach(
+      activeReuseTransferRows.flatMap((row) => [row.source_path, row.target_path]),
+      resolveCanonical,
+    );
     const busyThreadIds = new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id));
     const pendingBackgroundTaskThreadIds = new Set<string>();
     for (const thread of threads) {
@@ -944,6 +958,7 @@ const make = Effect.gen(function* () {
       serverDirectory,
       activeTerminalCwds: activeTerminalCwds.flat(),
       liveSessionCwds,
+      activeReuseTransferPaths,
       busyThreadIds,
       pendingRestoreThreadIds: new Set(restoring.map((row) => row.thread_id)),
       pendingBackgroundTaskThreadIds,
@@ -1078,6 +1093,24 @@ const make = Effect.gen(function* () {
       if (protectedVerification.length > 0)
         return "This worktree is protected by an active or unreviewed verification run.";
     }
+    const activeTransferRows = yield* sql<{
+      readonly source_path: string;
+      readonly target_path: string;
+    }>`SELECT source_path, target_path FROM worktree_reuse_transfers`.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(
+        (): ReadonlyArray<{ readonly source_path: string; readonly target_path: string }> => [],
+      ),
+    );
+    for (const row of activeTransferRows) {
+      const transferPaths = yield* Effect.forEach([row.source_path, row.target_path], canonical);
+      if (
+        group.paths.some((root) =>
+          transferPaths.some((p) => contains(root, p) || contains(p, root)),
+        )
+      )
+        return "This worktree is being reused by another task.";
+    }
     return null;
   });
   const assertIdle = Effect.fn("ManagedWorktrees.assertIdle")(function* (
@@ -1116,6 +1149,12 @@ const make = Effect.gen(function* () {
       return "Finish group recovery before cleaning these worktrees.";
     if (group.threads.some((thread) => snapshot.verificationProtectedThreadIds.has(thread.id)))
       return "This worktree is protected by an active or unreviewed verification run.";
+    if (
+      group.paths.some((root) =>
+        snapshot.activeReuseTransferPaths.some((p) => contains(root, p) || contains(p, root)),
+      )
+    )
+      return "This worktree is being reused by another task.";
     return null;
   };
   const loadCommitRefs = Effect.fn("ManagedWorktrees.loadCommitRefs")(function* (
