@@ -4,7 +4,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useEffect, useRef, useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -19,6 +19,11 @@ import { cn } from "../../lib/cn";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import {
+  resolveEffectiveBotPetStyle,
+  useBotPetStyleOverride,
+  useBotPetStyleOverridesByEnv,
+} from "../../state/bot";
+import {
   filterVisibleEnvironments,
   useGlobalEnvironmentFilter,
 } from "../../state/global-environment-filter";
@@ -32,10 +37,12 @@ import {
   type WorkbenchPinnableSettingTarget,
 } from "../../state/workbench-shortcuts";
 import { useWorkspaceState } from "../../state/workspace";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import { localizedBotName } from "../bot/bot.logic";
 import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
 import { pushSettingsPage } from "../settings/settings-navigation";
 
@@ -234,48 +241,6 @@ export function WorkbenchScreen() {
   const selectTab = useSelectWorkspaceTab();
   const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
   const [shortcutPickerOpen, setShortcutPickerOpen] = useState(false);
-  const [lastUnpinned, setLastUnpinned] = useState<{
-    readonly target: WorkbenchPinnableSettingTarget;
-    readonly label: string;
-  } | null>(null);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the pending unpin-undo timer on unmount
-  useEffect(
-    () => () => {
-      if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
-    },
-    [],
-  );
-
-  const handleUnpinShortcut = (target: WorkbenchPinnableSettingTarget, label: string) => {
-    void Haptics.selectionAsync();
-    pinnedShortcuts.unpin(target);
-    setLastUnpinned({ target, label });
-    if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
-    undoTimerRef.current = setTimeout(() => {
-      undoTimerRef.current = null;
-      setLastUnpinned(null);
-    }, 4500);
-  };
-
-  const clearUndoUnpin = () => {
-    if (undoTimerRef.current !== null) {
-      clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = null;
-    }
-    setLastUnpinned(null);
-  };
-
-  const handleUndoUnpin = () => {
-    if (lastUnpinned === null) return;
-    const target = lastUnpinned.target;
-    clearUndoUnpin();
-    void Haptics.selectionAsync();
-    if (!pinnedShortcuts.isPinned(target)) {
-      pinnedShortcuts.togglePin(target);
-    }
-  };
 
   const skillsRegistry = useMergedSkillsRegistry();
   const skillSyncEnvironmentIds = useAtomValue(skillSyncEnvironmentIdsAtom);
@@ -299,7 +264,10 @@ export function WorkbenchScreen() {
       ?.environmentId ??
     null;
 
+  const { themeVariables } = useAppearancePreferences();
   const { availableTargets, selectedTargets } = useSettingsEnvironmentFilter();
+  const petStyleOverride = useBotPetStyleOverride();
+  const petStyleOverridesByEnv = useBotPetStyleOverridesByEnv();
   const hasServerTargets = selectedTargets.length > 0;
   const hasMeituanIntegration = hasMeituanIntegrationForScope(selectedTargets);
   const botTarget =
@@ -330,9 +298,23 @@ export function WorkbenchScreen() {
   };
 
   const resolveShortcutLeading = (entry: WorkbenchPinnableSetting): ReactNode => {
+    if (entry.target === "SettingsBot" && botTarget) {
+      return (
+        <BotPetIcon
+          petStyle={resolveEffectiveBotPetStyle(
+            petStyleOverride,
+            botTarget.serverConfig.settings.botPetStyle,
+            petStyleOverridesByEnv,
+            botTarget.environmentId,
+          )}
+          size={19}
+          color={themeVariables["--color-foreground"]}
+        />
+      );
+    }
     return (
       <SymbolView
-        name={entry.target === "SettingsBot" ? "cat" : entry.icon}
+        name={entry.icon}
         size={19}
         tintColorClassName="accent-foreground"
         type="monochrome"
@@ -406,9 +388,7 @@ export function WorkbenchScreen() {
                   icon="tag.layers"
                   label={gt`Skills`}
                   subtitle={gt`Cross-environment sync & discovery`}
-                  trailing={
-                    installedSkillCount > 0 ? gt`${{ count: installedSkillCount }} installed` : null
-                  }
+                  trailing={installedSkillCount > 0 ? String(installedSkillCount) : null}
                   badgeCount={skillAttentionCount}
                   badgeTone={skillBadgeTone}
                   showTopDivider
@@ -482,31 +462,15 @@ export function WorkbenchScreen() {
                       showTopDivider
                       unpinAction={{
                         accessibilityLabel: gt`Remove ${{ label }} from Quick actions`,
-                        onPress: () => handleUnpinShortcut(entry.target, label),
+                        onPress: () => {
+                          void Haptics.selectionAsync();
+                          pinnedShortcuts.unpin(entry.target);
+                        },
                       }}
                       onPress={() => pushSettingsPage(navigation, entry.target)}
                     />
                   );
                 })}
-                {lastUnpinned !== null ? (
-                  <View
-                    accessibilityRole="alert"
-                    className="mt-2 flex-row items-center justify-between gap-3 rounded-xl border border-border bg-subtle px-3.5 py-2.5"
-                  >
-                    <Text className="min-w-0 flex-1 text-xs text-foreground">
-                      {gt`Removed “${{ label: lastUnpinned.label }}” from Quick actions`}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Undo`}
-                      hitSlop={8}
-                      onPress={handleUndoUnpin}
-                      className="min-h-[36px] shrink-0 items-center justify-center rounded-lg px-2.5 active:opacity-70"
-                    >
-                      <Text className="text-xs font-t3-semibold text-primary-text">{gt`Undo`}</Text>
-                    </Pressable>
-                  </View>
-                ) : null}
               </View>
 
               <View className="gap-1">
@@ -530,10 +494,7 @@ export function WorkbenchScreen() {
             resolveLabel={resolveShortcutLabel}
             resolveLeading={resolveShortcutLeading}
             isPinned={pinnedShortcuts.isPinned}
-            onToggle={(target) => {
-              clearUndoUnpin();
-              pinnedShortcuts.togglePin(target);
-            }}
+            onToggle={pinnedShortcuts.togglePin}
           />
         </>
       )}
