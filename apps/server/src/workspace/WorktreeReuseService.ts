@@ -1158,6 +1158,16 @@ const make = Effect.gen(function* () {
         return;
       }
 
+      if (!(yield* matchesTransferIdentity(targetPath, row))) {
+        yield* Effect.logWarning("worktree_reuse_recovered", {
+          transferId: row.transfer_id,
+          action: "retained_mismatched_target_identity",
+          sourcePath,
+          targetPath,
+        });
+        return;
+      }
+
       if (options.allowBoundCheck) {
         const boundState = yield* isTargetDurablyBound(row.target_thread_id, targetPath);
         if (boundState === "bound") {
@@ -1186,16 +1196,6 @@ const make = Effect.gen(function* () {
           });
           return;
         }
-      }
-
-      if (!(yield* matchesTransferIdentity(targetPath, row))) {
-        yield* Effect.logWarning("worktree_reuse_recovered", {
-          transferId: row.transfer_id,
-          action: "retained_mismatched_target_identity",
-          sourcePath,
-          targetPath,
-        });
-        return;
       }
 
       const head = yield* readHeadState(targetPath);
@@ -2460,6 +2460,38 @@ const make = Effect.gen(function* () {
       return null;
     }
 
+    // Match `GitVcsDriverCore.createWorktree`: refuse reusing an enclosing repository when the
+    // project directory is an untracked subfolder.
+    const prefixResult = yield* git
+      .execute({
+        operation: "WorktreeReuseService.checkRepositoryPrefix",
+        cwd: input.repositoryCwd,
+        args: ["rev-parse", "--show-prefix"],
+        allowNonZeroExit: true,
+        routine: true,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(prefixResult) || prefixResult.value.exitCode !== 0) {
+      return null;
+    }
+    if (prefixResult.value.stdout.trim() !== "") {
+      const trackedSubfolder = yield* git
+        .execute({
+          operation: "WorktreeReuseService.checkTrackedSubfolder",
+          cwd: input.repositoryCwd,
+          args: ["rev-parse", "--verify", "--quiet", "HEAD:./"],
+          allowNonZeroExit: true,
+          routine: true,
+        })
+        .pipe(
+          Effect.map((res) => res.exitCode === 0),
+          Effect.orElseSucceed(() => false),
+        );
+      if (!trackedSubfolder) {
+        return null;
+      }
+    }
+
     const baseCommitResult = yield* git
       .execute({
         operation: "WorktreeReuseService.resolveTargetBase",
@@ -2495,12 +2527,12 @@ const make = Effect.gen(function* () {
         .execute({
           operation: "WorktreeReuseService.checkTargetGitmodules",
           cwd: input.repositoryCwd,
-          args: ["ls-tree", "--name-only", targetBaseCommit, "--", ".gitmodules"],
+          args: ["ls-tree", "--full-tree", "--name-only", targetBaseCommit, "--", ".gitmodules"],
           allowNonZeroExit: true,
           routine: true,
         })
         .pipe(
-          Effect.map((res) => res.exitCode === 0 && res.stdout.trim().length > 0),
+          Effect.map((res) => res.exitCode !== 0 || res.stdout.trim().length > 0),
           Effect.orElseSucceed(() => true),
         );
       if (hasGitmodules) {

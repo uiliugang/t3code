@@ -1564,6 +1564,117 @@ describe("WorktreeReuseService", () => {
             }),
           );
 
+          // Crash recovery must verify checkout identity BEFORE accepting a durable path binding
+          // so a replaced checkout at `target_path` keeps its `.t3/setup-done` and retains the row.
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
+          const replacedTarget = path.join(harness.worktreesDir, "repo", "replaced-bound-target");
+          yield* fs.makeDirectory(path.dirname(replacedTarget), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["worktree", "add", "-b", "t3/replaced-bound", replacedTarget, firstCommit],
+          });
+          const canonicalReplacedTarget = yield* fs.realPath(replacedTarget);
+          yield* fs.makeDirectory(path.join(canonicalReplacedTarget, ".t3"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(canonicalReplacedTarget, ".t3", "setup-done"),
+            "keep\n",
+          );
+          const replacedTargetIdentity = yield* resolver.inspect(canonicalReplacedTarget);
+          const replacedBoundThreadId = ThreadId.make("thread-replaced-bound");
+          yield* insertThreadProjection({
+            threadId: replacedBoundThreadId,
+            projectId,
+            worktreePath: canonicalReplacedTarget,
+            branch: "t3/replaced-bound",
+          });
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              'tx-replaced-bound', ${oldThreadId}, ${replacedBoundThreadId}, ${missingTarget}, ${canonicalReplacedTarget},
+              't3/rec-old', ${firstCommit}, 't3/replaced-bound', ${firstCommit},
+              ${replacedTargetIdentity.commonDir}, ${replacedTargetIdentity.gitDir},
+              ${JSON.stringify(replacedTargetIdentity.commonDirIdentity)},
+              ${JSON.stringify("0:0:0")},
+              NULL, NULL, 'checked_out', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          assert.isTrue(yield* fs.exists(path.join(canonicalReplacedTarget, ".t3", "setup-done")));
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-replaced-bound'`)
+              .length,
+            1,
+          );
+
+          // Untracked subfolders and tracked subfolders whose target commit adds root `.gitmodules`
+          // must both refuse legacy worktree reuse.
+          const subRepo = path.join(harness.temp, "subfolder-repo");
+          yield* fs.makeDirectory(subRepo, { recursive: true });
+          yield* initGitRepo(subRepo);
+          yield* commitFile(subRepo, "packages/app/index.ts", "export {};\n", "add tracked sub");
+          const subFirst = (yield* git.execute({
+            operation: "test",
+            cwd: subRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const subWt = path.join(harness.worktreesDir, "subfolder-repo", "cand-sub");
+          yield* fs.makeDirectory(path.dirname(subWt), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: subRepo,
+            args: ["worktree", "add", "-b", "t3/sub-old", subWt, subFirst],
+          });
+          const canonicalSubWt = yield* fs.realPath(subWt);
+          const subProjectId = ProjectId.make("project-sub");
+          const subOldThreadId = ThreadId.make("thread-sub-old");
+          yield* insertThreadProjection({
+            threadId: subOldThreadId,
+            projectId: subProjectId,
+            worktreePath: canonicalSubWt,
+            branch: "t3/sub-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: subOldThreadId,
+            origin: "bot-launch",
+            projectId: subProjectId,
+          });
+          const untrackedSub = path.join(subRepo, "untracked-dir");
+          yield* fs.makeDirectory(untrackedSub, { recursive: true });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-untracked-sub"),
+              projectId: subProjectId,
+              repositoryCwd: untrackedSub,
+              targetBaseRef: "main",
+              newBranch: "t3/untracked-sub",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+          yield* commitFile(
+            subRepo,
+            ".gitmodules",
+            '[submodule "x"]\n\tpath = x\n\turl = https://example.com/x.git\n',
+            "add root gitmodules",
+          );
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-tracked-sub-gitmodules"),
+              projectId: subProjectId,
+              repositoryCwd: path.join(subRepo, "packages", "app"),
+              targetBaseRef: "main",
+              newBranch: "t3/tracked-sub-gm",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
           yield* sql`DELETE FROM worktree_reuse_transfers`;
           yield* git.execute({
