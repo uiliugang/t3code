@@ -9950,13 +9950,96 @@ describe("storage cleanup reports and local file policies", () => {
     (flag) =>
       runCleanupTest(
         Effect.gen(function* () {
-          const { service, fs, worktree, command } = yield* cleanupFixture();
+          const { service, fs, worktree, command, setBeforeGitExecute } = yield* cleanupFixture();
+          const sparseConfigChecks: Array<ReadonlyArray<string>> = [];
+          setBeforeGitExecute((input) =>
+            Effect.sync(() => {
+              if (input.args.includes("core.sparseCheckout")) {
+                sparseConfigChecks.push(input.args);
+              }
+            }),
+          );
           yield* command(worktree, ["update-index", flag, "tracked.txt"]);
           yield* fs.writeFileString(`${worktree}/tracked.txt`, "hidden edit\n");
           expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
           expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("hidden edit\n");
+          if (flag === "--skip-worktree") {
+            expect(sparseConfigChecks.length).toBeGreaterThan(0);
+          } else {
+            expect(sparseConfigChecks).toEqual([]);
+          }
         }),
       ),
+  );
+  it.live("removes a clean worktree without querying core.sparseCheckout", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setBeforeGitExecute } = yield* cleanupFixture();
+        const sparseConfigChecks: Array<ReadonlyArray<string>> = [];
+        setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.args.includes("core.sparseCheckout")) {
+              sparseConfigChecks.push(input.args);
+            }
+          }),
+        );
+        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+        expect(sparseConfigChecks).toEqual([]);
+        expect(yield* fs.exists(worktree)).toBe(false);
+      }),
+    ),
+  );
+  it.live("ignores skip-worktree entries when sparse checkout is enabled", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, worktree, command, setBeforeGitExecute } =
+          yield* cleanupFixture();
+        const sparseConfigChecks: Array<ReadonlyArray<string>> = [];
+        setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.args.includes("core.sparseCheckout")) {
+              sparseConfigChecks.push(input.args);
+            }
+          }),
+        );
+        const quotedName = 'weird"name.txt';
+        yield* fs.writeFileString(`${worktree}/${quotedName}`, "original\n");
+        yield* command(worktree, ["add", quotedName]);
+        yield* command(worktree, ["commit", "-m", "add quoted file"]);
+        yield* command(repo, ["merge", "--ff-only", "feature"]);
+        yield* command(worktree, ["config", "core.sparseCheckout", "true"]);
+        yield* command(worktree, ["update-index", "--skip-worktree", quotedName]);
+        yield* fs.remove(`${worktree}/${quotedName}`);
+        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+        expect(sparseConfigChecks.length).toBeGreaterThan(0);
+        expect(yield* fs.exists(worktree)).toBe(false);
+      }),
+    ),
+  );
+  it.live("keeps assume-unchanged edits when sparse checkout is enabled", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, command, setBeforeGitExecute } = yield* cleanupFixture();
+        const sparseConfigChecks: Array<ReadonlyArray<string>> = [];
+        setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.args.includes("core.sparseCheckout")) {
+              sparseConfigChecks.push(input.args);
+            }
+          }),
+        );
+        yield* command(worktree, ["config", "core.sparseCheckout", "true"]);
+        yield* command(worktree, ["update-index", "--skip-worktree", ".gitignore"]);
+        yield* fs.remove(`${worktree}/.gitignore`);
+        yield* command(worktree, ["update-index", "--assume-unchanged", "tracked.txt"]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "sparse hidden edit\n");
+        const report = yield* service.runNow;
+        expect(report.entries[0]).toMatchObject({ outcome: "kept" });
+        expect(report.entries[0]?.reason).toContain("hidden from git status (tracked.txt)");
+        expect(sparseConfigChecks.length).toBeGreaterThan(0);
+        expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("sparse hidden edit\n");
+      }),
+    ),
   );
   it.effect("cleans expired artifacts and rotated logs when only file retention changes", () =>
     runCleanupTest(
