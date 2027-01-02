@@ -1675,6 +1675,94 @@ describe("WorktreeReuseService", () => {
             }),
           );
 
+          // `confirmTransfer` must verify checkout identity before deleting setup markers or
+          // clearing the transfer row, and legacy allocation must skip dangling symlinks.
+          const confirmRepo = path.join(harness.temp, "confirm-guard-repo");
+          yield* fs.makeDirectory(confirmRepo, { recursive: true });
+          yield* initGitRepo(confirmRepo);
+          const confirmBase = (yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const confirmWt = path.join(harness.worktreesDir, "confirm-guard-repo", "cand-confirm");
+          yield* fs.makeDirectory(path.dirname(confirmWt), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["worktree", "add", "-b", "t3/confirm-old", confirmWt, confirmBase],
+          });
+          const canonicalConfirmWt = yield* fs.realPath(confirmWt);
+          yield* fs.makeDirectory(path.join(canonicalConfirmWt, ".t3"), { recursive: true });
+          yield* fs.writeFileString(path.join(canonicalConfirmWt, ".t3", "setup-done"), "1\n");
+          const confirmProjectId = ProjectId.make("project-confirm");
+          const confirmOldThreadId = ThreadId.make("thread-confirm-old");
+          yield* insertThreadProjection({
+            threadId: confirmOldThreadId,
+            projectId: confirmProjectId,
+            worktreePath: canonicalConfirmWt,
+            branch: "t3/confirm-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: confirmOldThreadId,
+            origin: "bot-launch",
+            projectId: confirmProjectId,
+          });
+          // Place a dangling symlink at the primary deterministic legacy target pointing outside worktreesDir.
+          const confirmIdentity = yield* resolver.inspect(confirmRepo);
+          const targetBranchName = "t3/confirm-new";
+          const targetHash = Hex.encode(
+            yield* digester.digest(
+              Digest.sha256,
+              new TextEncoder().encode(`${confirmIdentity.commonDir}\0${targetBranchName}`),
+            ),
+          );
+          const canonicalWorktreesDir = yield* fs.realPath(harness.worktreesDir);
+          const danglingTarget = path.join(
+            canonicalWorktreesDir,
+            "confirm-guard-repo",
+            `t3-confirm-new-${targetHash.slice(0, 16)}`,
+          );
+          const escapedOutside = path.join(harness.temp, "escaped-outside-target");
+          yield* fs.symlink(escapedOutside, danglingTarget);
+          const acquiredConfirm = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-confirm-new"),
+            projectId: confirmProjectId,
+            repositoryCwd: confirmRepo,
+            targetBaseRef: "main",
+            newBranch: targetBranchName,
+            targetPath: null,
+            origin: "bot-launch",
+          });
+          assert.isNotNull(acquiredConfirm);
+          assert.isFalse(yield* fs.exists(escapedOutside));
+          assert.isTrue(acquiredConfirm!.worktreePath.startsWith(canonicalWorktreesDir));
+          assert.notEqual(acquiredConfirm!.worktreePath, danglingTarget);
+          // Replace the checkout at `acquiredConfirm.worktreePath` with a different repo before confirm.
+          const replacedConfirmPath = acquiredConfirm!.worktreePath;
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["worktree", "remove", "--force", replacedConfirmPath],
+          });
+          yield* fs.makeDirectory(replacedConfirmPath, { recursive: true });
+          yield* initGitRepo(replacedConfirmPath);
+          yield* fs.makeDirectory(path.join(replacedConfirmPath, ".t3"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(replacedConfirmPath, ".t3", "setup-done"),
+            "replacement\n",
+          );
+          yield* reuse.confirmTransfer(acquiredConfirm!.transferId);
+          assert.equal(
+            yield* fs.readFileString(path.join(replacedConfirmPath, ".t3", "setup-done")),
+            "replacement\n",
+          );
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${acquiredConfirm!.transferId}`)
+              .length,
+            1,
+          );
+
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
           yield* sql`DELETE FROM worktree_reuse_transfers`;
           yield* git.execute({

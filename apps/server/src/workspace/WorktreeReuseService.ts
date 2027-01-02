@@ -345,6 +345,19 @@ const make = Effect.gen(function* () {
     )).filter((root) => !isFilesystemRoot(root, path));
   });
 
+  const statPathPresence = (target: string): Effect.Effect<"exists" | "missing" | "unknown"> =>
+    fs.lstat(target).pipe(
+      Effect.as("exists" as const),
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeed("missing" as const),
+      ),
+      Effect.orElseSucceed(() => "unknown" as const),
+    );
+
+  const pathMissing = (target: string) =>
+    statPathPresence(target).pipe(Effect.map((state) => state === "missing"));
+
   const allocateLegacyTargetPath = Effect.fn("WorktreeReuseService.allocateLegacyTargetPath")(
     function* (repositoryCwd: string, commonDir: string, branch: string, worktreesSetting: string) {
       const rawParentDir = resolveWorktreesDirectory(
@@ -356,34 +369,33 @@ const make = Effect.gen(function* () {
       if (rawParentDir === null) return null;
       const parentDir = yield* canonical(rawParentDir);
       const repoName = path.basename(path.resolve(repositoryCwd));
+      const repoContainer = path.join(parentDir, repoName);
+      const canonicalRepoContainer = yield* canonical(repoContainer);
+      if (!contains(parentDir, canonicalRepoContainer) || canonicalRepoContainer === parentDir) {
+        return null;
+      }
       const hash = yield* sha256Hex(`${commonDir}\0${branch}`);
       let prefix = "";
       for (const character of branch.replace(/\//g, "-")) {
         if (Buffer.byteLength(prefix + character) > 23) break;
         prefix += character;
       }
-      const basePath = path.join(parentDir, repoName, `${prefix}-${hash.slice(0, 16)}`);
+      const basePath = path.join(canonicalRepoContainer, `${prefix}-${hash.slice(0, 16)}`);
       let candidate = basePath;
-      for (
-        let suffix = 2;
-        yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false));
-        suffix++
-      ) {
+      for (let suffix = 2; suffix < 10_000; suffix++) {
+        const presence = yield* statPathPresence(candidate);
+        if (presence === "unknown") return null;
+        if (presence === "missing") break;
         candidate = `${basePath}-${suffix}`;
       }
-      return yield* canonical(path.resolve(repositoryCwd, candidate));
+      if ((yield* statPathPresence(candidate)) !== "missing") return null;
+      const canonicalCandidate = yield* canonical(candidate);
+      if (!contains(parentDir, canonicalCandidate) || canonicalCandidate === parentDir) {
+        return null;
+      }
+      return { rawPath: candidate, canonicalPath: canonicalCandidate };
     },
   );
-
-  const pathMissing = (target: string) =>
-    fs.lstat(target).pipe(
-      Effect.as(false),
-      Effect.catchIf(
-        (error) => error.reason._tag === "NotFound",
-        () => Effect.succeed(true),
-      ),
-      Effect.orElseSucceed(() => false),
-    );
 
   // Small internal helper called inside traced service operations.
   const readHeadState = Effect.fnUntraced(function* (cwd: string) {
@@ -466,16 +478,6 @@ const make = Effect.gen(function* () {
     const indexFlagged = yield* hasHiddenIndexFlags(cwd).pipe(Effect.orElseSucceed(() => true));
     return !indexFlagged;
   });
-
-  const statPathPresence = (target: string): Effect.Effect<"exists" | "missing" | "unknown"> =>
-    fs.lstat(target).pipe(
-      Effect.as("exists" as const),
-      Effect.catchIf(
-        (error) => error.reason._tag === "NotFound",
-        () => Effect.succeed("missing" as const),
-      ),
-      Effect.orElseSucceed(() => "unknown" as const),
-    );
 
   // Small internal helper called inside traced service operations.
   const isTrackedInCheckout = Effect.fnUntraced(function* (cwd: string, repoRelativePath: string) {
@@ -1430,15 +1432,73 @@ const make = Effect.gen(function* () {
   )(function* (transferId) {
     yield* Effect.uninterruptible(
       Effect.gen(function* () {
-        const pendingCleanup = pendingSetupMarkerCleanups.get(transferId);
-        if (pendingCleanup !== undefined) {
-          pendingSetupMarkerCleanups.delete(transferId);
-          yield* removeUntrackedSetupMarkers(pendingCleanup.targetPath, pendingCleanup.markers);
-        }
-        yield* sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = ${transferId}`.pipe(
-          Effect.ignore({ log: true }),
+        const rows = yield* sql<TransferRow>`
+          SELECT
+            transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+            source_branch, source_head_sha, target_branch, target_base_commit,
+            expected_common_dir, expected_git_dir,
+            expected_common_dir_identity_json, expected_git_dir_identity_json,
+            recovery_group_id, recovery_ref, stage
+          FROM worktree_reuse_transfers
+          WHERE transfer_id = ${transferId}
+          LIMIT 1
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.orElseSucceed((): ReadonlyArray<TransferRow> => []),
         );
-      }),
+        const row = rows[0];
+        if (row === undefined) {
+          pendingSetupMarkerCleanups.delete(transferId);
+          return;
+        }
+        const leasePaths = [...new Set([row.source_path, row.target_path])];
+        const checkoutLeaseKeys = leasePaths.map((entry) => `checkout:${entry}`);
+        yield* withCheckpointRestoreReservation(
+          fs,
+          path,
+          row.source_path,
+          withWorkspaceLeases(
+            checkoutLeaseKeys,
+            withWorkspaceLeases(
+              leasePaths,
+              Effect.gen(function* () {
+                const stillPresent = yield* sql<{ readonly transfer_id: string }>`
+                  SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${transferId} LIMIT 1
+                `.pipe(
+                  NodeSqliteClient.readOnly,
+                  Effect.map((found) => found.length === 1),
+                  Effect.orElseSucceed(() => false),
+                );
+                if (!stillPresent) {
+                  pendingSetupMarkerCleanups.delete(transferId);
+                  return;
+                }
+                if (!(yield* matchesTransferIdentity(row.target_path, row))) {
+                  pendingSetupMarkerCleanups.delete(transferId);
+                  yield* Effect.logWarning("worktree_reuse_recovered", {
+                    transferId,
+                    action: "retained_mismatched_confirm_identity",
+                    sourcePath: row.source_path,
+                    targetPath: row.target_path,
+                  });
+                  return;
+                }
+                const pendingCleanup = pendingSetupMarkerCleanups.get(transferId);
+                if (pendingCleanup !== undefined) {
+                  pendingSetupMarkerCleanups.delete(transferId);
+                  yield* removeUntrackedSetupMarkers(
+                    pendingCleanup.targetPath,
+                    pendingCleanup.markers,
+                  );
+                }
+                yield* sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = ${transferId}`.pipe(
+                  Effect.ignore({ log: true }),
+                );
+              }),
+            ),
+          ),
+        );
+      }).pipe(Effect.ignore({ log: true })),
     );
   });
 
@@ -2636,8 +2696,20 @@ const make = Effect.gen(function* () {
     }
 
     const rawExplicitTargetPath = input.targetPath !== null ? path.resolve(input.targetPath) : null;
-    const explicitTargetPath =
-      rawExplicitTargetPath !== null ? yield* canonicalCached(rawExplicitTargetPath) : null;
+    let explicitTargetPath: string | null = null;
+    if (rawExplicitTargetPath !== null) {
+      if (!(yield* pathMissing(rawExplicitTargetPath))) {
+        return null;
+      }
+      explicitTargetPath = yield* canonicalCached(rawExplicitTargetPath);
+      if (
+        !managedRoots.some(
+          (root) => contains(root, explicitTargetPath!) && explicitTargetPath !== root,
+        )
+      ) {
+        return null;
+      }
+    }
 
     let inspectedCount = 0;
     let lastSkipReason: WorktreeReuseSkipReason = "no_candidate";
@@ -2659,17 +2731,20 @@ const make = Effect.gen(function* () {
         continue;
       }
 
-      const allocatedTargetPath =
-        explicitTargetPath ??
-        (yield* allocateLegacyTargetPath(
-          input.repositoryCwd,
-          targetCommonDir,
-          input.newBranch,
-          settings.worktreesDirectory,
-        ));
-      if (allocatedTargetPath === null) {
+      const allocatedTarget =
+        explicitTargetPath !== null && rawExplicitTargetPath !== null
+          ? { rawPath: rawExplicitTargetPath, canonicalPath: explicitTargetPath }
+          : yield* allocateLegacyTargetPath(
+              input.repositoryCwd,
+              targetCommonDir,
+              input.newBranch,
+              settings.worktreesDirectory,
+            );
+      if (allocatedTarget === null) {
         return null;
       }
+      const rawTargetPath = allocatedTarget.rawPath;
+      const allocatedTargetPath = allocatedTarget.canonicalPath;
 
       inspectedCount += 1;
       inFlightSourcePaths.add(sourcePath);
@@ -2677,12 +2752,7 @@ const make = Effect.gen(function* () {
       // Lock both canonical and path.resolve keys so storageCleanup/restoreMissingWorktree
       // (which lock path.resolve on symlinked worktrees directories) mutually exclude reuse.
       const pathLeaseKeys = [
-        ...new Set([
-          sourcePath,
-          rawResolvedSourcePath,
-          allocatedTargetPath,
-          ...(rawExplicitTargetPath === null ? [] : [rawExplicitTargetPath]),
-        ]),
+        ...new Set([sourcePath, rawResolvedSourcePath, allocatedTargetPath, rawTargetPath]),
       ];
       const checkoutLeaseKeys = pathLeaseKeys.map((entry) => `checkout:${entry}`);
 
@@ -2712,7 +2782,14 @@ const make = Effect.gen(function* () {
                 if (!inspected.ok) {
                   return { ok: false as const, reason: inspected.reason };
                 }
-                if (!(yield* pathMissing(allocatedTargetPath))) {
+                if (
+                  !(yield* pathMissing(rawTargetPath)) ||
+                  !(yield* pathMissing(allocatedTargetPath)) ||
+                  (yield* canonical(rawTargetPath)) !== allocatedTargetPath ||
+                  !managedRoots.some(
+                    (root) => contains(root, allocatedTargetPath) && allocatedTargetPath !== root,
+                  )
+                ) {
                   return { ok: false as const, reason: "lease_conflict" as const };
                 }
 
