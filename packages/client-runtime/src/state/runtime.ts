@@ -35,6 +35,7 @@ import {
   type EnvironmentUnaryRpcTag,
   EnvironmentRpcUnavailableError,
   currentSession,
+  isAuthorizationFailure,
   isLostTransportCause,
   request,
   requestGuarded,
@@ -1059,7 +1060,10 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
                           AsyncResult.value,
                         ),
                       )
-                      .pipe(pendingOnceSessionReplaced(session.value)),
+                      .pipe(
+                        withEnvironmentRpcPermissions(runtime, get.registry),
+                        pendingOnceSessionReplaced(session.value),
+                      ),
                   )
                 : Effect.never;
             case "connecting":
@@ -1159,6 +1163,7 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
         options.isFinal !== undefined && Option.exists(AsyncResult.value(result), options.isFinal);
       const stopIntervalRefresh = (result: AsyncResult.AsyncResult<A, unknown>) =>
         isFinal(result) ||
+        (result._tag === "Failure" && isAuthorizationFailure(result.cause)) ||
         (options.shouldRefreshOnInterval !== undefined && !options.shouldRefreshOnInterval(result));
       const refreshTrigger = options.refreshTrigger?.(target, cache);
       const visibleAtom =
