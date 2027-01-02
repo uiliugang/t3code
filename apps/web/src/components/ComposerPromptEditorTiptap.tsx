@@ -1641,6 +1641,7 @@ function ComposerPromptEditorTiptapInner(
             composerEmpty && isEmpty && value.trim().length === 0 && contextRecords.size === 0
               ? "true"
               : "false",
+          ...(draftKey ? { "data-composer-draft-key": draftKey } : {}),
         }
       : {}),
     "data-composer-rich-text": richText ? "true" : "false",

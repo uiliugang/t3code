@@ -5724,8 +5724,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     composerEmpty={
                       !isEditingQueuedMessage &&
                       pendingUserInputs.length === 0 &&
-                      !hasMessageToSend &&
-                      !pendingDraftWork.has(composerDraftTargetKey) &&
+                      sourceCount === 0 &&
+                      !composerDraftHasUserContent(composerDraft) &&
+                      !messageHasPreparingImages &&
                       !voiceInputActive
                     }
                     // Switching threads lands focus here, so the label names the thread.
