@@ -26,7 +26,12 @@ import {
   shortcutLabelForCommand,
 } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
-import { isPreviewFocused } from "../lib/previewFocus";
+import {
+  COMPOSER_FILE_PREVIEW_DIALOG_ID,
+  FILE_PREVIEW_DIALOG_ID,
+  isBrowserSurfaceFocused,
+  isPreviewFocused,
+} from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { navigateHistory } from "../navigationHistory";
@@ -124,6 +129,15 @@ function readRoutePanelsOpen(router: AnyRouter) {
   };
 }
 
+function isBrowserOrFileDialogFocused(event: KeyboardEvent): boolean {
+  const doc = event.target instanceof Node ? (event.target.ownerDocument ?? document) : document;
+  return (
+    isBrowserSurfaceFocused(doc) ||
+    doc.getElementById(FILE_PREVIEW_DIALOG_ID) !== null ||
+    doc.getElementById(COMPOSER_FILE_PREVIEW_DIALOG_ID) !== null
+  );
+}
+
 function registerNavigationHistoryCommands(router: AnyRouter): () => void {
   return registerCommands(
     {
@@ -140,7 +154,7 @@ function registerNavigationHistoryCommands(router: AnyRouter): () => void {
     },
     {
       capture: true,
-      when: (event) => !isKeybindingCaptureTarget(event),
+      when: (event) => !isKeybindingCaptureTarget(event) && !isBrowserOrFileDialogFocused(event),
       context: () => ({
         ...readRoutePanelsOpen(router),
         usagePageOpen: readUsagePageOpen(router),

@@ -302,6 +302,34 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
+  it.effect(
+    "migrates untouched bracket navigation defaults to arrow shortcuts without clobbering custom bindings",
+    () =>
+      Effect.gen(function* () {
+        const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+        yield* writeKeybindingsConfig(keybindingsConfigPath, [
+          { key: "mod+[", command: "navigation.back", when: "!terminalFocus" },
+          { key: "alt+]", command: "navigation.forward", when: "!terminalFocus" },
+        ]);
+
+        const keybindings = yield* Keybindings.Keybindings;
+        yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+        const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+        const navRules = persisted.filter(
+          (entry) => entry.command === "navigation.back" || entry.command === "navigation.forward",
+        );
+        assert.deepEqual(navRules, [
+          {
+            key: "mod+arrowleft",
+            command: "navigation.back",
+            when: "!terminalFocus && (!editableFocus || (composerFocus && composerEmpty))",
+          },
+          { key: "alt+]", command: "navigation.forward", when: "!terminalFocus" },
+        ]);
+      }).pipe(Effect.provide(layerKeybindings())),
+  );
+
   it.effect("skips conflicting default keybindings on startup and logs a detailed warning", () => {
     const messages: string[] = [];
     const logger = Logger.make(({ message }) => {

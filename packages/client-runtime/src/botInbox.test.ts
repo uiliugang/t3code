@@ -79,6 +79,7 @@ describe("bot inbox", () => {
     const expectedLabels: Readonly<Record<BotRouterInboxItemKind, string>> = {
       approval: "Approval",
       user_input: "Question",
+      decision_needed: "Needs decision",
       milestone_ready: "Milestone",
       briefing: "Briefing",
       watchdog_circuit_open: "Auto-retry paused",
@@ -96,12 +97,13 @@ describe("bot inbox", () => {
     expect([...BOT_SUPERVISION_VIEWS]).toEqual(["router", "review", "lanes", "watchdog", "ledger"]);
   });
 
-  it("ranks all eleven kinds by the shared priority", () => {
+  it("ranks all twelve kinds by the shared priority", () => {
     const input = [
       item("mention", "mention"),
       item("triage", "triage_proposal"),
       item("briefing", "briefing"),
       item("milestone", "milestone_ready"),
+      item("decision", "decision_needed"),
       item("delivery", "delivery_attention"),
       item("issue", "issue_create_confirm"),
       item("question", "user_input"),
@@ -118,11 +120,41 @@ describe("bot inbox", () => {
       "question",
       "issue",
       "delivery",
+      "decision",
       "briefing",
       "milestone",
       "triage",
       "mention",
     ]);
+  });
+
+  it("buckets decision_needed into needsYou with source-specific labels and dismissibility", () => {
+    const designItem = {
+      ...item("design-decision", "decision_needed"),
+      summary: "Choose Option 1, 2, or 3 and confirm scope",
+      detail: "确认后即可开始实现",
+      decision: {
+        source: "assistant_message" as const,
+        hasRenderedArtifact: true,
+      },
+    };
+    const planItem = {
+      ...item("plan-decision", "decision_needed"),
+      summary: "Add previous thread highlight",
+      decision: {
+        source: "proposed_plan" as const,
+      },
+    };
+    const buckets = partitionBotRouterInboxItems([designItem, planItem]);
+    expect(buckets.needsYou.map((entry) => entry.id)).toEqual(["design-decision", "plan-decision"]);
+    expect(buckets.updates).toEqual([]);
+    expect(canDismissBotRouterInboxItem(designItem)).toBe(true);
+    expect(formatBotInboxKindLabel(designItem)).toBe("Design decision");
+    expect(formatBotInboxHeadline(designItem)).toBe("Choose Option 1, 2, or 3 and confirm scope");
+    expect(formatBotInboxSummary(designItem)).toBe("确认后即可开始实现");
+    expect(formatBotInboxKindLabel(planItem)).toBe("Plan confirmation");
+    expect(formatBotInboxHeadline(planItem)).toBe("Review and confirm this implementation plan");
+    expect(formatBotInboxSummary(planItem)).toBe("Add previous thread highlight");
   });
 
   it("drops resolved items and keeps newest first within one rank", () => {

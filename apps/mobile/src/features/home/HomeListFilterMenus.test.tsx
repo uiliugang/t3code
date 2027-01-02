@@ -96,3 +96,42 @@ it("forwards environment machine icons to menu actions and selectionIcon", () =>
     vi.unstubAllGlobals();
   }
 });
+
+it("renders trailing actionable filter control when provided", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let toggled = 0;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() =>
+      root.render(
+        <HomeListFilterMenus
+          environments={[]}
+          projects={[]}
+          selectedEnvironmentId={null}
+          selectedProjectKeys={[]}
+          onEnvironmentChange={() => {}}
+          onProjectsChange={() => {}}
+          onOpenEnvironments={() => {}}
+          trailing={
+            <button
+              data-actionable-filter=""
+              onClick={() => {
+                toggled += 1;
+              }}
+            >
+              Needs my action
+            </button>
+          }
+        />,
+      ),
+    );
+    const button = container.querySelector<HTMLButtonElement>("[data-actionable-filter]");
+    expect(button?.textContent).toBe("Needs my action");
+    act(() => button?.click());
+    expect(toggled).toBe(1);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

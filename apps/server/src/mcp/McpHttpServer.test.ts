@@ -524,6 +524,60 @@ it.effect("keeps screenshot results only for provider instances that recover the
   ).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(McpProviderSessions.layer)))),
 );
 
+it.effect(
+  "omits structuredContent on image-bearing snapshot results when omitImageStructuredContent is set while preserving capture and text-only results",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const png =
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+        yield* serveSnapshots("mcp-codex-image-client", {
+          ...snapshotResult,
+          screenshot: { mimeType: "image/png", data: png, width: 1, height: 1 },
+        });
+        yield* sessions.recoversToolResultImages(invocation.thread.providerInstanceId);
+        const codexInvocation = { ...invocation, omitImageStructuredContent: true };
+
+        const withImage = yield* server
+          .callTool({
+            name: "preview_snapshot",
+            arguments: { tabId: alternateTabId, includeImage: true },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, codexInvocation),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        expect(withImage.structuredContent).toBeUndefined();
+        expect(withImage.content.some((block) => block.type === "image")).toBe(true);
+        expect(
+          yield* sessions.takeToolResult(threadId, "preview_snapshot", {
+            tabId: alternateTabId,
+            includeImage: true,
+          }),
+        ).toMatchObject({
+          content: [{ type: "image", mimeType: "image/png", data: png }],
+          structuredContent: {
+            url: snapshotResult.url,
+            screenshot: { mimeType: "image/png", width: 1, height: 1 },
+          },
+        });
+
+        const textOnly = yield* server
+          .callTool({
+            name: "preview_snapshot",
+            arguments: { tabId: alternateTabId, includeImage: false },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, codexInvocation),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        expect(textOnly.structuredContent).toMatchObject({ url: snapshotResult.url });
+      }),
+    ).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(McpProviderSessions.layer)))),
+);
+
 it.effect("refuses preview tools to a client outside a thread before they run", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

@@ -745,6 +745,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("Presets")],
   },
   {
+    id: "previous-thread-highlight",
+    title: msg("Highlight previous thread"),
+    to: "/settings/labs",
+    searchTerms: [msg("previous thread last visited sidebar switch return icon trail anchor")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -859,6 +865,16 @@ const SETTINGS_ROWS = [
     title: msg("Prompt history"),
     to: "/settings/labs",
     searchTerms: [msg("Labs"), msg("composer search favorites")],
+  },
+  {
+    id: "sidebar-triage",
+    title: msg("Sidebar actionable triage"),
+    to: "/settings/labs",
+    searchTerms: [
+      msg("Labs"),
+      msg("sidebar actionable filter needs my action ready triage next thread"),
+      "待我处理 侧边栏 筛选 已读 未决策 视觉层级 下一条",
+    ],
   },
   {
     id: "bot-beta",
@@ -2532,10 +2548,12 @@ const SETTINGS_SUBSECTIONS = {
       "terminal-command-notifications",
       "message-bookmarks",
       "development-presets",
+      "previous-thread-highlight",
       "remote-browsing",
       "selective-undo",
       "browser-tests",
       "meituan-integration-beta",
+      "sidebar-triage",
     ],
   },
   about: {

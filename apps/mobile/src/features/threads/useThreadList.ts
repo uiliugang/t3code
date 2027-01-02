@@ -195,6 +195,7 @@ export function useThreadList(input: {
   readonly shelfPreferencesLoaded: boolean;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
+  readonly actionableOnly?: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly buildGroupedProjection?: LayoutInput["buildGroupedProjection"];
   readonly snoozedShelfExpanded: boolean;
@@ -330,6 +331,7 @@ export function useThreadList(input: {
         now: layoutTime,
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
+        actionableOnly: input.actionableOnly === true,
         projectFolders,
         buildGroupedProjection,
         inboxReturnAt: inbox.returnedAt,
@@ -365,6 +367,7 @@ export function useThreadList(input: {
       layoutTime,
       workingShelfEnabled,
       input.workingShelfExpanded,
+      input.actionableOnly,
       projectFolders,
       buildGroupedProjection,
       inbox.returnedAt,
@@ -515,6 +518,7 @@ export function useThreadListTagGroups(input: {
   readonly tagRegistry: MergedTagRegistry;
   readonly collapsedKeys: ReadonlySet<string>;
   readonly selectedThreadKey: string | null;
+  readonly hideEmptyPinnedTags?: boolean;
 }) {
   const messages = useMessages();
   const [showAllKeys, setShowAllKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -526,6 +530,7 @@ export function useThreadListTagGroups(input: {
     tagRegistry,
     collapsedKeys,
     selectedThreadKey,
+    hideEmptyPinnedTags = false,
   } = input;
 
   const buildGroupedProjection = useMemo(() => {
@@ -541,6 +546,7 @@ export function useThreadListTagGroups(input: {
         collapsedKeys,
         showAllKeys,
         selectedThreadKey,
+        hideEmptyPinnedTags,
         resolveMessage: messages,
       });
   }, [
@@ -552,6 +558,7 @@ export function useThreadListTagGroups(input: {
     collapsedKeys,
     showAllKeys,
     selectedThreadKey,
+    hideEmptyPinnedTags,
     messages,
   ]);
 

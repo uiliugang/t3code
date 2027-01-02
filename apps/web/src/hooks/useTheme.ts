@@ -328,8 +328,9 @@ function applyTheme(
   if (suppressTransitions) {
     document.documentElement.classList.add("no-transitions");
   }
-  applyThemePalette(resolveThemeHalf(theme, themeHalves, resolvedTheme), resolvedTheme);
   document.documentElement.classList.toggle("dark", resolvedTheme === "dark");
+  document.documentElement.style.colorScheme = resolvedTheme;
+  applyThemePalette(resolveThemeHalf(theme, themeHalves, resolvedTheme), resolvedTheme);
   lastAppliedTheme = snapshot;
   syncBrowserChromeTheme();
   syncDesktopTheme(snapshot);

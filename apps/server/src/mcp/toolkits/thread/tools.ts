@@ -492,9 +492,9 @@ const BotProposeIssueTool = Tool.make("t3_bot_propose_issue", {
 const BotLaneEscalateTool = Tool.make("t3_bot_lane_escalate", {
   ...commandTool,
   description:
-    "Supervision lanes only: report a verified milestone (`milestone_ready`), a human-decision blocker (`blocker`), or a silent local hold when the user asked not to push or is confirming a plan (`defer_local`). Stay silent during intermediate work; never message the Router with `t3_thread_send`.",
+    "Supervision lanes only: report a verified milestone (`milestone_ready`), a paused thread waiting for user plan/design/scope confirmation (`awaiting_decision`, surfaces a decision card without waking Router), a silent local hold when the user explicitly asked not to push (`defer_local`), or a blocker needing human intervention (`blocker`). Stay silent during intermediate work; never message the Router with `t3_thread_send`.",
   parameters: Schema.Struct({
-    kind: Schema.Literals(["milestone_ready", "blocker", "defer_local"]),
+    kind: Schema.Literals(["milestone_ready", "blocker", "defer_local", "awaiting_decision"]),
     summary: TrimmedNonEmptyString.check(Schema.isMaxLength(280)),
     detail: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
     sourceRunId: Schema.optional(RunId),

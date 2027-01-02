@@ -1272,8 +1272,8 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
         >
           <View
             className={cn(
-              "size-10 items-center justify-center rounded-xl",
-              canSubmit ? "bg-foreground" : "bg-foreground/12",
+              "size-10 items-center justify-center rounded-full",
+              canSubmit ? "bg-primary" : "bg-foreground/12",
             )}
           >
             {handoffBusy ? (
@@ -1282,7 +1282,9 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
               <SymbolView
                 name="arrow.up"
                 size={18}
-                tintColorClassName={canSubmit ? "accent-screen" : "accent-foreground-muted"}
+                tintColorClassName={
+                  canSubmit ? "accent-primary-foreground" : "accent-foreground-muted"
+                }
                 type="monochrome"
               />
             )}

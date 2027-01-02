@@ -1422,14 +1422,21 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     call && shownItem.type === "command_execution" && shownItem.exitCode
       ? shownItem.exitCode
       : null;
+  const isNoticeItem =
+    shownItem.type === "error" ||
+    shownItem.type === "run_interrupt_result" ||
+    shownItem.type === "system_notice";
   const fullDetail =
     expanded &&
     !reasoning &&
     !call &&
+    !isNoticeItem &&
     !row.workEntry.questionAnswer &&
     !(shownItem.type === "notification" && row.fetchesDetail)
-      ? fetchedItem && !isRead
-        ? formatItemFullDetail(row.projectedItem, fetchedItem, messages)
+      ? (fetchedItem && !isRead) ||
+        shownItem.type === "file_change" ||
+        shownItem.type === "approval_request"
+        ? formatItemFullDetail(row.projectedItem, shownItem, messages, props.workspaceRoot)
         : row.getFullDetail()
       : null;
   const outputImages = expanded && fetchedItem ? turnItemOutputImages(fetchedItem) : [];
@@ -1461,14 +1468,23 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     );
   const toolPresentation = resolveWorkEntryToolPresentation(row.workEntry, undefined, messages);
   const answer = row.workEntry.questionAnswer;
+  const isFileChange = row.projectedItem.item.type === "file_change";
   const previewText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, false, messages);
+    readTitle ??
+    (isFileChange ? undefined : row.groupStandIn?.label) ??
+    workEntryRowLabel(row.workEntry, false, messages, props.workspaceRoot);
   const history = answer
     ? getQuestionAnswerHistory(answer, userInputRequestQuestions(row.projectedItem.item), messages)
     : null;
   const answerPreview = history?.preview;
   const displayText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, expanded, messages);
+    readTitle ??
+    (isFileChange ? undefined : row.groupStandIn?.label) ??
+    workEntryRowLabel(row.workEntry, expanded, messages, props.workspaceRoot);
+  const wrapNoticeLabel =
+    notice.type === "error" ||
+    notice.type === "run_interrupt_result" ||
+    notice.type === "system_notice";
   const expandedRetry = expanded && notice.type === "error" && notice.retry !== undefined;
   const accessiblePreview = [previewText, expandedRetry ? displayText : answerPreview]
     .filter(Boolean)
@@ -1632,7 +1648,13 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             ) : (
               <WorkLogLabel
                 tone={isUsageLimit ? "warning" : iconIsDestructive ? "danger" : "default"}
-                wrap={expandedRetry}
+                wrap={wrapNoticeLabel}
+                ellipsizeMode={
+                  row.projectedItem.item.type === "file_change" ||
+                  row.projectedItem.item.type === "approval_request"
+                    ? "middle"
+                    : "tail"
+                }
               >
                 {displayText}
               </WorkLogLabel>

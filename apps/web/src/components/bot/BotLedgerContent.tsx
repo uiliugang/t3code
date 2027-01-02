@@ -142,7 +142,7 @@ function TodoComposer({
       className={cn(
         "flex flex-wrap items-center gap-2",
         board
-          ? "rounded-lg border border-dashed border-border bg-card/60 p-2"
+          ? "rounded-lg border border-input bg-background p-2 transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/24 focus-within:ring-inset"
           : "border-b border-border/70 bg-muted/25 p-3",
       )}
     >
@@ -151,6 +151,8 @@ function TodoComposer({
           ref={todoInput}
           size="sm"
           rows={2}
+          unstyled={board}
+          className="**:[textarea]:resize-none"
           aria-label={gt`Add a personal todo`}
           placeholder={
             effectiveProjectId === null
@@ -214,7 +216,7 @@ function TodoComposer({
         </div>
       ) : null}
       <Button
-        variant="outline"
+        variant={board ? "ghost" : "outline"}
         aria-label={gt`Add`}
         size={board ? "icon-sm" : "sm"}
         disabled={

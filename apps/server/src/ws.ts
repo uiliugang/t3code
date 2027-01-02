@@ -5933,7 +5933,19 @@ const layerWsRpc = (
           [WS_METHODS.botWatchdogGetSnapshot]: () => botWatchdog.getSnapshot(),
           [WS_METHODS.botWatchdogAction]: (input) => botWatchdog.performAction(input),
           [WS_METHODS.botLaneRead]: (input) => botLane.readLane(input.threadId),
-          [WS_METHODS.botRouterGetOverview]: () => botSupervision.getRouterOverview(),
+          [WS_METHODS.botRouterGetOverview]: (input) =>
+            botSupervision.getRouterOverview().pipe(
+              Effect.map((overview) =>
+                input.includeDecisionNeeded === true
+                  ? overview
+                  : {
+                      ...overview,
+                      inboxItems: overview.inboxItems.filter(
+                        (item) => item.kind !== "decision_needed",
+                      ),
+                    },
+              ),
+            ),
           [WS_METHODS.botRouterSubscribeRefreshes]: () => botSupervision.subscribeOverviewRefreshes,
           [WS_METHODS.botLaneEnsure]: (input) => botSupervision.ensureLane(input),
           [WS_METHODS.botRouterDismissInboxItem]: (input) =>

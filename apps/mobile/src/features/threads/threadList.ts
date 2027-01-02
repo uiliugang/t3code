@@ -44,6 +44,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-list";
 import {
   hasUnseenCompletion,
+  isThreadActionable,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatus,
@@ -828,6 +829,7 @@ export function buildThreadListItems(input: {
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
+  readonly actionableOnly?: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly buildGroupedProjection?:
     | ((
@@ -934,14 +936,29 @@ export function buildThreadListItems(input: {
     };
   }
 
-  const orderedPinned = applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending);
-  const orderedActive =
+  const orderedPinnedRaw = applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending);
+  const orderedActiveRaw =
     usesGroupedActive || workingShelfEnabled
       ? partition.activeThreads
       : applyPendingThreadOrder(partition.activeThreads, "active", pending);
+  const actionableOnly = input.actionableOnly === true;
+  const isActionableThread = (thread: EnvironmentThreadShell) =>
+    isThreadActionable(thread, {
+      now,
+      queued: input.queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true,
+    });
+  const orderedPinned = actionableOnly
+    ? orderedPinnedRaw.filter(isActionableThread)
+    : orderedPinnedRaw;
+  const orderedActive = actionableOnly
+    ? [
+        ...orderedActiveRaw.filter(isActionableThread),
+        ...partition.workingThreads.filter(isActionableThread),
+      ]
+    : orderedActiveRaw;
   const selectedThreadKey = input.selectedThreadKey ?? null;
   const shelves = deriveThreadListShelves({
-    workingThreads: partition.workingThreads,
+    workingThreads: actionableOnly ? [] : partition.workingThreads,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
     workingShelfExpanded: input.workingShelfExpanded === true,

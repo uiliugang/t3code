@@ -18,7 +18,10 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
+import {
+  managedUpdatesDenial,
+  providerStatusMessageLabel,
+} from "@t3tools/client-runtime/contract-labels";
 import { sessionPermissionsUnavailableMessage } from "@t3tools/shared/authScopeOptions";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
@@ -587,7 +590,10 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                           ) : null}
                           {provider.unavailableReason || provider.message ? (
                             <Text selectable className="text-sm text-foreground-muted">
-                              {t(provider.unavailableReason ?? provider.message ?? "")}
+                              {providerStatusMessageLabel(
+                                provider.unavailableReason ?? provider.message ?? "",
+                                messages,
+                              )}
                             </Text>
                           ) : null}
                           {provider.versionAdvisory?.status === "behind_latest" &&

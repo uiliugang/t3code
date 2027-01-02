@@ -273,14 +273,13 @@ function translateToolChoice(
   return undefined;
 }
 
+const DEFAULT_THINKING_FAMILY_MAX_TOKENS = 8_192;
+
 export function toChatCompletions(input: unknown) {
   const request = CodexResponsesRequest.parse(input);
   const modelName = request.model.slice(request.model.lastIndexOf("/") + 1);
   const usesThinkingExtension = /^(?:deepseek|kimi|glm)-/i.test(modelName);
   const usesOpenAiCompletionLimit = /^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/i.test(modelName);
-  // Some OpenAI-compatible gateways cap DeepSeek v4.1 Flash to 1024 output tokens when max_tokens is omitted.
-  const maxOutputTokens =
-    request.max_output_tokens ?? (/^deepseek-v4\.1-flash$/i.test(modelName) ? 8192 : undefined);
   const { chatTools, toolMap } = registerTools(request.tools);
 
   const messages: ChatMessage[] = [];
@@ -457,11 +456,14 @@ export function toChatCompletions(input: unknown) {
       messages,
       stream: request.stream,
       ...(request.stream ? { stream_options: { include_usage: true } } : {}),
-      ...(maxOutputTokens === undefined
-        ? {}
+      // Codex CLI omits max_output_tokens; thinking-family gateways often default omitted max_tokens to 1024.
+      ...(request.max_output_tokens == null
+        ? usesThinkingExtension
+          ? { max_tokens: DEFAULT_THINKING_FAMILY_MAX_TOKENS }
+          : {}
         : usesOpenAiCompletionLimit
-          ? { max_completion_tokens: maxOutputTokens }
-          : { max_tokens: maxOutputTokens }),
+          ? { max_completion_tokens: request.max_output_tokens }
+          : { max_tokens: request.max_output_tokens }),
       ...(chatTools.length > 0 ? { tools: chatTools } : {}),
       ...(toolChoice === undefined ? {} : { tool_choice: toolChoice }),
       ...(chatTools.length > 0 && request.parallel_tool_calls !== undefined
@@ -474,6 +476,174 @@ export function toChatCompletions(input: unknown) {
       ...effortField,
     },
     toolMap,
+  };
+}
+
+export type CodexChatCompletionsBody = ReturnType<typeof toChatCompletions>["body"];
+
+const OMITTED_INLINE_IMAGE_PLACEHOLDER = "[Image omitted to stay within request size limit]";
+const OMITTED_INLINE_IMAGE_PART: ChatContent = {
+  type: "text",
+  text: OMITTED_INLINE_IMAGE_PLACEHOLDER,
+};
+const OMITTED_INLINE_IMAGE_PART_BYTES = Buffer.byteLength(
+  JSON.stringify(OMITTED_INLINE_IMAGE_PART),
+  "utf8",
+);
+
+function isInlineDataImagePart(
+  part: ChatContent,
+): part is Extract<ChatContent, { type: "image_url" }> {
+  return part.type === "image_url" && /^data:/i.test(part.image_url.url);
+}
+
+function rebuildBodyWithOmittedInlineImages(
+  body: CodexChatCompletionsBody,
+  omittedRefs: ReadonlyArray<{ readonly messageIndex: number; readonly partIndex: number }>,
+): CodexChatCompletionsBody {
+  const omittedByMessage = new Map<number, Set<number>>();
+  for (const ref of omittedRefs) {
+    let partSet = omittedByMessage.get(ref.messageIndex);
+    if (!partSet) {
+      partSet = new Set<number>();
+      omittedByMessage.set(ref.messageIndex, partSet);
+    }
+    partSet.add(ref.partIndex);
+  }
+  const messages: ChatMessage[] = body.messages.map((message, messageIndex) => {
+    const omittedParts = omittedByMessage.get(messageIndex);
+    if (!omittedParts || message.role !== "user" || !Array.isArray(message.content)) {
+      return message;
+    }
+    const nextParts: ChatContent[] = message.content.map((part, partIndex) =>
+      omittedParts.has(partIndex) ? OMITTED_INLINE_IMAGE_PART : part,
+    );
+    const hasRemainingImage = nextParts.some((part) => part.type === "image_url");
+    if (!hasRemainingImage) {
+      return {
+        role: "user",
+        content: nextParts.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
+      };
+    }
+    return { role: "user", content: nextParts };
+  });
+  return { ...body, messages };
+}
+
+/**
+ * Omit oldest inline `data:` images when a stateless Responses history outgrows an upstream
+ * request-body limit, keeping remote URLs, text context, and the newest images whenever they fit.
+ */
+export function compactChatCompletionsInlineImages(
+  body: CodexChatCompletionsBody,
+  options: {
+    readonly maxBytes?: number;
+    readonly maxInlineImages?: number;
+    readonly keepAtLeastNewest?: number;
+  },
+): {
+  readonly body: CodexChatCompletionsBody;
+  readonly serialized: string;
+  readonly bytes: number;
+  readonly omittedCount: number;
+  readonly remainingInlineImages: number;
+} {
+  const inlineImageRefs: Array<{
+    readonly messageIndex: number;
+    readonly partIndex: number;
+    readonly part: Extract<ChatContent, { type: "image_url" }>;
+  }> = [];
+  for (let messageIndex = 0; messageIndex < body.messages.length; messageIndex++) {
+    const message = body.messages[messageIndex]!;
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
+    for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
+      const part = message.content[partIndex]!;
+      if (isInlineDataImagePart(part)) {
+        inlineImageRefs.push({ messageIndex, partIndex, part });
+      }
+    }
+  }
+  const keepAtLeast = Math.max(0, options.keepAtLeastNewest ?? 0);
+  const maxRemovable = Math.max(0, inlineImageRefs.length - keepAtLeast);
+  const maxInlineImages = options.maxInlineImages ?? Number.POSITIVE_INFINITY;
+
+  // Count-only compaction (e.g. reactive HTTP 413 retry) skips serializing the oversized input body.
+  if (options.maxBytes === undefined) {
+    const omitCount = Math.min(maxRemovable, Math.max(0, inlineImageRefs.length - maxInlineImages));
+    if (omitCount === 0) {
+      const serialized = JSON.stringify(body);
+      return {
+        body,
+        serialized,
+        bytes: Buffer.byteLength(serialized, "utf8"),
+        omittedCount: 0,
+        remainingInlineImages: inlineImageRefs.length,
+      };
+    }
+    const nextBody = rebuildBodyWithOmittedInlineImages(body, inlineImageRefs.slice(0, omitCount));
+    const nextSerialized = JSON.stringify(nextBody);
+    return {
+      body: nextBody,
+      serialized: nextSerialized,
+      bytes: Buffer.byteLength(nextSerialized, "utf8"),
+      omittedCount: omitCount,
+      remainingInlineImages: inlineImageRefs.length - omitCount,
+    };
+  }
+
+  const initialSerialized = JSON.stringify(body);
+  const initialBytes = Buffer.byteLength(initialSerialized, "utf8");
+  const maxBytes = options.maxBytes;
+  if (
+    inlineImageRefs.length === 0 ||
+    maxRemovable === 0 ||
+    (initialBytes <= maxBytes && inlineImageRefs.length <= maxInlineImages)
+  ) {
+    return {
+      body,
+      serialized: initialSerialized,
+      bytes: initialBytes,
+      omittedCount: 0,
+      remainingInlineImages: inlineImageRefs.length,
+    };
+  }
+  const estimatedSavingsAt = (index: number) => {
+    const partBytes = Buffer.byteLength(JSON.stringify(inlineImageRefs[index]!.part), "utf8");
+    return Math.max(0, partBytes - OMITTED_INLINE_IMAGE_PART_BYTES);
+  };
+  let omitCount = Math.min(maxRemovable, Math.max(0, inlineImageRefs.length - maxInlineImages));
+  let estimatedBytes = initialBytes;
+  for (let index = 0; index < omitCount; index++) {
+    estimatedBytes -= estimatedSavingsAt(index);
+  }
+  while (omitCount < maxRemovable && estimatedBytes > maxBytes) {
+    estimatedBytes -= estimatedSavingsAt(omitCount);
+    omitCount += 1;
+  }
+  if (omitCount === 0) {
+    return {
+      body,
+      serialized: initialSerialized,
+      bytes: initialBytes,
+      omittedCount: 0,
+      remainingInlineImages: inlineImageRefs.length,
+    };
+  }
+  let nextBody = rebuildBodyWithOmittedInlineImages(body, inlineImageRefs.slice(0, omitCount));
+  let nextSerialized = JSON.stringify(nextBody);
+  let nextBytes = Buffer.byteLength(nextSerialized, "utf8");
+  while (omitCount < maxRemovable && nextBytes > maxBytes) {
+    omitCount += 1;
+    nextBody = rebuildBodyWithOmittedInlineImages(body, inlineImageRefs.slice(0, omitCount));
+    nextSerialized = JSON.stringify(nextBody);
+    nextBytes = Buffer.byteLength(nextSerialized, "utf8");
+  }
+  return {
+    body: nextBody,
+    serialized: nextSerialized,
+    bytes: nextBytes,
+    omittedCount: omitCount,
+    remainingInlineImages: inlineImageRefs.length - omitCount,
   };
 }
 

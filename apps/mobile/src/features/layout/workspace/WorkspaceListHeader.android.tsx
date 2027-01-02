@@ -12,6 +12,7 @@ import {
   AndroidHomeListFilters,
   HomeFilterTriggerButton,
 } from "../../home/AndroidHomeListFilters.android";
+import { ActionableFilterButton } from "../../home/ActionableFilterButton";
 import { hasCustomizedHomeFilters, HomeFilterSheet } from "../../home/HomeFilterSheet";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
@@ -98,11 +99,16 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
 
   // Keep Home header focused on Filter + Search + New thread (Add project / Archive / Settings live in Workbench).
   const headerTrailing = selection ? (
-    <HomeFilterTriggerButton
-      active={hasActiveFilters}
-      open={filterSheetOpen}
-      onPress={() => setFilterSheetOpen(true)}
-    />
+    <View className="flex-row items-center">
+      {selection.actionableFilter ? (
+        <ActionableFilterButton {...selection.actionableFilter} />
+      ) : null}
+      <HomeFilterTriggerButton
+        active={hasActiveFilters}
+        open={filterSheetOpen}
+        onPress={() => setFilterSheetOpen(true)}
+      />
+    </View>
   ) : undefined;
   const headerActions = props.onStartNewTask
     ? [
