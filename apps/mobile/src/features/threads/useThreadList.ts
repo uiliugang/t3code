@@ -39,7 +39,12 @@ import {
   type ThreadListItem,
 } from "./threadList";
 import { inboxActiveOrder } from "@t3tools/client-runtime/state/thread-inbox";
-import { computeThreadMoveAvailability } from "./threadOrder";
+import {
+  computeThreadMoveAvailability,
+  createThreadMovePlanner,
+  type ThreadMoveAvailability,
+  type ThreadMoveDestination,
+} from "./threadOrder";
 
 /**
  * Screens' select handlers read the content-only key set; a fresh one per list rebuild gave
@@ -212,10 +217,12 @@ export function useThreadList(input: {
     buildGroupedProjection = null,
   } = input;
   const actionableOnly = input.actionableOnly === true;
+  const groupedActiveReorderEnabled =
+    actionableOnly && buildGroupedProjection !== null && projectFolders === null;
   const activeReorderDisabled =
     (!actionableOnly && workingShelfEnabled) ||
     projectFolders !== null ||
-    buildGroupedProjection !== null;
+    (buildGroupedProjection !== null && !actionableOnly);
   const layoutTime = useMemo(
     () =>
       threadListLayoutTime({
@@ -261,8 +268,8 @@ export function useThreadList(input: {
             now: layoutTime,
             queuedThreadKeys: input.queuedThreadKeys,
             actionableOnly,
-            workingShelfEnabled,
-            inboxReturnAt: inbox.returnedAt,
+            workingShelfEnabled: workingShelfEnabled || groupedActiveReorderEnabled,
+            inboxReturnAt: groupedActiveReorderEnabled ? undefined : inbox.returnedAt,
           }),
     }),
     [
@@ -272,6 +279,7 @@ export function useThreadList(input: {
       input.queuedThreadKeys,
       actionableOnly,
       activeReorderDisabled,
+      groupedActiveReorderEnabled,
       workingShelfEnabled,
       inbox.returnedAt,
     ],
@@ -304,7 +312,7 @@ export function useThreadList(input: {
           });
     return new Map([
       ...sectionAvailability("pinned", orderedReorderSections.pinned, pinnedReorderMask),
-      ...(activeReorderDisabled
+      ...(activeReorderDisabled || groupedActiveReorderEnabled
         ? []
         : sectionAvailability("active", orderedReorderSections.active, activeReorderMask)),
     ]);
@@ -315,6 +323,7 @@ export function useThreadList(input: {
     pinnedReorderMask,
     activeReorderMask,
     activeReorderDisabled,
+    groupedActiveReorderEnabled,
     workingShelfEnabled,
     inbox.returnedAt,
   ]);
@@ -436,11 +445,71 @@ export function useThreadList(input: {
     input.activeReorderEnvironmentIds,
     activeReorderDisabled,
   );
+  const groupedActiveMoves = useMemo(() => {
+    const availability = new Map<string, ThreadMoveAvailability>();
+    const targets = new Map<
+      string,
+      { readonly up: ThreadMoveDestination | null; readonly down: ThreadMoveDestination | null }
+    >();
+    if (!groupedActiveReorderEnabled || !layout.tagGroupSections || input.pendingOrder != null) {
+      return { availability, targets };
+    }
+    const reorderableEnvironmentIds = reorderableEnvironmentIdsForMask(
+      orderedReorderSections.active,
+      activeReorderMask,
+    );
+    if (reorderableEnvironmentIds.size === 0) return { availability, targets };
+    const planner = createThreadMovePlanner({
+      allThreads: threads,
+      ordered: orderedReorderSections.active,
+      section: "active",
+      reorderableEnvironmentIds,
+      activeOrder: inboxActiveOrder(undefined),
+    });
+    for (const sectionLayout of layout.tagGroupSections) {
+      const entries = sectionLayout.section.entries;
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        if (!entry) continue;
+        const prev = index > 0 ? entries[index - 1] : undefined;
+        const next = index + 1 < entries.length ? entries[index + 1] : undefined;
+        const upDest: ThreadMoveDestination | null =
+          prev && prev.threadKey !== entry.threadKey
+            ? { section: "active", targetId: prev.threadKey, placement: "before" }
+            : null;
+        const downDest: ThreadMoveDestination | null =
+          next && next.threadKey !== entry.threadKey
+            ? { section: "active", targetId: next.threadKey, placement: "after" }
+            : null;
+        const canMoveUp = upDest !== null && planner(entry.threadKey, upDest) !== null;
+        const canMoveDown = downDest !== null && planner(entry.threadKey, downDest) !== null;
+        availability.set(entry.occurrenceKey, { canMoveUp, canMoveDown });
+        if (canMoveUp || canMoveDown) {
+          targets.set(entry.occurrenceKey, {
+            up: canMoveUp ? upDest : null,
+            down: canMoveDown ? downDest : null,
+          });
+        }
+      }
+    }
+    return { availability, targets };
+  }, [
+    groupedActiveReorderEnabled,
+    layout.tagGroupSections,
+    input.pendingOrder,
+    orderedReorderSections.active,
+    activeReorderMask,
+    threads,
+  ]);
   const items = useMemo(() => {
     const visibleReorderEnvironmentIds = visibleReorderEnvironmentIdsForMask(
       layout.items,
       visibleReorderMask,
     );
+    const mergedMoveAvailability =
+      groupedActiveMoves.availability.size > 0
+        ? new Map([...moveAvailability, ...groupedActiveMoves.availability])
+        : moveAvailability;
     return buildThreadListRowItems({
       items: layout.items,
       pendingTasks,
@@ -461,7 +530,8 @@ export function useThreadList(input: {
       activeReorderEnvironmentIds: visibleReorderEnvironmentIds.activeReorderEnvironmentIds,
       workingShelfEnabled: activeReorderDisabled,
       queuedThreadKeys: input.queuedThreadKeys,
-      moveAvailability,
+      moveAvailability: mergedMoveAvailability,
+      ...(groupedActiveMoves.targets.size > 0 ? { moveTargets: groupedActiveMoves.targets } : {}),
       shelfPreferencesLoading: !input.shelfPreferencesLoaded,
       resolve: messages,
     });
@@ -477,6 +547,7 @@ export function useThreadList(input: {
     activeReorderDisabled,
     input.queuedThreadKeys,
     moveAvailability,
+    groupedActiveMoves,
     input.shelfPreferencesLoaded,
     messages,
   ]);

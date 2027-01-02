@@ -1333,6 +1333,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   ) => void;
   readonly canMoveUp?: boolean;
   readonly canMoveDown?: boolean;
+  readonly moveUpDestination?: ThreadMoveDestination;
+  readonly moveDownDestination?: ThreadMoveDestination;
   readonly onSwipeableWillOpen: (methods: SwipeableMethods) => void;
   readonly onSwipeableClose: (methods: SwipeableMethods) => void;
   readonly activationKey?: string;
@@ -1368,6 +1370,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onUnpinThread,
     onSetThreadAutoSettle,
     onMoveThread,
+    moveUpDestination,
+    moveDownDestination,
     onStartMultiSelect,
     onToggleMultiSelect,
   } = props;
@@ -1615,8 +1619,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     (enabled: boolean) => onSetThreadAutoSettle(thread, enabled),
     [onSetThreadAutoSettle, thread],
   );
-  const handleMoveUp = useCallback(() => onMoveThread?.(thread, "up"), [onMoveThread, thread]);
-  const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
+  const handleMoveUp = useCallback(
+    () => onMoveThread?.(thread, moveUpDestination ?? "up"),
+    [moveUpDestination, onMoveThread, thread],
+  );
+  const handleMoveDown = useCallback(
+    () => onMoveThread?.(thread, moveDownDestination ?? "down"),
+    [moveDownDestination, onMoveThread, thread],
+  );
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
 
   const canUnsettle = variant === "slim";

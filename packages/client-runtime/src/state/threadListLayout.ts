@@ -50,6 +50,7 @@ import {
 } from "./threadSort.ts";
 import {
   hasUnseenCompletion,
+  isThreadActionable,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListRowStatusInput,
@@ -458,6 +459,7 @@ export function getThreadListOrderedSection(input: {
   readonly now: string;
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly actionableOnly?: boolean;
 }): EnvironmentThreadShell[] {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
   const visible = filterVisibleThreadListThreads(input.threads, {
@@ -468,10 +470,17 @@ export function getThreadListOrderedSection(input: {
     const settled =
       thread.settledOverride === "settled" &&
       queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
-    return (
-      resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null }) ===
+    if (
+      resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null }) !==
       input.section
-    );
+    ) {
+      return false;
+    }
+    if (input.actionableOnly !== true) return true;
+    return isThreadActionable(thread, {
+      now: input.now,
+      queued: queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true,
+    });
   });
   const ordered =
     input.section === "pinned"

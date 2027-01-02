@@ -78,6 +78,7 @@ export function createPendingThreadOrderHold(input: {
         ...(input.queuedThreadKeysAtom
           ? { queuedThreadKeys: registry.get(input.queuedThreadKeysAtom) }
           : {}),
+        ...(current.actionableOnly ? { actionableOnly: true } : {}),
       });
       const next = reconcilePendingThreadOrder(current, ordered);
       if (next === null) {
