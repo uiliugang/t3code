@@ -1461,13 +1461,28 @@ const effectiveLandedDelivery = (
 const instructionDigest = (text: string) =>
   NodeCrypto.createHash("sha256").update(text).digest("base64url");
 
-// Few states exist, so each block is built and hashed once per process instead of on every send.
+// Bounded cache avoids retaining unbounded 32KB agent instruction bodies in process memory.
+const MAX_INSTRUCTION_STATE_DIGESTS = 128;
 const instructionStateDigests = new Map<string, string>();
 const instructionStateDigest = (state: T3AcpInstructionState) => {
-  const key = JSON.stringify(state);
+  const key = JSON.stringify(
+    state.agentInstructions == null
+      ? state
+      : {
+          ...state,
+          agentInstructions: {
+            name: state.agentInstructions.name,
+            revision: state.agentInstructions.revision,
+          },
+        },
+  );
   let digest = instructionStateDigests.get(key);
   if (digest === undefined) {
     digest = instructionDigest(t3AcpInstructions(state));
+    if (instructionStateDigests.size >= MAX_INSTRUCTION_STATE_DIGESTS) {
+      const oldestKey = instructionStateDigests.keys().next().value;
+      if (oldestKey !== undefined) instructionStateDigests.delete(oldestKey);
+    }
     instructionStateDigests.set(key, digest);
   }
   return digest;
@@ -14041,6 +14056,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             delivery,
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(managedSkillsIndex === null ? {} : { managedSkillsIndex }),
+            ...(mcpSession?.agentInstructions === undefined
+              ? {}
+              : { agentInstructions: mcpSession.agentInstructions }),
           } satisfies T3AcpInstructionState;
           const rawUserText =
             flavor.rewriteUserText === undefined

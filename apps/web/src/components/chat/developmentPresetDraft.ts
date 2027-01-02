@@ -184,6 +184,7 @@ export function applyDraftPreset(
     startFromOrigin: preset.workspace === "worktree" && preset.startFromOrigin,
     worktreePath: null,
     checkoutPullRequest: null,
+    ...(preset.agent ? { agentRef: preset.agent, agentModelOverride: null } : {}),
     ...(targetProjectIds && targetProjectIds.length >= 2
       ? { selectedProjectIds: targetProjectIds, groupTitle: session.groupTitle ?? null }
       : {}),

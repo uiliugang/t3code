@@ -17,6 +17,7 @@ export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_SUBAGENT_DELEGATION_MODE_ENV = "T3_PI_SUBAGENT_DELEGATION_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 export const T3_PI_MANAGED_SKILLS_INDEX_ENV = "T3_PI_MANAGED_SKILLS_INDEX";
+export const T3_PI_AGENT_INSTRUCTIONS_ENV = "T3_PI_AGENT_INSTRUCTIONS";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
 // Tells the extension how much of the next prompt is handed-off history: "<history length> <prompt length>".
 export const PI_T3_INLINE_CONTEXT_COMMAND = "t3-inline-context";
@@ -116,6 +117,7 @@ const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
 const SUBAGENT_DELEGATION_MODE_ENV = ${JSON.stringify(T3_PI_SUBAGENT_DELEGATION_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const MANAGED_SKILLS_INDEX_ENV = ${JSON.stringify(T3_PI_MANAGED_SKILLS_INDEX_ENV)};
+const AGENT_INSTRUCTIONS_ENV = ${JSON.stringify(T3_PI_AGENT_INSTRUCTIONS_ENV)};
 const ORCHESTRATION_INSTRUCTIONS_MCP = ${JSON.stringify(t3CodeOrchestrationInstructions(false).trim())};
 const ORCHESTRATION_INSTRUCTIONS_NATIVE = ${JSON.stringify(t3CodeOrchestrationInstructions(true).trim())};
 const BROWSER_TOOLS_ENV = ${JSON.stringify(T3_MCP_BROWSER_TOOLS_ENV)};
@@ -898,12 +900,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
         ? ORCHESTRATION_INSTRUCTIONS_NATIVE
         : ORCHESTRATION_INSTRUCTIONS_MCP;
     const managedSkillsIndex = env(MANAGED_SKILLS_INDEX_ENV);
+    const agentInstructions = env(AGENT_INSTRUCTIONS_ENV);
     const instructions =
       orchestration +
       "\\n\\n" +
       PULL_REQUEST_LINKING_INSTRUCTIONS +
       (env(BROWSER_TOOLS_ENV) === "1" ? "\\n\\n" + BROWSER_INSTRUCTIONS : "") +
-      (managedSkillsIndex ? "\\n\\n" + managedSkillsIndex : "");
+      (managedSkillsIndex ? "\\n\\n" + managedSkillsIndex : "") +
+      (agentInstructions ? "\\n\\n" + agentInstructions : "");
     const sections = event.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
       // A full prompt override bypasses Pi's later section rendering.

@@ -924,3 +924,48 @@ it("switches a multi-repo draft to a machine that composes an ad-hoc tagrepo gro
     });
   expect(store.getDraftSession(draftId)?.selectedProjectIds).toBeUndefined();
 });
+
+it("retargets a scratch draft to an agent's connected machine even when load balancing is disabled", async () => {
+  const { input, a, b, draftId, store } = setup();
+  const remoteScratch = {
+    environmentId: b,
+    id: ProjectId.make("scratch-b"),
+    title: "No project",
+    workspaceRoot: "/tmp/scratch-b",
+    defaultModelSelection: null,
+    isScratch: true as const,
+    repositoryIdentity: null,
+    scripts: [],
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  };
+  resources.openScratchProject.mockReset().mockResolvedValue(remoteScratch);
+  const routingInput: Parameters<typeof useDraftEnvironmentRouting>[0] = {
+    ...input,
+    automaticEnvironment: false,
+    agentRoutingAllowed: true,
+    agentTargetEnvironmentId: b,
+    activeProjectIsScratch: true,
+    logicalProjectEnvironments: [
+      {
+        environmentId: a,
+        projectId: ProjectId.make("scratch-a"),
+        label: a,
+        isPrimary: true,
+        machine: "desktop",
+      },
+    ],
+    draftThread: store.getDraftSession(draftId),
+  };
+
+  await using _screen = await render(<Harness input={routingInput} />);
+  await expect.poll(() => resources.openScratchProject).toHaveBeenCalledWith(b, expect.any(String));
+  await expect
+    .poll(() => store.getDraftSession(draftId))
+    .toMatchObject({
+      environmentId: b,
+      projectId: remoteScratch.id,
+      environmentSelection: "auto",
+      loadBalancedEnvironmentId: b,
+    });
+});

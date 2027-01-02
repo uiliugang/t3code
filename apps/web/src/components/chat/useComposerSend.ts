@@ -39,6 +39,7 @@ import {
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { skillReloadRefresh } from "@t3tools/client-runtime/providerSkills";
 import {
+  type AgentSnapshot,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   type ChatImageAttachment,
@@ -289,6 +290,11 @@ interface ComposerSendInput {
   readonly knownIsGitRepo: boolean | undefined;
   readonly phase: SessionPhase;
   readonly presetSkills?: readonly ServerProviderSkill[];
+  readonly draftAgentSnapshot?: AgentSnapshot | null | undefined;
+  readonly draftAgentModelSelection?: ModelSelection | null | undefined;
+  readonly draftAgentResolvedEnvironmentId?: EnvironmentId | null | undefined;
+  readonly draftAgentIsOverridden?: boolean | undefined;
+  readonly draftAgentBlockedText?: string | null | undefined;
   readonly runtimeMode: RuntimeMode;
   readonly sendEnvMode: DraftThreadEnvMode;
   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
@@ -392,6 +398,11 @@ export function useComposerSend(input: ComposerSendInput) {
     activeMessageCount,
     isServerThread,
     isLocalDraftThread,
+    draftAgentSnapshot,
+    draftAgentModelSelection,
+    draftAgentResolvedEnvironmentId = null,
+    draftAgentIsOverridden = false,
+    draftAgentBlockedText,
     isGitRepo,
     knownIsGitRepo,
     phase,
@@ -1651,6 +1662,26 @@ export function useComposerSend(input: ComposerSendInput) {
         ? [messageTextForSend, ...quoteTexts].join("\n\n")
         : messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
     });
+    if (isLocalDraftThread && draftAgentBlockedText) {
+      setThreadError(threadIdForSend, draftAgentBlockedText);
+      return;
+    }
+    if (
+      isLocalDraftThread &&
+      !draftAgentIsOverridden &&
+      draftAgentResolvedEnvironmentId !== null &&
+      draftAgentResolvedEnvironmentId !== environmentId
+    ) {
+      setThreadError(
+        threadIdForSend,
+        m(
+          msg(
+            "Waiting for the agent's target machine to finish switching. Try again in a moment, or choose a model manually.",
+          ),
+        ),
+      );
+      return;
+    }
     if (
       isCurrentRouteThread() &&
       composerRef.current?.validateProviderInput(outgoingMessageText) === false
@@ -1935,11 +1966,15 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
+    const effectiveSendModelSelection =
+      isLocalDraftThread && draftAgentModelSelection
+        ? draftAgentModelSelection
+        : ctxSelectedModelSelection;
     if (sendQueuesBehindSetup) {
       setSetupQueueSendThreadKey(activeThreadKey);
     } else if (isCurrentRouteThread()) {
       beginLocalDispatch({
-        providerInstanceId: ctxSelectedModelSelection.instanceId,
+        providerInstanceId: effectiveSendModelSelection.instanceId,
         // A fan-out send has no single message id the server can acknowledge by receipt.
         dispatchedMessageId: multipleModelSelections === null ? messageIdForSend : null,
         preparingWorktree: multipleModelSelections !== null || prepareWorktree,
@@ -2001,6 +2036,7 @@ export function useComposerSend(input: ComposerSendInput) {
         buildOutgoingMessageContext,
         isCurrentSend: () => composerSendGenerationRef.current === sendGeneration,
         draftChangedDuringPreparation,
+        ...(isLocalDraftThread && draftAgentSnapshot ? { draftAgentSnapshot } : {}),
       });
       return;
     }
@@ -2077,9 +2113,11 @@ export function useComposerSend(input: ComposerSendInput) {
 
     const title = deriveComposerSendTitle(sendSnapshot, m);
     const threadCreateModelSelection = createModelSelection(
-      ctxSelectedModelSelection.instanceId,
-      ctxSelectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
-      ctxSelectedModelSelection.options,
+      effectiveSendModelSelection.instanceId,
+      isLocalDraftThread && draftAgentModelSelection
+        ? draftAgentModelSelection.model
+        : ctxSelectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
+      effectiveSendModelSelection.options,
     );
 
     let failure: AtomCommandResult<unknown, unknown> | null = null;
@@ -2197,6 +2235,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       branch: resolvedBranch,
                       worktreePath: resolvedWorktreePath,
                       createdAt: activeThread.createdAt,
+                      ...(draftAgentSnapshot ? { agent: draftAgentSnapshot } : {}),
                     },
                   }
                 : {
@@ -2281,7 +2320,7 @@ export function useComposerSend(input: ComposerSendInput) {
               ),
             }),
           },
-          modelSelection: ctxSelectedModelSelection,
+          modelSelection: effectiveSendModelSelection,
           titleSeed: title,
           runtimeMode,
           interactionMode,

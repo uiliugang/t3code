@@ -18,6 +18,7 @@ import {
 import { base64Bytes } from "./lib/base64";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import {
+  AgentRef,
   ResponseContextRecord,
   ElementContextDetails,
   DEFAULT_MODEL,
@@ -540,8 +541,11 @@ const DraftPreset = Schema.Struct({
   }),
 });
 const isDraftPreset = Schema.is(DraftPreset);
+const isAgentRef = Schema.is(AgentRef);
 const PersistedDraftThreadState = Schema.Struct({
   preset: Schema.optionalKey(DraftPreset),
+  agentRef: Schema.optionalKey(Schema.NullOr(AgentRef)),
+  agentModelOverride: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   threadId: ThreadId,
   environmentId: Schema.String,
   projectId: ProjectId,
@@ -647,6 +651,8 @@ export function composerDraftHasUserContent(
 
 export interface DraftSessionState {
   preset?: typeof DraftPreset.Type;
+  agentRef?: AgentRef | null;
+  agentModelOverride?: ModelSelection | null;
   threadId: ThreadId;
   environmentId: EnvironmentId;
   projectId: ProjectId;
@@ -787,6 +793,8 @@ interface ComposerDraftStoreState {
     threadRef: ComposerThreadTarget,
     options: {
       preset?: typeof DraftPreset.Type | null;
+      agentRef?: AgentRef | null;
+      agentModelOverride?: ModelSelection | null;
       branch?: string | null;
       worktreePath?: string | null;
       projectRef?: ScopedProjectRef;
@@ -829,6 +837,11 @@ interface ComposerDraftStoreState {
   ) => void;
   /** Lets the thread's model show again once the server accepted this exact pick. */
   releaseModelSelection: (threadRef: ScopedThreadRef, modelSelection: ModelSelection) => void;
+  setDraftAgentRef: (threadRef: ComposerThreadTarget, agentRef: AgentRef | null) => void;
+  setDraftAgentModelOverride: (
+    threadRef: ComposerThreadTarget,
+    modelSelection: ModelSelection | null,
+  ) => void;
   applyStickyState: (threadRef: ComposerThreadTarget) => void;
   setProviderModelOptions: (
     threadRef: ComposerThreadTarget,
@@ -2049,6 +2062,10 @@ function createDraftThreadState(
         (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local"))),
     startFromOrigin: nextStartFromOrigin,
     ...(existingThread?.preset ? { preset: existingThread.preset } : {}),
+    ...(existingThread?.agentRef ? { agentRef: existingThread.agentRef } : {}),
+    ...(existingThread?.agentModelOverride
+      ? { agentModelOverride: existingThread.agentModelOverride }
+      : {}),
     ...((options?.workspaceExplicit ?? existingThread?.workspaceExplicit)
       ? { workspaceExplicit: true as const }
       : {}),
@@ -2102,6 +2119,21 @@ function isDraftThreadPromoting(draftThread: DraftThreadState | null | undefined
   return draftThread?.promotedTo !== null && draftThread?.promotedTo !== undefined;
 }
 
+function agentRefsEqual(left: AgentRef | null | undefined, right: AgentRef | null | undefined) {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return left.ownerEnvironmentId === right.ownerEnvironmentId && left.agentId === right.agentId;
+}
+
+function modelSelectionsShallowEqual(
+  left: ModelSelection | null | undefined,
+  right: ModelSelection | null | undefined,
+) {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return Equal.equals(left, right);
+}
+
 function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThreadState): boolean {
   return (
     !!left &&
@@ -2121,6 +2153,8 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.envMode === right.envMode &&
     left.startFromOrigin === right.startFromOrigin &&
     left.workspaceExplicit === right.workspaceExplicit &&
+    agentRefsEqual(left.agentRef, right.agentRef) &&
+    modelSelectionsShallowEqual(left.agentModelOverride, right.agentModelOverride) &&
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     left.botSupervision === right.botSupervision &&
@@ -2327,6 +2361,14 @@ function normalizePersistedDraftThreads(
         startFromOrigin,
         ...(isDraftPreset(candidateDraftThread.preset)
           ? { preset: candidateDraftThread.preset }
+          : {}),
+        ...(isAgentRef(candidateDraftThread.agentRef)
+          ? { agentRef: candidateDraftThread.agentRef }
+          : {}),
+        ...(normalizeModelSelection(candidateDraftThread.agentModelOverride)
+          ? {
+              agentModelOverride: normalizeModelSelection(candidateDraftThread.agentModelOverride)!,
+            }
           : {}),
         ...(candidateDraftThread.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
         ...(candidateDraftThread.environmentSelection === "manual" ||
@@ -3511,8 +3553,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ? undefined
                   : existing.initialScratchTagIds;
             const preset = options.preset === undefined ? existing.preset : options.preset;
+            const nextAgentRef =
+              options.agentRef === undefined ? existing.agentRef : (options.agentRef ?? null);
+            const nextAgentModelOverride =
+              options.agentModelOverride !== undefined
+                ? (options.agentModelOverride ?? null)
+                : options.agentRef !== undefined &&
+                    !agentRefsEqual(existing.agentRef, options.agentRef)
+                  ? null
+                  : existing.agentModelOverride;
             const nextDraftThread: DraftThreadState = {
               ...(preset ? { preset } : {}),
+              ...(nextAgentRef ? { agentRef: nextAgentRef } : {}),
+              ...(nextAgentModelOverride ? { agentModelOverride: nextAgentModelOverride } : {}),
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
               projectId: nextProjectRef.projectId,
@@ -3567,6 +3620,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftThread.envMode === existing.envMode &&
               nextDraftThread.startFromOrigin === existing.startFromOrigin &&
               nextDraftThread.preset === existing.preset &&
+              agentRefsEqual(nextDraftThread.agentRef, existing.agentRef) &&
+              modelSelectionsShallowEqual(
+                nextDraftThread.agentModelOverride,
+                existing.agentModelOverride,
+              ) &&
               nextDraftThread.workspaceExplicit === existing.workspaceExplicit &&
               checkoutPullRequestsEqual(
                 nextDraftThread.checkoutPullRequest,
@@ -3601,6 +3659,29 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   }
                 : {}),
             };
+          });
+        },
+        setDraftAgentRef: (threadRef, agentRef) => {
+          get().setDraftThreadContext(threadRef, {
+            agentRef,
+            agentModelOverride: null,
+          });
+        },
+        setDraftAgentModelOverride: (threadRef, modelSelection) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          get().setDraftThreadContext(threadRef, {
+            agentModelOverride: modelSelection,
+          });
+          if (modelSelection !== null || threadKey.length === 0) return;
+          set((state) => {
+            const draft = state.draftsByThreadKey[threadKey];
+            if (!draft) return state;
+            const { modelSelectionExplicit: _explicit, ...retained } = draft;
+            const next = { ...retained, activeProvider: null, modelSelectionByProvider: {} };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(next)) delete nextDraftsByThreadKey[threadKey];
+            else nextDraftsByThreadKey[threadKey] = next;
+            return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
         clearProjectDraftThreadId: (projectRef) => {

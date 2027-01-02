@@ -286,6 +286,14 @@
       "types": "./src/agentTools.ts",
       "import": "./src/agentTools.ts"
     },
+    "./agentToolsScope": {
+      "types": "./src/agentToolsScope.ts",
+      "import": "./src/agentToolsScope.ts"
+    },
+    "./agentRouting": {
+      "types": "./src/agentRouting.ts",
+      "import": "./src/agentRouting.ts"
+    },
     "./backgroundActivitySettings": {
       "types": "./src/backgroundActivitySettings.ts",
       "import": "./src/backgroundActivitySettings.ts"

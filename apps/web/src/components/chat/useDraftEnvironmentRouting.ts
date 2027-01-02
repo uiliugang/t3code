@@ -71,6 +71,8 @@ interface DraftEnvironmentRoutingInput {
   readonly activeProjectIsScratch: boolean;
   readonly projectGroupingSettings: ReturnType<typeof selectProjectGroupingSettings>;
   readonly sendInFlightRef: { readonly current: boolean };
+  readonly agentRoutingAllowed?: boolean | undefined;
+  readonly agentTargetEnvironmentId?: EnvironmentId | null | undefined;
 }
 
 // Multiple-model selections are kept per route, so a draft moving machine takes them along.
@@ -146,6 +148,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     activeProjectIsScratch,
     projectGroupingSettings,
     sendInFlightRef,
+    agentRoutingAllowed,
+    agentTargetEnvironmentId = null,
   } = input;
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const getDraftSession = useComposerDraftStore((store) => store.getDraftSession);
@@ -158,13 +162,25 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const allProjects = useProjects();
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject } = useScratchProject();
+  const openScratchProjectStable = useStableCallback(openScratchProject);
   const balancedId = draftThread?.loadBalancedEnvironmentId;
+  const agentWantsRetarget =
+    (agentRoutingAllowed ?? automaticEnvironment) &&
+    !envLocked &&
+    draftThread?.environmentSelection !== "manual" &&
+    agentTargetEnvironmentId !== null &&
+    !composerHasAttachments &&
+    !draftThread?.promotedTo &&
+    draftThread?.environmentId !== agentTargetEnvironmentId &&
+    environmentById.get(agentTargetEnvironmentId)?.connection.phase === "connected";
   const needsLoadBalancing =
-    automaticEnvironment &&
-    (!balancedId ||
-      (!composerHasAttachments &&
-        !draftThread?.promotedTo &&
-        environmentById.get(balancedId)?.connection.phase !== "connected"));
+    agentWantsRetarget ||
+    (automaticEnvironment &&
+      agentTargetEnvironmentId === null &&
+      (!balancedId ||
+        (!composerHasAttachments &&
+          !draftThread?.promotedTo &&
+          environmentById.get(balancedId)?.connection.phase !== "connected")));
   const eligibleEnvironmentIds = automaticEnvironment
     ? logicalProjectEnvironments
         .filter((candidate) => {
@@ -208,7 +224,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     linkedEnvironments,
   });
   const loadBalancing = useLoadBalancedEnvironment(
-    needsLoadBalancing ? loadBalancingCandidates : [],
+    needsLoadBalancing && agentTargetEnvironmentId === null ? loadBalancingCandidates : [],
     loadBalancingSettings.loadBalancingWeights,
   );
   const mountedRoutingScope = useRef<object | null>(null);
@@ -272,6 +288,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const refreshBeforeSend = () => {
     if (
       !automaticEnvironment ||
+      agentTargetEnvironmentId !== null ||
       !draftId ||
       !draftThread?.loadBalancedEnvironmentId ||
       draftThread.promotedTo ||
@@ -394,19 +411,100 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     readonly scope: string;
   } | null>(null);
   const isEnvironmentChanging = busyEnvironmentChange?.scope === environmentChangeScope;
+  const failedAgentScratchRetargetRef = useRef<string | null>(null);
+  const agentTargetHasProject =
+    agentTargetEnvironmentId !== null &&
+    logicalProjectEnvironments.some(
+      (environment) =>
+        environment.environmentId === agentTargetEnvironmentId && environment.projectId !== null,
+    );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes the resolved load-balanced environment into the draft store once the async pick settles
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the target machine's scratch project when an agent routes across machines without an existing scratch project
   useEffect(() => {
     if (
+      !agentWantsRetarget ||
+      !activeProjectIsScratch ||
+      agentTargetEnvironmentId === null ||
+      agentTargetHasProject ||
+      !draftId ||
+      isEnvironmentChanging ||
+      sendInFlightRef.current
+    )
+      return;
+    const scratchAttemptKey = `${environmentChangeScope}:${agentTargetEnvironmentId}`;
+    if (failedAgentScratchRetargetRef.current === scratchAttemptKey) return;
+    const draft = getDraftSession(draftId);
+    if (!draft || draft.promotedTo || draft.environmentSelection === "manual") return;
+    let cancelled = false;
+    void openScratchProjectStable(
+      agentTargetEnvironmentId,
+      m(msg("Could not switch machine")),
+    ).then((project) => {
+      if (cancelled || sendInFlightRef.current) return;
+      if (!project) {
+        failedAgentScratchRetargetRef.current = scratchAttemptKey;
+        return;
+      }
+      const latest = getDraftSession(draftId);
+      if (!latest || latest.promotedTo || latest.environmentSelection === "manual") return;
+      failedAgentScratchRetargetRef.current = null;
+      const projectRef = scopeProjectRef(agentTargetEnvironmentId, project.id);
+      const destinationConfig =
+        appAtomRegistry.get(serverEnvironment.configValueAtom(agentTargetEnvironmentId)) ??
+        environmentById.get(agentTargetEnvironmentId)?.serverConfig;
+      const destinationSupportsTags =
+        destinationConfig?.environment.capabilities.repositoryTags === true;
+      const preservedScratchTagIds =
+        destinationSupportsTags &&
+        latest.initialScratchTagIds !== undefined &&
+        latest.initialScratchTagIds.length > 0
+          ? latest.initialScratchTagIds
+          : null;
+      carryFanoutSelections(latest, agentTargetEnvironmentId);
+      setLogicalProjectDraftThreadId(
+        deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
+        projectRef,
+        draftId,
+        {
+          environmentSelection: "auto",
+          loadBalancedEnvironmentId: agentTargetEnvironmentId,
+          initialScratchTagIds: preservedScratchTagIds,
+        },
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    agentWantsRetarget,
+    activeProjectIsScratch,
+    agentTargetEnvironmentId,
+    agentTargetHasProject,
+    draftId,
+    isEnvironmentChanging,
+    environmentChangeScope,
+    environmentById,
+    projectGroupingSettings,
+    sendInFlightRef,
+    getDraftSession,
+    setLogicalProjectDraftThreadId,
+    openScratchProjectStable,
+    m,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes the resolved load-balanced or agent-routed environment into the draft store once the async pick settles
+  useEffect(() => {
+    const resolvedEnvironmentId = agentTargetEnvironmentId ?? loadBalancing.environmentId;
+    if (
       !needsLoadBalancing ||
-      loadBalancing.pending ||
+      (agentTargetEnvironmentId === null && loadBalancing.pending) ||
       !draftId ||
       isEnvironmentChanging ||
       sendInFlightRef.current
     )
       return;
     const target = logicalProjectEnvironments.find(
-      (environment) => environment.environmentId === loadBalancing.environmentId,
+      (environment) => environment.environmentId === resolvedEnvironmentId,
     );
     if (!target?.projectId) return;
     const draft = getDraftSession(draftId);
@@ -465,6 +563,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     }
   }, [
     needsLoadBalancing,
+    agentTargetEnvironmentId,
     loadBalancing.pending,
     loadBalancing.environmentId,
     isEnvironmentChanging,

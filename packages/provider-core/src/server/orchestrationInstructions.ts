@@ -27,7 +27,7 @@ const MAX_MANAGED_SKILL_INDEX_DESCRIPTION_CHARS = 180;
 const EXPLICIT_SKILL_INVOCATION_PATTERN =
   /^([/$])([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})(?:$|\s+([\s\S]*))$/;
 const T3_PROTOCOL_WRAPPER_TAG_PATTERN =
-  /<(\/?(?:t3_invoked_skill|t3_managed_skills|t3_code_instructions|t3_code_orchestration_instructions|user_request)\b[^>]*)>/gi;
+  /<(\/?(?:t3_agent_instructions|t3_invoked_skill|t3_managed_skills|t3_code_instructions|t3_code_orchestration_instructions|user_request)\b[^>]*)>/gi;
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
@@ -166,6 +166,26 @@ export function formatManagedSkillsIndexBlock(input: {
 
   const minimal = renderManagedSkillsIndex([], entryLines.length, tagMatched.length === 0);
   return utf8ByteLength(minimal) <= maxBytes ? minimal : truncateUtf8Safe(minimal, maxBytes);
+}
+
+export interface AgentInstructionBlock {
+  readonly name: string;
+  readonly revision: string;
+  readonly text: string;
+}
+
+/**
+ * Formats an agent's role instructions inside `<t3_agent_instructions>`, escaping XML attributes
+ * and reserved T3 protocol wrapper tags so user text cannot break out of the envelope.
+ */
+export function formatAgentInstructionsBlock(
+  input: AgentInstructionBlock | null | undefined,
+): string | null {
+  if (!input) return null;
+  const trimmed = input.text.trim();
+  if (trimmed.length === 0) return null;
+  const safeBody = escapeProtocolWrapperTags(trimmed);
+  return `<t3_agent_instructions name="${escapeXmlAttribute(input.name)}">\n${safeBody}\n</t3_agent_instructions>`;
 }
 
 /**
@@ -328,6 +348,7 @@ export type InstructionSectionKey =
   | "tool_exposure"
   | "acp_fallback"
   | "interaction_mode"
+  | "agent_instructions"
   | "runtime"
   | "workspace"
   | "managed_skills";
@@ -350,6 +371,7 @@ export interface InstructionContext {
   readonly themeRouting?: boolean | undefined;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;
+  readonly agentInstructions?: AgentInstructionBlock | null | undefined;
   readonly runtime?: RuntimeInfoInput | undefined;
   readonly runtimePolicy?:
     | Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspaceFolders">
@@ -600,6 +622,11 @@ function buildInstructionSectionsInternal(
     });
   }
 
+  const agentBlock = formatAgentInstructionsBlock(context.agentInstructions);
+  if (agentBlock !== null) {
+    sections.push({ key: "agent_instructions", content: agentBlock });
+  }
+
   if (context.runtime !== undefined) {
     const runtimeInfo = buildRuntimeInfoBlock(context.runtime);
     sections.push({
@@ -637,6 +664,7 @@ export interface T3CodeOrchestrationOptions {
   readonly delivery?: InstructionDeliveryMode | undefined;
   readonly inlineVisuals?: boolean | undefined;
   readonly themeRouting?: boolean | undefined;
+  readonly agentInstructions?: AgentInstructionBlock | null | undefined;
 }
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
@@ -656,6 +684,7 @@ export const t3CodeOrchestrationSections = (
       delivery: options.delivery ?? "ordinary",
       pullRequestLinking: false,
       themeRouting: options.themeRouting,
+      agentInstructions: options.agentInstructions,
     },
     options.role === undefined,
   ).map((section) => section.content);
@@ -681,6 +710,7 @@ export interface T3AcpInstructionState {
   readonly role?: InstructionRole | undefined;
   readonly delivery?: InstructionDeliveryMode | undefined;
   readonly inlineVisuals?: boolean | undefined;
+  readonly agentInstructions?: AgentInstructionBlock | null | undefined;
   readonly managedSkillsIndex?: string | null | undefined;
 }
 
@@ -704,6 +734,8 @@ const ACP_REVOCATION_TEXT: Partial<Record<InstructionSectionKey, string>> = {
     "Device update: T3 Code device (`device_*`) tools are no longer enabled for this session. Do not call `device_*` tools.",
   managed_skills:
     "Managed skills update: no managed fallback skills are active in this session. Do not rely on the earlier managed skills list.",
+  agent_instructions:
+    "Agent instructions update: no custom agent instructions are active in this session. Disregard the earlier agent instructions block.",
   tool_exposure:
     "Tool exposure update: deferred T3 tool proxy mode is no longer active; call declared T3 tools directly.",
   delegation:
@@ -723,6 +755,7 @@ const ACP_REVOCATION_ORDER: ReadonlyArray<InstructionSectionKey> = [
   "inline_visuals",
   "delivery",
   "tool_exposure",
+  "agent_instructions",
   "managed_skills",
 ];
 
@@ -740,6 +773,7 @@ function t3AcpInstructionSections(state: T3AcpInstructionState): ReadonlyArray<I
     hasT3Mcp: state.hasT3Mcp,
     toolExposure: state.toolExposure,
     interactionMode: state.interactionMode,
+    agentInstructions: state.agentInstructions,
     managedSkillsIndex: state.managedSkillsIndex,
   });
 }
@@ -939,6 +973,7 @@ const orchestrationInstructions = (
       delivery: options.delivery ?? "ordinary",
       pullRequestLinking: false,
       themeRouting: options.themeRouting,
+      agentInstructions: options.agentInstructions,
     },
     options.role === undefined,
   );
@@ -964,11 +999,21 @@ export function t3OrchestrationPrompt(input: {
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
+  /** Role instructions snapshot from the selected agent, sent when its revision changes. */
+  readonly agentInstructions?: AgentInstructionBlock | null | undefined;
+  readonly deliveredAgentInstructionsRevision?: string | null | undefined;
   /** Compact `<t3_managed_skills>` index appended after stable common instructions when changed. */
   readonly managedSkillsIndex?: string | null | undefined;
   readonly deliveredManagedSkillsIndex?: string | null | undefined;
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
+  const agentBlock = formatAgentInstructionsBlock(input.agentInstructions);
+  const agentChanged =
+    agentBlock !== null &&
+    (input.agentInstructions?.revision ?? null) !==
+      (input.deliveredAgentInstructionsRevision ?? null);
+  const agentRevoked =
+    agentBlock === null && (input.deliveredAgentInstructionsRevision ?? null) !== null;
   const managedSkillsChanged =
     (input.managedSkillsIndex ?? null) !== null &&
     (input.managedSkillsIndex ?? null) !== (input.deliveredManagedSkillsIndex ?? null);
@@ -981,13 +1026,22 @@ export function t3OrchestrationPrompt(input: {
           input.hasDeviceTools && !input.deviceInstructionsDelivered
             ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
             : undefined,
+          agentChanged
+            ? agentBlock
+            : agentRevoked
+              ? ACP_REVOCATION_TEXT.agent_instructions
+              : undefined,
         ]
       : [
           orchestrationInstructions(
             input.hasDeviceTools,
             input.nativeSubagents ?? true,
             input.hasBrowserTools,
-            { role: input.role, delivery: input.delivery },
+            {
+              role: input.role,
+              delivery: input.delivery,
+              agentInstructions: input.agentInstructions,
+            },
           ),
         ]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,

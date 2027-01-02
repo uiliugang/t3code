@@ -4103,7 +4103,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             hasDeviceTools,
             hasBrowserTools,
             nativeSubagents,
-            { role, delivery },
+            {
+              role,
+              delivery,
+              ...(mcpSession?.agentInstructions === undefined
+                ? {}
+                : { agentInstructions: mcpSession.agentInstructions }),
+            },
           );
           return {
             ...(agent === undefined ? {} : { agent }),

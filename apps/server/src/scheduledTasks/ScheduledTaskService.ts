@@ -2,9 +2,13 @@ import { ScheduledTaskWebhookOrigin, type WebhookOrigin } from "./webhookOrigin.
 export { ScheduledTaskWebhookOrigin, relayHookBaseUrl } from "./webhookOrigin.ts";
 import { encryptedWebhookAddress } from "./encryptedWebhook.ts";
 import {
+  AgentRef,
+  type AgentSnapshot,
   CommandId,
+  EnvironmentId,
   IsoDateTime,
   MessageId,
+  type ModelSelection,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   OrchestrationV2ThreadReference,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -63,6 +67,18 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import {
+  buildAgentRouteEnvironments,
+  collectLocalAgentCapabilities,
+  resolveAgentDefinition,
+  routeResolvedAgent,
+} from "../agent/resolveAgentExecution.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { resolveOptionalSelfInvocation } from "../meituan/meituanSsoMcpRegistration.ts";
+import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as SkillManager from "../skills/SkillManager.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -214,6 +230,7 @@ const decodeCreatedFromJson = Schema.decodeUnknownEffect(
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.modelSelection),
 );
+const decodeAgentRefJson = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentRef));
 const decodeTagIdsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(TagId)));
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
@@ -248,6 +265,7 @@ interface ScheduledTaskRow {
   readonly send_mode: string;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
+  readonly agent_ref_json?: string | null;
   readonly runtime_mode: string;
   readonly interaction_mode: string;
   readonly created_by: string;
@@ -476,6 +494,10 @@ const decodeRow = Effect.fnUntraced(
     const webhook = schedule.type === "webhook" ? webhookEndpoint(row, origin) : undefined;
     const workspaceStrategy = yield* decodeWorkspaceStrategyJson(row.workspace_strategy_json);
     const modelSelection = yield* decodeModelSelectionJson(row.model_selection_json);
+    const agentRef =
+      row.agent_ref_json === undefined || row.agent_ref_json === null
+        ? undefined
+        : yield* decodeAgentRefJson(row.agent_ref_json);
     return yield* decodeTask({
       id: row.task_id,
       title: row.title,
@@ -489,6 +511,7 @@ const decodeRow = Effect.fnUntraced(
       sendMode: row.send_mode,
       workspaceStrategy,
       modelSelection,
+      ...(agentRef === undefined ? {} : { agentRef }),
       runtimeMode: row.runtime_mode,
       interactionMode: row.interaction_mode,
       createdBy: row.created_by,
@@ -577,6 +600,111 @@ export const layer = Layer.effect(
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const tagService = yield* Effect.serviceOption(TagService.TagService);
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+    const peerModelCatalog = yield* Effect.serviceOption(
+      PeerModelCatalogService.PeerModelCatalogService,
+    );
+    const skillManager = yield* Effect.serviceOption(SkillManager.SkillManager);
+    const resolveScheduledAgentLaunch = Effect.fn("ScheduledTaskService.resolveAgentLaunch")(
+      function* (
+        task: ScheduledTask,
+        workspaceStrategy: ScheduledTask["workspaceStrategy"],
+        isScratchTask: boolean,
+      ): Effect.fn.Return<
+        { readonly modelSelection: ModelSelection; readonly agent: AgentSnapshot | undefined },
+        ScheduledTaskError
+      > {
+        if (task.agentRef === undefined || Option.isNone(serverSettings)) {
+          return { modelSelection: task.modelSelection, agent: undefined };
+        }
+        const localEnvId = Option.isSome(serverEnvironment)
+          ? yield* serverEnvironment.value.getEnvironmentId.pipe(
+              Effect.orElseSucceed(() => EnvironmentId.make("local")),
+            )
+          : EnvironmentId.make("local");
+        const localSettings = yield* serverSettings.value.getSettings.pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not load server settings for scheduled task agent.", {
+              taskId: task.id,
+              cause,
+            }),
+          ),
+        );
+        const peerCatalogs = Option.isSome(peerModelCatalog)
+          ? (yield* peerModelCatalog.value
+              .listPeerCatalogs()
+              .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))).environments
+          : [];
+        const resolved = resolveAgentDefinition({
+          ref: task.agentRef,
+          localEnvironmentId: localEnvId,
+          localSettings,
+          peerCatalogs,
+        });
+        if (resolved === null) {
+          return yield* taskError(
+            `Scheduled task agent "${task.agentRef.agentId}" was not found on environment "${task.agentRef.ownerEnvironmentId}".`,
+            { taskId: task.id },
+          );
+        }
+        const providers = Option.isSome(providerRegistry)
+          ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        const syncedState = Option.isSome(skillManager)
+          ? yield* skillManager.value.listSyncedState.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        const selfInvocation = yield* resolveOptionalSelfInvocation;
+        const localCapabilities = collectLocalAgentCapabilities({
+          localEnvironmentId: localEnvId,
+          settings: localSettings,
+          projectId: task.projectId,
+          providers,
+          ...(syncedState === undefined ? {} : { syncedState }),
+          ...(selfInvocation === undefined ? {} : { selfInvocation }),
+        });
+        const environments = buildAgentRouteEnvironments({
+          localEnvironmentId: localEnvId,
+          localProviders: providers,
+          localSettings,
+          localProjectId: task.projectId,
+          localAvailableSkills: localCapabilities.availableSkills,
+          localAvailableMcpServers: localCapabilities.availableMcpServers,
+          localProjectDisabledSkills: localCapabilities.projectDisabledSkills,
+          localProjectDisabledMcpServers: localCapabilities.projectDisabledMcpServers,
+          peerCatalogs,
+        });
+        const workspaceMode = isScratchTask
+          ? "scratch"
+          : workspaceStrategy.type === "worktree" && workspaceStrategy.startFromOrigin === true
+            ? "worktree_from_origin"
+            : "local";
+        const route = routeResolvedAgent({
+          resolved,
+          localEnvironmentId: localEnvId,
+          workspaceMode,
+          environments,
+          environmentSelection: "manual",
+          lockedEnvironmentId: localEnvId,
+          selectionCursor: task.runCount,
+          nowMs: DateTime.toEpochMillis(yield* DateTime.now),
+        });
+        if (route.selected === null) {
+          return { modelSelection: task.modelSelection, agent: resolved.snapshot };
+        }
+        const selectedSelection: ModelSelection = {
+          instanceId: route.selected.instanceId,
+          model: route.selected.model,
+          ...(route.selected.options === undefined ? {} : { options: route.selected.options }),
+        };
+        return {
+          modelSelection:
+            route.selected.environmentId === localEnvId ? selectedSelection : task.modelSelection,
+          agent: resolved.snapshot,
+        };
+      },
+    );
     const normalizeActiveTagIds = Effect.fn("ScheduledTaskService.normalizeActiveTagIds")(
       function* (rawTagIds: ReadonlyArray<TagId>): Effect.fn.Return<ReadonlyArray<TagId>> {
         if (rawTagIds.length === 0) return [];
@@ -666,6 +794,7 @@ export const layer = Layer.effect(
         send_mode,
         workspace_strategy_json,
         model_selection_json,
+        agent_ref_json,
         runtime_mode,
         interaction_mode,
         created_by,
@@ -715,6 +844,7 @@ export const layer = Layer.effect(
         send_mode,
         workspace_strategy_json,
         model_selection_json,
+        agent_ref_json,
         runtime_mode,
         interaction_mode,
         created_by,
@@ -828,6 +958,7 @@ export const layer = Layer.effect(
           send_mode,
           workspace_strategy_json,
           model_selection_json,
+          agent_ref_json,
           runtime_mode,
           interaction_mode,
           created_by,
@@ -858,6 +989,7 @@ export const layer = Layer.effect(
           ${task.sendMode},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
+          ${task.agentRef === undefined ? null : JSON.stringify(task.agentRef)},
           ${task.runtimeMode},
           ${task.interactionMode},
           ${task.createdBy},
@@ -895,6 +1027,7 @@ export const layer = Layer.effect(
           send_mode = COALESCE(${sendMode ?? null}, scheduled_tasks.send_mode),
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
+          agent_ref_json = excluded.agent_ref_json,
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
           gate_script = excluded.gate_script,
@@ -1805,30 +1938,35 @@ export const layer = Layer.effect(
             ? yield* Effect.exit(
                 resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
                   Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      ...(scheduledScratchTags === undefined
-                        ? {}
-                        : { scratchTags: scheduledScratchTags }),
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        ...(active.silentWhenNoOp === true
-                          ? { scheduledTaskSilentWhenNoOp: true }
-                          : {}),
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
+                    resolveScheduledAgentLaunch(active, workspaceStrategy, isScratchTask).pipe(
+                      Effect.flatMap(({ modelSelection, agent }) =>
+                        threadLaunch.launch({
+                          commandId,
+                          projectId: active.projectId,
+                          title: active.title,
+                          titleRenamed: true,
+                          modelSelection,
+                          ...(agent === undefined ? {} : { agent }),
+                          runtimeMode: active.runtimeMode,
+                          interactionMode: active.interactionMode,
+                          ...(scheduledScratchTags === undefined
+                            ? {}
+                            : { scratchTags: scheduledScratchTags }),
+                          workspaceStrategy,
+                          initialMessage: {
+                            messageId,
+                            scheduledTaskId: active.id,
+                            ...(active.silentWhenNoOp === true
+                              ? { scheduledTaskSilentWhenNoOp: true }
+                              : {}),
+                            text: prompt,
+                            attachments: [],
+                          },
+                          createdBy: active.createdBy,
+                          creationSource: active.creationSource,
+                        }),
+                      ),
+                    ),
                   ),
                   Effect.map((launched) => launched.threadId),
                   Effect.tap((threadId) =>
@@ -2506,6 +2644,12 @@ export const layer = Layer.effect(
             );
       const { createdFrom } = existingTask ?? input;
       const silentWhenNoOp = input.silentWhenNoOp ?? existingTask?.silentWhenNoOp ?? false;
+      const agentRef =
+        input.agentRef === undefined
+          ? existingTask?.agentRef
+          : input.agentRef === null
+            ? undefined
+            : input.agentRef;
       const task: ScheduledTask = {
         id,
         title: input.title,
@@ -2520,6 +2664,7 @@ export const layer = Layer.effect(
         sendMode: input.sendMode ?? existingTask?.sendMode ?? "queue",
         workspaceStrategy,
         modelSelection: input.modelSelection,
+        ...(agentRef === undefined ? {} : { agentRef }),
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",

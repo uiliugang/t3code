@@ -83,6 +83,7 @@ import {
   SpeechModelUnloadTimeout,
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
+import { Agent, AgentId, AgentModelTarget, AgentsMap } from "./agent.ts";
 import {
   DisabledManagedSkillIds,
   DisabledManagedSkillIdsProjectOverride,
@@ -1595,6 +1596,9 @@ export const CloudSpeechCredentials = Schema.Struct({
 export const DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS = 60;
 export const MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS = 86_400;
 
+export const VirtualModelStrategy = Schema.Literals(["failover", "balanced"]);
+export type VirtualModelStrategy = typeof VirtualModelStrategy.Type;
+
 export const VirtualModel = Schema.Struct({
   name: Schema.optionalKey(TrimmedNonEmptyString),
   binding: Schema.NullOr(
@@ -1609,6 +1613,8 @@ export const VirtualModel = Schema.Struct({
       Schema.isBetween({ minimum: 0, maximum: MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS }),
     ),
   ),
+  strategy: Schema.optionalKey(VirtualModelStrategy),
+  targets: Schema.optionalKey(Schema.Array(AgentModelTarget)),
 });
 export type VirtualModel = typeof VirtualModel.Type;
 export const VirtualModels = Schema.Record(TrimmedNonEmptyString, VirtualModel);
@@ -1921,6 +1927,7 @@ export const ServerSettings = Schema.Struct({
   virtualModels: Schema.NullOr(VirtualModels).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  agents: AgentsMap.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2937,6 +2944,7 @@ export const ServerSettingsPatch = Schema.Struct({
     ),
   ),
   importVirtualModels: Schema.optionalKey(VirtualModels),
+  agents: Schema.optionalKey(Schema.Record(AgentId, Schema.NullOr(Agent))),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(
@@ -3332,6 +3340,7 @@ export function requiredScopesForServerSettingsPatch(
       key === "textGenerators" ||
       key === "virtualModels" ||
       key === "importVirtualModels" ||
+      key === "agents" ||
       key === "secretProviders" ||
       key === "autoUpdateProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.

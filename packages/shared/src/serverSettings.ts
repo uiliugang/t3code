@@ -73,11 +73,12 @@ export const loadVirtualGeneratorCatalog = Effect.fn(
   list: (id: ProviderInstanceId) => Effect.Effect<ListTextGeneratorModelsResult, E>,
 ) {
   const ids = new Set<ProviderInstanceId>();
-  for (const [id, { binding, fallbackBinding }] of Object.entries(models ?? {})) {
+  for (const [id, { binding, fallbackBinding, targets }] of Object.entries(models ?? {})) {
     if (target.virtualModels?.[id]?.binding != null) continue;
     for (const candidate of [
       binding && typeof binding !== "string" ? binding : null,
       fallbackBinding ?? null,
+      ...(targets ?? []).filter((entry) => entry.environmentId === undefined),
     ]) {
       if (!candidate) continue;
       const generator = target.textGenerators[candidate.instanceId];
@@ -131,12 +132,22 @@ export function importVirtualBindings(
     const available = !binding || typeof binding === "string" || isBindingAvailable(binding);
     const fallbackAvailable =
       entry.fallbackBinding !== undefined && isBindingAvailable(entry.fallbackBinding);
-    const { fallbackBinding: _ignoredFallback, ...entryWithoutFallback } = entry;
+    const {
+      fallbackBinding: _ignoredFallback,
+      targets: rawTargets,
+      ...entryWithoutFallback
+    } = entry;
+    const filteredTargets = rawTargets?.filter(
+      (candidate) => candidate.environmentId === undefined && isBindingAvailable(candidate),
+    );
     const imported: VirtualModel = {
       ...entryWithoutFallback,
       binding: available ? entry.binding : null,
       ...(fallbackAvailable && entry.fallbackBinding
         ? { fallbackBinding: entry.fallbackBinding }
+        : {}),
+      ...(filteredTargets !== undefined && filteredTargets.length > 0
+        ? { targets: filteredTargets }
         : {}),
     };
     additions.push([id, imported]);
@@ -664,6 +675,7 @@ export function applyServerSettingsPatch(
     textGenerators: textGeneratorsPatch,
     virtualModels,
     importVirtualModels,
+    agents: agentsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
@@ -982,6 +994,9 @@ export function applyServerSettingsPatch(
     ...(virtualModels === undefined && importVirtualModels === undefined
       ? {}
       : { virtualModels: mergeVirtualModels(current, patch) }),
+    ...(agentsPatch === undefined
+      ? {}
+      : { agents: mergeSettingsEntries(current.agents, agentsPatch) }),
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }
       : {}),

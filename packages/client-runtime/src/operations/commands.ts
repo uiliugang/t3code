@@ -3,6 +3,7 @@ import { mSource, msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import {
+  type AgentSnapshot,
   type AuthSessionId,
   type ThreadLinkedPullRequest,
   CommandId,
@@ -116,6 +117,7 @@ export interface CreateThreadInput extends CommandMetadata {
   readonly interactionMode: ProviderInteractionMode;
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  readonly agent?: AgentSnapshot;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -200,6 +202,7 @@ interface StartThreadBootstrap {
     readonly branch: string | null;
     readonly worktreePath: string | null;
     readonly createdAt: string;
+    readonly agent?: AgentSnapshot;
   };
   /**
    * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
@@ -689,6 +692,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     interactionMode: input.interactionMode,
     branch: input.branch,
     worktreePath: input.worktreePath,
+    ...(input.agent === undefined ? {} : { agent: input.agent }),
   });
 });
 
@@ -1043,6 +1047,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       modelSelection: input.modelSelection ?? thread.modelSelection,
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
+      ...(bootstrap?.agent === undefined ? {} : { agent: bootstrap.agent }),
       workspaceStrategy,
       initialMessage: {
         messageId: input.message.messageId,

@@ -1,4 +1,5 @@
 import {
+  AgentSnapshot,
   DelegatedTaskAttachedLocalDiff,
   DelegatedTaskContextSource,
   DelegatedTaskFallbackAttribution,
@@ -39,6 +40,7 @@ export const PeerRouteDecision = Schema.Union([
     attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
     contextSource: Schema.optional(DelegatedTaskContextSource),
     remotePrompt: Schema.optional(Schema.String),
+    agent: Schema.optional(AgentSnapshot),
   }),
 ]);
 export type PeerRouteDecision = typeof PeerRouteDecision.Type;

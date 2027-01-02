@@ -3159,6 +3159,7 @@ export function makeClaudeQueryOptions(input: {
   readonly disableNativeSubagents?: boolean;
   readonly role?: InstructionRole;
   readonly delivery?: InstructionDeliveryMode;
+  readonly agentInstructions?: McpProviderSession.McpProviderSessionConfig["agentInstructions"];
   readonly nativeThreadId: string;
   readonly title?: string;
   readonly resume: boolean;
@@ -3451,6 +3452,9 @@ export function makeClaudeQueryOptions(input: {
           delivery: input.delivery ?? "ordinary",
           pullRequestLinking: true,
           hasT3Mcp: input.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined,
+          ...(input.agentInstructions === undefined
+            ? {}
+            : { agentInstructions: input.agentInstructions }),
           runtime: { harness: "Claude Code" },
           runtimePolicy: { cwd: input.cwd, workspaceFolders: input.workspaceFolders },
         })
@@ -4975,6 +4979,7 @@ export function claudeEffectiveQueryPolicyKey(
   workspaceFolders?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspaceFolders"],
   nativeSubagentPolicy?: NativeSubagentPolicy,
   disableNativeSubagents?: boolean,
+  agentInstructionsRevision?: string,
 ): string {
   return JSON.stringify({
     workspaceRevisionId,
@@ -4997,6 +5002,7 @@ export function claudeEffectiveQueryPolicyKey(
           managedSkillsSetFingerprint: mcpOverrides.managedSkillsSetFingerprint ?? null,
           hasManagedPlugin: mcpOverrides.managedPluginDir !== undefined,
         }),
+    ...(agentInstructionsRevision === undefined ? {} : { agentInstructionsRevision }),
     // The subagent env vars and tool exclusions also load at process start, so a change reopens the query.
     nativeSubagentPolicy: disableNativeSubagents
       ? null
@@ -17465,10 +17471,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             turnInput.runtimePolicy.workspaceFolders,
             nativeSubagentPolicy,
             disableNativeSubagents,
+            mcpSession?.agentInstructions?.revision,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            mcpSession?.agentInstructions?.revision,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -17751,6 +17764,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(disableNativeSubagents ? { disableNativeSubagents: true } : {}),
             role: resolveInstructionRole(turnInput.appThread, mcpSession),
             delivery: resolveInstructionDeliveryMode(turnInput.appThread),
+            ...(mcpSession?.agentInstructions === undefined
+              ? {}
+              : { agentInstructions: mcpSession.agentInstructions }),
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),

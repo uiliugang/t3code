@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { Agent } from "./agent.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   EnvironmentId,
@@ -13,6 +14,7 @@ import { ProviderOptionSelectionValue } from "./model.ts";
 import { PeerLinkStatus } from "./peerLink.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+import { VirtualModels } from "./settings.ts";
 
 export const PEER_MODEL_CATALOG_ROUTE = "/peer/models/catalog" as const;
 
@@ -71,6 +73,10 @@ export const PeerModelCatalogSnapshot = Schema.Struct({
   providers: Schema.Array(PeerCatalogProvider),
   /** True when the peer only supplied a truncated legacy capability list rather than a full catalog. */
   partial: Schema.optional(Schema.Boolean),
+  agents: Schema.optionalKey(Schema.Array(Agent)),
+  virtualModels: Schema.optionalKey(VirtualModels),
+  availableMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
+  availableSkills: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type PeerModelCatalogSnapshot = typeof PeerModelCatalogSnapshot.Type;
 
@@ -82,6 +88,10 @@ export const PeerModelCatalogEntry = Schema.Struct({
   partial: Schema.optional(Schema.Boolean),
   providers: Schema.Array(PeerCatalogProvider),
   fetchedAt: Schema.NullOr(IsoDateTime),
+  agents: Schema.optionalKey(Schema.Array(Agent)),
+  virtualModels: Schema.optionalKey(VirtualModels),
+  availableMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
+  availableSkills: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type PeerModelCatalogEntry = typeof PeerModelCatalogEntry.Type;
 

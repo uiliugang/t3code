@@ -1,6 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+  EnvironmentId,
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -11,6 +12,7 @@ import {
   resolveVirtualModelTarget,
   virtualModelReference,
   virtualModelFitsRole,
+  virtualModelTargets,
 } from "./virtualModels.ts";
 
 describe("virtual model settings", () => {
@@ -130,5 +132,78 @@ describe("virtual model settings", () => {
       errorCooldownSeconds: DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
     });
     expect(bindingProviders(configured.virtualModels)).toContain(fallback.instanceId);
+  });
+
+  it("expands legacy and multi-target virtual models and never resolves remote-only targets locally", () => {
+    const owner = EnvironmentId.make("env-mac");
+    const remote = EnvironmentId.make("env-gm3");
+    const legacy = {
+      binding: text,
+      fallbackBinding: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4-mini" },
+    };
+    expect(virtualModelTargets(legacy, owner)).toEqual([
+      {
+        environmentId: owner,
+        instanceId: text.instanceId,
+        model: text.model,
+        options: text.options,
+        weight: 1,
+      },
+      {
+        environmentId: owner,
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4-mini",
+        weight: 1,
+      },
+    ]);
+
+    const pooled = {
+      binding: null,
+      strategy: "balanced" as const,
+      targets: [
+        {
+          environmentId: remote,
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "astra",
+          weight: 2,
+        },
+        { instanceId: ProviderInstanceId.make("antigravity"), model: "neon" },
+      ],
+    };
+    expect(virtualModelTargets(pooled, owner)).toEqual([
+      {
+        environmentId: remote,
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "astra",
+        weight: 2,
+      },
+      {
+        environmentId: owner,
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "neon",
+        weight: 1,
+      },
+    ]);
+
+    const ref = virtualModelReference("remote-only");
+    const remoteOnlySettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      virtualModels: {
+        "remote-only": {
+          binding: text,
+          targets: [
+            { environmentId: remote, instanceId: ProviderInstanceId.make("codex"), model: "astra" },
+          ],
+        },
+      },
+    };
+    expect(resolveVirtualModel(remoteOnlySettings, ref, owner)).toEqual(ref);
+    expect(resolveVirtualModelTarget(remoteOnlySettings, ref, owner)).toEqual({
+      selection: ref,
+      virtualModelId: "remote-only",
+      fallbackBinding: null,
+      errorCooldownSeconds: 0,
+    });
+    expect(resolveVirtualModel(remoteOnlySettings, ref, remote)).toEqual(text);
   });
 });

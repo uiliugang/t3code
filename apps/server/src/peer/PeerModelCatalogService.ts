@@ -1,4 +1,6 @@
 import {
+  type Agent,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentHttpApi,
   type EnvironmentId,
   type IsoDateTime,
@@ -35,9 +37,12 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { collectLocalAgentCapabilities } from "../agent/resolveAgentExecution.ts";
+import { resolveOptionalSelfInvocation } from "../meituan/meituanSsoMcpRegistration.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SkillManager from "../skills/SkillManager.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import {
   resolveProviderQuotaStatus,
@@ -70,6 +75,10 @@ interface CachedPeerCatalog {
   readonly status: PeerLinkStatus;
   readonly partial: boolean;
   readonly providers: ReadonlyArray<PeerCatalogProvider>;
+  readonly agents?: ReadonlyArray<Agent> | undefined;
+  readonly virtualModels?: PeerModelCatalogSnapshot["virtualModels"];
+  readonly availableMcpServers?: ReadonlyArray<string> | undefined;
+  readonly availableSkills?: ReadonlyArray<string> | undefined;
   readonly fetchedAt: IsoDateTime | null;
   readonly cachedAtMs: number;
 }
@@ -178,6 +187,7 @@ const make = Effect.gen(function* () {
     ProviderAdapterRegistry.ProviderAdapterRegistryV2,
   );
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const skillManagerOption = yield* Effect.serviceOption(SkillManager.SkillManager);
   const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
 
@@ -189,13 +199,18 @@ const make = Effect.gen(function* () {
     generationByEnv.get(environmentId) ?? 0;
 
   const buildLocalCatalog = Effect.fn("PeerModelCatalogService.localCatalog")(function* () {
-    const [descriptor, providers, settings, quotaSources, nowDate] = yield* Effect.all([
-      serverEnvironment.getDescriptor,
-      providerRegistry.getProviders,
-      serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
-      usageLimitSources.current.pipe(Effect.orElseSucceed(() => [])),
-      DateTime.now,
-    ]);
+    const [descriptor, providers, settings, quotaSources, nowDate, syncedState, selfInvocation] =
+      yield* Effect.all([
+        serverEnvironment.getDescriptor,
+        providerRegistry.getProviders,
+        serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
+        usageLimitSources.current.pipe(Effect.orElseSucceed(() => [])),
+        DateTime.now,
+        Option.isSome(skillManagerOption)
+          ? skillManagerOption.value.listSyncedState.pipe(Effect.orElseSucceed(() => undefined))
+          : Effect.undefined,
+        resolveOptionalSelfInvocation,
+      ]);
     const nowMs = DateTime.toEpochMillis(nowDate);
     const capableIds = Option.isSome(adapterRegistryOption)
       ? new Set(yield* adapterRegistryOption.value.list())
@@ -250,11 +265,27 @@ const make = Effect.gen(function* () {
       };
     });
 
+    const localCapabilities = collectLocalAgentCapabilities({
+      localEnvironmentId: descriptor.environmentId,
+      settings: settings ?? DEFAULT_SERVER_SETTINGS,
+      projectId: null,
+      providers,
+      ...(syncedState === undefined ? {} : { syncedState }),
+      ...(selfInvocation === undefined ? {} : { selfInvocation }),
+    });
+    const { availableMcpServers, availableSkills } = localCapabilities;
+    const agents = settings?.agents ? Object.values(settings.agents) : undefined;
+    const virtualModels = settings?.virtualModels ?? undefined;
+
     return {
       environmentId: descriptor.environmentId,
       environmentLabel: descriptor.label,
       fetchedAt: DateTime.formatIso(nowDate),
       providers: entries,
+      ...(agents === undefined ? {} : { agents }),
+      ...(virtualModels === undefined ? {} : { virtualModels }),
+      availableMcpServers,
+      availableSkills,
     };
   });
   const localCatalog: PeerModelCatalogService["Service"]["localCatalog"] = Effect.suspend(() =>
@@ -391,6 +422,16 @@ const make = Effect.gen(function* () {
             status: "reachable" as const,
             partial: fetched.snapshot.partial === true,
             providers: fetched.snapshot.providers,
+            ...(fetched.snapshot.agents === undefined ? {} : { agents: fetched.snapshot.agents }),
+            ...(fetched.snapshot.virtualModels === undefined
+              ? {}
+              : { virtualModels: fetched.snapshot.virtualModels }),
+            ...(fetched.snapshot.availableMcpServers === undefined
+              ? {}
+              : { availableMcpServers: fetched.snapshot.availableMcpServers }),
+            ...(fetched.snapshot.availableSkills === undefined
+              ? {}
+              : { availableSkills: fetched.snapshot.availableSkills }),
             fetchedAt: fetched.snapshot.fetchedAt,
             cachedAtMs: nowMs,
           };
@@ -604,6 +645,14 @@ const make = Effect.gen(function* () {
             status: entry.status,
             ...(entry.partial ? { partial: true } : {}),
             providers: entry.providers,
+            ...(entry.agents === undefined ? {} : { agents: entry.agents }),
+            ...(entry.virtualModels === undefined ? {} : { virtualModels: entry.virtualModels }),
+            ...(entry.availableMcpServers === undefined
+              ? {}
+              : { availableMcpServers: entry.availableMcpServers }),
+            ...(entry.availableSkills === undefined
+              ? {}
+              : { availableSkills: entry.availableSkills }),
             fetchedAt: entry.fetchedAt,
           })),
         ),

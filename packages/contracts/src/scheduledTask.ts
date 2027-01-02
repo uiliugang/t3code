@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { AgentRef } from "./agent.ts";
 import {
   CommandId,
   ForwardCompatibleArray,
@@ -285,6 +286,7 @@ export const ScheduledTask = Schema.Struct({
   ),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
+  agentRef: Schema.optionalKey(AgentRef),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   createdBy: OrchestrationV2Actor,
@@ -356,6 +358,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   sendMode: Schema.optional(ScheduledTaskSendMode),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
+  /** Omitted: keep the stored agent binding, or none for a new task. Null clears it. */
+  agentRef: Schema.optionalKey(Schema.NullOr(AgentRef)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   /** Omitted: keep the stored command, or none for a new task. Null clears it. */

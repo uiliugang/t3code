@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { AgentId } from "./agent.ts";
 import { AuthProvidersManageScope, AuthSettingsWriteScope } from "./auth.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import { type CommandId, ProjectId, WorkspaceRootId } from "./baseSchemas.ts";
@@ -486,6 +487,78 @@ describe("virtual model fallback settings", () => {
     for (const seconds of [-1, 86_401, 1.5]) {
       expect(() => decodeVirtualModel({ binding, errorCooldownSeconds: seconds })).toThrow();
     }
+  });
+
+  it("supports cross-environment virtual model targets and strategy while staying backward compatible", () => {
+    const entry = decodeVirtualModel({
+      binding: null,
+      strategy: "balanced",
+      targets: [
+        { environmentId: "env-mac", instanceId: "antigravity", model: "gemini-4-neon", weight: 2 },
+        { instanceId: "codex", model: "gpt-6.3-astra" },
+      ],
+    });
+    expect(entry?.strategy).toBe("balanced");
+    expect(entry?.targets).toHaveLength(2);
+    expect(() =>
+      decodeVirtualModel({
+        binding: null,
+        targets: [{ instanceId: "codex", model: "gpt-6.3-astra", weight: 0 }],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeVirtualModel({
+        binding: null,
+        targets: [{ instanceId: "codex", model: "gpt-6.3-astra", weight: Number.NaN }],
+      }),
+    ).toThrow();
+  });
+});
+
+describe("agents settings and tool scopes", () => {
+  it("defaults agents to empty and validates ToolScope invariants", () => {
+    expect(decodeServerSettings({}).agents).toEqual({});
+    const reviewerId = AgentId.make("reviewer");
+    const agent = {
+      id: reviewerId,
+      name: "Code Reviewer",
+      instructions: "Focus on bugs.",
+      model: { kind: "virtual", virtualModelId: "pool-1" },
+      skills: { mode: "allowlist", include: [], required: [] },
+      mcp: { mode: "inherit", exclude: ["noisy"], required: ["github"] },
+    };
+    const decoded = decodeServerSettings({ agents: { [reviewerId]: agent } });
+    expect(decoded.agents[reviewerId]).toEqual(agent);
+    expect(decodeServerSettingsPatch({ agents: { [reviewerId]: null } })).toEqual({
+      agents: { [reviewerId]: null },
+    });
+    expect(requiredScopesForServerSettingsPatch({ agents: { [reviewerId]: null } })).toEqual([
+      AuthProvidersManageScope,
+    ]);
+    // allowlist required must be subset of include
+    expect(() =>
+      decodeServerSettings({
+        agents: {
+          bad: {
+            ...agent,
+            id: "bad",
+            skills: { mode: "allowlist", include: ["a"], required: ["b"] },
+          },
+        },
+      }),
+    ).toThrow();
+    // inherit required must not conflict with exclude
+    expect(() =>
+      decodeServerSettings({
+        agents: {
+          bad: {
+            ...agent,
+            id: "bad",
+            mcp: { mode: "inherit", exclude: ["github"], required: ["GitHub"] },
+          },
+        },
+      }),
+    ).toThrow();
   });
 });
 

@@ -6197,25 +6197,36 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const backgroundWaitGuidance = mcpAvailable
         ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
         : undefined;
-      const buildGuidance = (targetRole: "parent" | "child") => [
+      const buildGuidance = (targetRole: "parent" | "child", includeAgentInstructions: boolean) => [
         t3OrchestrationSystemPrompt(
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.capabilities?.has("preview") === true,
           nativeSubagents,
-          { role: targetRole, delivery: targetRole === "parent" ? delivery : "ordinary" },
+          {
+            role: targetRole,
+            delivery: targetRole === "parent" ? delivery : "ordinary",
+            ...(includeAgentInstructions && mcpSession?.agentInstructions !== undefined
+              ? { agentInstructions: mcpSession.agentInstructions }
+              : {}),
+          },
         ),
         backgroundWaitGuidance,
         managedSkillsIndex ?? undefined,
       ];
-      const withGuidance = (runtimeInstructions: string, targetRole: "parent" | "child") =>
-        [runtimeInstructions, ...buildGuidance(targetRole)]
+      const withGuidance = (
+        runtimeInstructions: string,
+        targetRole: "parent" | "child",
+        includeAgentInstructions: boolean,
+      ) =>
+        [runtimeInstructions, ...buildGuidance(targetRole, includeAgentInstructions)]
           .filter((part) => part !== undefined && part.length > 0)
           .join("\n\n");
       // A subagent can run another model or variant than its thread, so its copy names neither.
       const forSubagents = withGuidance(
         buildRuntimeInstructions({ ...runtime, role: "child" }),
         "child",
+        false,
       );
       if (forSubagents !== state.subagentInstructions?.value) {
         state.subagentInstructions = { value: forSubagents, sessions: new Set() };
@@ -6228,6 +6239,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           role,
         }),
         role,
+        true,
       );
       if (instructions !== state.instructions) {
         yield* client.session.instructions.entry.put({

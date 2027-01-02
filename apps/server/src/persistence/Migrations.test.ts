@@ -896,6 +896,7 @@ describe("runMigrations", () => {
         [241, "VerificationOptimization"],
         [242, "VerificationBlindReview"],
         [243, "VerificationParallelTracks"],
+        [244, "ScheduledTaskAgentRef"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
       assert.deepStrictEqual(yield* sql`SELECT revision FROM personal_prompt_favorites`, []);

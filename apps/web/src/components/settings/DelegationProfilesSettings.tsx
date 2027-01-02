@@ -71,6 +71,7 @@ import {
 } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 
+import { PersonalAgentsSettings } from "./PersonalAgentsSettings";
 import { SubagentDisplaySettings } from "./SubagentDisplaySettings";
 
 export function DelegationProfilesSettings() {
@@ -90,6 +91,14 @@ export function DelegationProfilesSettings() {
   const delegationMode = config?.settings.subagentDelegationMode ?? "mcp";
   return (
     <SettingsPageContainer>
+      {environment != null && config != null ? (
+        <PersonalAgentsSettings
+          key={`personal-agents:${environment.environmentId}`}
+          environmentId={environment.environmentId}
+          label={environment.label}
+          skillSyncSupported={config.environment.capabilities.skillSync === true}
+        />
+      ) : null}
       {environment != null && config != null ? (
         <>
           <SubagentDelegationModeSettings

@@ -865,6 +865,128 @@ describe("EffectiveSkillResolver", () => {
           (yield* Ref.get(realPathCalls)).filter((probe) => probe === sharedCodexExportDir).length,
           1,
         );
+
+        // Agent allowlist: [] disables all managed skills and changes warmKey.
+        const emptyAllowlistEval = yield* evaluateManagedSkillsForSession({
+          environmentId: envLocal,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerKind: ProviderDriverKind.make("codex"),
+          thread: {
+            ...makeThread(ThreadId.make("thread:codex-agent-empty"), now),
+            agent: {
+              ref: { ownerEnvironmentId: envLocal, agentId: "empty-agent" as never },
+              revision: "rev-empty",
+              name: "Empty",
+              skills: { mode: "allowlist", include: [] },
+            },
+          },
+          settings: DEFAULT_SERVER_SETTINGS,
+          syncedState,
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        assert.deepEqual(emptyAllowlistEval.previewPlan.enabledManaged, []);
+        assert.deepEqual(emptyAllowlistEval.previewPlan.codexExtraRoots ?? [], []);
+        assert.notEqual(emptyAllowlistEval.warmKey, evaluated.warmKey);
+
+        // Agent allowlist matching by skillId keeps only that skill enabled.
+        const singleSkillEval = yield* evaluateManagedSkillsForSession({
+          environmentId: envLocal,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerKind: ProviderDriverKind.make("codex"),
+          thread: {
+            ...makeThread(ThreadId.make("thread:codex-agent-single"), now),
+            agent: {
+              ref: { ownerEnvironmentId: envLocal, agentId: "single-agent" as never },
+              revision: "rev-single",
+              name: "Single",
+              skills: { mode: "allowlist", include: ["enabled-a"] },
+            },
+          },
+          settings: DEFAULT_SERVER_SETTINGS,
+          syncedState,
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        assert.deepEqual(
+          singleSkillEval.previewPlan.enabledManaged.map((skill) => skill.declaredName),
+          ["enabled-a"],
+        );
+        assert.notEqual(singleSkillEval.warmKey, emptyAllowlistEval.warmKey);
+
+        // When thread.agent.skills is set, threadToolOverrides must NOT re-enable skills disabled
+        // at environment or project level (strict threadResolved ∩ projectPermitted ∩ agentPermitted).
+        const projectId = ProjectId.make("project:resolver-test");
+        const lockedSettings = {
+          ...DEFAULT_SERVER_SETTINGS,
+          disabledManagedSkillIds: [enabledAId],
+          projectSettingsOverrides: {
+            [projectId]: {
+              disabledSkills: { "enabled-b": true },
+            },
+          },
+        };
+        const threadWithOverrides = makeThread(ThreadId.make("thread:locked-overrides"), now, {
+          toolOverrides: {
+            managedSkillIds: { [enabledAId]: true },
+            skills: { "enabled-a": true, "enabled-b": true },
+          },
+        });
+        const withoutAgent = yield* evaluateManagedSkillsForSession({
+          environmentId: envLocal,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerKind: ProviderDriverKind.make("codex"),
+          thread: threadWithOverrides,
+          settings: lockedSettings,
+          syncedState,
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        // Without agent scope, legacy threadToolOverrides precedence remains unchanged.
+        assert.deepEqual(
+          withoutAgent.previewPlan.enabledManaged.map((skill) => skill.declaredName).toSorted(),
+          ["enabled-a", "enabled-b"],
+        );
+
+        const withAgentInherit = yield* evaluateManagedSkillsForSession({
+          environmentId: envLocal,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerKind: ProviderDriverKind.make("codex"),
+          thread: {
+            ...threadWithOverrides,
+            agent: {
+              ref: { ownerEnvironmentId: envLocal, agentId: "inherit-agent" as never },
+              revision: "rev-inherit",
+              name: "Inherit",
+              skills: { mode: "inherit" },
+            },
+          },
+          settings: lockedSettings,
+          syncedState,
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        assert.deepEqual(withAgentInherit.previewPlan.enabledManaged, []);
+        const disabledA = withAgentInherit.previewPlan.skills.find(
+          (skill) => skill.skillId === enabledAId,
+        );
+        const disabledB = withAgentInherit.previewPlan.skills.find(
+          (skill) => skill.skillId === enabledBId,
+        );
+        assert.equal(disabledA?.disabledReason, "disabled-by-environment");
+        assert.equal(disabledB?.disabledReason, "disabled-by-project");
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

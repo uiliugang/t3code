@@ -61,6 +61,7 @@ interface ChatHeaderProps {
   activeThreadId: ThreadId;
   activeThreadTitle: string;
   activeThreadLinkOrigin?: string | null | undefined;
+  activeThreadAgentName?: string | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   activeProjectNameOverride?: string | undefined;
@@ -90,6 +91,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadId,
   activeThreadTitle,
   activeThreadLinkOrigin,
+  activeThreadAgentName,
   isServerThread,
   activeProject,
   activeProjectNameOverride,
@@ -499,6 +501,15 @@ export const ChatHeader = memo(function ChatHeader({
               </WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {renamingTitle === null && activeThreadAgentName ? (
+            <SharedTooltipTrigger
+              render={<Badge variant="secondary" size="sm" />}
+              label={gt`This thread uses the frozen snapshot of agent "${{ name: activeThreadAgentName }}".`}
+              side="top"
+            >
+              <span className="truncate">{activeThreadAgentName}</span>
+            </SharedTooltipTrigger>
+          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}

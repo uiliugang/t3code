@@ -1,4 +1,5 @@
 import {
+  type AgentSnapshot,
   canonicalJsonDigest,
   CommandId,
   type DelegatedTaskAttachedLocalDiff,
@@ -118,6 +119,7 @@ export interface RemoteDelegationExtra {
   readonly remotePrompt?: string | undefined;
   readonly fallbackAttribution?: DelegatedTaskFallbackAttribution | undefined;
   readonly attachedLocalDiff?: DelegatedTaskAttachedLocalDiff | undefined;
+  readonly agent?: AgentSnapshot | undefined;
   readonly contextSource?: DelegatedTaskContextSource | undefined;
 }
 
@@ -623,6 +625,7 @@ const make = Effect.gen(function* () {
           ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
+          ...(extra?.agent === undefined ? {} : { agent: extra.agent }),
           message: remoteMessage,
           clientRequestId: remoteLaunchKey,
           // The thread there shows it is this thread's subagent, with a way back.

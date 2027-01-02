@@ -1,5 +1,8 @@
 import {
+  AgentId,
+  type AgentSnapshot,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   type ServerProvider,
@@ -11,6 +14,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   agentTools,
+  evaluateAgentToolScope,
   listAgentTools,
   managedSkillsWarmFingerprint,
   resolveAgentTools,
@@ -361,5 +365,129 @@ describe("managedSkills warm-session fingerprint", () => {
       mcpFallbackSkills: [],
     });
     expect(empty.fingerprint).toBe("");
+  });
+});
+
+describe("agent tool scopes", () => {
+  const makeSnapshot = (overrides: Partial<AgentSnapshot> = {}): AgentSnapshot => ({
+    ref: {
+      ownerEnvironmentId: EnvironmentId.make("env-local"),
+      agentId: AgentId.make("agent-1"),
+    },
+    revision: "rev-1",
+    name: "Reviewer",
+    ...overrides,
+  });
+
+  const baseSettings = {
+    ...settings,
+    mcpServers: {
+      ...settings.mcpServers,
+      slack: {
+        enabled: true,
+        transport: { type: "http", url: "https://slack.example.com/mcp", headers: [] },
+      },
+    },
+  } satisfies ServerSettings;
+
+  it("distinguishes undefined, inherit(exclude), allowlist([]), and allowlist(include, required)", () => {
+    const availableSkills = ["alpha", "beta", "grill-me"];
+
+    // undefined leaves resolved behavior intact
+    const undef = evaluateAgentToolScope(baseSettings, projectId, undefined, {
+      agentSnapshot: makeSnapshot(),
+      availableSkillNames: availableSkills,
+    });
+    expect(undef.tools.servers.map((server) => server.name)).toEqual(["docs", "slack", "tracker"]);
+    expect(undef.tools.disabledSkills).toEqual(["grill-me"]);
+    expect(undef.missingRequired).toEqual({ mcp: [], skills: [] });
+
+    // inherit(exclude) removes excluded items only
+    const inherited = evaluateAgentToolScope(baseSettings, projectId, undefined, {
+      agentSnapshot: makeSnapshot({
+        mcp: { mode: "inherit", exclude: ["slack"] },
+        skills: { mode: "inherit", exclude: ["beta"] },
+      }),
+      availableSkillNames: availableSkills,
+    });
+    expect(inherited.tools.servers.map((server) => server.name)).toEqual(["docs", "tracker"]);
+    expect(inherited.tools.disabledSkills).toEqual(["beta", "grill-me"]);
+
+    // allowlist([]) disables all manageable MCP servers and known skills
+    const emptyAllowlist = evaluateAgentToolScope(baseSettings, projectId, undefined, {
+      agentSnapshot: makeSnapshot({
+        mcp: { mode: "allowlist", include: [] },
+        skills: { mode: "allowlist", include: [] },
+      }),
+      availableSkillNames: availableSkills,
+    });
+    expect(emptyAllowlist.tools.servers).toEqual([]);
+    expect(emptyAllowlist.tools.disabledSkills).toEqual(["alpha", "beta", "grill-me"]);
+
+    // allowlist(include, required): project-disabled cannot be force-enabled; thread override cannot break out
+    const restricted = evaluateAgentToolScope(
+      baseSettings,
+      projectId,
+      { mcpServers: { slack: true }, skills: { beta: true } },
+      {
+        agentSnapshot: makeSnapshot({
+          mcp: { mode: "allowlist", include: ["docs", "github"], required: ["docs", "github"] },
+          skills: {
+            mode: "allowlist",
+            include: ["alpha", "missing-skill"],
+            required: ["alpha", "missing-skill"],
+          },
+        }),
+        availableSkillNames: availableSkills,
+      },
+    );
+    expect(restricted.tools.servers.map((server) => server.name)).toEqual(["docs"]);
+    expect(restricted.missingRequired).toEqual({
+      mcp: ["github"],
+      skills: ["missing-skill"],
+    });
+    expect(restricted.tools.disabledSkills).toContain("beta");
+  });
+
+  it("includes inherit.exclude skills in disabledSkills even when absent from scanned skills", () => {
+    const evaluated = evaluateAgentToolScope(baseSettings, projectId, undefined, {
+      agentSnapshot: makeSnapshot({
+        skills: { mode: "inherit", exclude: ["unscanned-secret-skill", "Other-Skill"] },
+      }),
+      availableSkillNames: [],
+    });
+    expect(evaluated.tools.disabledSkills).toContain("unscanned-secret-skill");
+    expect(evaluated.tools.disabledSkills).toContain("Other-Skill");
+    expect(evaluated.tools.disabledSkills).toContain("grill-me");
+  });
+
+  it("changes warm fingerprint when switching between agents with different instructions or scopes", () => {
+    const first = resolveAgentTools(baseSettings, projectId, undefined, {
+      agentSnapshot: makeSnapshot({
+        revision: "rev-a",
+        instructions: "Be concise.",
+        mcp: { mode: "allowlist", include: [] },
+      }),
+    });
+    const second = resolveAgentTools(baseSettings, projectId, undefined, {
+      agentSnapshot: makeSnapshot({
+        revision: "rev-b",
+        instructions: "Be thorough.",
+        mcp: { mode: "allowlist", include: [] },
+      }),
+    });
+    expect(first.fingerprint).not.toBe("");
+    expect(second.fingerprint).not.toBe(first.fingerprint);
+    expect(
+      managedSkillsWarmFingerprint(undefined, {
+        revision: "rev-a",
+        instructionsDigest: "aaa",
+      }),
+    ).not.toBe(
+      managedSkillsWarmFingerprint(undefined, {
+        revision: "rev-b",
+        instructionsDigest: "bbb",
+      }),
+    );
   });
 });

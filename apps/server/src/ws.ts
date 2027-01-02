@@ -4513,6 +4513,7 @@ const layerWsRpc = (
                         modelSelection: input.modelSelection,
                         runtimeMode: input.runtimeMode,
                         interactionMode: input.interactionMode,
+                        ...(input.agent === undefined ? {} : { agent: input.agent }),
                         workspaceStrategy,
                         ...(input.initialMessage === undefined
                           ? {}
@@ -5057,6 +5058,7 @@ const layerWsRpc = (
               settings: yield* serverSettings.getSettings,
               projectId,
               overrides: thread?.toolOverrides,
+              agentSnapshot: thread?.agent,
               providers: yield* providerRegistry.getProviders,
               cwd,
               ...(selfInvocation === undefined ? {} : { selfInvocation }),

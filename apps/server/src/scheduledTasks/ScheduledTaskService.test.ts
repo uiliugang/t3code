@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  AgentId,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -53,8 +54,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { evaluateManagedSkillsForSession } from "../skills/EffectiveSkillResolver.ts";
 import * as TagService from "../tags/TagService.ts";
 import * as TagStore from "../tags/TagStore.ts";
@@ -2019,6 +2023,155 @@ it.effect(
         });
         yield* service.runNow({ id: plainFolderTaskId });
         assert.deepEqual(launchedNonGitScratchTags, [undefined]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "preserves or clears agentRef on upsert and locks cross-machine agent pools to the local candidate",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const localEnvId = EnvironmentId.make("env-local");
+      const remoteEnvId = EnvironmentId.make("env-remote");
+      const agentId = AgentId.make("agent-cross-machine");
+      const codex = ProviderInstanceId.make("codex");
+      const launchedSelections: Array<{ readonly instanceId: string; readonly model: string }> = [];
+
+      const baseLayer = makeScheduledTaskServiceLayer({
+        sql,
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
+          launch: (input) =>
+            Effect.sync(() => {
+              launchedSelections.push({
+                instanceId: input.modelSelection.instanceId,
+                model: input.modelSelection.model,
+              });
+              return makeStubLaunchResult(ThreadId.make("thread:agent-local"), input);
+            }),
+        }),
+      });
+      const envLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(localEnvId),
+        getDescriptor: Effect.succeed({
+          environmentId: localEnvId,
+          label: "Local",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.0",
+          capabilities: {},
+        }),
+      } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+      const providersLayer = Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed([
+          {
+            instanceId: codex,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            status: "ready",
+            models: [{ slug: "local-agent-model" }],
+            skills: [],
+          },
+        ]),
+        streamChanges: Stream.empty,
+      } as unknown as ProviderRegistry.ProviderRegistry["Service"]);
+      const peerCatalogLayer = Layer.succeed(PeerModelCatalogService.PeerModelCatalogService, {
+        listPeerCatalogs: () =>
+          Effect.succeed({
+            environments: [
+              {
+                environmentId: remoteEnvId,
+                label: "Remote",
+                access: "full-access",
+                status: "reachable",
+                providers: [
+                  {
+                    providerInstanceId: codex,
+                    driverKind: ProviderDriverKind.make("codex"),
+                    displayName: "Codex",
+                    models: [
+                      { slug: "remote-agent-model", name: "Remote", quotaStatus: "available" },
+                    ],
+                    canRunChildTask: true,
+                    quotaStatus: "available",
+                    unavailableReasons: [],
+                  },
+                ],
+                availableSkills: [],
+                availableMcpServers: [],
+                fetchedAt: "2027-01-02T00:00:00.000Z",
+              },
+            ],
+          }),
+      } as unknown as PeerModelCatalogService.PeerModelCatalogService["Service"]);
+
+      const settingsLayer = ServerSettings.layerTest();
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provideMerge(baseLayer),
+        Layer.provideMerge(settingsLayer),
+        Layer.provideMerge(envLayer),
+        Layer.provideMerge(providersLayer),
+        Layer.provideMerge(peerCatalogLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          agents: {
+            [agentId]: {
+              id: agentId,
+              name: "Pool Agent",
+              model: { kind: "virtual", virtualModelId: "pool-cross" },
+            },
+          },
+          virtualModels: {
+            "pool-cross": {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: remoteEnvId, instanceId: codex, model: "remote-agent-model" },
+                { environmentId: localEnvId, instanceId: codex, model: "local-agent-model" },
+              ],
+            },
+          },
+        });
+
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const taskId = ScheduledTaskId.make("task:agent-ref-lifecycle");
+        const baseInput: ScheduledTaskUpsertInput = {
+          id: taskId,
+          title: "Agent scheduled task",
+          prompt: "Run checks",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: ProjectId.make("project:agent-cross"),
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+          modelSelection: { instanceId: codex, model: "fallback-model" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        };
+        const ref = { ownerEnvironmentId: localEnvId, agentId };
+
+        const created = yield* service.upsert({ ...baseInput, agentRef: ref });
+        assert.deepEqual(created.task.agentRef, ref);
+
+        // Omitted agentRef keeps the existing binding.
+        const kept = yield* service.upsert(baseInput);
+        assert.deepEqual(kept.task.agentRef, ref);
+
+        // Cross-machine pool [remote, local] must select local candidate instead of picking remote and discarding it.
+        yield* service.runNow({ id: taskId });
+        assert.deepEqual(launchedSelections, [{ instanceId: codex, model: "local-agent-model" }]);
+
+        // Explicit null clears agentRef both in response and in SQLite.
+        const cleared = yield* service.upsert({ ...baseInput, agentRef: null });
+        assert.isUndefined(cleared.task.agentRef);
+        const listed = yield* service.list();
+        const reloaded = listed.tasks.find((entry) => entry.id === taskId);
+        assert.isDefined(reloaded);
+        assert.isUndefined(reloaded?.agentRef);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

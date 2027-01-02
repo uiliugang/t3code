@@ -129,6 +129,14 @@ export interface McpProviderSessionConfig {
   ) => Effect.Effect<McpProviderSessionConfig>;
   /** The user's servers and skill switches; absent means none. */
   readonly tools?: McpProviderSessionTools;
+  /** Role instructions snapshot from the selected agent; absent means no agent overlay. */
+  readonly agentInstructions?:
+    | {
+        readonly name: string;
+        readonly revision: string;
+        readonly text: string;
+      }
+    | undefined;
   /** False when the provider process cannot access this server's local filesystem directly. */
   readonly localExecutionAvailable?: boolean | undefined;
   /** Reads a managed skill package file through SkillManager for explicit `/<name>` / `$<name>` invocation. */

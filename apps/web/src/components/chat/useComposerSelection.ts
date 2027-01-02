@@ -100,6 +100,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const setComposerDraftModelSelection = useComposerDraftStore((store) => store.setModelSelection);
   const setComposerDraftRuntimeMode = useComposerDraftStore((store) => store.setRuntimeMode);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
+  const setDraftAgentModelOverride = useComposerDraftStore(
+    (store) => store.setDraftAgentModelOverride,
+  );
   const applyThreadModelPick = useApplyThreadModelPick();
 
   const handleRuntimeModeChange = (mode: RuntimeMode) => {
@@ -261,6 +264,10 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       explicit: true,
       replaceOptions: true,
     });
+    // Preserve the active agent's instructions and tool scopes when manually switching models.
+    if (isLocalDraftThread && draftThread?.agentRef) {
+      setDraftAgentModelOverride(composerDraftTarget, nextModelSelection);
+    }
     setStickyComposerModelSelection(nextModelSelection);
     if (!isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
     if (options?.focusComposer !== false) scheduleComposerFocus();

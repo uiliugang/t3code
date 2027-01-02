@@ -1,13 +1,17 @@
 import { DevelopmentPresetControl } from "./DevelopmentPresetControl";
+import { ComposerAgentPicker } from "./ComposerAgentPicker";
+import type { DraftAgentRouteState } from "./useDraftAgentRoute";
 import { useLayoutEffect } from "react";
 import { type StoreApi, useStore } from "zustand";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import type { ChatComposerProps } from "./ChatComposer";
 import type { PromptUltrathink } from "./TraitsPicker";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
-import { useMessages } from "gt-react";
-import { CircleAlertIcon } from "lucide-react";
+import { useGT, useMessages } from "gt-react";
+import { CircleAlertIcon, RotateCcwIcon } from "lucide-react";
+import { Button } from "../ui/button";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
 import {
@@ -94,8 +98,13 @@ export function ComposerControlsBar(props: {
   modelPickerOpen: StoreApi<boolean>;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
+  draftAgentRoute?: DraftAgentRouteState | null | undefined;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
+  const setDraftAgentModelOverride = useComposerDraftStore(
+    (store) => store.setDraftAgentModelOverride,
+  );
   const {
     environmentId,
     routeKind,
@@ -140,6 +149,7 @@ export function ComposerControlsBar(props: {
     modelPickerOpen,
     modelPickerIconClassName,
     getModelDisabledReason,
+    draftAgentRoute,
   } = props;
   const pickerOpen = useStore(modelPickerOpen);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismiss the portaled menu before hidden composer controls paint
@@ -162,20 +172,51 @@ export function ComposerControlsBar(props: {
   const m = useMessages();
   const applyThreadModelPick = useApplyThreadModelPick();
   const applyRouteThreadModelPick = useStableCallback(() => applyThreadModelPick(routeThreadRef));
-  const traitsInput = resolveComposerTraitsInput({
-    provider: selectedProvider,
-    instanceId: selectedInstanceId,
-    ...(routeKind === "server"
-      ? { threadRef: routeThreadRef, onDraftModelOptionsChange: applyRouteThreadModelPick }
-      : {}),
-    ...(routeKind === "draft" && draftId ? { draftId } : {}),
-    model: selectedModel,
-    models: selectedProviderModels,
-    modelOptions: composerModelOptions?.[selectedInstanceId],
-    reportedModelSelection,
-    promptUltrathink,
-    onPromptEdit,
-  });
+  const effectiveAgentSelection =
+    routeKind === "draft" && draftAgentRoute?.agentEntry && draftAgentRoute.resolvedModelSelection
+      ? draftAgentRoute.resolvedModelSelection
+      : null;
+  const activeAgentModelSelection =
+    effectiveAgentSelection && !draftAgentRoute?.isOverridden ? effectiveAgentSelection : null;
+  const effectiveAgentProviderEntry = effectiveAgentSelection
+    ? providerInstanceEntries.find(
+        (entry) => entry.instanceId === effectiveAgentSelection.instanceId,
+      )
+    : undefined;
+  const traitsInput = effectiveAgentSelection
+    ? effectiveAgentProviderEntry && draftId
+      ? resolveComposerTraitsInput({
+          provider: effectiveAgentProviderEntry.driverKind,
+          instanceId: effectiveAgentProviderEntry.instanceId,
+          model: effectiveAgentSelection.model,
+          models: effectiveAgentProviderEntry.models,
+          modelOptions: effectiveAgentSelection.options,
+          reportedModelSelection: null,
+          promptUltrathink,
+          onPromptEdit,
+          onModelOptionsChange: (nextOptions) => {
+            setDraftAgentModelOverride(draftId, {
+              instanceId: effectiveAgentSelection.instanceId,
+              model: effectiveAgentSelection.model,
+              ...(nextOptions && nextOptions.length > 0 ? { options: nextOptions } : {}),
+            });
+          },
+        })
+      : null
+    : resolveComposerTraitsInput({
+        provider: selectedProvider,
+        instanceId: selectedInstanceId,
+        ...(routeKind === "server"
+          ? { threadRef: routeThreadRef, onDraftModelOptionsChange: applyRouteThreadModelPick }
+          : {}),
+        ...(routeKind === "draft" && draftId ? { draftId } : {}),
+        model: selectedModel,
+        models: selectedProviderModels,
+        modelOptions: composerModelOptions?.[selectedInstanceId],
+        reportedModelSelection,
+        promptUltrathink,
+        onPromptEdit,
+      });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m, t);
   const restingBlockDefs =
     showModeBlock && !props.readOnlySideChat
@@ -197,6 +238,13 @@ export function ComposerControlsBar(props: {
         ]
       : [];
   // Its own element, so typing (which rebuilds the controls around it) leaves it cached.
+  const autoRoutedModelName =
+    activeAgentModelSelection && draftAgentRoute?.isVirtualPool
+      ? (providerInstanceEntries
+          .find((entry) => entry.instanceId === activeAgentModelSelection.instanceId)
+          ?.models.find((item) => item.slug === activeAgentModelSelection.model)?.name ??
+        activeAgentModelSelection.model)
+      : null;
   const composerModelPicker = (
     <ComposerModelPicker
       environmentId={environmentId}
@@ -210,18 +258,21 @@ export function ComposerControlsBar(props: {
       multipleModelsEnabled={multipleModelsEnabled}
       multipleModelSelections={multipleModelSelections}
       onMultipleModelSelectionsChange={onMultipleModelSelectionsChange}
-      selectedModelSelection={selectedModelSelection}
+      selectedModelSelection={effectiveAgentSelection ?? selectedModelSelection}
       onProviderModelSelect={onProviderModelSelect}
       activeInstanceId={
         providerCatalogPending
           ? (activeThreadModelSelection?.instanceId ?? selectedInstanceId)
-          : selectedInstanceId
+          : (effectiveAgentSelection?.instanceId ?? selectedInstanceId)
       }
       model={
         providerCatalogPending
           ? (activeThreadModelSelection?.model ?? selectedModelForPickerWithCustomSource)
-          : selectedModelForPickerWithCustomSource
+          : (effectiveAgentSelection?.model ?? selectedModelForPickerWithCustomSource)
       }
+      {...(autoRoutedModelName
+        ? { triggerLabel: gt`Auto · ${{ model: autoRoutedModelName }}` }
+        : {})}
       lockedProvider={lockedProvider}
       lockedContinuationGroupKey={lockedContinuationGroupKey}
       instanceEntries={providerInstanceEntries}
@@ -237,7 +288,23 @@ export function ComposerControlsBar(props: {
       triggerDetail={effort.detail}
       triggerShortcuts="composer.effort"
       effortColumn={<ComposerEffortColumn traits={traitsInput} />}
-      footer={<ComposerPickerFooter traits={traitsInput} />}
+      footer={
+        draftAgentRoute?.isOverridden && draftId ? (
+          <div className="flex flex-col gap-1">
+            <ComposerPickerFooter traits={traitsInput} />
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => setDraftAgentModelOverride(draftId, null)}
+            >
+              <RotateCcwIcon className="size-3.5" aria-hidden />
+              {gt`Restore agent default`}
+            </Button>
+          </div>
+        ) : (
+          <ComposerPickerFooter traits={traitsInput} />
+        )
+      }
       terminalOpen={terminalOpen}
       open={pickerOpen && !composerControlsHidden}
       instanceIndicatorBackground={
@@ -271,6 +338,17 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
+      {routeKind === "draft" && draftId && draftAgentRoute && !props.readOnlySideChat ? (
+        <ComposerAgentPicker
+          draftId={draftId}
+          environmentId={environmentId}
+          catalog={draftAgentRoute.catalog}
+          selectedRef={draftAgentRoute.selectedRef}
+          isOverridden={draftAgentRoute.isOverridden}
+          size={controlSize}
+          disabled={props.isSendBusy}
+        />
+      ) : null}
       {composerModelPicker}
       {props.activeThread && !props.readOnlySideChat ? (
         <DevelopmentPresetControl
