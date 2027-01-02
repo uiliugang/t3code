@@ -11,7 +11,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import { isGloballyRoutable } from "../mcp/McpWebhookTransport.ts";
 
 export const OFFICIAL_RELAY_ORIGIN = "https://relay.t3.codes";
-export const OFFICIAL_RELAY_HOST = new URL(OFFICIAL_RELAY_ORIGIN).hostname.toLowerCase();
+const OFFICIAL_RELAY_HOST = new URL(OFFICIAL_RELAY_ORIGIN).hostname.toLowerCase();
 
 /**
  * Local host opt-in allowing the official HTTPS relay (`https://relay.t3.codes:443`) to resolve
@@ -27,16 +27,6 @@ tunFakeIpV4.addSubnet("198.18.0.0", 15, "ipv4");
 
 export const isTunFakeIpAddress = (address: string): boolean =>
   NodeNet.isIP(address) === 4 && tunFakeIpV4.check(address, "ipv4");
-
-export function isOfficialRelayRequestUrl(url: URL): boolean {
-  return (
-    url.protocol === "https:" &&
-    (url.port === "" || url.port === "443") &&
-    url.username === "" &&
-    url.password === "" &&
-    url.hostname.toLowerCase() === OFFICIAL_RELAY_HOST
-  );
-}
 
 function isAllowedRelayRequestUrl(url: URL): boolean {
   if (
