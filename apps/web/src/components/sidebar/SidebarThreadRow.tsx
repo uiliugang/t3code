@@ -48,8 +48,6 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   FolderGit2Icon,
   GitBranchIcon,
   MailIcon,
@@ -342,7 +340,6 @@ function SidebarThreadTooltip({
   dwellFetch?: boolean;
 }) {
   const t = useUiTranslation();
-  const [detailsExpanded, setDetailsExpanded] = useState(false);
   const timelineSettingEnabled = useClientSettings((settings) => settings.sidebarHoverCardTimeline);
   const serverConfigs = useServerConfigs();
   const supportsRunTimeline =
@@ -354,12 +351,13 @@ function SidebarThreadTooltip({
   const threadScopeKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
+  const worktreeLabel = worktreePath ? formatWorktreePathForDisplay(worktreePath) : null;
+  const showWorktreePath =
+    worktreeLabel !== null &&
+    !repositories.some((repo) => repo.toLowerCase() === worktreeLabel.toLowerCase());
   const previousProviderNames = thread.providerInstanceHistory
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
-  const hasSecondaryDetails = Boolean(
-    environmentLabel || thread.branch || worktreePath || previousProviderNames.length > 0,
-  );
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const m = useMessages();
   const repositoryText = repositories.join(", ");
@@ -417,120 +415,57 @@ function SidebarThreadTooltip({
             ) : null}
           </div>
         ) : null}
-        {hasSecondaryDetails ? (
-          <div className="flex min-w-0 flex-col gap-1">
-            <button
-              type="button"
-              data-testid="sidebar-hover-details-toggle"
-              aria-expanded={detailsExpanded}
-              onClick={(event) => {
-                event.stopPropagation();
-                setDetailsExpanded((open) => !open);
-              }}
-              className="flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-sm py-0.5 text-left text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-            >
-              <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                {!detailsExpanded && environmentLabel ? (
-                  <span
-                    className={cn(
-                      "inline-flex min-w-0 shrink items-center gap-1",
-                      thread.branch && "max-w-[55%]",
-                    )}
-                  >
-                    <EnvironmentMachineIcon
-                      kind={environmentMachine}
-                      className="size-2.5 shrink-0 stroke-muted-foreground"
-                    />
-                    <span
-                      data-privacy="project"
-                      className="min-w-0 truncate"
-                      dir={textDirection(environmentLabel)}
-                    >
-                      {environmentLabel}
-                    </span>
-                  </span>
-                ) : null}
-                {!detailsExpanded && environmentLabel && thread.branch ? (
-                  <span aria-hidden className="text-muted-foreground/50">
-                    ·
-                  </span>
-                ) : null}
-                {!detailsExpanded && thread.branch ? (
-                  <span className="inline-flex min-w-0 flex-1 items-center gap-1">
-                    <GitBranchIcon
-                      aria-hidden
-                      className="size-2.5 shrink-0 stroke-muted-foreground"
-                    />
-                    <MiddleTruncate
-                      data-privacy={isSensitiveBranchName(thread.branch) ? "title" : undefined}
-                      value={thread.branch}
-                      className="flex"
-                    />
-                  </span>
-                ) : null}
-                {!detailsExpanded && !environmentLabel && !thread.branch ? (
-                  <span>{t("Details")}</span>
-                ) : null}
-                {detailsExpanded ? (
-                  <span className="font-medium text-foreground/75">{t("Details")}</span>
-                ) : null}
-              </span>
-              {detailsExpanded ? (
-                <ChevronDownIcon aria-hidden className="size-3 shrink-0" />
-              ) : (
-                <ChevronRightIcon aria-hidden className="size-3 shrink-0" />
-              )}
-            </button>
-            {detailsExpanded ? (
-              <div
-                data-testid="sidebar-hover-details-panel"
-                className="flex min-w-0 flex-col gap-1 border-l border-border/60 pl-2 text-2xs"
+        {environmentLabel || thread.branch ? (
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-foreground/75">
+            {environmentLabel ? (
+              <span
+                className={cn(
+                  "inline-flex min-w-0 shrink items-center gap-1.5",
+                  thread.branch && "max-w-[55%]",
+                )}
               >
-                {environmentLabel ? (
-                  <div className="flex min-w-0 items-center gap-2">
-                    <EnvironmentMachineIcon
-                      kind={environmentMachine}
-                      className="size-3 shrink-0 stroke-muted-foreground"
-                    />
-                    <div
-                      data-privacy="project"
-                      className="min-w-0 truncate text-foreground/75"
-                      dir={textDirection(environmentLabel)}
-                    >
-                      {environmentLabel}
-                    </div>
-                  </div>
-                ) : null}
-                {thread.branch ? (
-                  <div className="flex min-w-0 items-center gap-2">
-                    <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
-                    <MiddleTruncate
-                      data-privacy={isSensitiveBranchName(thread.branch) ? "title" : undefined}
-                      value={thread.branch}
-                      className="flex"
-                    />
-                  </div>
-                ) : null}
-                {worktreePath ? (
-                  <div className="flex min-w-0 items-center gap-2">
-                    <FolderGit2Icon className="size-3 shrink-0 stroke-muted-foreground" />
-                    <MiddleTruncate
-                      data-privacy="project"
-                      value={formatWorktreePathForDisplay(worktreePath)}
-                      className="flex"
-                    />
-                  </div>
-                ) : null}
-                {previousProviderNames.length > 0 ? (
-                  <div className="flex min-w-0 items-center gap-2">
-                    <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
-                    <div className="min-w-0 truncate text-foreground/75">
-                      {t("Handed off from")} {previousProviderNames.join(", ")}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
+                <EnvironmentMachineIcon
+                  kind={environmentMachine}
+                  className="size-3 shrink-0 stroke-muted-foreground"
+                />
+                <span
+                  data-privacy="project"
+                  className="min-w-0 truncate"
+                  dir={textDirection(environmentLabel)}
+                >
+                  {environmentLabel}
+                </span>
+              </span>
             ) : null}
+            {environmentLabel && thread.branch ? (
+              <span aria-hidden className="text-muted-foreground/50">
+                ·
+              </span>
+            ) : null}
+            {thread.branch ? (
+              <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                <GitBranchIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+                <MiddleTruncate
+                  data-privacy={isSensitiveBranchName(thread.branch) ? "title" : undefined}
+                  value={thread.branch}
+                  className="flex"
+                />
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+        {showWorktreePath && worktreeLabel ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <FolderGit2Icon className="size-3 shrink-0 stroke-muted-foreground" />
+            <MiddleTruncate data-privacy="project" value={worktreeLabel} className="flex" />
+          </div>
+        ) : null}
+        {previousProviderNames.length > 0 ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            <div className="min-w-0 truncate text-foreground/75">
+              {t("Handed off from")} {previousProviderNames.join(", ")}
+            </div>
           </div>
         ) : null}
         <SidebarThreadHostPressureLine environmentId={thread.environmentId} threadId={thread.id} />

@@ -211,6 +211,34 @@ export function SidebarThreadTimeline(props: {
                 )
               : formatTimelineDuration(latestDurationMs, messages)}
           </span>
+        ) : runs.length === 0 && (footerProvider || footerModelLabel) ? (
+          <span
+            data-testid="sidebar-hover-timeline-model"
+            className="inline-flex min-w-0 items-center gap-1 text-foreground/75"
+          >
+            {footerProvider ? (
+              <ProviderInstanceIcon
+                driverKind={footerProvider.driverKind}
+                displayName={
+                  footerProvider.displayName ??
+                  thread.runtime?.providerName ??
+                  footerModel.providerInstanceId
+                }
+                accentColor={footerProvider.accentColor}
+                acpRegistryAgentId={footerProvider.acpRegistryAgentId}
+                acpRegistryIconUrl={footerProvider.acpRegistryIconUrl}
+                showBadge={footerShowInstanceBadge && footerProvider.accentColor !== undefined}
+                badgeContent="none"
+                badgeClassName="h-2 min-w-2 px-0"
+                iconClassName="size-3 shrink-0 opacity-70"
+              />
+            ) : null}
+            <span className="min-w-0 truncate">
+              {footerShowInstanceBadge && footerProvider
+                ? `${footerModelLabel} · ${footerProvider.displayName}`
+                : footerModelLabel}
+            </span>
+          </span>
         ) : null}
       </div>
 
@@ -249,12 +277,18 @@ export function SidebarThreadTimeline(props: {
             const isActive = run.category === "running" || run.category === "waiting";
             const runModel = run.executedModel?.trim() || run.model.trim();
             const runProvider = providerEntryByInstanceId.get(run.providerInstanceId) ?? null;
-            const runModelLabel =
-              runModel && runModel !== footerModel.model
-                ? resolveTimelineModelLabel(runModel, runProvider, (model) =>
-                    getTriggerDisplayModelName(model, runProvider?.driverKind),
-                  )
-                : "";
+            const runShowInstanceBadge =
+              runProvider !== null &&
+              shouldShowInstanceBadge(runProvider, providerEntryByInstanceId.values());
+            const runModelLabel = runModel
+              ? resolveTimelineModelLabel(runModel, runProvider, (model) =>
+                  getTriggerDisplayModelName(model, runProvider?.driverKind),
+                )
+              : "";
+            const runDisplayModel =
+              runShowInstanceBadge && runProvider && runModelLabel
+                ? `${runModelLabel} · ${runProvider.displayName}`
+                : runModelLabel;
             return (
               <li
                 key={run.id}
@@ -286,11 +320,35 @@ export function SidebarThreadTimeline(props: {
                     </span>
                   ) : null}
                 </div>
-                {timeRange || runModelLabel ? (
-                  <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-muted-foreground">
+                {timeRange || runProvider || runDisplayModel ? (
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted-foreground">
                     {timeRange ? <span className="shrink-0 tabular-nums">{timeRange}</span> : null}
-                    {runModelLabel ? (
-                      <span className="min-w-0 truncate">{runModelLabel}</span>
+                    {runProvider || runDisplayModel ? (
+                      <span
+                        data-testid={index === 0 ? "sidebar-hover-timeline-model" : undefined}
+                        className="inline-flex min-w-0 items-center gap-1 text-foreground/70"
+                      >
+                        {runProvider ? (
+                          <ProviderInstanceIcon
+                            driverKind={runProvider.driverKind}
+                            displayName={
+                              runProvider.displayName ??
+                              thread.runtime?.providerName ??
+                              run.providerInstanceId
+                            }
+                            accentColor={runProvider.accentColor}
+                            acpRegistryAgentId={runProvider.acpRegistryAgentId}
+                            acpRegistryIconUrl={runProvider.acpRegistryIconUrl}
+                            showBadge={
+                              runShowInstanceBadge && runProvider.accentColor !== undefined
+                            }
+                            badgeContent="none"
+                            badgeClassName="h-2 min-w-2 px-0"
+                            iconClassName="size-2.5 shrink-0 opacity-70"
+                          />
+                        ) : null}
+                        <span className="min-w-0 truncate">{runDisplayModel}</span>
+                      </span>
                     ) : null}
                   </div>
                 ) : null}
@@ -360,36 +418,6 @@ export function SidebarThreadTimeline(props: {
           </div>
         ) : null}
       </div>
-
-      {footerProvider || footerModelLabel ? (
-        <div
-          data-testid="sidebar-hover-timeline-model"
-          className="flex min-w-0 items-center gap-1.5 border-t border-border/40 pt-1.5 text-2xs text-muted-foreground"
-        >
-          {footerProvider ? (
-            <ProviderInstanceIcon
-              driverKind={footerProvider.driverKind}
-              displayName={
-                footerProvider.displayName ??
-                thread.runtime?.providerName ??
-                footerModel.providerInstanceId
-              }
-              accentColor={footerProvider.accentColor}
-              acpRegistryAgentId={footerProvider.acpRegistryAgentId}
-              acpRegistryIconUrl={footerProvider.acpRegistryIconUrl}
-              showBadge={footerShowInstanceBadge && footerProvider.accentColor !== undefined}
-              badgeContent="none"
-              badgeClassName="h-2 min-w-2 px-0"
-              iconClassName="size-3 shrink-0 opacity-70"
-            />
-          ) : null}
-          <span className="min-w-0 truncate text-foreground/80">
-            {footerShowInstanceBadge && footerProvider
-              ? `${footerModelLabel} · ${footerProvider.displayName}`
-              : footerModelLabel}
-          </span>
-        </div>
-      ) : null}
     </div>
   );
 }
