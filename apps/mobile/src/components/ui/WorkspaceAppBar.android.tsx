@@ -152,7 +152,11 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
         <View className="relative">
           <AndroidHeaderIconButton
             accessibilityLabel={filter.accessibilityLabel}
-            icon="line.3.horizontal.decrease.circle"
+            icon={
+              filter.customized
+                ? "line.3.horizontal.decrease.circle.fill"
+                : "line.3.horizontal.decrease.circle"
+            }
             onPress={open}
           />
           {filter.customized ? (

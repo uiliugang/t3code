@@ -76,8 +76,7 @@ import IconEye from "@tabler/icons-react-native/IconEye";
 import IconFeather from "@tabler/icons-react-native/IconFeather";
 import IconFileText from "@tabler/icons-react-native/IconFileText";
 import IconFileDiff from "@tabler/icons-react-native/IconFileDiff";
-import IconFilter from "@tabler/icons-react-native/IconFilter";
-import IconFilterFilled from "@tabler/icons-react-native/IconFilterFilled";
+import IconFilter2 from "@tabler/icons-react-native/IconFilter2";
 import IconFish from "@tabler/icons-react-native/IconFish";
 import IconFlask from "@tabler/icons-react-native/IconFlask";
 import IconFolder from "@tabler/icons-react-native/IconFolder";
@@ -287,9 +286,9 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "list.number": IconListNumbers,
   "list.bullet.indent": IconListTree,
   "line.3.horizontal": IconMenu2,
-  "line.3.horizontal.decrease": IconFilter,
-  "line.3.horizontal.decrease.circle": IconFilter,
-  "line.3.horizontal.decrease.circle.fill": IconFilterFilled,
+  "line.3.horizontal.decrease": IconFilter2,
+  "line.3.horizontal.decrease.circle": IconFilter2,
+  "line.3.horizontal.decrease.circle.fill": IconFilter2,
   macmini: IconServer,
   macstudio: IconDeviceDesktop,
   magnifyingglass: IconSearch,
@@ -501,9 +500,6 @@ const HUGEICONS_BY_SYMBOL: Partial<Record<string, HugeiconsMapping>> = {
   // Top bar, search, filters, actions
   magnifyingglass: stroke("magnifyingGlass"),
   "slider.horizontal.3": stroke("slidersHorizontal"),
-  "line.3.horizontal.decrease.circle": stroke("slidersHorizontal"),
-  "line.3.horizontal.decrease.circle.fill": filled("slidersHorizontal"),
-  "line.3.horizontal.decrease": stroke("slidersHorizontal"),
   "square.and.pencil": stroke("notePencil"),
   edit: stroke("notePencil"),
   pencil: stroke("pencilSimple"),
@@ -665,6 +661,8 @@ function AppSymbolView(props: AppSymbolViewProps) {
   // rotated icon draws outside its box. Transform a wrapping View instead.
   const transformed = StyleSheet.flatten(props.style)?.transform !== undefined;
   const hugeicon = HUGEICONS_BY_SYMBOL[materialName ?? sfSymbol ?? ""];
+  const strokeWidth =
+    props.emphasized || sfSymbol === "line.3.horizontal.decrease.circle.fill" ? 1.85 : 1.5;
   const icon =
     hugeicon && typeof props.tintColor === "string" ? (
       <HugeiconsIcon
@@ -672,7 +670,7 @@ function AppSymbolView(props: AppSymbolViewProps) {
         color={props.tintColor}
         name={hugeicon.icon}
         size={props.size ?? 24}
-        strokeWidth={props.emphasized ? 1.85 : 1.5}
+        strokeWidth={strokeWidth}
         filled={hugeicon.filled}
         style={transformed ? undefined : props.style}
         testID={props.testID}
@@ -682,7 +680,7 @@ function AppSymbolView(props: AppSymbolViewProps) {
         accessibilityLabel={props.accessibilityLabel}
         color={props.tintColor}
         size={props.size}
-        strokeWidth={props.emphasized ? 1.85 : 1.5}
+        strokeWidth={strokeWidth}
         style={transformed ? undefined : props.style}
         testID={props.testID}
       />
