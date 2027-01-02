@@ -280,6 +280,13 @@ it("keeps reasoning fields off when effort is unset and applies model-family map
   expect(defaultDeepSeek.body).not.toHaveProperty("tools");
   expect(defaultDeepSeek.body).not.toHaveProperty("tool_choice");
 
+  const nullLimitNamespacedDeepSeek = toChatCompletions({
+    model: "catpaw/deepseek-v4.1-flash",
+    max_output_tokens: null,
+    input: "hi",
+  });
+  expect(nullLimitNamespacedDeepSeek.body).toMatchObject({ max_tokens: 8_192 });
+
   const defaultOpenAi = toChatCompletions({
     model: "gpt-5.2",
     input: "hi",
@@ -298,6 +305,19 @@ it("keeps reasoning fields off when effort is unset and applies model-family map
     thinking: { type: "disabled" },
   });
   expect(disabledDeepSeek.body).not.toHaveProperty("reasoning_effort");
+
+  const explicitHighDeepSeek = toChatCompletions({
+    model: "deepseek-v4.1-flash",
+    max_output_tokens: 16384,
+    input: "hi",
+  });
+  expect(explicitHighDeepSeek.body).toMatchObject({ max_tokens: 16384 });
+
+  const defaultThinkingOther = toChatCompletions({
+    model: "kimi-k2",
+    input: "hi",
+  });
+  expect(defaultThinkingOther.body).toMatchObject({ max_tokens: 8_192 });
 
   const openAi = toChatCompletions({
     model: "gpt-5.2",

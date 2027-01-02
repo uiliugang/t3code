@@ -31,6 +31,7 @@ import {
   RepositoryStoreId,
   RunId,
   ThreadId,
+  TurnItemId,
   WorkspaceRevisionId,
   WorkspaceRootId,
   VerificationAttemptId,
@@ -1878,9 +1879,50 @@ it("pages logs on demand and prevents accepting a changed workspace until reveri
 });
 
 it("opens the owning requirement in the verification thread's environment", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
   const workItemId = WorkItemId.make("verification-task");
+  const baseThread = threadWithHistory("verification-thread", 1);
+  const failedRun = baseThread.runs[0]!;
+  const longFailureMessage = [
+    "Incomplete response returned, reason: max_output_tokens",
+    ...Array.from({ length: 36 }, (_, index) => `diagnostic detail line ${index + 1}`),
+  ].join("\n");
   const thread = {
-    ...threadWithHistory("verification-thread", 1),
+    ...baseThread,
+    runs: [{ ...failedRun, status: "failed" as const }],
+    items: [
+      ...baseThread.items,
+      {
+        id: TurnItemId.make("verification-thread:error-1"),
+        threadId: baseThread.id,
+        runId: failedRun.id,
+        nodeId: failedRun.rootNodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: baseThread.items.length + 1,
+        status: "failed" as const,
+        title: null,
+        startedAt: DateTime.makeUnsafe("2026-03-17T19:12:28.000Z"),
+        completedAt: DateTime.makeUnsafe("2026-03-17T19:12:28.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-03-17T19:12:28.000Z"),
+        type: "error" as const,
+        failure: {
+          class: "unknown" as const,
+          message: longFailureMessage,
+          code: null,
+          retryable: false,
+        },
+      },
+    ],
     verificationRun: { workItemId, runId: VerificationRunId.make("verified") },
   };
   using _environment = installFakeEnvironment([thread], { capabilities: { verifiedRuns: true } });
@@ -1888,6 +1930,10 @@ it("opens the owning requirement in the verification thread's environment", asyn
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
+  await page.viewport(1680, 900);
+  useRightPanelStore
+    .getState()
+    .setThreadPanelOpen(scopeThreadRef(ENVIRONMENT_ID, thread.id), "inline", true);
   const router = getRouter(
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
   );
@@ -1896,7 +1942,64 @@ it("opens the owning requirement in the verification thread's environment", asyn
     // AppRoot brings its own router.
     router: false,
   });
-  await screen.getByRole("button", { name: "Open task" }).click();
+  const errorText = screen
+    .getByText(/Incomplete response returned, reason: max_output_tokens/)
+    .first();
+  await expect.element(errorText).toBeVisible();
+  const openTaskButton = screen.getByRole("button", { name: "Open task" });
+  await expect.element(openTaskButton).toBeVisible();
+  const bannerLane = document.querySelector<HTMLElement>(".chat-banner-lane");
+  expect(bannerLane).not.toBeNull();
+  const timelineScroll = document.querySelector<HTMLElement>(".messages-timeline-scroll");
+  expect(timelineScroll).not.toBeNull();
+  await vi.waitFor(() => {
+    timelineScroll!.scrollTop = 0;
+    const bannerBottom = bannerLane!.getBoundingClientRect().bottom;
+    expect(bannerBottom).toBeLessThanOrEqual(timelineScroll!.getBoundingClientRect().top + 1);
+    expect(bannerBottom).toBeLessThanOrEqual(
+      openTaskButton.element().getBoundingClientRect().top + 1,
+    );
+  });
+  // Inline ThreadDetailsCard sits above the banner lane and must stay clickable across its top area.
+  const inlinePanel = await vi.waitFor(() => {
+    const el = document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  const panelRect = inlinePanel.getBoundingClientRect();
+  const hitOnInlinePanel = document.elementFromPoint(panelRect.left + 24, panelRect.top + 24);
+  expect(hitOnInlinePanel).not.toBeNull();
+  expect(inlinePanel.contains(hitOnInlinePanel)).toBe(true);
+
+  // Expanding a long error keeps scrolling inside the banner lane while preserving timeline height.
+  await screen.getByRole("button", { name: "Show full error" }).click();
+  const bannerScroll = document.querySelector<HTMLElement>("[data-chat-banner-scroll]");
+  expect(bannerScroll).not.toBeNull();
+  await vi.waitFor(() => {
+    expect(bannerScroll!.scrollHeight).toBeGreaterThan(bannerScroll!.clientHeight);
+    expect(timelineScroll!.getBoundingClientRect().height).toBeGreaterThan(150);
+  });
+  bannerScroll!.scrollTop = 60;
+  expect(bannerScroll!.scrollTop).toBeGreaterThan(0);
+
+  // Narrow viewports must keep the banner above the timeline scroll viewport without overlap.
+  await page.viewport(480, 720);
+  await vi.waitFor(() => {
+    timelineScroll!.scrollTop = 0;
+    const bannerBottom = bannerLane!.getBoundingClientRect().bottom;
+    expect(bannerBottom).toBeLessThanOrEqual(timelineScroll!.getBoundingClientRect().top + 1);
+    expect(bannerBottom).toBeLessThanOrEqual(
+      openTaskButton.element().getBoundingClientRect().top + 1,
+    );
+  });
+  const topBeforeDismiss = timelineScroll!.getBoundingClientRect().top;
+  await screen.getByRole("button", { name: "Dismiss error" }).click();
+  await vi.waitFor(() => {
+    expect(bannerLane!.getBoundingClientRect().height).toBe(0);
+    expect(timelineScroll!.getBoundingClientRect().top).toBeLessThan(topBeforeDismiss);
+  });
+
+  await openTaskButton.click();
   await vi.waitFor(() =>
     expect(router.state.location).toMatchObject({
       pathname: "/requirements",

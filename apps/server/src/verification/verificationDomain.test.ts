@@ -30,6 +30,12 @@ import parallelMigration from "../persistence/Migrations/243_VerificationParalle
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import { decideVerificationAttempt, formatReworkFeedback } from "./decide.ts";
 import {
+  safeFailureMessage,
+  sanitizeParallelTrackDiagnostic,
+  summarizeExecutorProviderFailure,
+  VERIFICATION_FAILURE_SUMMARIES,
+} from "./VerificationExecutor.ts";
+import {
   computeCandidateBundleSha,
   computeRepoIdentitiesHash,
   computeRepoKeyHash,
@@ -600,3 +606,149 @@ it.effect(
       ),
     ),
 );
+
+describe("VerificationExecutor failure diagnostics", () => {
+  it("maps known provider failures to safe fixed summaries without echoing raw payloads", () => {
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "unknown",
+        message: "Incomplete response returned, reason: max_output_tokens",
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.maxOutputTokens);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "provider_error",
+        message:
+          "Thread belongs to a different Codex connection. Authorization: Bearer sk-secret1234567890123456",
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.connectionMismatch);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "usage_limit",
+        message: "Quota exhausted",
+        code: "rate_limit",
+        retryable: true,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.usageLimit);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "transport_error",
+        message: "ECONNREFUSED https://secret-host.internal/api?token=abc",
+        code: null,
+        retryable: true,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.transportError);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "permission_error",
+        message: "401 Unauthorized",
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.permissionError);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "validation_error",
+        message: "Unsupported parameter: max_output_tokens must be <= 4096",
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.validationError);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "provider_error",
+        message: "Provider instance is disabled.",
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.providerDisabled);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "usage_limit",
+        message: "Rate limit exceeded for max_output_tokens",
+        code: null,
+        retryable: true,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.usageLimit);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "provider_error",
+        message: "Invalid request: max_output_tokens exceeds the model limit",
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "provider_error",
+        message: "Unsupported reasoning parameter: max_output_tokens",
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "provider_error",
+        message: "Provider instance codex-main is disabled for this project.",
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.providerDisabled);
+    expect(
+      sanitizeParallelTrackDiagnostic(VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.parallelInfrastructureFallback);
+    expect(sanitizeParallelTrackDiagnostic(VERIFICATION_FAILURE_SUMMARIES.validationError)).toBe(
+      VERIFICATION_FAILURE_SUMMARIES.parallelValidationError,
+    );
+    expect(
+      sanitizeParallelTrackDiagnostic(
+        "Failed\nAuthorization: Bearer sk-secret1234567890123456\nhttps://example.com?token=abc",
+      ),
+    ).not.toMatch(/sk-secret1234567890123456|token=abc|\n/);
+    expect(
+      summarizeExecutorProviderFailure({
+        class: "unknown",
+        message:
+          'Raw stack\nBearer sk-secret1234567890123456\n{"api_key":"topsecret","url":"https://example.com/a?key=1"}',
+        code: null,
+        retryable: false,
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback);
+    expect(summarizeExecutorProviderFailure(null)).toBe(
+      VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback,
+    );
+  });
+
+  it("sanitizes verification errors and maps launch/disabled tags safely", () => {
+    const sanitized = safeFailureMessage(
+      "infrastructure_error",
+      new VerificationError({
+        code: "execution",
+        reasonCode: "infrastructure_error",
+        message:
+          "Gateway failed\nAuthorization: Bearer topsecret-token\nhttps://example.com/p?api_key=123456 " +
+          "x".repeat(300),
+      }),
+    );
+    expect(sanitized).not.toContain("\n");
+    expect(sanitized).not.toContain("topsecret-token");
+    expect(sanitized).not.toContain("api_key=123456");
+    expect(sanitized.length).toBeLessThanOrEqual(240);
+    expect(
+      safeFailureMessage("environment_blocked", {
+        _tag: "ThreadManagementProviderInstanceDisabledError",
+      }),
+    ).toBe(VERIFICATION_FAILURE_SUMMARIES.providerDisabled);
+    expect(
+      safeFailureMessage("environment_blocked", {
+        _tag: "ThreadLaunchError",
+        operation: "run-setup-script",
+        cause: new Error("sensitive cause"),
+      }),
+    ).toBe("Project setup script failed while preparing the verification worktree.");
+  });
+});
