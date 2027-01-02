@@ -1,6 +1,11 @@
-import { makeVerificationGuard, VerificationDispatchRun } from "./managedExecutionThread.ts";
+import {
+  isManagedExecutionThread,
+  makeVerificationGuard,
+  VerificationDispatchRun,
+} from "./managedExecutionThread.ts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
+  OrchestrationV2ThreadRunTimeline,
   GuestShareId,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -20,8 +25,11 @@ import {
   usageLimitResumeStopped,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
+  botLaneTargetThreadId,
   type GuestShareListResult,
+  isBotLaneThreadId,
   resolveCanonicalTagId,
+  resolveIdleCompaction,
   standaloneIssueWorkspace,
   type TagId,
   threadIssueKeysEqual,
@@ -130,7 +138,11 @@ import {
   scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
-import { idleCompactionWindow, isStaleReturnCompaction } from "./IdleCompaction.ts";
+import {
+  expectedIdleCompactionRunId,
+  idleCompactionWindow,
+  isStaleReturnCompaction,
+} from "./IdleCompaction.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import {
   combinePullRequestWatchWakes,
@@ -235,6 +247,11 @@ import {
   latestRestartContinuation,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
+import {
+  evaluateThreadSettleState,
+  THREAD_SETTLE_RECORD_FIELDS,
+  THREAD_SETTLE_RECORD_FILTER,
+} from "./threadSettleState.ts";
 import {
   isBufferedProviderNotification,
   isDelegatedResultItem,
@@ -898,6 +915,10 @@ export interface OrchestratorV2Shape {
   readonly getThreadTitles: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, string>, OrchestratorV2Error>;
+  readonly getThreadRunTimeline: (
+    threadId: ThreadId,
+    limit?: number,
+  ) => Effect.Effect<OrchestrationV2ThreadRunTimeline, OrchestratorV2Error>;
   readonly getThreadEventSequence: (
     threadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
@@ -3338,6 +3359,70 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const evaluateBotLanePullRequestWakeEligibility = Effect.fnUntraced(function* (
+    laneThreadId: ThreadId,
+    laneThread: Pick<
+      OrchestrationV2AppThread,
+      "deletedAt" | "archivedAt" | "settledAt" | "settledOverride"
+    >,
+  ): Effect.fn.Return<"allowed" | "denied" | "unavailable"> {
+    const targetThreadId = botLaneTargetThreadId(laneThreadId);
+    if (targetThreadId === null) return "denied";
+    const settingsResult = yield* serverSettings.getSettings.pipe(Effect.result);
+    if (settingsResult._tag === "Failure") return "unavailable";
+    const settings = settingsResult.success;
+    if (
+      !settings.botEnabled ||
+      settings.botThreadId === null ||
+      !settings.botGlobalSupervision ||
+      !settings.botAutoRemediate
+    ) {
+      return "denied";
+    }
+    const laneSettled =
+      laneThread.settledOverride === "settled" ||
+      (laneThread.settledOverride !== "active" && laneThread.settledAt !== null);
+    if (laneThread.deletedAt !== null || laneThread.archivedAt !== null || laneSettled) {
+      return "denied";
+    }
+    const targetResult = yield* findThread(targetThreadId).pipe(Effect.result);
+    if (targetResult._tag === "Failure") return "unavailable";
+    const target = targetResult.success;
+    if (
+      target === null ||
+      target.id === settings.botThreadId ||
+      isBotLaneThreadId(target.id) ||
+      target.deletedAt !== null ||
+      target.archivedAt !== null ||
+      target.settledOverride === "settled" ||
+      (target.settledOverride !== "active" && target.settledAt !== null) ||
+      isManagedExecutionThread(target) ||
+      target.delegatedFrom != null ||
+      target.lineage.relationshipToParent === "subagent" ||
+      target.lineage.sideChat === true ||
+      settings.botExcludedThreadIds.includes(target.id)
+    ) {
+      return "denied";
+    }
+    return "allowed";
+  });
+
+  const checkBotLaneQueuedPullRequestWake = Effect.fnUntraced(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+    run: OrchestrationV2Run,
+  ): Effect.fn.Return<"ok" | "stale" | "unavailable"> {
+    if (!isBotLaneThreadId(projection.thread.id)) return "ok";
+    const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+    if (monitorPullRequestStamps(message?.notification?.source).length === 0) return "ok";
+    const eligibility = yield* evaluateBotLanePullRequestWakeEligibility(
+      projection.thread.id,
+      projection.thread,
+    );
+    if (eligibility === "allowed") return "ok";
+    if (eligibility === "unavailable") return "unavailable";
+    return "stale";
+  });
+
   const isStaleCompletedRunWake = Effect.fnUntraced(function* (
     projection: Pick<OrchestrationV2ThreadProjection, "messages">,
     run: OrchestrationV2Run,
@@ -3422,6 +3507,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : { ...thread, lastResultAt: previous.completedAt };
   });
 
+  const laneQueuedWakeRetries = yield* FiberMap.make<ThreadId>();
+  const pendingLaneQueuedWakeRetries = new Set<ThreadId>();
+  const scheduleLaneQueuedWakeRetry = (threadId: ThreadId): Effect.Effect<void> => {
+    pendingLaneQueuedWakeRetries.add(threadId);
+    return Effect.gen(function* () {
+      let delayMs = 1_000;
+      while (pendingLaneQueuedWakeRetries.has(threadId)) {
+        yield* Effect.sleep(Duration.millis(delayMs));
+        pendingLaneQueuedWakeRetries.delete(threadId);
+        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+        delayMs = Math.min(delayMs * 2, 30_000);
+      }
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => pendingLaneQueuedWakeRetries.delete(threadId))),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to retry queued supervision lane pull request wake", {
+          threadId,
+          cause,
+        }),
+      ),
+      withoutParentSpan,
+      FiberMap.run(laneQueuedWakeRetries, threadId, { onlyIfMissing: true }),
+      Effect.asVoid,
+    );
+  };
+
   const startNextQueuedRunOnce = Effect.fn("Orchestrator.startNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -3473,21 +3584,48 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : projection.runs.find(
               (run) => run.id === options.queuedRunId && run.status === "queued",
             );
-      while (
-        storedQueuedRun !== undefined &&
-        (isStalePullRequestWatchWake(projection, storedQueuedRun) ||
-          (yield* isStaleCompletedRunWake(projection, storedQueuedRun)))
-      ) {
-        yield* writeSystemEvents(
-          queuedRunCancellationEvents(
-            projection,
-            storedQueuedRun,
-            yield* DateTime.now,
-            latestExecutedRun(projection.runs)?.completedAt,
-          ),
-        );
-        projection = yield* readCommandProjection(threadId, recentRuns);
-        storedQueuedRun = nextQueuedRun(projection);
+      let laneQueuedWakeUnavailable = false;
+      while (storedQueuedRun !== undefined) {
+        if (isStalePullRequestWatchWake(projection, storedQueuedRun)) {
+          yield* writeSystemEvents(
+            queuedRunCancellationEvents(
+              projection,
+              storedQueuedRun,
+              yield* DateTime.now,
+              latestExecutedRun(projection.runs)?.completedAt,
+            ),
+          );
+          projection = yield* readCommandProjection(threadId, recentRuns);
+          storedQueuedRun = nextQueuedRun(projection);
+          continue;
+        }
+        const laneWakeState = yield* checkBotLaneQueuedPullRequestWake(projection, storedQueuedRun);
+        if (laneWakeState === "unavailable") {
+          laneQueuedWakeUnavailable = true;
+          break;
+        }
+        if (
+          laneWakeState === "stale" ||
+          (yield* isStaleCompletedRunWake(projection, storedQueuedRun))
+        ) {
+          yield* writeSystemEvents(
+            queuedRunCancellationEvents(
+              projection,
+              storedQueuedRun,
+              yield* DateTime.now,
+              latestExecutedRun(projection.runs)?.completedAt,
+            ),
+          );
+          projection = yield* readCommandProjection(threadId, recentRuns);
+          storedQueuedRun = nextQueuedRun(projection);
+          continue;
+        }
+        break;
+      }
+      if (laneQueuedWakeUnavailable) {
+        // Schedule a scoped delayed retry so terminal PR wakes (when the watch already ended) still drain once reads recover.
+        yield* scheduleLaneQueuedWakeRetry(threadId);
+        return;
       }
       // A wake that outlived some of its pull requests tells only the current ones.
       const currentWake =
@@ -5769,12 +5907,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           entry.checksPendingBefore !== undefined &&
           link?.watch?.checksPending === undefined,
       );
+      // Recording a merged autoMergeOutcome right after thread.settle / closeAfterRun cleared the
+      // watch keeps the persisted outcome faithful to what settlement actually did without letting
+      // stale cancellations overwrite an explicit user stop on an open thread.
+      const threadClosedForAutoMerge =
+        thread.settledOverride === "settled" ||
+        thread.settledAt !== null ||
+        thread.archivedAt !== null;
+      const recordingPostSettleOutcome =
+        wake === undefined &&
+        entries.length === 1 &&
+        entries[0]!.entry.watch === null &&
+        command.autoMergeOutcome?.status === "merged" &&
+        threadClosedForAutoMerge &&
+        entries[0]!.link?.watch === undefined &&
+        entries[0]!.link?.endedWatch?.startedAt === entries[0]!.entry.startedAt &&
+        entries[0]!.link?.autoMergeOutcome === undefined;
       if (
-        entries.some(
-          ({ entry, link }) =>
-            link?.watch?.startedAt !== entry.startedAt ||
-            (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt),
-        ) ||
+        (!recordingPostSettleOutcome &&
+          entries.some(
+            ({ entry, link }) =>
+              link?.watch?.startedAt !== entry.startedAt ||
+              (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt),
+          )) ||
         (wake && (inactive || raced)) ||
         // One wake cannot drop the news of just some of its pull requests; the sender splits it.
         (entries.length > 1 && outdated.some(Boolean))
@@ -5786,11 +5941,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             "The pull request watch ended, its thread settled or a push replaced its head while it was read.",
         });
       }
+      const laneWakeEligibility =
+        wake !== undefined &&
+        !outdated[0] &&
+        wake.notification.source.kind === "monitor" &&
+        isBotLaneThreadId(command.threadId)
+          ? yield* evaluateBotLanePullRequestWakeEligibility(command.threadId, thread)
+          : "allowed";
+      if (laneWakeEligibility === "unavailable") {
+        // Transient settings/projection read failure: fail before mutating the watch so reactor retries later.
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Could not verify supervision lane pull request wake eligibility.",
+        });
+      }
+      const laneSnoozedWithoutAutoMerge =
+        laneWakeEligibility === "allowed" &&
+        wake !== undefined &&
+        !outdated[0] &&
+        wake.notification.source.kind === "monitor" &&
+        isBotLaneThreadId(command.threadId) &&
+        thread.snoozedUntil != null &&
+        DateTime.isGreaterThan(thread.snoozedUntil, yield* DateTime.now) &&
+        entries.every(({ link }) => link?.watch?.autoMerge === undefined);
+      if (laneSnoozedWithoutAutoMerge) {
+        // Snooze is temporary (including usage-limit recovery): defer without clearing the active watch or writing endedWatch.
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Supervision lane is snoozed; keep pull request watch active until snooze ends.",
+        });
+      }
+      const laneWakeBlocked = laneWakeEligibility === "denied";
       for (const { entry } of entries) {
         const { includesRemarks: _, ...mutation } = entry;
-        yield* dispatchThreadMutation(mutation, events, effects);
+        // Stop stale watches on an ineligible supervision lane so it neither wakes nor blocks handoff.
+        yield* dispatchThreadMutation(
+          laneWakeBlocked ? { ...mutation, watch: null } : mutation,
+          events,
+          effects,
+        );
       }
-      if (wake === undefined || outdated[0]) return;
+      if (wake === undefined || outdated[0] || laneWakeBlocked) return;
       const { sections, ...wakeMessage } = wake;
       const stamps = entries.map(({ entry, key }, index) => ({
         ...key,
@@ -6262,15 +6455,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.settle") {
       const projection = yield* loadProjectionForCommand(
         command,
-        ["runs", "runtimeRequests", "providerThreads", "turnItems"],
-        {
-          // Background work ignores rolled-back runs, so it has to see them.
-          runStatuses: ["preparing", "starting", "running", "waiting", "queued", "rolled_back"],
-          latestRunLimit: 1,
-          runtimeRequestStatuses: ["pending"],
-          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-          turnItemStatuses: ["pending", "running", "waiting"],
-        },
+        THREAD_SETTLE_RECORD_FIELDS,
+        THREAD_SETTLE_RECORD_FILTER,
       );
       if (
         command.expectedLatestRunId !== undefined &&
@@ -6299,48 +6485,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           queuedRuns.map((run) => run.userMessageId),
         )
         .pipe(mapDispatchError(command));
-      const automaticMessageIds = new Set(
-        [...queuedMessages.values()]
-          .filter(
-            (message) =>
-              message.role === "user" &&
-              (message.createdBy !== "user" ||
-                message.scheduledTaskId !== undefined ||
-                message.notification !== undefined ||
-                message.delegatedCompletion !== undefined),
-          )
-          .map((message) => message.id),
-      );
-      const automaticQueuedRuns = projection.runs.filter(
-        (run) => run.status === "queued" && automaticMessageIds.has(run.userMessageId),
-      );
-      const runningRunExists = projection.runs.some((run) =>
-        ["preparing", "starting", "running", "waiting"].includes(run.status),
-      );
-      const queuedMessageExists = projection.runs.some(
-        (run) => run.status === "queued" && !automaticQueuedRuns.includes(run),
-      );
-      const pendingRequests = projection.runtimeRequests.filter(
-        (request) => request.status === "pending",
-      );
-      const blockingRequestExists = pendingRequests.some(
-        (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
-      );
-      // Settling detaches the provider session, which ends the work running inside it. Hold for
-      // the work auto-settle waits on. Delegated tasks run in their own thread and survive.
-      const awaitedSessionWorkExists =
-        !runningRunExists &&
-        backgroundWorkHoldsCompletion(
-          derivePendingBackgroundWork({
-            latestRun: latestStartedRun,
-            providerThreads: projection.providerThreads,
-            turnItems: projection.turnItems.filter(
-              (item) => item.type !== "subagent" || item.origin !== "app_owned",
-            ),
-            activeProviderThreadId: projection.thread.activeProviderThreadId,
-            runs: projection.runs,
-          }),
-        );
+      const {
+        pendingRequests,
+        automaticQueuedRuns,
+        blockingRequestExists,
+        runningRunExists,
+        queuedMessageExists,
+        awaitedSessionWorkExists,
+      } = evaluateThreadSettleState({
+        runs: projection.runs,
+        latestStartedRun,
+        queuedMessages,
+        runtimeRequests: projection.runtimeRequests,
+        providerThreads: projection.providerThreads,
+        turnItems: projection.turnItems,
+        activeProviderThreadId: projection.thread.activeProviderThreadId,
+      });
       const blocker = blockingRequestExists
         ? "is waiting on an approval or question. Answer it before settling."
         : runningRunExists
@@ -6796,11 +6956,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         requiredThread !== null &&
         requiredThread.snoozedUntil != null &&
         DateTime.isGreaterThan(requiredThread.snoozedUntil, now);
+      const requiredLaneAllowed =
+        requiredThread === null || !isBotLaneThreadId(requireActiveWatchOnThreadId)
+          ? true
+          : (yield* evaluateBotLanePullRequestWakeEligibility(
+              requireActiveWatchOnThreadId,
+              requiredThread,
+            )) === "allowed";
       activeWatchStillPresent =
         command.type === "thread.pull-request.watch" &&
         requiredThread !== null &&
         requiredThread.deletedAt === null &&
         requiredThread.archivedAt === null &&
+        requiredLaneAllowed &&
         threadPullRequestsOf(requiredThread).some((link) => {
           const key = normalizeThreadPullRequestKey(
             command.link !== undefined ? { ...command, url: command.link.url } : command,
@@ -6808,6 +6976,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return (
             link.source !== "stack-dismissed" &&
             link.watch !== undefined &&
+            link.watch.until === "merged" &&
             (!requiredSnoozed || link.watch.autoMerge !== undefined) &&
             threadPullRequestKeysEqual(link, key)
           );
@@ -7447,7 +7616,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !isConditionalPullRequestWatchStop(command) &&
             existing.watch === undefined &&
             isRewatchableAutoMergeCancellation(existing);
-          if (watch === existing.watch && links === linked && !clearingRewatchableAutoMergeCancel) {
+          const recordingAutoMergeOutcome =
+            command.type === "thread.pull-request-watch.sync" &&
+            watch === undefined &&
+            command.autoMergeOutcome?.status === "merged" &&
+            (thread.settledOverride === "settled" ||
+              thread.settledAt !== null ||
+              thread.archivedAt !== null) &&
+            existing.watch === undefined &&
+            existing.endedWatch?.startedAt === command.startedAt &&
+            existing.autoMergeOutcome === undefined;
+          if (
+            watch === existing.watch &&
+            links === linked &&
+            !clearingRewatchableAutoMergeCancel &&
+            !recordingAutoMergeOutcome
+          ) {
             return thread;
           }
           if (
@@ -9885,8 +10069,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A restarted /compact has its own check in continueRestartedRun.
     if (
       command.restartContinuationOfRunId === undefined &&
-      command.idleCompaction === "beforeCacheExpires" &&
-      (idleCompactionWindow(projection, DateTime.toEpochMillis(yield* DateTime.now)) === null ||
+      command.idleCompaction === "beforeCacheExpires"
+    ) {
+      const compactionSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const allowAntigravityBot =
+        compactionSettings !== null &&
+        compactionSettings.botEnabled &&
+        compactionSettings.botThreadId === command.threadId &&
+        resolveIdleCompaction(compactionSettings, projection.thread.providerInstanceId) ===
+          "beforeCacheExpires";
+      const dispatchNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const compactionWindow = idleCompactionWindow(projection, dispatchNowMs, {
+        allowAntigravityBot,
+      });
+      const expectedRunId = expectedIdleCompactionRunId(command.messageId, command.threadId);
+      const antigravityWindowInvalid =
+        compactionWindow?.driver === "antigravity" &&
+        ((expectedRunId !== null && compactionWindow.runId !== expectedRunId) ||
+          dispatchNowMs < compactionWindow.startMs ||
+          dispatchNowMs >= compactionWindow.endMs);
+      if (
+        compactionWindow === null ||
+        antigravityWindowInvalid ||
         conversationProviderThread(projection)?.id !== projection.thread.activeProviderThreadId ||
         projection.runs.some(
           (run) =>
@@ -9897,18 +10103,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               !projection.messages.some(
                 (message) => message.id === run.delegatedCompletion?.delivery?.messageId,
               )),
-        ))
-    ) {
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "thread.metadata-updated",
-        threadId: command.threadId,
-        occurredAt: yield* DateTime.now,
-        payload: projection.thread,
-      });
-      return;
+        )
+      ) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: command.threadId,
+          occurredAt: yield* DateTime.now,
+          payload: projection.thread,
+        });
+        return;
+      }
     }
 
     if (projection.thread.deletedAt !== null || projection.thread.archivedAt !== null) {
@@ -21488,6 +21695,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !command.scheduledTaskId &&
             !command.guestMessageId &&
             !command.notification,
+          command.type === "message.dispatch" ? command.linkedSender : undefined,
         )
         .pipe(mapDispatchError(command));
       if (blocked)
@@ -23502,6 +23710,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     getThreadTitles: Effect.fn("OrchestratorV2.getThreadTitles")(function (threadIds) {
       return projectionStore.getThreadTitles(threadIds).pipe(Effect.mapError(shellProjectionError));
     }),
+    getThreadRunTimeline: Effect.fn("OrchestratorV2.getThreadRunTimeline")(
+      function (threadId, limit) {
+        return projectionStore
+          .getThreadRunTimeline(threadId, limit)
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     getThreadEventSequence: Effect.fn("OrchestratorV2.getThreadEventSequence")(function (threadId) {
       return eventSink
         .latestSequence({ threadId })

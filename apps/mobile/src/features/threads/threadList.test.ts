@@ -1511,3 +1511,52 @@ describe("compactBackgroundWorkLabels with the mobile Chinese catalog", () => {
     ]);
   });
 });
+
+describe("buildThreadListItems actionableOnly filter", () => {
+  it("keeps read completed and approval threads while hiding working threads", () => {
+    const readReady = makeThread({
+      id: ThreadId.make("read-ready"),
+      title: "Read ready",
+      lastVisitedAt: "2026-06-01T02:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-ready"),
+        status: "completed",
+        assistantMessageId: null,
+        requestedAt: "2026-06-01T01:00:00.000Z",
+        startedAt: "2026-06-01T01:00:01.000Z",
+        completedAt: "2026-06-01T01:05:00.000Z",
+      },
+      runtime: null,
+    });
+    const working = makeThread({
+      id: ThreadId.make("working"),
+      title: "Working",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const approval = makeThread({
+      id: ThreadId.make("approval"),
+      title: "Needs approval",
+      hasPendingApprovals: true,
+    });
+
+    const layout = buildThreadListItems({
+      threads: [readReady, working, approval],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: true,
+      actionableOnly: true,
+    });
+
+    expect(layout.workingCount).toBe(0);
+    expect(layout.items.map((item) => item.thread.id)).toEqual(["read-ready", "approval"]);
+  });
+});

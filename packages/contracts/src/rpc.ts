@@ -12,11 +12,6 @@ import {
   RuntimeDebugSession,
 } from "./runtimeDebug.ts";
 import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
-import {
-  ParallelEditPreference,
-  ParallelEditRequest,
-  ParallelEditSnapshot,
-} from "./parallelEdits.ts";
 import * as Verification from "./verification.ts";
 import {
   PersonalPromptError,
@@ -174,6 +169,19 @@ import {
   TagSyncResult,
   TagUpdateInput,
 } from "./tags.ts";
+import {
+  CoordinationBoard,
+  CoordinationBoardControlInput,
+  CoordinationBoardError,
+  CoordinationBoardGetForThreadInput,
+  CoordinationBoardGetForThreadResult,
+  CoordinationBoardPostMessageInput,
+  CoordinationBoardPostMessageResult,
+  CoordinationBoardRelayWakeInput,
+  CoordinationBoardRelayWakeResult,
+  CoordinationBoardStreamItem,
+  CoordinationBoardSubscribeThreadInput,
+} from "./coordinationBoard.ts";
 import { DesktopDiscoveredSshHostSchema } from "./ipc.ts";
 import {
   SharedSshEnvironmentSummary,
@@ -982,6 +990,11 @@ export const WS_METHODS = {
   skillsSyncSubscribe: "skills.syncSubscribe",
   skillsSyncSummary: "skills.syncSummary",
   skillsSyncApply: "skills.syncApply",
+  coordinationBoardsGetForThread: "coordinationBoards.getForThread",
+  coordinationBoardsSubscribeThread: "coordinationBoards.subscribeThread",
+  coordinationBoardsPostMessage: "coordinationBoards.postMessage",
+  coordinationBoardsControl: "coordinationBoards.control",
+  coordinationBoardsRelayWake: "coordinationBoards.relayWake",
   tagsSubscribe: "tags.subscribe",
   tagsCreate: "tags.create",
   tagsUpdate: "tags.update",
@@ -1248,9 +1261,6 @@ export const WS_METHODS = {
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
-  subscribeParallelEdits: "subscribeParallelEdits",
-  setParallelEditIgnored: "review.setParallelEditIgnored",
-  resolveParallelEdit: "review.resolveParallelEdit",
   vcsRefreshBranch: "vcs.refreshBranch",
   subscribeWorktreeSetup: "subscribeWorktreeSetup",
   worktreeSetupCancel: "worktreeSetup.cancel",
@@ -1521,6 +1531,39 @@ const WsSkillsSyncApplyRpc = Rpc.make(WS_METHODS.skillsSyncApply, {
   payload: SkillClientSyncApplyInput,
   success: SkillClientSyncApplyResult,
   error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const CoordinationBoardRpcError = Schema.Union([
+  CoordinationBoardError,
+  EnvironmentAuthorizationError,
+]);
+const WsCoordinationBoardsGetForThreadRpc = Rpc.make(WS_METHODS.coordinationBoardsGetForThread, {
+  payload: CoordinationBoardGetForThreadInput,
+  success: CoordinationBoardGetForThreadResult,
+  error: CoordinationBoardRpcError,
+});
+const WsCoordinationBoardsSubscribeThreadRpc = Rpc.make(
+  WS_METHODS.coordinationBoardsSubscribeThread,
+  {
+    payload: CoordinationBoardSubscribeThreadInput,
+    success: CoordinationBoardStreamItem,
+    stream: true,
+    error: CoordinationBoardRpcError,
+  },
+);
+const WsCoordinationBoardsPostMessageRpc = Rpc.make(WS_METHODS.coordinationBoardsPostMessage, {
+  payload: CoordinationBoardPostMessageInput,
+  success: CoordinationBoardPostMessageResult,
+  error: CoordinationBoardRpcError,
+});
+const WsCoordinationBoardsControlRpc = Rpc.make(WS_METHODS.coordinationBoardsControl, {
+  payload: CoordinationBoardControlInput,
+  success: CoordinationBoard,
+  error: CoordinationBoardRpcError,
+});
+const WsCoordinationBoardsRelayWakeRpc = Rpc.make(WS_METHODS.coordinationBoardsRelayWake, {
+  payload: CoordinationBoardRelayWakeInput,
+  success: CoordinationBoardRelayWakeResult,
+  error: CoordinationBoardRpcError,
 });
 const WsTagsSubscribeRpc = Rpc.make(WS_METHODS.tagsSubscribe, {
   payload: Schema.Struct({}),
@@ -2146,7 +2189,10 @@ const WsBotLaneReadRpc = Rpc.make(WS_METHODS.botLaneRead, {
 });
 
 const WsBotRouterGetOverviewRpc = Rpc.make(WS_METHODS.botRouterGetOverview, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({
+    /** Older clients omit this flag; the server withholds `decision_needed` items unless opted in. */
+    includeDecisionNeeded: Schema.optional(Schema.Boolean),
+  }),
   success: BotRouterOverviewSnapshot,
   error: EnvironmentAuthorizationError,
 });
@@ -3209,25 +3255,6 @@ const WsMcpGatewaySignOutRpc = Rpc.make(WS_METHODS.mcpGatewaySignOut, {
   error: Schema.Union([ProviderMcpSignInError, EnvironmentAuthorizationError]),
 });
 
-const WsSubscribeParallelEditsRpc = Rpc.make(WS_METHODS.subscribeParallelEdits, {
-  payload: ParallelEditRequest,
-  success: ParallelEditSnapshot,
-  error: EnvironmentAuthorizationError,
-  stream: true,
-});
-
-const WsSetParallelEditIgnoredRpc = Rpc.make(WS_METHODS.setParallelEditIgnored, {
-  payload: ParallelEditPreference,
-  success: Schema.Void,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsResolveParallelEditRpc = Rpc.make(WS_METHODS.resolveParallelEdit, {
-  payload: Schema.Struct({ threadId: ThreadId, id: Schema.String }),
-  success: Schema.NullOr(ThreadId),
-  error: EnvironmentAuthorizationError,
-});
-
 const WsSubscribeVcsBranchRpc = Rpc.make(WS_METHODS.subscribeVcsBranch, {
   payload: VcsStatusInput,
   success: VcsBranchStatus,
@@ -3721,6 +3748,15 @@ const WsOrchestrationV2GetThreadLinkMetadataRpc = Rpc.make(
   {
     payload: OrchestrationV2RpcSchemas.getThreadLinkMetadata.input,
     success: OrchestrationV2RpcSchemas.getThreadLinkMetadata.output,
+    error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2GetThreadRunTimelineRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getThreadRunTimeline,
+  {
+    payload: OrchestrationV2RpcSchemas.getThreadRunTimeline.input,
+    success: OrchestrationV2RpcSchemas.getThreadRunTimeline.output,
     error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
   },
 );
@@ -4495,9 +4531,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpGatewaySignOutRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeVcsBranchRpc,
-  WsSubscribeParallelEditsRpc,
-  WsSetParallelEditIgnoredRpc,
-  WsResolveParallelEditRpc,
   WsVcsRefreshBranchRpc,
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,
@@ -4587,6 +4620,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetThreadFamilyRpc,
   WsOrchestrationV2GetThreadTitlesRpc,
   WsOrchestrationV2GetThreadLinkMetadataRpc,
+  WsOrchestrationV2GetThreadRunTimelineRpc,
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
@@ -4609,6 +4643,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsSshEnvironmentsMintBridgePeerPairingRpc,
   WsSshEnvironmentsListBridgePeerTokensRpc,
   WsSshEnvironmentsRevokeBridgePeerTokenRpc,
+  WsCoordinationBoardsGetForThreadRpc,
+  WsCoordinationBoardsSubscribeThreadRpc,
+  WsCoordinationBoardsPostMessageRpc,
+  WsCoordinationBoardsControlRpc,
+  WsCoordinationBoardsRelayWakeRpc,
   WsTagsSubscribeRpc,
   WsTagsCreateRpc,
   WsTagsUpdateRpc,

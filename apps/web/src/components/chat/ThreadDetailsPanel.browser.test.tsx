@@ -186,11 +186,20 @@ vi.mock(import("~/state/server"), async (importOriginal) => {
 vi.mock(import("~/state/sourceControl"), async (importOriginal) => {
   const actual = await importOriginal();
   const empty = Atom.make(AsyncResult.success({ provider: "github", published: true, issues: [] }));
+  const sources = Atom.make(
+    AsyncResult.success([
+      {
+        projectId: ProjectId.make("project"),
+        sources: [{ provider: "github", scope: "acme/web", host: "github.com" }],
+      },
+    ]),
+  );
   return {
     ...actual,
     sourceControlEnvironment: {
       ...actual.sourceControlEnvironment,
       branchIssues: (() => empty) as never,
+      issueSources: (() => sources) as never,
     },
   };
 });
@@ -828,6 +837,39 @@ it("starts inline issues collapsed and expands them independently across checkou
   await toggles.nth(0).click();
   await expect.element(toggles.nth(0)).toHaveAttribute("aria-expanded", "true");
   await expect.element(toggles.nth(1)).toHaveAttribute("aria-expanded", "false");
+  // Thread-level issue creation renders once on the summary repository, not duplicated across checkouts.
+  await expect.element(screen.getByRole("button", { name: "Create issue" })).toBeVisible();
+});
+
+it("follows the Linked issues toggle independently of Branch and pull request on single-repo threads", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: { currentBranch: "feature", refs: [], github: true },
+    issues: [linkedIssue],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    uiLanguage: "en",
+    threadDetailsItems: { branch: false, issues: true },
+  });
+
+  {
+    await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
+    await expect
+      .element(page.getByRole("link", { name: "Issue PROJ-7: Linked from a plain folder" }))
+      .toBeInTheDocument();
+  }
+
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    uiLanguage: "en",
+    threadDetailsItems: { branch: true, issues: false },
+  });
+  await using _hiddenIssues = await render(<Panel fixture={fixture} isGitRepo />);
+  expect(
+    page.getByRole("link", { name: "Issue PROJ-7: Linked from a plain folder" }).query(),
+  ).toBeNull();
 });
 
 it("lists a linked issue when the project root is not a repository", async () => {

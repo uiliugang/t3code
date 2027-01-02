@@ -869,7 +869,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       title={gt`Compact idle threads`}
                       footer={
                         idleCompactionManagedReason ??
-                        gt`For Claude threads over 200,000 tokens. “Before cache expires” is in beta.`
+                        gt`For Claude threads over 200,000 tokens. “Before cache expires” (beta) also compacts an idle Antigravity Bot router thread over 120,000 tokens.`
                       }
                       trailing={
                         pendingWrites === 0 && idleCompactionState.mixed ? (
@@ -1230,25 +1230,6 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 </SettingsSection>
                 {!projectSelected ? <SpotlightExclusionSection /> : null}
                 {!projectSelected ? deviceStorageSection : null}
-                {!projectSelected &&
-                displayTargets.every(
-                  ({ environment }) =>
-                    environment.serverConfig.environment.capabilities.parallelEditWarnings === true,
-                ) ? (
-                  <SettingsSection title={gt`Experimental features`}>
-                    <SettingsSwitchRow
-                      icon="cube"
-                      label={gt`Parallel edit warnings`}
-                      subtitle={managedSubtitle(
-                        "parallelEditWarnings",
-                        gt`Flag files edited in other worktrees and warn when edits overlap.`,
-                      )}
-                      value={uniform("parallelEditWarnings")}
-                      disabled={disabledFor("parallelEditWarnings")}
-                      onValueChange={(value) => write({ parallelEditWarnings: value })}
-                    />
-                  </SettingsSection>
-                ) : null}
                 <SettingsSection title={t("Meituan integration")}>
                   <SettingsSwitchRow
                     icon="cube"

@@ -190,7 +190,6 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadStop: Schema.optionalKey(Schema.Boolean),
   /** Settling closes every terminal; older servers require per-action stopOnSettle. */
   threadTerminalCleanup: Schema.optionalKey(Schema.Boolean),
-  parallelEditWarnings: Schema.optionalKey(Schema.Boolean),
   verifiedRuns: Schema.optionalKey(Schema.Boolean),
   verificationParallelTracks: Schema.optionalKey(Schema.Boolean),
   meituanRelease: Schema.optionalKey(Schema.Boolean),
@@ -215,6 +214,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   multiRepositoryWorkspaces: Schema.optionalKey(Schema.Boolean),
   /** Server supports Repo Tags (`tags.*` RPCs, `thread.setScratchTags`, peerless multi-root workspaces). */
   repositoryTags: Schema.optionalKey(Schema.Boolean),
+  /** Server hosts cross-provider coordination boards (`coordinationBoards.*` RPCs). */
+  coordinationBoards: Schema.optionalKey(Schema.Boolean),
   /** Server supports custom Bot pet packs (`botPets.*` RPCs and peer/client-bridge sync). */
   botPets: Schema.optionalKey(Schema.Boolean),
   /** Server accepts `spritesheet` custom Bot pet packs in sync and upsert payloads. */
@@ -334,6 +335,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** Answers `guestShare.list`, the threads shared through a guest link. */
   guestShareList: Schema.optionalKey(Schema.Boolean),
+  /** Answers `orchestration.getThreadRunTimeline`, lightweight run timing and model metadata. */
+  threadRunTimeline: Schema.optionalKey(Schema.Boolean),
   /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */
   reviewFileGroups: Schema.optionalKey(Schema.Boolean),
   /** Reads linked GitLab issues through `issues.summaries`. */

@@ -5,9 +5,7 @@ import type {
   FileTreeRowDecorationRenderer,
 } from "@pierre/trees";
 import { FileTree, useFileTree } from "@pierre/trees/react";
-import { T, useGT, useMessages } from "gt-react";
-import type { ParallelEdit } from "@t3tools/contracts";
-import { parallelEditLabel } from "@t3tools/client-runtime/state/vcs";
+import { T, useGT } from "gt-react";
 import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
@@ -44,7 +42,6 @@ export type { DiffFileTreeEntry } from "./diffFileTree.logic";
 const collapsedDirectoriesByExpansionKey = new Map<string, ReadonlyArray<string>>();
 
 interface DiffFileTreeProps {
-  readonly parallelEdits?: readonly ParallelEdit[] | undefined;
   readonly entries: ReadonlyArray<DiffFileTreeEntry>;
   readonly expansionKey?: string | undefined;
   readonly onSelectFile: (path: string) => void;
@@ -60,7 +57,6 @@ interface DiffFileTreeProps {
 }
 
 export function DiffFileTree({
-  parallelEdits,
   entries,
   expansionKey,
   onSelectFile,
@@ -75,7 +71,6 @@ export function DiffFileTree({
   className,
 }: DiffFileTreeProps) {
   const gt = useGT();
-  const m = useMessages();
   const { resolvedTheme } = useTheme();
   const t = useUiTranslation();
   const paths = entries.map((entry) => entry.path);
@@ -132,30 +127,14 @@ export function DiffFileTree({
     entries.filter((entry) => entry.conflict).map((entry) => entry.path),
   );
   const renderRowDecoration = useStableCallback(
-    ({ item }: Parameters<FileTreeRowDecorationRenderer>[0]) => {
-      const path = presented.selectionPath(item.path);
-      const parallel = parallelEdits?.find((edit) => edit.path === path);
-      if (parallel && !conflictPaths.has(path)) {
-        const text =
-          parallel.overlap && !parallel.reason
-            ? parallel.ignored
-              ? gt`Ignored`
-              : gt`Overlap`
-            : gt`Parallel`;
-        return {
-          text,
-          title: parallelEditLabel(parallel, m),
-          parts: [{ text, color: "var(--warning)" }],
-        };
-      }
-      return conflictPaths.has(path)
+    ({ item }: Parameters<FileTreeRowDecorationRenderer>[0]) =>
+      conflictPaths.has(presented.selectionPath(item.path))
         ? {
             text: "!",
             title: t("Unresolved conflict"),
             parts: [{ text: "!", color: "var(--diff-conflict-foreground)" }],
           }
-        : null;
-    },
+        : null,
   );
 
   const { model } = useFileTree({

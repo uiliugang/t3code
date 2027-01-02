@@ -343,6 +343,7 @@ const layerForkToolkitSupport = Layer.mergeAll(
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(RuntimeLayer.layerCoordinationBoardsProvided),
   Layer.provide(layerForkToolkitSupport),
 );
 

@@ -2508,6 +2508,8 @@ export function createServerEnvironmentAtoms<R, E>(
     botRouterOverview: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:bot:router-overview",
       tag: WS_METHODS.botRouterGetOverview,
+      execute: (input) =>
+        request(WS_METHODS.botRouterGetOverview, { ...input, includeDecisionNeeded: true }),
       refreshTrigger: ({ environmentId }) => botRouterRefreshInputs(environmentId),
     }),
     /** One supervision lane's external task contract (`lanes/<id>.md`). */

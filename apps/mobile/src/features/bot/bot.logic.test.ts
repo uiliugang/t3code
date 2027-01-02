@@ -26,12 +26,9 @@ import {
   deriveMobileMultiEnvInbox,
   filterMobileNonBotProjects,
   formatMobileCompactAge,
-  formatMobileTokenUsage,
   isMobileBotSupervisionEligible,
   isMobileBotThread,
   isMobileThreadSupervisedByBot,
-  mobileContextUsagePercent,
-  mobileWechatHeader,
   rankMobileInboxItems,
   resolveEffectiveBotPetStyle,
 } from "./bot.logic";
@@ -66,105 +63,6 @@ function project(id: string, workspaceRoot: string) {
     workspaceRoot,
   };
 }
-
-describe("mobileWechatHeader", () => {
-  const state = (
-    overrides: Partial<NonNullable<Parameters<typeof mobileWechatHeader>[0]["state"]>> = {},
-  ) => ({
-    botId: "wechat-bot",
-    enabled: true,
-    activated: true,
-    status: "connected" as const,
-    ...overrides,
-  });
-
-  it("hides WeChat when the setting or the permission is off", () => {
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: false,
-        canMutateWechat: true,
-        boundToBot: true,
-        state: state(),
-      }),
-    ).toEqual({ kind: "hidden" });
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: true,
-        canMutateWechat: false,
-        boundToBot: true,
-        state: state(),
-      }),
-    ).toEqual({ kind: "hidden" });
-  });
-
-  it("offers pairing until WeChat has a bot id", () => {
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: true,
-        canMutateWechat: true,
-        boundToBot: false,
-        state: null,
-      }),
-    ).toEqual({ kind: "connect" });
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: true,
-        canMutateWechat: true,
-        boundToBot: false,
-        state: state({ botId: null }),
-      }),
-    ).toEqual({ kind: "connect" });
-  });
-
-  it("reports paused before the binding state", () => {
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: true,
-        canMutateWechat: true,
-        boundToBot: false,
-        state: state({ enabled: false }),
-      }),
-    ).toEqual({ kind: "status", status: "paused" });
-  });
-
-  it("reports a connected WeChat that is not bound to this bot", () => {
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: true,
-        canMutateWechat: true,
-        boundToBot: false,
-        state: state(),
-      }),
-    ).toEqual({ kind: "status", status: "not-bound" });
-  });
-
-  it("reports connected, awaiting activation and offline states", () => {
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: true,
-        canMutateWechat: true,
-        boundToBot: true,
-        state: state(),
-      }),
-    ).toEqual({ kind: "status", status: "connected" });
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: true,
-        canMutateWechat: true,
-        boundToBot: true,
-        state: state({ activated: false, status: "scanned" }),
-      }),
-    ).toEqual({ kind: "status", status: "awaiting-activation" });
-    expect(
-      mobileWechatHeader({
-        wechatEnabled: true,
-        canMutateWechat: true,
-        boundToBot: true,
-        state: state({ status: "offline" }),
-      }),
-    ).toEqual({ kind: "status", status: "offline" });
-  });
-});
 
 describe("isMobileBotThread", () => {
   it("hides the configured bot thread even when the bot switch is off", () => {
@@ -549,15 +447,6 @@ describe("buildMobileCrossMachinePendingSummary", () => {
 });
 
 describe("Supervision summary helpers", () => {
-  it("formats Router context usage and clamps the bar", () => {
-    expect(formatMobileTokenUsage(18_400, 200_000)).toBe("18.4k / 200k");
-    expect(formatMobileTokenUsage(null, 200_000)).toBe("0 / 200k");
-    expect(formatMobileTokenUsage(null, null)).toBe("—");
-    expect(mobileContextUsagePercent(500, 200)).toBe(100);
-    expect(mobileContextUsagePercent(-1, 200)).toBe(0);
-    expect(mobileContextUsagePercent(50, 0)).toBe(0);
-  });
-
   it("formats compact relative ages for cards and health checks", () => {
     const now = Date.parse("2026-01-01T12:00:00.000Z");
     expect(formatMobileCompactAge("2026-01-01T11:59:15.000Z", now)).toBe("45s");

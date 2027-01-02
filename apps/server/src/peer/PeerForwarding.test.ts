@@ -31,12 +31,14 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import { McpSchema, McpServer } from "effect/ai";
+import type * as Tool from "effect/ai/Tool";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as BoardTools from "../mcp/toolkits/board/tools.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -1123,4 +1125,139 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
       expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a fenced child delegated by another machine may forward board tools back to its parent host only",
+  () => {
+    const childEnv = EnvironmentId.make("environment-b");
+    const hostA = EnvironmentId.make("environment-a");
+    const otherHost = EnvironmentId.make("environment-c");
+    const childThread = ThreadId.make("thread:b-fenced-child");
+    const parentThread = ThreadId.make("thread:a-parent");
+    const calls: Array<{
+      readonly environmentId: EnvironmentId;
+      readonly tool: string;
+      readonly arguments: Record<string, unknown>;
+      readonly limits: { readonly runtimeMode: string; readonly interactionMode: string };
+      readonly sender?: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+    }> = [];
+
+    const shell = {
+      ...liveThreadShell(childThread, { runtimeMode: "auto", interactionMode: "default" }),
+      linkOrigin: { sessionId: "session:peer-a", label: "T3 Code · A", access: "auto" },
+      delegatedFrom: { environmentId: hostA, threadId: parentThread, title: "Parent A" },
+    };
+
+    const layer = PeerForwarding.layer.pipe(
+      Layer.provideMerge(
+        Layer.succeed(
+          PeerMcpClient.PeerMcpClient,
+          PeerMcpClient.PeerMcpClient.of({
+            call: (input: {
+              readonly environmentId: EnvironmentId;
+              readonly tool: string;
+              readonly arguments: Record<string, unknown>;
+              readonly limits: { readonly runtimeMode: string; readonly interactionMode: string };
+              readonly sender?: {
+                readonly environmentId: EnvironmentId;
+                readonly threadId: ThreadId;
+                readonly title: string;
+              };
+            }) =>
+              Effect.sync(() => {
+                calls.push({
+                  environmentId: input.environmentId,
+                  tool: input.tool,
+                  arguments: input.arguments,
+                  limits: {
+                    runtimeMode: input.limits.runtimeMode,
+                    interactionMode: input.limits.interactionMode,
+                  },
+                  ...(input.sender === undefined
+                    ? {}
+                    : {
+                        sender: {
+                          environmentId: input.sender.environmentId,
+                          threadId: input.sender.threadId,
+                        },
+                      }),
+                });
+                return {};
+              }),
+          } as never),
+        ),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(
+          PeerLinks.PeerLinks,
+          PeerLinks.PeerLinks.of({
+            get: () => Effect.succeedNone,
+            list: Effect.succeed([]),
+            disabled: undefined,
+          } as never),
+        ),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(
+          ThreadManagement.ThreadManagementService,
+          ThreadManagement.ThreadManagementService.of({
+            getThreadShell: (threadId: ThreadId) =>
+              Effect.succeed(threadId === childThread ? shell : null),
+          } as never),
+        ),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(childEnv),
+          getDescriptor: Effect.succeed(descriptorOf(childEnv, "B")),
+        } as never),
+      ),
+      Layer.provideMerge(NodeCrypto.layer),
+    );
+
+    const scope: McpInvocationContext.McpInvocationScope = {
+      environmentId: childEnv,
+      requestNamespace: "provider-session:b-child",
+      issuedAt: 1,
+      thread: {
+        threadId: childThread,
+        providerSessionId: "session-b",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+    };
+
+    return Effect.gen(function* () {
+      const forwarding = yield* PeerForwarding.PeerForwarding;
+      const run = <T extends Tool.Any>(
+        tool: T,
+        environmentId: EnvironmentId,
+        params: Tool.Parameters<T>,
+      ) =>
+        forwarding
+          .call(scope, tool, environmentId, params)
+          .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
+
+      yield* run(BoardTools.BoardReadTool, hostA, { hostEnvironmentId: hostA });
+      yield* run(BoardTools.BoardPostTool, hostA, { body: "hello from the child" });
+      expect(calls.map((call) => call.tool)).toEqual(["board_read", "board_post"]);
+      for (const call of calls) {
+        expect(call.environmentId).toBe(hostA);
+        expect(call.limits).toEqual({ runtimeMode: "auto", interactionMode: "default" });
+        expect(call.sender).toEqual({ environmentId: childEnv, threadId: childThread });
+      }
+
+      const blockedRead = yield* run(BoardTools.BoardReadTool, otherHost, {
+        hostEnvironmentId: otherHost,
+      }).pipe(Effect.flip);
+      expect(blockedRead.code).toBe("capability_denied");
+      const blockedPost = yield* run(BoardTools.BoardPostTool, otherHost, {
+        body: "pivot",
+      }).pipe(Effect.flip);
+      expect(blockedPost.code).toBe("capability_denied");
+      expect(calls).toHaveLength(2);
+    }).pipe(Effect.provide(layer));
+  },
 );

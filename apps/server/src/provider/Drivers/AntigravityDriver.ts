@@ -7,6 +7,7 @@ import {
   ProviderSetupError,
   RuntimeMode,
   type ServerProvider,
+  type ServerProviderSkill,
   settingsSecretLiteral,
 } from "@t3tools/contracts";
 import {
@@ -43,6 +44,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
@@ -103,6 +105,8 @@ import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
   type ProviderInstance,
+  type ProviderSyncedSkillEntry,
+  type ProviderSyncedUserSkillsSnapshot,
 } from "@t3tools/provider-core/server/driver";
 import {
   mergeProviderInstanceEnvironment,
@@ -417,14 +421,29 @@ export const AntigravityDriver: ProviderDriver<
     );
     const profileDirectory = directories.profile;
     const skillsSyncLock = yield* Semaphore.make(1);
-    const syncProfileSkills = skillsSyncLock.withPermits(1)(
-      syncAntigravityUserSkills({
-        profileDirectory,
-        userHome,
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-      ),
+    const EMPTY_SYNCED_USER_SKILLS: ProviderSyncedUserSkillsSnapshot = {
+      entries: [],
+      userSkills: [],
+    };
+    const syncedUserSkillsRef =
+      yield* SubscriptionRef.make<ProviderSyncedUserSkillsSnapshot>(EMPTY_SYNCED_USER_SKILLS);
+    let lastSyncedEntries: ReadonlyArray<ProviderSyncedSkillEntry> = [];
+    let userSkillsDiscovered = false;
+    let userSkillsGeneration = 0;
+    let publishUserSkills:
+      | ((skills: ReadonlyArray<ServerProviderSkill>, generation: number) => Effect.Effect<void>)
+      | undefined;
+    let clearPublishedUserSkills: ((generation: number) => Effect.Effect<void>) | undefined;
+    const invalidateUserSkillsCache = skillsSyncLock.withPermits(1)(
+      Effect.gen(function* () {
+        const generation = ++userSkillsGeneration;
+        lastSyncedEntries = [];
+        userSkillsDiscovered = false;
+        yield* SubscriptionRef.set(syncedUserSkillsRef, EMPTY_SYNCED_USER_SKILLS);
+        if (clearPublishedUserSkills !== undefined) {
+          yield* clearPublishedUserSkills(generation);
+        }
+      }),
     );
     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
@@ -515,6 +534,60 @@ export const AntigravityDriver: ProviderDriver<
       }
     });
     let activeObservation: AntigravityActiveObservation | undefined;
+    const discoverUserSkills = Effect.suspend(() =>
+      discoverAntigravitySkills({
+        userHome,
+        profileDirectory,
+        expandsHome: antigravityExpandsSkillsConfigHome(activeObservation?.executable.version),
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.orElseSucceed(() => undefined),
+      ),
+    );
+    // Keep sync, native discovery, and proof publication in one lock-serialized batch so resolver
+    // never pairs new sync proofs with stale native skills or publishes an older scan over a newer one.
+    const syncAndDiscoverUserSkills = (options?: {
+      readonly forceDiscover?: boolean;
+    }): Effect.Effect<{
+      readonly userSkills: ReadonlyArray<ServerProviderSkill> | undefined;
+      readonly generation: number | undefined;
+    }> =>
+      skillsSyncLock.withPermits(1)(
+        Effect.gen(function* () {
+          const entries = yield* syncAntigravityUserSkills({
+            profileDirectory,
+            userHome,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
+          const changed = !Equal.equals(lastSyncedEntries, entries);
+          const needsDiscover = options?.forceDiscover === true || changed || !userSkillsDiscovered;
+          if (!needsDiscover) {
+            return { userSkills: undefined, generation: undefined };
+          }
+          const userSkills = yield* discoverUserSkills;
+          if (userSkills === undefined) {
+            const generation = ++userSkillsGeneration;
+            lastSyncedEntries = [];
+            userSkillsDiscovered = false;
+            yield* SubscriptionRef.set(syncedUserSkillsRef, EMPTY_SYNCED_USER_SKILLS);
+            if (clearPublishedUserSkills !== undefined) {
+              yield* clearPublishedUserSkills(generation);
+            }
+            return { userSkills: undefined, generation: undefined };
+          }
+          const generation = ++userSkillsGeneration;
+          lastSyncedEntries = entries;
+          userSkillsDiscovered = true;
+          yield* SubscriptionRef.set(syncedUserSkillsRef, { entries, userSkills });
+          if (publishUserSkills !== undefined) {
+            yield* publishUserSkills(userSkills, generation);
+          }
+          return { userSkills, generation };
+        }),
+      );
     const resolveMaintenance = Effect.gen(function* () {
       const state = yield* managedRuntimeState;
       if (state === undefined) return manualAntigravityMaintenance;
@@ -658,7 +731,7 @@ export const AntigravityDriver: ProviderDriver<
               : cause,
         ),
       );
-      yield* syncProfileSkills;
+      yield* syncAndDiscoverUserSkills();
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
       const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
       const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
@@ -806,7 +879,7 @@ export const AntigravityDriver: ProviderDriver<
             Effect.tapError((cause): Effect.Effect<void> =>
               runtimeInput.onAuthorizationUrl === undefined &&
               isAntigravitySignInRequiredError(cause)
-                ? provider.onAuthRequired
+                ? invalidateUserSkillsCache.pipe(Effect.andThen(provider.onAuthRequired))
                 : Effect.void,
             ),
           ),
@@ -982,10 +1055,13 @@ export const AntigravityDriver: ProviderDriver<
       makeRuntime: makeDisposableRuntime,
       // A new sign-in may be another account; drop any in-flight quota read first.
       onAuthenticated: (started, runtime) =>
-        Effect.suspend(() => provider.onSignedIn).pipe(
+        invalidateUserSkillsCache.pipe(
+          Effect.andThen(Effect.suspend(() => provider.onSignedIn)),
           Effect.andThen(publishCatalog(started, runtime)),
         ),
-      onSignedOut: Effect.suspend(() => provider.onSignedOut),
+      onSignedOut: invalidateUserSkillsCache.pipe(
+        Effect.andThen(Effect.suspend(() => provider.onSignedOut)),
+      ),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
       codeLogin,
     });
@@ -1090,12 +1166,22 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      let userSkills: ReadonlyArray<ServerProviderSkill> | undefined;
+      let userSkillsGenerationValue: number | undefined;
       if (yield* fileSystem.exists(profileDirectory).pipe(Effect.orElseSucceed(() => false))) {
-        yield* syncProfileSkills;
+        const batch = yield* syncAndDiscoverUserSkills({ forceDiscover: true });
+        userSkills = batch.userSkills;
+        userSkillsGenerationValue = batch.generation;
+      } else {
+        yield* invalidateUserSkillsCache;
       }
       return {
         protocolVersion: 1,
         ...(invalidatedVersion === undefined ? {} : { invalidatedVersion }),
+        ...(userSkills === undefined ? {} : { userSkills }),
+        ...(userSkillsGenerationValue === undefined
+          ? {}
+          : { userSkillsGeneration: userSkillsGenerationValue }),
         agentCapabilities: {
           loadSession: true,
           promptCapabilities: { image: true, audio: true, embeddedContext: true },
@@ -1155,7 +1241,8 @@ export const AntigravityDriver: ProviderDriver<
           ),
         ),
       ),
-      probe,
+      probe: probe.pipe(Effect.tapError(() => invalidateUserSkillsCache)),
+      onUserSkillsInvalidated: invalidateUserSkillsCache,
       probeUsage: usage.probe,
       usageAccess,
       clearUsage: usage.clear,
@@ -1188,6 +1275,8 @@ export const AntigravityDriver: ProviderDriver<
           }),
       ),
     );
+    publishUserSkills = (skills, generation) => provider.onUserSkills(skills, generation);
+    clearPublishedUserSkills = (generation) => provider.onUserSkillsCleared(generation);
     // The alias requests the model the picker shows as the default. The manifest default covers a
     // snapshot that has no default yet.
     const defaultModel = Effect.all([provider.snapshot.getSnapshot, currentCatalog]).pipe(
@@ -1387,6 +1476,7 @@ export const AntigravityDriver: ProviderDriver<
         ),
         readsSharedDirectory: false,
       },
+      syncedUserSkills: SubscriptionRef.get(syncedUserSkillsRef),
       snapshot: provider.snapshot,
       snapshotForCwd: (cwd) =>
         !enabled

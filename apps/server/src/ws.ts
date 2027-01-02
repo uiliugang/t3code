@@ -20,6 +20,7 @@ import * as WorkspaceCheckout from "./workspace/WorkspaceCheckout.ts";
 import * as WorkspaceAccess from "./workspace/WorkspaceAccess.ts";
 import * as BotPetService from "./botPets/BotPetService.ts";
 import * as TagService from "./tags/TagService.ts";
+import * as CoordinationBoardService from "./orchestration-v2/board/CoordinationBoardService.ts";
 import {
   AgentToolsListError,
   type AssetCreateUrlInput,
@@ -408,7 +409,6 @@ import * as SourceControlToolMaintenance from "./sourceControl/SourceControlTool
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import * as ParallelEdits from "./vcs/ParallelEdits.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
@@ -1437,6 +1437,15 @@ const SSH_ENVIRONMENTS_WS_RPC_TAGS = [
 ] as const;
 const SshEnvironmentsWsRpcGroup = pickServerWsRpcGroup(SSH_ENVIRONMENTS_WS_RPC_TAGS);
 
+const COORDINATION_BOARDS_WS_RPC_TAGS = [
+  WS_METHODS.coordinationBoardsGetForThread,
+  WS_METHODS.coordinationBoardsSubscribeThread,
+  WS_METHODS.coordinationBoardsPostMessage,
+  WS_METHODS.coordinationBoardsControl,
+  WS_METHODS.coordinationBoardsRelayWake,
+] as const;
+const CoordinationBoardsWsRpcGroup = pickServerWsRpcGroup(COORDINATION_BOARDS_WS_RPC_TAGS);
+
 const TAGS_WS_RPC_TAGS = [
   WS_METHODS.tagsSubscribe,
   WS_METHODS.tagsCreate,
@@ -1492,6 +1501,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...TERMINAL_WS_RPC_TAGS,
   ...ASSETS_CREATE_URL_WS_RPC_TAGS,
   ...SSH_ENVIRONMENTS_WS_RPC_TAGS,
+  ...COORDINATION_BOARDS_WS_RPC_TAGS,
   ...TAGS_WS_RPC_TAGS,
   ...BOT_PETS_WS_RPC_TAGS,
   ...SKILLS_WS_RPC_TAGS,
@@ -1506,6 +1516,7 @@ type ExtractedWsRpcTag =
   | (typeof TERMINAL_WS_RPC_TAGS)[number]
   | (typeof ASSETS_CREATE_URL_WS_RPC_TAGS)[number]
   | (typeof SSH_ENVIRONMENTS_WS_RPC_TAGS)[number]
+  | (typeof COORDINATION_BOARDS_WS_RPC_TAGS)[number]
   | (typeof TAGS_WS_RPC_TAGS)[number]
   | (typeof BOT_PETS_WS_RPC_TAGS)[number]
   | (typeof SKILLS_WS_RPC_TAGS)[number];
@@ -3834,6 +3845,22 @@ export const layerTagsWsRpc = TagsWsRpcGroup.toLayer(
   }),
 );
 
+const layerCoordinationBoardsWsRpc = CoordinationBoardsWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const boards = yield* CoordinationBoardService.CoordinationBoardService;
+    return {
+      [WS_METHODS.coordinationBoardsGetForThread]: (input) =>
+        boards.getBoardForThread(input.threadId),
+      [WS_METHODS.coordinationBoardsSubscribeThread]: (input) =>
+        boards.subscribeThread(input.threadId),
+      [WS_METHODS.coordinationBoardsPostMessage]: (input) =>
+        boards.postMessage(input, { type: "user" }),
+      [WS_METHODS.coordinationBoardsControl]: (input) => boards.controlBoard(input),
+      [WS_METHODS.coordinationBoardsRelayWake]: (input) => boards.relayBlockedWake(input),
+    };
+  }),
+);
+
 const layerBotPetsWsRpc = BotPetsWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const botPetService = yield* BotPetService.BotPetService;
@@ -3982,6 +4009,7 @@ const layerWsRpc = (
     layerTerminalWsRpc,
     layerAssetsCreateUrlWsRpc(currentSession),
     layerSshEnvironmentsWsRpc(currentSession),
+    layerCoordinationBoardsWsRpc,
     layerTagsWsRpc,
     layerBotPetsWsRpc,
     layerSkillsWsRpc,
@@ -4093,7 +4121,6 @@ const layerWsRpc = (
         const review = yield* ReviewService.ReviewService;
         const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
         const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
-        const parallelEdits = yield* ParallelEdits.ParallelEdits;
         const previewManager = yield* PreviewManager.PreviewManager;
         const portDiscovery = yield* PortScanner.PortDiscovery;
         const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -4442,6 +4469,16 @@ const layerWsRpc = (
                 (cause) =>
                   new OrchestrationV2GetShellSnapshotError({
                     message: "Failed to load thread titles",
+                    cause,
+                  }),
+              ),
+            ),
+          [ORCHESTRATION_V2_WS_METHODS.getThreadRunTimeline]: (input) =>
+            threadManagement.getThreadRunTimeline(input.threadId, input.limit).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2GetShellSnapshotError({
+                    message: "Failed to load thread run timeline",
                     cause,
                   }),
               ),
@@ -5494,11 +5531,6 @@ const layerWsRpc = (
             agentSessionImporter.importRecentAgentThreads(input),
           [WS_METHODS.assetsPersistChatAttachments]: (input) =>
             persistChatAttachments(input).pipe(Effect.map((attachments) => ({ attachments }))),
-          [WS_METHODS.subscribeParallelEdits]: (input) =>
-            parallelEdits.watch(input, currentSession),
-          [WS_METHODS.setParallelEditIgnored]: (input) =>
-            parallelEdits.ignore(input, currentSession),
-          [WS_METHODS.resolveParallelEdit]: (input) => parallelEdits.resolve(input),
           [WS_METHODS.subscribeVcsBranch]: (input) =>
             vcsStatusBroadcaster.streamBranchStatus(input),
           [WS_METHODS.vcsRefreshBranch]: (input) =>
@@ -5916,7 +5948,19 @@ const layerWsRpc = (
           [WS_METHODS.botWatchdogGetSnapshot]: () => botWatchdog.getSnapshot(),
           [WS_METHODS.botWatchdogAction]: (input) => botWatchdog.performAction(input),
           [WS_METHODS.botLaneRead]: (input) => botLane.readLane(input.threadId),
-          [WS_METHODS.botRouterGetOverview]: () => botSupervision.getRouterOverview(),
+          [WS_METHODS.botRouterGetOverview]: (input) =>
+            botSupervision.getRouterOverview().pipe(
+              Effect.map((overview) =>
+                input.includeDecisionNeeded === true
+                  ? overview
+                  : {
+                      ...overview,
+                      inboxItems: overview.inboxItems.filter(
+                        (item) => item.kind !== "decision_needed",
+                      ),
+                    },
+              ),
+            ),
           [WS_METHODS.botRouterSubscribeRefreshes]: () => botSupervision.subscribeOverviewRefreshes,
           [WS_METHODS.botLaneEnsure]: (input) => botSupervision.ensureLane(input),
           [WS_METHODS.botRouterDismissInboxItem]: (input) =>
@@ -6174,6 +6218,7 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const router = yield* HttpRouter.HttpRouter;
     const projectionStore = yield* ProjectionStoreV2;
+    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const threadPrediction = yield* ThreadPrediction.ThreadPrediction;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
@@ -6194,6 +6239,7 @@ export const layer = Layer.unwrap(
     );
     const tagService = yield* TagService.TagService;
     const botPetService = yield* BotPetService.BotPetService;
+    const coordinationBoardService = yield* CoordinationBoardService.CoordinationBoardService;
     const skillSyncService = yield* SkillSyncService.SkillSyncService;
     const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
     const skillMarketplaceService = yield* SkillMarketplaceService.SkillMarketplaceService;
@@ -6203,9 +6249,7 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sshEnvironments = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
     const sql = yield* SqlClient.SqlClient;
-    const parallelEdits = yield* ParallelEdits.ParallelEdits;
     const sharedRpcDependencies = Layer.mergeAll(
-      Layer.succeed(ParallelEdits.ParallelEdits, parallelEdits),
       Layer.succeed(ThreadPrediction.ThreadPrediction, threadPrediction),
       // Handler-context reporters see only request defects, not server-wide defects.
       DefectReporter.layer,
@@ -6220,7 +6264,13 @@ export const layer = Layer.unwrap(
       // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
       Layer.succeed(PullRequestService.PullRequestService, pullRequests),
       PullRequestWatchService.layer.pipe(
-        Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(PullRequestService.PullRequestService, pullRequests),
+            Layer.succeed(ProjectionStoreV2, projectionStore),
+            Layer.succeed(ThreadManagementService.ThreadManagementService, threadManagement),
+          ),
+        ),
       ),
       Layer.succeed(IssueService.IssueService, issues),
       Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues),
@@ -6240,6 +6290,7 @@ export const layer = Layer.unwrap(
         : []),
       Layer.succeed(TagService.TagService, tagService),
       Layer.succeed(BotPetService.BotPetService, botPetService),
+      Layer.succeed(CoordinationBoardService.CoordinationBoardService, coordinationBoardService),
       Layer.succeed(SkillSyncService.SkillSyncService, skillSyncService),
       Layer.succeed(SkillBlobTransfer.SkillBlobTransfer, skillBlobTransfer),
       Layer.succeed(SkillMarketplaceService.SkillMarketplaceService, skillMarketplaceService),
@@ -6416,6 +6467,5 @@ export const layer = Layer.unwrap(
   }),
 ).pipe(
   Layer.provide(NpmRelease.layer),
-  Layer.provide(ParallelEdits.layer),
   Layer.provide(SpotlightExclusion.layer.pipe(Layer.provide(ProcessRunner.layer))),
 );

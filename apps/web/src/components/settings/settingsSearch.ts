@@ -686,6 +686,15 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("beta boring sidebar folder rows multiline branch pull request details")],
   },
   {
+    id: "sidebar-hover-card-timeline",
+    title: msg("Session agent timeline"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("sidebar hover card tooltip timeline runs duration model history"),
+      "时间线 悬浮卡 运行记录 模型",
+    ],
+  },
+  {
     id: "broadcast-mode",
     title: msg("Broadcast mode"),
     to: "/settings/appearance",
@@ -842,13 +851,6 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("diff restore unstaged changes"), "撤销 文件 代码块 差异 恢复"],
   },
   {
-    id: "parallel-edit-warnings",
-    title: msg("Parallel edit warnings"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: ["worktree diff overlap conflict 并行修改 冲突 差异 重叠"],
-  },
-  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
@@ -860,6 +862,16 @@ const SETTINGS_ROWS = [
     title: msg("Prompt history"),
     to: "/settings/labs",
     searchTerms: [msg("Labs"), msg("composer search favorites")],
+  },
+  {
+    id: "sidebar-triage",
+    title: msg("Sidebar actionable triage"),
+    to: "/settings/labs",
+    searchTerms: [
+      msg("Labs"),
+      msg("sidebar actionable filter needs my action ready triage next thread"),
+      "待我处理 侧边栏 筛选 已读 未决策 视觉层级 下一条",
+    ],
   },
   {
     id: "bot-beta",
@@ -936,9 +948,9 @@ const SETTINGS_ROWS = [
     botOnly: true,
     searchTerms: [
       msg(
-        "bot details card panel customize show hide lineage agent tasks machine load supervised threads",
+        "bot details card panel customize show hide todos deliveries supervised threads subagents lineage automations agent tasks context machine load",
       ),
-      "详情 卡片 右侧 派生关系 代理任务 机器负载 监督会话",
+      "详情 卡片 右侧 待办 交付 监督会话 子智能体 派生关系 定时任务 当前计划 上下文 机器负载",
     ],
   },
   {
@@ -1087,6 +1099,15 @@ const SETTINGS_ROWS = [
     scope: "environment",
     botOnly: true,
     searchTerms: [msg("bot custom instructions persona agents.md prompt"), "自定义指令 人设 规范"],
+  },
+  {
+    id: "bot-memory",
+    title: msg({ context: "bot details item: persistent MEMORY.md notes" })`Memory`,
+    to: "/settings/bot",
+    targetId: "bot-memory",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [msg("bot memory notes memory.md preferences lessons dream"), "记忆 偏好 经验"],
   },
   {
     id: "workflow-skipped-runs",
@@ -2534,8 +2555,8 @@ const SETTINGS_SUBSECTIONS = {
       "remote-browsing",
       "selective-undo",
       "browser-tests",
-      "parallel-edit-warnings",
       "meituan-integration-beta",
+      "sidebar-triage",
     ],
   },
   about: {

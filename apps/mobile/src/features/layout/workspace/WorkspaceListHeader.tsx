@@ -4,6 +4,7 @@ import { useRef } from "react";
 import type { SearchBarCommands } from "react-native-screens";
 
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
+import { ActionableFilterButton } from "../../home/ActionableFilterButton";
 import { HomeListFilterMenus } from "../../home/HomeListFilterMenus";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { getConnectionAwareBrandHeaderOptions } from "./brand-header-options";
@@ -101,6 +102,11 @@ function SidebarColumnHeader(
             <HomeListFilterMenus
               {...props.selection}
               onOpenEnvironments={props.onOpenEnvironments}
+              trailing={
+                props.selection.actionableFilter ? (
+                  <ActionableFilterButton {...props.selection.actionableFilter} />
+                ) : null
+              }
             />
           ) : undefined,
         }),

@@ -30,6 +30,7 @@ import {
   extractOpenPullRequestFaults,
   hasOpenLinkedPullRequest,
   isAutoWatchableOpenPullRequest,
+  isCompletedThreadDecisionEligible,
   isCompletedThreadShellDeliveryEligible,
   isExplicitlyUnwatchedPullRequest,
   isHandedBackOpenPullRequest,
@@ -1481,6 +1482,23 @@ describe("completed-run local delivery gate helpers", () => {
     assert.isFalse(
       isCompletedThreadShellDeliveryEligible({ ...base, latestRunBackgroundWake: true }),
     );
+
+    assert.isTrue(isCompletedThreadDecisionEligible(base));
+    const planShell = {
+      ...base,
+      interactionMode: "plan" as const,
+      hasActionableProposedPlan: true,
+    };
+    assert.isTrue(isCompletedThreadDecisionEligible(planShell));
+    assert.isFalse(
+      isCompletedThreadDecisionEligible({
+        ...base,
+        pendingRuntimeRequest: { requestId: "req:1" } as never,
+      }),
+    );
+    assert.isFalse(isCompletedThreadDecisionEligible({ ...base, latestRunStopRequested: true }));
+    assert.isFalse(isCompletedThreadDecisionEligible({ ...base, latestRunQuiet: true }));
+    assert.isFalse(isCompletedThreadDecisionEligible({ ...base, latestRunBackgroundWake: true }));
   });
 
   it("detects dirty checkouts, unpushed commits, and isolated or previously woken pushed branches without PRs while skipping clean or non-remote workspaces", () => {

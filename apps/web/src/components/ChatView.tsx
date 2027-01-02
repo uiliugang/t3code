@@ -418,8 +418,8 @@ import {
   useThreadCheckpointSummaries,
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
+import { useCoordinationBoard } from "../state/coordinationBoards";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
-import { ParallelEditBanner } from "./diffs/ParallelEdits";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
@@ -2839,6 +2839,7 @@ export default function ChatView(props: ChatViewProps) {
     rolledBackOnlyChildThreadIds,
   );
   const reopenedRemoteTasks = useReopenedRemoteTasks(subagentsOwnerRef);
+  const coordinationBoard = useCoordinationBoard(subagentsOwnerRef);
   const hasActiveSubagents = hasActiveFamilySubagents({
     projectedSubagents,
     pendingSubagentTasks,
@@ -2849,7 +2850,8 @@ export default function ChatView(props: ChatViewProps) {
   const subagentsSurfaceAvailable =
     isServerThread &&
     activeThreadId !== null &&
-    (pendingSubagentTasks.length > 0 ||
+    (coordinationBoard !== null ||
+      pendingSubagentTasks.length > 0 ||
       (activeThreadShell?.runningSubagentCount ?? 0) > 0 ||
       hasAnyThreadSubagents({
         currentThreadId: activeThreadId,
@@ -4469,9 +4471,10 @@ export default function ChatView(props: ChatViewProps) {
     useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
   });
   const botPanelHostsBackgroundWork =
+    detailsCardThread !== null &&
     (botPage || isActiveBot) &&
     inlineDetailsPanelOpen &&
-    botDetailsVisibility.supervisedThreads &&
+    botDetailsVisibility.lineage &&
     backgroundWork !== null;
   const visibleWorkNow = botPanelHostsBackgroundWork && !runStopping ? null : workNow;
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
@@ -5214,7 +5217,6 @@ export default function ChatView(props: ChatViewProps) {
                         <BotEmptyWelcome
                           environmentId={environmentId}
                           botName={botDisplayName}
-                          globalSupervision={settings.botGlobalSupervision}
                           visualState={botPetVisualState}
                           activeTaskCount={botActiveTaskCount}
                           onSelectPrompt={selectBotEmptyPromptStable}
@@ -5297,17 +5299,6 @@ export default function ChatView(props: ChatViewProps) {
                       onOpenThread={onOpenRelatedThreadStable}
                     />
                     <div className="relative">
-                      {isServerThread &&
-                      activeThreadRef &&
-                      !backgroundThread &&
-                      !embedded &&
-                      serverConfig?.settings.parallelEditWarnings ? (
-                        <ParallelEditBanner
-                          thread={activeThreadRef}
-                          onOpen={onDiffPanelOpen}
-                          inert={queuedRunEdit.isSaving}
-                        />
-                      ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
@@ -5730,6 +5721,9 @@ export default function ChatView(props: ChatViewProps) {
                     environmentId={detailsEnvironmentId}
                     threadId={detailsThreadId}
                     details={botMissionDetails}
+                    taskList={detailsTaskList}
+                    backgroundWork={backgroundWork}
+                    contextWindow={contextWindowIsSelectedProviders ? activeContextWindow : null}
                     onHandoffStarted={
                       threadPanelPresentation === "popover"
                         ? closePopoverAfterBotHandoffStable
@@ -5744,6 +5738,12 @@ export default function ChatView(props: ChatViewProps) {
                     threadId={detailsThreadId}
                     taskList={detailsTaskList}
                     backgroundWork={backgroundWork}
+                    contextWindow={contextWindowIsSelectedProviders ? activeContextWindow : null}
+                    onHandoffStarted={
+                      threadPanelPresentation === "popover"
+                        ? closePopoverAfterBotHandoffStable
+                        : undefined
+                    }
                   />
                 ) : (
                   <ThreadDetailsPanelHost

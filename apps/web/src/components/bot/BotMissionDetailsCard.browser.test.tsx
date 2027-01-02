@@ -17,8 +17,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
-import { BotMemoryInstructionsPanel, type BotMemoryTab } from "./BotMemoryInstructionsPanel";
-import { BotMissionFallbackPopover, type BotMissionDetailsView } from "./BotMissionDetailsCard";
+import { BotMissionFallbackPopover } from "./BotMissionDetailsCard";
 import { BotReviewView } from "./BotReviewView";
 import { BotRouterHeaderTrailing, BotRouterOverflowMenu } from "./BotRouterHeader";
 import { useBotInboxActions } from "./useBotInboxActions";
@@ -317,11 +316,13 @@ function reset(overrides: { readonly settings?: Record<string, unknown> } = {}) 
   state.onOpenLane.mockClear();
 }
 
-function FallbackPopoverHarness() {
+function FallbackPopoverHarness({
+  environmentId = ENV,
+}: {
+  readonly environmentId?: EnvironmentId | undefined;
+}) {
   const headerRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<BotMissionDetailsView>("mission");
-  const [memoryTab, setMemoryTab] = useState<BotMemoryTab>("memory");
   const inbox = useBotInboxActions({
     environmentId: ENV,
     overview: state.overview,
@@ -331,21 +332,12 @@ function FallbackPopoverHarness() {
     <div>
       <div ref={headerRef} className="flex items-center justify-between gap-2 p-2">
         <div className="flex items-center gap-1">
-          <BotRouterOverflowMenu
-            onOpenMemory={() => {
-              setView("memory");
-              setOpen(true);
-            }}
-            onOpenWatchdog={() => {}}
-          />
+          <BotRouterOverflowMenu environmentId={environmentId} onOpenWatchdog={() => {}} />
           <BotRouterHeaderTrailing
             missionPanelOpen={open}
             pendingCount={inbox.buckets.needsYou.length}
             hasDanger={inbox.badge.danger}
-            onToggleMissionPanel={() => {
-              setView("mission");
-              setOpen((current) => !current);
-            }}
+            onToggleMissionPanel={() => setOpen((current) => !current)}
           />
         </div>
       </div>
@@ -362,17 +354,13 @@ function FallbackPopoverHarness() {
             lanes: state.lanes,
             onOpenLane: (laneThreadId) => state.onOpenLane(laneThreadId),
           },
-          view,
-          memoryTab,
-          onViewChange: setView,
-          onMemoryTabChange: setMemoryTab,
         }}
       />
     </div>
   );
 }
 
-it("renders the slim Watching rail inside the details popover, expands row controls, and switches to memory via the overflow menu", async () => {
+it("renders the configurable Bot details inside the fallback popover, expands row controls, and navigates to settings for memory", async () => {
   reset();
   state.shellThreads = [threadShell()];
   await using screen = await render(<FallbackPopoverHarness />);
@@ -391,31 +379,11 @@ it("renders the slim Watching rail inside the details popover, expands row contr
 
   await userEvent.click(page.getByRole("button", { name: "More Bot options" }));
   await userEvent.click(page.getByRole("menuitem", { name: "Memory & instructions" }));
-  await expect.element(dialog.getByText("Remember the deploy checklist")).toBeVisible();
-  await userEvent.click(dialog.getByRole("button", { name: "Back" }));
-  await expect.element(dialog.getByText("Running lane work")).toBeVisible();
-});
-
-it("renders Memory & instructions as a panel, switches tabs, and returns via Back", async () => {
-  reset();
-  const onBack = vi.fn();
-  await using _screen = await render(
-    <BotMemoryInstructionsPanel environmentId={ENV} onBack={onBack} />,
-    {
-      router: false,
-    },
-  );
-
-  await expect
-    .element(page.getByRole("tab", { name: "Memory" }))
-    .toHaveAttribute("aria-selected", "true");
-  await expect.element(page.getByText("Remember the deploy checklist")).toBeVisible();
-
-  await userEvent.click(page.getByRole("tab", { name: "Standing instructions" }));
-  await expect.element(page.getByText("Always keep changes small.")).toBeVisible();
-
-  await userEvent.click(page.getByRole("button", { name: "Back" }));
-  expect(onBack).toHaveBeenCalledTimes(1);
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/settings/bot",
+    hash: "bot-memory",
+    search: { machine: ENV },
+  });
 });
 
 it("shows a collapsed pending badge and toggles the mission panel from the header", async () => {
@@ -438,32 +406,7 @@ it("shows a collapsed pending badge and toggles the mission panel from the heade
   expect(onToggleMissionPanel).toHaveBeenCalledTimes(1);
 });
 
-it("switches between Watching and Memory inside the fallback details popover without closing on header triggers", async () => {
-  reset();
-  state.shellThreads = [threadShell()];
-  await using screen = await render(<FallbackPopoverHarness />);
-  const headerToggleTrigger = screen.container.querySelector<HTMLButtonElement>(
-    'button[data-bot-details-trigger][aria-label="Toggle mission panel"]',
-  )!;
-
-  await userEvent.click(headerToggleTrigger);
-  await expect.element(page.getByRole("dialog", { name: "Thread details" })).toBeVisible();
-  await expect.element(page.getByText("Running lane work")).toBeVisible();
-
-  await userEvent.click(page.getByRole("button", { name: "More Bot options" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Memory & instructions" }));
-  await expect.element(page.getByText("Remember the deploy checklist")).toBeVisible();
-
-  await userEvent.click(page.getByRole("button", { name: "Back" }));
-  await expect.element(page.getByText("Running lane work")).toBeVisible();
-
-  await userEvent.click(headerToggleTrigger);
-  await expect
-    .element(page.getByRole("dialog", { name: "Thread details" }))
-    .not.toBeInTheDocument();
-});
-
-it("applies botDetailsItems memory/instructions visibility inside the fallback details popover", async () => {
+it("applies botDetailsItems visibility inside the fallback details popover and closes cleanly on header trigger", async () => {
   reset();
   state.shellThreads = [threadShell()];
   __setClientSettingsForTests({
@@ -472,18 +415,23 @@ it("applies botDetailsItems memory/instructions visibility inside the fallback d
     botDetailsItems: {
       inbox: false,
       supervisedThreads: true,
-      memory: false,
-      instructions: true,
     },
   });
-  await using _screen = await render(<FallbackPopoverHarness />);
+  await using screen = await render(<FallbackPopoverHarness />);
+  const headerToggleTrigger = screen.container.querySelector<HTMLButtonElement>(
+    'button[data-bot-details-trigger][aria-label="Toggle mission panel"]',
+  )!;
 
-  await userEvent.click(page.getByRole("button", { name: "More Bot options" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Memory & instructions" }));
+  await userEvent.click(headerToggleTrigger);
   const dialog = page.getByRole("dialog", { name: "Thread details" });
   await expect.element(dialog).toBeVisible();
-  expect(dialog.getByRole("tablist", { name: "Memory and instructions" }).query()).toBeNull();
-  await expect.element(dialog.getByText("Always keep changes small.")).toBeVisible();
+  await expect.element(dialog.getByText("Running lane work")).toBeVisible();
+  expect(dialog.getByRole("region", { name: /Todos & deliveries/ }).query()).toBeNull();
+
+  await userEvent.click(headerToggleTrigger);
+  await expect
+    .element(page.getByRole("dialog", { name: "Thread details" }))
+    .not.toBeInTheDocument();
 });
 
 function ReviewGuardHarness({
@@ -541,4 +489,15 @@ it("re-enables BotReviewView actions after the 300ms post-resolution guard even 
 
   await act(() => vi.advanceTimersByTime(250));
   await expect.element(stagingButton).toBeEnabled();
+});
+
+it("passes machine environmentId when navigating to Bot settings from BotRouterOverflowMenu", async () => {
+  reset();
+  await using screen = await render(<FallbackPopoverHarness environmentId={ENV} />);
+  await userEvent.click(screen.getByRole("button", { name: "More Bot options" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Bot settings" }));
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/settings/bot",
+    search: { machine: ENV },
+  });
 });

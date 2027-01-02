@@ -29,9 +29,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.reviewCodeProvenanceSummary]: AuthOrchestrationOperateScope,
   [WS_METHODS.reviewCodeProvenance]: AuthFilesystemReadScope,
   [WS_METHODS.reviewSelectiveUndo]: AuthFilesystemWriteScope,
-  [WS_METHODS.subscribeParallelEdits]: AuthOrchestrationReadScope,
-  [WS_METHODS.setParallelEditIgnored]: AuthOrchestrationReadScope,
-  [WS_METHODS.resolveParallelEdit]: AuthOrchestrationReadScope,
   [WS_METHODS.usageLimitLogin]: AuthProvidersManageScope,
   [WS_METHODS.serverChangeIncidents]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverGetAgentActivity]: AuthOrchestrationReadScope,
@@ -64,6 +61,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.skillsMarketplaceSearch]: AuthProvidersManageScope,
   [WS_METHODS.skillsMarketplacePreview]: AuthProvidersManageScope,
   [WS_METHODS.skillsMarketplaceInstall]: AuthProvidersManageScope,
+  [WS_METHODS.coordinationBoardsPostMessage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.coordinationBoardsControl]: AuthOrchestrationOperateScope,
+  [WS_METHODS.coordinationBoardsRelayWake]: AuthOrchestrationOperateScope,
   [WS_METHODS.tagsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.tagsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.tagsDelete]: AuthOrchestrationOperateScope,
@@ -329,12 +329,6 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.modelComparisonCreate) {
     return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthFilesystemReadScope];
   }
-  if (
-    method === WS_METHODS.subscribeParallelEdits ||
-    method === WS_METHODS.setParallelEditIgnored ||
-    method === WS_METHODS.resolveParallelEdit
-  )
-    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
   if (
     method === WS_METHODS.verificationStart ||
     method === WS_METHODS.verificationReverify ||

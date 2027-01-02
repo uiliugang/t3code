@@ -12,10 +12,13 @@ import {
   EnvironmentThemeId,
   ForwardCompatibleArray,
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
+  PlanId,
   PositiveInt,
   ProjectId,
   ProviderThreadId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -1090,7 +1093,9 @@ export type BotSupervisionLaneSummary = typeof BotSupervisionLaneSummary.Type;
 export const BotRouterInboxItemKind = Schema.Literals([
   "approval",
   "user_input",
+  "decision_needed",
   "milestone_ready",
+  "briefing",
   "watchdog_circuit_open",
   "watchdog_confirmation",
   "lane_attention",
@@ -1110,9 +1115,11 @@ export const BOT_ROUTER_INBOX_KIND_PRIORITY: Readonly<Record<BotRouterInboxItemK
   user_input: 4,
   issue_create_confirm: 5,
   delivery_attention: 6,
-  milestone_ready: 7,
-  triage_proposal: 8,
-  mention: 9,
+  decision_needed: 7,
+  briefing: 8,
+  milestone_ready: 9,
+  triage_proposal: 10,
+  mention: 11,
 };
 
 export const BotDeliveryAttentionReason = Schema.Literals([
@@ -1317,6 +1324,23 @@ export const BotRouterInboxLaneAttentionPayload = Schema.Struct({
 });
 export type BotRouterInboxLaneAttentionPayload = typeof BotRouterInboxLaneAttentionPayload.Type;
 
+export const BotRouterInboxDecisionSource = Schema.Literals([
+  "proposed_plan",
+  "assistant_message",
+  "lane",
+]);
+export type BotRouterInboxDecisionSource = typeof BotRouterInboxDecisionSource.Type;
+
+/** Structured metadata for an implicit or plan-level user decision handoff. */
+export const BotRouterInboxDecisionPayload = Schema.Struct({
+  source: BotRouterInboxDecisionSource,
+  sourceRunId: Schema.optional(RunId),
+  sourceMessageId: Schema.optional(MessageId),
+  planId: Schema.optional(PlanId),
+  hasRenderedArtifact: Schema.optional(Schema.Boolean),
+});
+export type BotRouterInboxDecisionPayload = typeof BotRouterInboxDecisionPayload.Type;
+
 export const BotRouterInboxRecentMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: TrimmedNonEmptyString,
@@ -1340,6 +1364,7 @@ export const BotRouterInboxItem = Schema.Struct({
   recentMessages: Schema.optional(Schema.Array(BotRouterInboxRecentMessage)),
   approval: Schema.optional(BotRouterInboxApprovalPayload),
   userInput: Schema.optional(BotRouterInboxUserInputPayload),
+  decision: Schema.optional(BotRouterInboxDecisionPayload),
   delivery: Schema.optional(BotRouterInboxDeliveryPayload),
   issueCreate: Schema.optional(BotRouterInboxIssueCreatePayload),
   triage: Schema.optional(BotRouterInboxTriagePayload),
@@ -1355,8 +1380,9 @@ export const BotRouterOverviewSnapshot = Schema.Struct({
   routerContextWindowTokens: Schema.NullOr(PositiveInt),
   totalBypassedEventCount: NonNegativeInt,
   totalEscalatedEventCount: NonNegativeInt,
-  inboxItems: Schema.Array(BotRouterInboxItem),
+  inboxItems: ForwardCompatibleArray(BotRouterInboxItem),
   lanes: Schema.Array(BotSupervisionLaneSummary),
+  latestRouterMessage: Schema.optional(BotRouterInboxRecentMessage),
   updatedAt: IsoDateTime,
 });
 export type BotRouterOverviewSnapshot = typeof BotRouterOverviewSnapshot.Type;

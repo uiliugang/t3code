@@ -492,9 +492,9 @@ const BotProposeIssueTool = Tool.make("t3_bot_propose_issue", {
 const BotLaneEscalateTool = Tool.make("t3_bot_lane_escalate", {
   ...commandTool,
   description:
-    "Supervision lanes only: report a verified milestone (`milestone_ready`), a human-decision blocker (`blocker`), or a silent local hold when the user asked not to push or is confirming a plan (`defer_local`). Stay silent during intermediate work; never message the Router with `t3_thread_send`.",
+    "Supervision lanes only: report a verified milestone (`milestone_ready`), a paused thread waiting for user plan/design/scope confirmation (`awaiting_decision`, surfaces a decision card without waking Router), a silent local hold when the user explicitly asked not to push (`defer_local`), or a blocker needing human intervention (`blocker`). Stay silent during intermediate work; never message the Router with `t3_thread_send`.",
   parameters: Schema.Struct({
-    kind: Schema.Literals(["milestone_ready", "blocker", "defer_local"]),
+    kind: Schema.Literals(["milestone_ready", "blocker", "defer_local", "awaiting_decision"]),
     summary: TrimmedNonEmptyString.check(Schema.isMaxLength(280)),
     detail: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
     sourceRunId: Schema.optional(RunId),
@@ -580,6 +580,27 @@ const BotMemoryTool = Tool.make("t3_bot_memory", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
 
+const BotReportTool = Tool.make("t3_bot_report", {
+  ...commandTool,
+  description:
+    "Pin a concise key takeaway (1-3 lines) into the user's Bot overview so conclusions, status summaries, risks, and finished task outcomes do not get buried in chat history. Reusing `dedupeKey` updates the existing unresolved card.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+    summary: TrimmedNonEmptyString.check(Schema.isMaxLength(600)),
+    detail: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+    targetThreadId: Schema.optional(ThreadId),
+    dedupeKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  }),
+  success: Schema.Struct({
+    inboxItemId: Schema.String,
+    recorded: Schema.Boolean,
+  }),
+})
+  .annotate(Tool.Title, "Post key takeaway to Bot overview")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -591,6 +612,7 @@ export const ThreadToolkit = Toolkit.make(
   BotMemoryTool,
   BotTodoTool,
   BotProposeIssueTool,
+  BotReportTool,
   BotLaneEscalateTool,
 
   PendingRequestTool,

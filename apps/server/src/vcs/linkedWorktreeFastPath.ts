@@ -404,6 +404,105 @@ export const resolveMainWorktreeFastPath = Effect.fnUntraced(
   Effect.orElseSucceed(() => null),
 );
 
+interface WorktreeListFastPathCandidate {
+  readonly worktree: string;
+  readonly main: boolean;
+  readonly physical: string;
+}
+
+interface StandardWorktreeListFastPathResult {
+  readonly commonDir: string;
+  readonly mainCheckoutRoot: string;
+  readonly candidates: ReadonlyArray<WorktreeListFastPathCandidate>;
+}
+
+/**
+ * Lists a standard repository's worktrees (main checkout plus registered linked worktrees)
+ * directly from `<commonDir>/worktrees` metadata, skipping prunable entries whose checkout is
+ * gone. Returns `null` for any unusual layout or metadata entry so callers fall back to
+ * `git worktree list`.
+ */
+// Shared by enclosing `GitVcsDriver.listWorktreePaths` spans without per-worktree child spans.
+export const resolveStandardWorktreeListFastPath = Effect.fnUntraced(
+  function* (cwd: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const physicalCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => null));
+    if (physicalCwd === null) return null;
+
+    let mainWorktree = yield* resolveMainWorktreeFastPath(physicalCwd);
+    if (mainWorktree === null) {
+      const linked = yield* resolveLinkedWorktreeFastPath(physicalCwd);
+      if (linked === null || path.basename(linked.commonDir) !== ".git") {
+        return null;
+      }
+      const verifiedMain = yield* resolveMainWorktreeFastPath(path.dirname(linked.commonDir));
+      if (verifiedMain === null || path.relative(verifiedMain.commonDir, linked.commonDir) !== "") {
+        return null;
+      }
+      mainWorktree = verifiedMain;
+    }
+    const commonDir = mainWorktree.commonDir;
+    const mainCheckoutRoot = mainWorktree.checkoutRoot;
+    const candidates: Array<WorktreeListFastPathCandidate> = [
+      { worktree: mainCheckoutRoot, main: true, physical: mainCheckoutRoot },
+    ];
+
+    const worktreesDir = path.join(commonDir, "worktrees");
+    const entries = yield* fileSystem.readDirectory(worktreesDir).pipe(
+      Effect.map((names) => names.toSorted()),
+      Effect.catchReason("PlatformError", "NotFound", () =>
+        Effect.succeed(null as ReadonlyArray<string> | null),
+      ),
+    );
+    if (entries === null) {
+      return {
+        commonDir,
+        mainCheckoutRoot,
+        candidates,
+      } satisfies StandardWorktreeListFastPathResult;
+    }
+
+    const linkedEntries = yield* Effect.forEach(
+      entries,
+      (entry) =>
+        Effect.gen(function* () {
+          const adminDir = path.join(worktreesDir, entry);
+          const adminStat = yield* fileSystem.lstat(adminDir);
+          if (adminStat.type !== "Directory") return null;
+          const gitDirRaw = yield* readSmallSingleLineFile(
+            fileSystem,
+            path.join(adminDir, "gitdir"),
+          );
+          if (gitDirRaw === null) return null;
+          const registered = path.resolve(adminDir, gitDirRaw);
+          if (path.basename(registered) !== ".git") return null;
+          const worktreeDir = path.normalize(path.dirname(registered));
+          const physical = yield* fileSystem
+            .realPath(worktreeDir)
+            .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+          if (physical === null) return undefined;
+          return {
+            worktree: worktreeDir,
+            main: false,
+            physical,
+          } satisfies WorktreeListFastPathCandidate;
+        }),
+      { concurrency: 8 },
+    );
+    if (linkedEntries.some((entry) => entry === null)) return null;
+    for (const entry of linkedEntries) {
+      if (entry !== null && entry !== undefined) candidates.push(entry);
+    }
+    return {
+      commonDir,
+      mainCheckoutRoot,
+      candidates,
+    } satisfies StandardWorktreeListFastPathResult;
+  },
+  Effect.orElseSucceed(() => null),
+);
+
 export interface WorktreeHeadFastPathResult {
   readonly commitSha: string;
   readonly branch: string | null;

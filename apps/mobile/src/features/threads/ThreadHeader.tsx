@@ -16,6 +16,7 @@ import {
   threadTitleSnoozes,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
+  formatAutoMergeSettlementSkipReason,
   resolveThreadAutoMergeMenuState,
   type ThreadAutoMergeTarget,
 } from "@t3tools/client-runtime/thread-pull-request-compatibility";
@@ -202,6 +203,14 @@ export function ThreadHeader(props: {
             enabled ? t("Could not enable auto-merge") : t("Could not cancel auto-merge"),
             errorDisplayMessage(squashAtomCommandFailure(result), m) ??
               m(msg("An error occurred.")),
+          );
+        } else if (AsyncResult.isSuccess(result) && result.value.settlement === "skipped") {
+          const reply = result.value;
+          Dialog.alert(
+            reply.status === "already-merged"
+              ? t("#{number} is already merged; thread left open", { number: reply.number })
+              : t("Merged #{number}; thread left open", { number: reply.number }),
+            formatAutoMergeSettlementSkipReason(reply.settlementReason, t),
           );
         }
       };

@@ -1,69 +1,63 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveBotEnvironmentSwitcherStatus } from "@t3tools/client-runtime/bot";
-import { formatBotInboxSummary } from "@t3tools/client-runtime/bot-inbox";
+import {
+  formatBotBriefPlainText,
+  isBotLatestMessageRecent,
+  resolveBotUpdateTakeaway,
+  type ScopedBotRouterUpdateGroup,
+} from "@t3tools/client-runtime/bot-inbox";
 import { partitionBotLedgerItems } from "@t3tools/client-runtime/bot-ledger";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type {
+  BotRouterInboxRecentMessage,
   EnvironmentId,
   ThreadId,
   ThreadPullRequestLink,
   WorkItemSummary,
 } from "@t3tools/contracts";
-import { wechatStatusMessages } from "@t3tools/shared/wechat";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react";
 import {
-  ActivityIcon,
   ArrowUpRightIcon,
-  BookOpenIcon,
-  CalendarClockIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CornerDownLeftIcon,
   GitBranchIcon,
-  MessageCircleIcon,
   MessageSquareIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { DEFAULT_BOT_NAME_MSG } from "../../lib/bot";
 import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
 import { cn } from "../../lib/utils";
 import { isSensitiveBranchName } from "../../privacy/privacyMode";
 import { useDelegatedUnderParent, useProjects, useQuietThreadShells } from "../../state/entities";
 import { environmentIdsKey } from "../../state/environmentAtomList";
-import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Dialog, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
 import {
   BOT_ACTIVE_ROW_DOT_CLASS,
-  BotAutonomyBoundaryRows,
   BotEnvironmentTag,
-  BotMemoryPreviewList,
   collectExistingBotLaneKeys,
   deriveBotSupervisedThreadRows,
   formatBotSupervisedThreadStatusLabel,
   indexDecisionStreamEntries,
   resolveBotInboxItemMetadata,
-  useBotBrainMachineState,
   workItemsByEnvironmentIdsAtom,
+  type BotSupervisedThreadRow,
 } from "./botBriefShared";
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
 import { BotEnvironmentSwitcher, type BotEnvironmentSwitcherItem } from "./BotEnvironmentSwitcher";
 import { BotHandoffImageStrip, useBotHandoffImages } from "./BotHandoffImages";
 import { useBotAmbientState } from "./botAmbientStore";
-import { BotMemoryInstructionsPanel } from "./BotMemoryInstructionsPanel";
 import { BotPetIcon } from "./BotPetIcon";
 import { BotRouterOverflowMenu, BotViewModeToggle } from "./BotRouterHeader";
 import { applyBotBriefHandoffSelection, formatBotBriefMastheadLead } from "./botSuperAgent.logic";
@@ -75,11 +69,19 @@ import {
 import {
   buildDecisionStreamEntries,
   useMultiEnvBotInboxActions,
+  type MultiEnvBotInboxActions,
 } from "./useMultiEnvBotInboxActions";
 
-const MAX_MEMORY_PREVIEW = 4;
+const MAX_VISIBLE_UPDATES = 4;
 const MAX_VISIBLE_DELIVERIES = 6;
 const MAX_VISIBLE_TODOS = 6;
+
+interface ScopedWorkItemEntry {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly item: WorkItemSummary;
+}
 
 function formatPullRequestPill(
   pr: ThreadPullRequestLink,
@@ -106,6 +108,397 @@ function formatEditorialDate(nowMs: number, locale: string): string {
   }
 }
 
+function BriefLatestMessageCard({
+  botName,
+  message,
+  onOpenChat,
+}: {
+  readonly botName: string;
+  readonly message: BotRouterInboxRecentMessage;
+  readonly onOpenChat: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const formattedText = formatBotBriefPlainText(message.text);
+  if (formattedText === "") return null;
+  const timeLabel = message.createdAt
+    ? formatRelativeTimeLabel(message.createdAt, undefined, m)
+    : "";
+
+  return (
+    <div
+      data-bot-brief-latest-message=""
+      className="flex flex-col gap-2 border-l-2 border-border ps-4 py-0.5"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted-foreground">
+          <span className="truncate">{gt`Latest from ${{ name: botName }}`}</span>
+          {timeLabel !== "" ? (
+            <span className="shrink-0 text-2xs tabular-nums text-muted-foreground/75">
+              {timeLabel}
+            </span>
+          ) : null}
+        </span>
+        <Button size="xs" variant="ghost" onClick={onOpenChat}>
+          {gt`Continue chat`}
+          <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+        </Button>
+      </div>
+      <p
+        data-privacy="message"
+        className="line-clamp-5 text-sm leading-relaxed whitespace-pre-line text-foreground/90"
+      >
+        {formattedText}
+      </p>
+    </div>
+  );
+}
+
+function BriefUpdatesList({
+  updates,
+  actions,
+  expanded,
+  onToggleExpanded,
+}: {
+  readonly updates: readonly ScopedBotRouterUpdateGroup[];
+  readonly actions: MultiEnvBotInboxActions;
+  readonly expanded: boolean;
+  readonly onToggleExpanded: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const [expandedDetailKeys, setExpandedDetailKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  if (updates.length === 0) return null;
+
+  const visibleUpdates = expanded ? updates : updates.slice(0, MAX_VISIBLE_UPDATES);
+  const hiddenCount = Math.max(0, updates.length - visibleUpdates.length);
+  const toggleDetail = (key: string) => {
+    setExpandedDetailKeys((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-1">
+      <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
+        {visibleUpdates.map((scopedGroup) => {
+          const busy = actions.busyGroupKeys.has(scopedGroup.key);
+          const canDismiss = actions.permissionsFor(scopedGroup.environmentId).canDismiss;
+          const takeaway = resolveBotUpdateTakeaway(scopedGroup.group, m);
+          const first = scopedGroup.group.items[0];
+          const formattedDetail =
+            first?.kind === "briefing" && first.detail ? formatBotBriefPlainText(first.detail) : "";
+          const hasExtraDetail = formattedDetail !== "" && formattedDetail !== takeaway;
+          const detailExpanded = expandedDetailKeys.has(scopedGroup.key);
+          const timeLabel = formatRelativeTimeLabel(
+            scopedGroup.group.latestCreatedAt,
+            undefined,
+            m,
+          );
+          return (
+            <li key={scopedGroup.key} className="flex items-start justify-between gap-3 py-3">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <button
+                  type="button"
+                  disabled={scopedGroup.group.targetThreadId === null}
+                  onClick={() => {
+                    if (scopedGroup.group.targetThreadId !== null) {
+                      actions.openThread(
+                        scopedGroup.environmentId,
+                        scopedGroup.group.targetThreadId,
+                      );
+                    }
+                  }}
+                  className="flex min-w-0 w-full cursor-pointer flex-col gap-1 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
+                >
+                  <span className="flex items-center gap-2">
+                    <span
+                      data-privacy="title"
+                      className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+                    >
+                      {scopedGroup.group.targetTitle}
+                    </span>
+                    {timeLabel !== "" ? (
+                      <span className="shrink-0 text-2xs tabular-nums text-muted-foreground/75">
+                        {timeLabel}
+                      </span>
+                    ) : null}
+                  </span>
+                  {takeaway !== "" ? (
+                    <span
+                      data-privacy="message"
+                      className="line-clamp-3 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground"
+                    >
+                      {takeaway}
+                    </span>
+                  ) : null}
+                </button>
+                {hasExtraDetail ? (
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      aria-expanded={detailExpanded}
+                      onClick={() => toggleDetail(scopedGroup.key)}
+                      className="flex w-fit cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      <ChevronDownIcon
+                        aria-hidden
+                        strokeWidth={1.5}
+                        className={cn(
+                          "size-3 transition-transform",
+                          !detailExpanded && "-rotate-90",
+                        )}
+                      />
+                      <span>{detailExpanded ? gt`Hide details` : gt`Details`}</span>
+                    </button>
+                    {detailExpanded ? (
+                      <p
+                        data-privacy="message"
+                        className="m-0 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground/90"
+                      >
+                        {formattedDetail}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+              {canDismiss ? (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={gt`Dismiss update`}
+                  onClick={() => void actions.dismissGroup(scopedGroup)}
+                >
+                  {busy ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <XIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
+                  )}
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {hiddenCount > 0 || (expanded && updates.length > MAX_VISIBLE_UPDATES) ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={onToggleExpanded}
+          className="mt-1 flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            strokeWidth={1.5}
+            className={cn("size-3.5 transition-transform", !expanded && "-rotate-90")}
+          />
+          <span>
+            {expanded ? gt`Show fewer updates` : gt`Show ${{ count: hiddenCount }} more updates`}
+          </span>
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function BriefProgressContent({
+  activeThreadRows,
+  deliveries,
+  todos,
+  onOpenThread,
+  onOpenLane,
+  onOpenDelivery,
+  onHandOffTodo,
+}: {
+  readonly activeThreadRows: readonly BotSupervisedThreadRow[];
+  readonly deliveries: readonly ScopedWorkItemEntry[];
+  readonly todos: readonly ScopedWorkItemEntry[];
+  readonly onOpenThread: (row: BotSupervisedThreadRow) => void;
+  readonly onOpenLane: (environmentId: EnvironmentId, laneThreadId: ThreadId) => void;
+  readonly onOpenDelivery: (entry: ScopedWorkItemEntry) => void;
+  readonly onHandOffTodo: (environmentId: EnvironmentId, todo: WorkItemSummary) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+
+  return (
+    <div className="flex flex-col gap-5">
+      {activeThreadRows.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+            {gt`Supervised threads`}
+          </h3>
+          <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
+            {activeThreadRows.map((row) => {
+              const statusLabel = formatBotSupervisedThreadStatusLabel(row.status, gt);
+              const timeLabel = formatRelativeTimeLabel(row.updatedAt, undefined, m);
+              return (
+                <li key={row.key} className="flex items-center gap-3 py-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenThread(row)}
+                    className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          BOT_ACTIVE_ROW_DOT_CLASS[row.status],
+                        )}
+                      />
+                      <span
+                        data-privacy="title"
+                        className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+                      >
+                        {row.title}
+                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{statusLabel}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 ps-3.5 text-xs text-muted-foreground">
+                      {row.projectTitle !== null ? (
+                        <span data-privacy="project" className="truncate">
+                          {row.projectTitle}
+                        </span>
+                      ) : null}
+                      {row.branch !== null ? (
+                        <span className="inline-flex items-center gap-1 font-mono text-2xs">
+                          <GitBranchIcon
+                            aria-hidden
+                            strokeWidth={1.5}
+                            className="size-3 shrink-0"
+                          />
+                          <span
+                            data-privacy={isSensitiveBranchName(row.branch) ? "title" : undefined}
+                            className="max-w-44 truncate"
+                          >
+                            {row.branch}
+                          </span>
+                        </span>
+                      ) : null}
+                      {row.pullRequests.slice(0, 2).map((pr) => (
+                        <Badge
+                          key={pr.url}
+                          variant={pr.snapshot?.state === "merged" ? "success" : "secondary"}
+                          size="sm"
+                          data-privacy="title"
+                        >
+                          {formatPullRequestPill(pr, m)}
+                        </Badge>
+                      ))}
+                      {timeLabel !== "" ? (
+                        <span className="ml-auto shrink-0 text-2xs tabular-nums">{timeLabel}</span>
+                      ) : null}
+                    </div>
+                  </button>
+                  {row.laneExists && row.laneThreadId !== null ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => onOpenLane(row.environmentId, row.laneThreadId!)}
+                    >
+                      {gt`Supervision`}
+                    </Button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+
+      {deliveries.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+            {gt`Pull request deliveries`}
+          </h3>
+          <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
+            {deliveries.slice(0, MAX_VISIBLE_DELIVERIES).map((entry) => {
+              const summary = entry.item.deliverySummary;
+              const issue = entry.item.issue;
+              const trackerLabel =
+                issue?.provider === "meituan"
+                  ? "ONES"
+                  : issue?.provider === "github"
+                    ? "GitHub"
+                    : null;
+              return (
+                <li key={entry.key} className="py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenDelivery(entry)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-3 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span
+                        data-privacy="title"
+                        className="truncate text-sm font-medium text-foreground"
+                      >
+                        {entry.item.title}
+                      </span>
+                      <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                        {trackerLabel !== null && issue !== undefined ? (
+                          <span data-privacy="title" className="font-mono text-2xs">
+                            {trackerLabel} #{issue.id}
+                          </span>
+                        ) : null}
+                        {summary !== undefined ? (
+                          <span className="tabular-nums">
+                            {gt`PR ${{ merged: summary.mergedPullRequests }}/${{ required: summary.requiredPullRequests }}`}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                    <ChevronRightIcon
+                      aria-hidden
+                      strokeWidth={1.5}
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+
+      {todos.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+            {gt`Ready to hand off`}
+          </h3>
+          <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
+            {todos.slice(0, MAX_VISIBLE_TODOS).map((entry) => (
+              <li key={entry.key} className="flex items-center justify-between gap-3 py-2.5">
+                <span
+                  data-privacy="title"
+                  className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+                >
+                  {entry.item.title}
+                </span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => onHandOffTodo(entry.environmentId, entry.item)}
+                >
+                  {gt`Hand off`}
+                  <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export interface BotBriefViewProps {
   readonly preferredEnvironmentId: EnvironmentId | null;
   readonly onOpenRouter: (environmentId: EnvironmentId) => void;
@@ -127,7 +520,7 @@ export function BotBriefView({
   const m = useMessages();
   const locale = useLocale();
   const navigate = useNavigate();
-  const nowMs = Date.parse(useNowMinute());
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
 
   const visibleThreads = useQuietThreadShells();
   const projects = useProjects();
@@ -139,8 +532,9 @@ export function BotBriefView({
   );
   const [handoffDraft, setHandoffDraft] = useState("");
   const handoffInputRef = useRef<HTMLInputElement | null>(null);
-  const [updatesOpen, setUpdatesOpen] = useState(false);
-  const [memoryEnvironmentId, setMemoryEnvironmentId] = useState<EnvironmentId | null>(null);
+  const [expandedUpdateGroups, setExpandedUpdateGroups] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [celebrating, setCelebrating] = useState(false);
   const celebrateTimerRef = useRef<number | null>(null);
 
@@ -151,7 +545,7 @@ export function BotBriefView({
 
   const ambientOpen = useBotAmbientState().open;
   const handoffImages = useBotHandoffImages({
-    enableWindowPaste: botData.targets.length > 0 && memoryEnvironmentId === null && !ambientOpen,
+    enableWindowPaste: botData.targets.length > 0 && !ambientOpen,
     focusInputRef: handoffInputRef,
   });
 
@@ -161,6 +555,7 @@ export function BotBriefView({
       ? filterEnvironmentId
       : null;
 
+  const isGroupedMultiMachine = validFilterEnvId === null && botData.targets.length > 1;
   const filteredTargets =
     validFilterEnvId !== null
       ? botData.targets.filter((target) => target.environmentId === validFilterEnvId)
@@ -229,8 +624,11 @@ export function BotBriefView({
     filteredReceipts,
     actions.receiptsByKey,
   );
-  const { indexedEntries: indexedDecisionEntries, pendingCount } =
-    indexDecisionStreamEntries(decisionEntries);
+  const {
+    indexedEntries: indexedDecisionEntries,
+    pendingEntries,
+    pendingCount,
+  } = indexDecisionStreamEntries(decisionEntries);
   const settledSessionCount = filteredReceipts.filter((receipt) => receipt.suppressPending).length;
 
   const existingLaneKeys = collectExistingBotLaneKeys(botData.targets);
@@ -241,19 +639,8 @@ export function BotBriefView({
     delegatedUnderParent,
   });
 
-  // Aggregate active PR deliveries and quick-handoff todos across filtered environments.
-  const deliveries: Array<{
-    readonly key: string;
-    readonly environmentId: EnvironmentId;
-    readonly environmentLabel: string;
-    readonly item: WorkItemSummary;
-  }> = [];
-  const todos: Array<{
-    readonly key: string;
-    readonly environmentId: EnvironmentId;
-    readonly environmentLabel: string;
-    readonly item: WorkItemSummary;
-  }> = [];
+  const deliveries: ScopedWorkItemEntry[] = [];
+  const todos: ScopedWorkItemEntry[] = [];
   for (const target of filteredTargets) {
     const items = workItemsByEnvironment.get(target.environmentId);
     if (items === undefined || items.length === 0) continue;
@@ -281,7 +668,6 @@ export function BotBriefView({
   todos.sort((left, right) => Date.parse(right.item.updatedAt) - Date.parse(left.item.updatedAt));
 
   const runningCount = activeThreadRows.filter((row) => row.status === "running").length;
-  const showEnvironmentMeta = botData.targets.length > 1;
   const machineKindByEnvId = new Map(
     botData.targets.map((target) => [target.environmentId, target.machineKind]),
   );
@@ -364,7 +750,39 @@ export function BotBriefView({
     onOpenRouter(environmentId);
   };
 
-  const firstPending = filteredNeedsYou[0];
+  const openThreadRow = (row: BotSupervisedThreadRow) => {
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(row.environmentId, row.threadId)),
+    });
+  };
+
+  const openDeliveryEntry = (entry: ScopedWorkItemEntry) => {
+    void navigate({
+      to: "/bot",
+      search: {
+        env: entry.environmentId,
+        view: "ledger",
+        workItemId: entry.item.id,
+      },
+    });
+  };
+
+  const toggleUpdatesExpanded = (groupKey: string) => {
+    setExpandedUpdateGroups((current) => {
+      const next = new Set(current);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
+
+  const soloEnvironment = (environmentId: EnvironmentId) => {
+    setFilterEnvironmentId(environmentId);
+    setHandoffEnvironmentId(environmentId);
+  };
+
+  const firstPending = pendingEntries[0]?.scopedItem;
   const switcherItems: BotEnvironmentSwitcherItem[] =
     botData.targets.length > 1
       ? botData.targets.map((target) => {
@@ -387,6 +805,84 @@ export function BotBriefView({
           };
         })
       : [];
+
+  const machineSections = isGroupedMultiMachine
+    ? filteredTargets
+        .map((target) => {
+          const envNeedsYou = filteredNeedsYou.filter(
+            (entry) => entry.environmentId === target.environmentId,
+          );
+          const envReceipts = filteredReceipts.filter(
+            (receipt) => receipt.environmentId === target.environmentId,
+          );
+          const envDecisionEntries = indexDecisionStreamEntries(
+            buildDecisionStreamEntries(envNeedsYou, envReceipts, actions.receiptsByKey),
+          );
+          const envUpdates = filteredUpdates.filter(
+            (entry) => entry.environmentId === target.environmentId,
+          );
+          const envThreads = activeThreadRows.filter(
+            (row) => row.environmentId === target.environmentId,
+          );
+          const envDeliveries = deliveries.filter(
+            (entry) => entry.environmentId === target.environmentId,
+          );
+          const envTodos = todos.filter((entry) => entry.environmentId === target.environmentId);
+          const envSummary = botData.aggregated.byEnvironment.get(target.environmentId);
+          const rawLatestMessage = target.overview?.latestRouterMessage;
+          const latestMessage =
+            rawLatestMessage !== undefined && formatBotBriefPlainText(rawLatestMessage.text) !== ""
+              ? rawLatestMessage
+              : undefined;
+          const hasRecentLatestMessage = isBotLatestMessageRecent(latestMessage, nowMs);
+          const envRunningCount = envThreads.filter((row) => row.status === "running").length;
+          const hasDanger =
+            envSummary?.hasDanger === true || envThreads.some((row) => row.status === "failed");
+          const hasContent =
+            envDecisionEntries.indexedEntries.length > 0 ||
+            hasRecentLatestMessage ||
+            envUpdates.length > 0 ||
+            envThreads.length > 0 ||
+            envDeliveries.length > 0 ||
+            envTodos.length > 0 ||
+            target.loading;
+          const urgency = hasDanger
+            ? 0
+            : envDecisionEntries.pendingCount > 0
+              ? 1
+              : envUpdates.length > 0 || envRunningCount > 0
+                ? 2
+                : hasContent
+                  ? 3
+                  : 4;
+          return {
+            target,
+            envDecisionEntries,
+            envUpdates,
+            envThreads,
+            envDeliveries,
+            envTodos,
+            latestMessage,
+            envRunningCount,
+            hasDanger,
+            hasContent,
+            urgency,
+          };
+        })
+        .toSorted((left, right) => left.urgency - right.urgency)
+    : [];
+
+  const activeMachineSections = machineSections.filter((section) => section.hasContent);
+  const quietMachineSections = machineSections.filter((section) => !section.hasContent);
+
+  const rawSingleTargetLatestMessage = !isGroupedMultiMachine
+    ? filteredTargets[0]?.overview?.latestRouterMessage
+    : undefined;
+  const singleTargetLatestMessage =
+    rawSingleTargetLatestMessage !== undefined &&
+    formatBotBriefPlainText(rawSingleTargetLatestMessage.text) !== ""
+      ? rawSingleTargetLatestMessage
+      : undefined;
 
   return (
     <div data-bot-brief-view className="flex h-full min-h-0 flex-col bg-background">
@@ -428,8 +924,8 @@ export function BotBriefView({
           <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
             {dispatchTarget !== null ? (
               <BotRouterOverflowMenu
+                environmentId={dispatchTarget.environmentId}
                 triggerVariant="brief"
-                onOpenMemory={() => setMemoryEnvironmentId(dispatchTarget.environmentId)}
                 onOpenLedger={() => onOpenLedger(dispatchTarget.environmentId)}
                 onOpenWatchdog={() => onOpenWatchdog(dispatchTarget.environmentId)}
               />
@@ -439,7 +935,7 @@ export function BotBriefView({
       </header>
 
       <ScrollArea className="min-h-0 flex-1">
-        <main className="mx-auto flex w-full max-w-[680px] flex-col gap-10 px-6 py-8 sm:px-8 sm:py-10">
+        <main className="mx-auto flex w-full max-w-[680px] flex-col gap-9 px-6 py-8 sm:px-8 sm:py-10">
           <section
             aria-label={gt`Daily brief overview`}
             className="flex items-start justify-between gap-6"
@@ -474,457 +970,454 @@ export function BotBriefView({
             </div>
           </section>
 
-          <section
-            aria-labelledby="bot-brief-decisions-heading"
-            className="flex flex-col gap-3 border-t border-border/60 pt-7"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="font-mono text-xs tabular-nums text-muted-foreground">01</span>
-                <h2
-                  id="bot-brief-decisions-heading"
-                  className="text-sm font-semibold text-foreground"
-                >
-                  {gt`Needs your call now`}
-                </h2>
-                {pendingCount > 0 ? (
-                  <Badge variant="warning" size="sm">
-                    {pendingCount}
-                  </Badge>
-                ) : null}
-              </div>
+          {isGroupedMultiMachine ? (
+            <div data-bot-brief-grouped-machines="" className="flex flex-col gap-8 pb-4">
               {firstPending !== undefined && pendingCount > 1 ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => onOpenReview(firstPending.environmentId, firstPending.item.id)}
-                >
-                  {gt`Focus review`}
-                  <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
-                </Button>
+                <div className="flex items-center justify-end border-t border-border/60 pt-4 -mb-4">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => onOpenReview(firstPending.environmentId, firstPending.item.id)}
+                  >
+                    {gt`Focus review`}
+                    <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                  </Button>
+                </div>
               ) : null}
-            </div>
-
-            {indexedDecisionEntries.length === 0 &&
-            filteredTargets.some((target) => target.loading) ? (
-              <p className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-                <Spinner size="xs" />
-                <span>{gt`Loading decisions…`}</span>
-              </p>
-            ) : indexedDecisionEntries.length === 0 ? (
-              <p className="py-2 text-sm text-muted-foreground">
-                {gt`All caught up: no approvals, questions, or blockers waiting right now.`}
-              </p>
-            ) : (
-              <div className="flex flex-col">
-                {indexedDecisionEntries.map(({ entry, displayIndex }) => {
-                  if (entry.kind === "settled") {
-                    return (
-                      <BotSettledReceiptRow
-                        key={entry.key}
-                        receipt={entry.receipt}
-                        showEnvironment={showEnvironmentMeta}
-                        environmentMachineKind={machineKindByEnvId.get(entry.receipt.environmentId)}
-                        density="editorial"
-                        onOpenThread={
-                          entry.receipt.targetThreadId !== null
-                            ? () =>
-                                actions.openThread(
-                                  entry.receipt.environmentId,
-                                  entry.receipt.targetThreadId!,
-                                )
-                            : undefined
-                        }
-                      />
-                    );
-                  }
-                  const meta = resolveBotInboxItemMetadata({
-                    environmentId: entry.scopedItem.environmentId,
-                    targetThreadId: entry.scopedItem.item.targetThreadId,
-                    deliveryProjectId: entry.scopedItem.item.delivery?.projectId,
-                    item: entry.scopedItem.item,
-                    visibleThreads,
-                    projects,
-                  });
-                  return (
-                    <BotDecisionItem
-                      key={entry.key}
-                      scopedItem={entry.scopedItem}
-                      index={displayIndex}
-                      actions={actions}
-                      existingLaneKeys={existingLaneKeys}
-                      projectTitle={meta.projectTitle}
-                      pullRequestRef={meta.pullRequestRef}
-                      pullRequestUrl={meta.pullRequestUrl}
-                      showEnvironment={showEnvironmentMeta}
-                      environmentMachineKind={machineKindByEnvId.get(
-                        entry.scopedItem.environmentId,
-                      )}
-                      density="editorial"
-                      inlineReceipt={entry.receipt}
-                    />
+              {activeMachineSections.map((section) => {
+                const { target } = section;
+                const dotClass = section.hasDanger
+                  ? "bg-destructive"
+                  : section.envDecisionEntries.pendingCount > 0
+                    ? "bg-warning"
+                    : section.envRunningCount > 0
+                      ? "bg-info"
+                      : "bg-muted-foreground/45";
+                const metaParts: string[] = [];
+                if (section.envDecisionEntries.pendingCount > 0) {
+                  metaParts.push(
+                    gt`${plural(
+                      { count: section.envDecisionEntries.pendingCount },
+                      {
+                        one: part`${{ count: section.envDecisionEntries.pendingCount }} pending`,
+                        other: part`${{ count: section.envDecisionEntries.pendingCount }} pending`,
+                      },
+                    )}`,
                   );
-                })}
-              </div>
-            )}
-
-            {filteredUpdates.length > 0 ? (
-              <div className="pt-2">
-                <button
-                  type="button"
-                  aria-expanded={updatesOpen}
-                  onClick={() => setUpdatesOpen((value) => !value)}
-                  className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  <ChevronDownIcon
-                    aria-hidden
-                    strokeWidth={1.5}
-                    className={cn("size-3.5 transition-transform", !updatesOpen && "-rotate-90")}
-                  />
-                  <span>{gt`Recent updates (${{ count: filteredUpdates.length }})`}</span>
-                </button>
-                {updatesOpen ? (
-                  <ul className="m-0 mt-2 flex list-none flex-col divide-y divide-border/45 p-0">
-                    {filteredUpdates.map((scopedGroup) => {
-                      const busy = actions.busyGroupKeys.has(scopedGroup.key);
-                      const canDismiss = actions.permissionsFor(
-                        scopedGroup.environmentId,
-                      ).canDismiss;
-                      const first = scopedGroup.group.items[0];
-                      const summary = first === undefined ? "" : formatBotInboxSummary(first, m);
-                      return (
-                        <li
-                          key={scopedGroup.key}
-                          className="flex items-start justify-between gap-3 py-2.5"
+                }
+                if (section.envUpdates.length > 0) {
+                  metaParts.push(
+                    gt`${plural(
+                      { count: section.envUpdates.length },
+                      {
+                        one: part`${{ count: section.envUpdates.length }} update`,
+                        other: part`${{ count: section.envUpdates.length }} updates`,
+                      },
+                    )}`,
+                  );
+                }
+                if (section.envRunningCount > 0) {
+                  metaParts.push(
+                    gt`${plural(
+                      { count: section.envRunningCount },
+                      {
+                        one: part`${{ count: section.envRunningCount }} running`,
+                        other: part`${{ count: section.envRunningCount }} running`,
+                      },
+                    )}`,
+                  );
+                }
+                return (
+                  <section
+                    key={target.environmentId}
+                    data-bot-brief-machine-section={target.environmentId}
+                    aria-label={target.label}
+                    className="flex flex-col gap-5 border-t border-border/60 pt-6"
+                  >
+                    <header className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          aria-hidden
+                          className={cn("size-2 shrink-0 rounded-full", dotClass)}
+                        />
+                        <EnvironmentMachineIcon
+                          aria-hidden
+                          kind={target.machineKind}
+                          strokeWidth={1.5}
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        <h2
+                          data-privacy="project"
+                          className="truncate text-sm font-semibold text-foreground"
                         >
-                          <button
-                            type="button"
-                            disabled={scopedGroup.group.targetThreadId === null}
-                            onClick={() => {
-                              if (scopedGroup.group.targetThreadId !== null) {
-                                actions.openThread(
-                                  scopedGroup.environmentId,
-                                  scopedGroup.group.targetThreadId,
-                                );
-                              }
-                            }}
-                            className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left disabled:cursor-default"
+                          {target.label}
+                        </h2>
+                        {metaParts.length > 0 ? (
+                          <span className="truncate text-xs tabular-nums text-muted-foreground">
+                            {metaParts.join(" · ")}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => soloEnvironment(target.environmentId)}
+                        >
+                          {gt({ context: "filter bot brief to one machine" })`Only`}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => onOpenRouter(target.environmentId)}
+                        >
+                          <MessageSquareIcon aria-hidden strokeWidth={1.5} />
+                          {gt`Chat`}
+                        </Button>
+                      </div>
+                    </header>
+
+                    {section.latestMessage !== undefined ? (
+                      <BriefLatestMessageCard
+                        botName={target.botName}
+                        message={section.latestMessage}
+                        onOpenChat={() => onOpenRouter(target.environmentId)}
+                      />
+                    ) : null}
+
+                    {section.envDecisionEntries.indexedEntries.length > 0 ? (
+                      <div className="flex flex-col">
+                        {section.envDecisionEntries.indexedEntries.map(
+                          ({ entry, displayIndex }) => {
+                            if (entry.kind === "settled") {
+                              return (
+                                <BotSettledReceiptRow
+                                  key={entry.key}
+                                  receipt={entry.receipt}
+                                  showEnvironment={false}
+                                  environmentMachineKind={target.machineKind}
+                                  density="editorial"
+                                  onOpenThread={
+                                    entry.receipt.targetThreadId !== null
+                                      ? () =>
+                                          actions.openThread(
+                                            entry.receipt.environmentId,
+                                            entry.receipt.targetThreadId!,
+                                          )
+                                      : undefined
+                                  }
+                                />
+                              );
+                            }
+                            const meta = resolveBotInboxItemMetadata({
+                              environmentId: entry.scopedItem.environmentId,
+                              targetThreadId: entry.scopedItem.item.targetThreadId,
+                              deliveryProjectId: entry.scopedItem.item.delivery?.projectId,
+                              item: entry.scopedItem.item,
+                              visibleThreads,
+                              projects,
+                            });
+                            return (
+                              <BotDecisionItem
+                                key={entry.key}
+                                scopedItem={entry.scopedItem}
+                                index={displayIndex}
+                                actions={actions}
+                                existingLaneKeys={existingLaneKeys}
+                                projectTitle={meta.projectTitle}
+                                pullRequestRef={meta.pullRequestRef}
+                                pullRequestUrl={meta.pullRequestUrl}
+                                showEnvironment={false}
+                                environmentMachineKind={target.machineKind}
+                                density="editorial"
+                                inlineReceipt={entry.receipt}
+                              />
+                            );
+                          },
+                        )}
+                      </div>
+                    ) : section.target.loading ? (
+                      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                        <Spinner size="xs" />
+                        <span>{gt`Loading decisions…`}</span>
+                      </p>
+                    ) : null}
+
+                    {section.envUpdates.length > 0 ? (
+                      <div className="flex flex-col gap-1">
+                        <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                          {gt`Key updates`}
+                        </h3>
+                        <BriefUpdatesList
+                          updates={section.envUpdates}
+                          actions={actions}
+                          expanded={expandedUpdateGroups.has(target.environmentId)}
+                          onToggleExpanded={() => toggleUpdatesExpanded(target.environmentId)}
+                        />
+                      </div>
+                    ) : null}
+
+                    {section.envThreads.length > 0 ||
+                    section.envDeliveries.length > 0 ||
+                    section.envTodos.length > 0 ? (
+                      <BriefProgressContent
+                        activeThreadRows={section.envThreads}
+                        deliveries={section.envDeliveries}
+                        todos={section.envTodos}
+                        onOpenThread={openThreadRow}
+                        onOpenLane={onOpenLane}
+                        onOpenDelivery={openDeliveryEntry}
+                        onHandOffTodo={handOffTodo}
+                      />
+                    ) : null}
+                  </section>
+                );
+              })}
+
+              {quietMachineSections.length > 0 ? (
+                <section
+                  aria-label={gt`Quiet machines`}
+                  className="flex flex-col gap-2 border-t border-border/60 pt-6"
+                >
+                  <h2 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                    {gt`Standing by`}
+                  </h2>
+                  <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
+                    {quietMachineSections.map(({ target }) => (
+                      <li
+                        key={target.environmentId}
+                        data-bot-brief-machine-section={target.environmentId}
+                        className="flex items-center justify-between gap-3 py-2.5"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            aria-hidden
+                            className="size-1.5 shrink-0 rounded-full bg-muted-foreground/35"
+                          />
+                          <EnvironmentMachineIcon
+                            aria-hidden
+                            kind={target.machineKind}
+                            strokeWidth={1.5}
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                          <span
+                            data-privacy="project"
+                            className="truncate text-sm font-medium text-foreground"
                           >
-                            <span className="flex items-center gap-2">
-                              <span
-                                data-privacy="title"
-                                className="truncate text-xs font-medium text-foreground"
-                              >
-                                {scopedGroup.group.targetTitle}
-                              </span>
-                              {showEnvironmentMeta ? (
-                                <BotEnvironmentTag
-                                  label={scopedGroup.environmentLabel}
-                                  machineKind={machineKindByEnvId.get(scopedGroup.environmentId)}
-                                  size="xs"
-                                />
-                              ) : null}
-                            </span>
-                            {summary.trim() !== "" ? (
-                              <span
-                                data-privacy="message"
-                                className="truncate text-xs text-muted-foreground"
-                              >
-                                {summary}
-                              </span>
-                            ) : null}
-                          </button>
-                          {canDismiss ? (
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              disabled={busy}
-                              aria-label={gt`Dismiss update`}
-                              onClick={() => void actions.dismissGroup(scopedGroup)}
-                            >
-                              {busy ? (
-                                <Spinner size="xs" />
-                              ) : (
-                                <XIcon aria-hidden strokeWidth={1.5} className="size-3" />
-                              )}
-                            </Button>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
-
-          <section
-            aria-labelledby="bot-brief-progress-heading"
-            className="flex flex-col gap-5 border-t border-border/60 pt-7"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="font-mono text-xs tabular-nums text-muted-foreground">02</span>
-                <h2
-                  id="bot-brief-progress-heading"
-                  className="text-sm font-semibold text-foreground"
-                >
-                  {gt`Background progress`}
-                </h2>
-              </div>
-              {dispatchTarget !== null ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => onOpenLedger(dispatchTarget.environmentId)}
-                >
-                  {gt`Delivery ledger`}
-                  <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
-                </Button>
-              ) : null}
-            </div>
-
-            {activeThreadRows.length === 0 && deliveries.length === 0 && todos.length === 0 ? (
-              <p className="py-1 text-sm text-muted-foreground">
-                {gt`No supervised threads, active deliveries, or queued todos right now.`}
-              </p>
-            ) : (
-              <div className="flex flex-col gap-6">
-                {activeThreadRows.length > 0 ? (
-                  <div className="flex flex-col gap-1.5">
-                    <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                      {gt`Supervised threads`}
-                    </h3>
-                    <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
-                      {activeThreadRows.map((row) => {
-                        const statusLabel = formatBotSupervisedThreadStatusLabel(row.status, gt);
-                        const timeLabel = formatRelativeTimeLabel(row.updatedAt, undefined, m);
-                        return (
-                          <li key={row.key} className="flex items-center gap-3 py-3">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void navigate({
-                                  to: "/$environmentId/$threadId",
-                                  params: buildThreadRouteParams(
-                                    scopeThreadRef(row.environmentId, row.threadId),
-                                  ),
-                                })
-                              }
-                              className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                            >
-                              <div className="flex items-center gap-2">
-                                <span
-                                  aria-hidden
-                                  className={cn(
-                                    "size-1.5 shrink-0 rounded-full",
-                                    BOT_ACTIVE_ROW_DOT_CLASS[row.status],
-                                  )}
-                                />
-                                <span
-                                  data-privacy="title"
-                                  className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
-                                >
-                                  {row.title}
-                                </span>
-                                <span className="shrink-0 text-xs text-muted-foreground">
-                                  {statusLabel}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 ps-3.5 text-xs text-muted-foreground">
-                                {showEnvironmentMeta ? (
-                                  <BotEnvironmentTag
-                                    label={row.environmentLabel}
-                                    machineKind={row.environmentMachineKind}
-                                    size="xs"
-                                  />
-                                ) : null}
-                                {row.projectTitle !== null ? (
-                                  <span data-privacy="project" className="truncate">
-                                    {row.projectTitle}
-                                  </span>
-                                ) : null}
-                                {row.branch !== null ? (
-                                  <span className="inline-flex items-center gap-1 font-mono text-2xs">
-                                    <GitBranchIcon
-                                      aria-hidden
-                                      strokeWidth={1.5}
-                                      className="size-3 shrink-0"
-                                    />
-                                    <span
-                                      data-privacy={
-                                        isSensitiveBranchName(row.branch) ? "title" : undefined
-                                      }
-                                      className="max-w-44 truncate"
-                                    >
-                                      {row.branch}
-                                    </span>
-                                  </span>
-                                ) : null}
-                                {row.pullRequests.slice(0, 2).map((pr) => (
-                                  <Badge
-                                    key={pr.url}
-                                    variant={
-                                      pr.snapshot?.state === "merged" ? "success" : "secondary"
-                                    }
-                                    size="sm"
-                                    data-privacy="title"
-                                  >
-                                    {formatPullRequestPill(pr, m)}
-                                  </Badge>
-                                ))}
-                                {timeLabel !== "" ? (
-                                  <span className="ml-auto shrink-0 text-2xs tabular-nums">
-                                    {timeLabel}
-                                  </span>
-                                ) : null}
-                              </div>
-                            </button>
-                            {row.laneExists && row.laneThreadId !== null ? (
-                              <Button
-                                size="xs"
-                                variant="ghost"
-                                onClick={() => onOpenLane(row.environmentId, row.laneThreadId!)}
-                              >
-                                {gt`Supervision`}
-                              </Button>
-                            ) : null}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ) : null}
-
-                {deliveries.length > 0 ? (
-                  <div className="flex flex-col gap-1.5">
-                    <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                      {gt`Pull request deliveries`}
-                    </h3>
-                    <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
-                      {deliveries.slice(0, MAX_VISIBLE_DELIVERIES).map((entry) => {
-                        const summary = entry.item.deliverySummary;
-                        const issue = entry.item.issue;
-                        const trackerLabel =
-                          issue?.provider === "meituan"
-                            ? "ONES"
-                            : issue?.provider === "github"
-                              ? "GitHub"
-                              : null;
-                        return (
-                          <li key={entry.key} className="py-2.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void navigate({
-                                  to: "/bot",
-                                  search: {
-                                    env: entry.environmentId,
-                                    view: "ledger",
-                                    workItemId: entry.item.id,
-                                  },
-                                })
-                              }
-                              className="flex w-full cursor-pointer items-center justify-between gap-3 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                            >
-                              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                <span
-                                  data-privacy="title"
-                                  className="truncate text-sm font-medium text-foreground"
-                                >
-                                  {entry.item.title}
-                                </span>
-                                <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                                  {showEnvironmentMeta ? (
-                                    <BotEnvironmentTag
-                                      label={entry.environmentLabel}
-                                      machineKind={machineKindByEnvId.get(entry.environmentId)}
-                                      size="xs"
-                                    />
-                                  ) : null}
-                                  {trackerLabel !== null && issue !== undefined ? (
-                                    <span data-privacy="title" className="font-mono text-2xs">
-                                      {trackerLabel} #{issue.id}
-                                    </span>
-                                  ) : null}
-                                  {summary !== undefined ? (
-                                    <span className="tabular-nums">
-                                      {gt`PR ${{ merged: summary.mergedPullRequests }}/${{ required: summary.requiredPullRequests }}`}
-                                    </span>
-                                  ) : null}
-                                </span>
-                              </div>
-                              <ChevronRightIcon
-                                aria-hidden
-                                strokeWidth={1.5}
-                                className="size-4 shrink-0 text-muted-foreground"
-                              />
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ) : null}
-
-                {todos.length > 0 ? (
-                  <div className="flex flex-col gap-1.5">
-                    <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                      {gt`Ready to hand off`}
-                    </h3>
-                    <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
-                      {todos.slice(0, MAX_VISIBLE_TODOS).map((entry) => (
-                        <li
-                          key={entry.key}
-                          className="flex items-center justify-between gap-3 py-2.5"
-                        >
-                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span
-                              data-privacy="title"
-                              className="truncate text-sm font-medium text-foreground"
-                            >
-                              {entry.item.title}
-                            </span>
-                            {showEnvironmentMeta ? (
-                              <BotEnvironmentTag
-                                label={entry.environmentLabel}
-                                machineKind={machineKindByEnvId.get(entry.environmentId)}
-                                size="xs"
-                              />
-                            ) : null}
-                          </div>
+                            {target.label}
+                          </span>
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {gt`Nothing waiting`}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1">
                           <Button
                             size="xs"
-                            variant="outline"
-                            onClick={() => handOffTodo(entry.environmentId, entry.item)}
+                            variant="ghost"
+                            onClick={() => soloEnvironment(target.environmentId)}
                           >
-                            {gt`Hand off`}
-                            <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                            {gt({ context: "filter bot brief to one machine" })`Only`}
                           </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </section>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => onOpenRouter(target.environmentId)}
+                          >
+                            {gt`Chat`}
+                          </Button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-9 pb-4">
+              {singleTargetLatestMessage !== undefined && dispatchTarget !== null ? (
+                <BriefLatestMessageCard
+                  botName={dispatchTarget.botName}
+                  message={singleTargetLatestMessage}
+                  onOpenChat={() => onOpenRouter(dispatchTarget.environmentId)}
+                />
+              ) : null}
 
-          {filteredTargets.length > 0 ? (
-            <BriefBrainSection
-              targets={filteredTargets}
-              showEnvironmentLabel={showEnvironmentMeta}
-              onOpenMemory={(envId) => setMemoryEnvironmentId(envId)}
-              onOpenWatchdog={(envId) => onOpenWatchdog(envId)}
-            />
-          ) : null}
+              <section
+                aria-labelledby="bot-brief-decisions-heading"
+                className="flex flex-col gap-3 border-t border-border/60 pt-7"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-xs tabular-nums text-muted-foreground">01</span>
+                    <h2
+                      id="bot-brief-decisions-heading"
+                      className="text-sm font-semibold text-foreground"
+                    >
+                      {gt`Needs your call now`}
+                    </h2>
+                    {pendingCount > 0 ? (
+                      <Badge variant="warning" size="sm">
+                        {pendingCount}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {firstPending !== undefined && pendingCount > 1 ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => onOpenReview(firstPending.environmentId, firstPending.item.id)}
+                    >
+                      {gt`Focus review`}
+                      <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                    </Button>
+                  ) : null}
+                </div>
+
+                {indexedDecisionEntries.length === 0 &&
+                filteredTargets.some((target) => target.loading) ? (
+                  <p className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
+                    <Spinner size="xs" />
+                    <span>{gt`Loading decisions…`}</span>
+                  </p>
+                ) : indexedDecisionEntries.length === 0 ? (
+                  <p className="py-2 text-sm text-muted-foreground">
+                    {gt`All caught up: no approvals, questions, or blockers waiting right now.`}
+                  </p>
+                ) : (
+                  <div className="flex flex-col">
+                    {indexedDecisionEntries.map(({ entry, displayIndex }) => {
+                      if (entry.kind === "settled") {
+                        return (
+                          <BotSettledReceiptRow
+                            key={entry.key}
+                            receipt={entry.receipt}
+                            showEnvironment={false}
+                            environmentMachineKind={machineKindByEnvId.get(
+                              entry.receipt.environmentId,
+                            )}
+                            density="editorial"
+                            onOpenThread={
+                              entry.receipt.targetThreadId !== null
+                                ? () =>
+                                    actions.openThread(
+                                      entry.receipt.environmentId,
+                                      entry.receipt.targetThreadId!,
+                                    )
+                                : undefined
+                            }
+                          />
+                        );
+                      }
+                      const meta = resolveBotInboxItemMetadata({
+                        environmentId: entry.scopedItem.environmentId,
+                        targetThreadId: entry.scopedItem.item.targetThreadId,
+                        deliveryProjectId: entry.scopedItem.item.delivery?.projectId,
+                        item: entry.scopedItem.item,
+                        visibleThreads,
+                        projects,
+                      });
+                      return (
+                        <BotDecisionItem
+                          key={entry.key}
+                          scopedItem={entry.scopedItem}
+                          index={displayIndex}
+                          actions={actions}
+                          existingLaneKeys={existingLaneKeys}
+                          projectTitle={meta.projectTitle}
+                          pullRequestRef={meta.pullRequestRef}
+                          pullRequestUrl={meta.pullRequestUrl}
+                          showEnvironment={false}
+                          environmentMachineKind={machineKindByEnvId.get(
+                            entry.scopedItem.environmentId,
+                          )}
+                          density="editorial"
+                          inlineReceipt={entry.receipt}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {filteredUpdates.length > 0 ? (
+                <section
+                  aria-labelledby="bot-brief-updates-heading"
+                  className="flex flex-col gap-2 border-t border-border/60 pt-7"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-xs tabular-nums text-muted-foreground">02</span>
+                    <h2
+                      id="bot-brief-updates-heading"
+                      className="text-sm font-semibold text-foreground"
+                    >
+                      {gt`Key updates`}
+                    </h2>
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {filteredUpdates.length}
+                    </span>
+                  </div>
+                  <BriefUpdatesList
+                    updates={filteredUpdates}
+                    actions={actions}
+                    expanded={expandedUpdateGroups.has("__single__")}
+                    onToggleExpanded={() => toggleUpdatesExpanded("__single__")}
+                  />
+                </section>
+              ) : null}
+
+              <section
+                aria-labelledby="bot-brief-progress-heading"
+                className="flex flex-col gap-5 border-t border-border/60 pt-7"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                      {filteredUpdates.length > 0 ? "03" : "02"}
+                    </span>
+                    <h2
+                      id="bot-brief-progress-heading"
+                      className="text-sm font-semibold text-foreground"
+                    >
+                      {gt`Background progress`}
+                    </h2>
+                  </div>
+                  {dispatchTarget !== null ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => onOpenLedger(dispatchTarget.environmentId)}
+                    >
+                      {gt`Delivery ledger`}
+                      <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                    </Button>
+                  ) : null}
+                </div>
+
+                {activeThreadRows.length === 0 && deliveries.length === 0 && todos.length === 0 ? (
+                  <p className="py-1 text-sm text-muted-foreground">
+                    {gt`No supervised threads, active deliveries, or queued todos right now.`}
+                  </p>
+                ) : (
+                  <BriefProgressContent
+                    activeThreadRows={activeThreadRows}
+                    deliveries={deliveries}
+                    todos={todos}
+                    onOpenThread={openThreadRow}
+                    onOpenLane={onOpenLane}
+                    onOpenDelivery={openDeliveryEntry}
+                    onHandOffTodo={handOffTodo}
+                  />
+                )}
+              </section>
+            </div>
+          )}
         </main>
       </ScrollArea>
 
       {dispatchTarget !== null ? (
         <footer className="shrink-0 border-t border-border/60 bg-background px-4 py-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[680px] items-center gap-2">
-            {botData.targets.length > 1 ? (
+            {isGroupedMultiMachine ? (
               <Menu>
                 <MenuTrigger render={<Button size="xs" variant="outline" />}>
                   <EnvironmentMachineIcon
@@ -1012,240 +1505,6 @@ export function BotBriefView({
           </div>
         </footer>
       ) : null}
-
-      {memoryEnvironmentId !== null ? (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setMemoryEnvironmentId(null);
-          }}
-        >
-          <DialogPopup>
-            <DialogTitle className="sr-only">{gt`Memory & instructions`}</DialogTitle>
-            <DialogPanel>
-              <BotMemoryInstructionsPanel environmentId={memoryEnvironmentId} />
-            </DialogPanel>
-          </DialogPopup>
-        </Dialog>
-      ) : null}
-    </div>
-  );
-}
-
-function BriefBrainSection({
-  targets,
-  showEnvironmentLabel,
-  onOpenMemory,
-  onOpenWatchdog,
-}: {
-  readonly targets: readonly BotEnvironmentOverviewEntry[];
-  readonly showEnvironmentLabel: boolean;
-  readonly onOpenMemory: (environmentId: EnvironmentId) => void;
-  readonly onOpenWatchdog: (environmentId: EnvironmentId) => void;
-}) {
-  const gt = useGT();
-  const isMultiMachine = targets.length > 1;
-  return (
-    <section
-      aria-labelledby="bot-brief-brain-heading"
-      className="flex flex-col gap-5 border-t border-border/60 pt-7 pb-4"
-    >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="font-mono text-xs tabular-nums text-muted-foreground">03</span>
-          <h2 id="bot-brief-brain-heading" className="text-sm font-semibold text-foreground">
-            {gt`Brain & autonomy boundaries`}
-          </h2>
-        </div>
-        {isMultiMachine ? (
-          <span className="text-xs text-muted-foreground">
-            {gt`${plural(
-              { count: targets.length },
-              {
-                one: part`${{ count: targets.length }} machine`,
-                other: part`${{ count: targets.length }} machines`,
-              },
-            )}`}
-          </span>
-        ) : showEnvironmentLabel && targets[0] !== undefined ? (
-          <BotEnvironmentTag
-            label={targets[0].label}
-            machineKind={targets[0].machineKind}
-            size="xs"
-          />
-        ) : null}
-      </div>
-
-      <div className="flex flex-col gap-6">
-        {targets.map((target) => (
-          <BriefBrainMachinePanel
-            key={target.environmentId}
-            target={target}
-            showMachineHeader={isMultiMachine}
-            onOpenMemory={() => onOpenMemory(target.environmentId)}
-            onOpenWatchdog={() => onOpenWatchdog(target.environmentId)}
-          />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function BriefBrainMachinePanel({
-  target,
-  showMachineHeader,
-  onOpenMemory,
-  onOpenWatchdog,
-}: {
-  readonly target: BotEnvironmentOverviewEntry;
-  readonly showMachineHeader: boolean;
-  readonly onOpenMemory: () => void;
-  readonly onOpenWatchdog: () => void;
-}) {
-  const gt = useGT();
-  const t = useUiTranslation();
-  const navigate = useNavigate();
-
-  const brain = useBotBrainMachineState(target, MAX_MEMORY_PREVIEW);
-  const canReadWechat = useAtomValue(
-    serverEnvironment.mutateWechat.permissionAtom(target.environmentId),
-  );
-  const wechatQuery = useEnvironmentQuery(
-    canReadWechat
-      ? serverEnvironment.wechat({ environmentId: target.environmentId, input: {} })
-      : null,
-  );
-
-  const wechatState = wechatQuery.data;
-  const wechatLabel = wechatState
-    ? t(wechatStatusMessages[wechatState.status])
-    : canReadWechat && wechatQuery.isPending
-      ? gt`Checking…`
-      : gt`Manage`;
-
-  return (
-    <div
-      className={cn(
-        "flex flex-col",
-        showMachineHeader && "rounded-xl border border-border/60 bg-muted/15 px-4 py-1",
-      )}
-    >
-      {showMachineHeader ? (
-        <div className="flex items-center justify-between gap-2 border-b border-border/50 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <BotPetIcon
-              petStyle={target.effectivePetStyle}
-              environmentId={target.environmentId}
-              iconClassName="size-4"
-            />
-            <BotEnvironmentTag label={target.label} machineKind={target.machineKind} size="xs" />
-          </div>
-          <span className="truncate text-2xs text-muted-foreground">{target.botName}</span>
-        </div>
-      ) : null}
-
-      <div className="flex flex-col divide-y divide-border/50">
-        <BotAutonomyBoundaryRows
-          target={target}
-          canUpdateSettings={brain.canUpdateSettings}
-          saving={brain.saving}
-          onPatch={brain.patchSetting}
-          density="editorial"
-        />
-
-        <div className="flex flex-col gap-2.5 py-3">
-          <div className="flex items-center justify-between gap-3">
-            <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-              <BookOpenIcon
-                aria-hidden
-                strokeWidth={1.5}
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-              {gt`MEMORY.md`}
-            </span>
-            <Button size="xs" variant="ghost" onClick={onOpenMemory}>
-              {gt`View & edit`}
-              <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
-            </Button>
-          </div>
-          <BotMemoryPreviewList
-            loading={brain.memoryLoading}
-            entries={brain.previewEntries}
-            density="editorial"
-          />
-        </div>
-
-        <button
-          type="button"
-          onClick={() => void navigate({ to: "/settings/scheduled-tasks" })}
-          className="flex w-full cursor-pointer items-center justify-between gap-3 py-3 text-left transition-colors hover:text-foreground outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <CalendarClockIcon
-              aria-hidden
-              strokeWidth={1.5}
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            {gt`Scheduled tasks`}
-          </span>
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="tabular-nums">
-              {brain.enabledTasksCount > 0
-                ? gt`${plural(
-                    { count: brain.enabledTasksCount },
-                    {
-                      one: part`${{ count: brain.enabledTasksCount }} active`,
-                      other: part`${{ count: brain.enabledTasksCount }} active`,
-                    },
-                  )}`
-                : gt`None active`}
-            </span>
-            <ChevronRightIcon aria-hidden strokeWidth={1.5} className="size-4" />
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => void navigate({ to: "/settings/access" })}
-          className="flex w-full cursor-pointer items-center justify-between gap-3 py-3 text-left transition-colors hover:text-foreground outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <MessageCircleIcon
-              aria-hidden
-              strokeWidth={1.5}
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            {gt`WeChat & channels`}
-          </span>
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span>{wechatLabel}</span>
-            <ChevronRightIcon aria-hidden strokeWidth={1.5} className="size-4" />
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenWatchdog}
-          className="flex w-full cursor-pointer items-center justify-between gap-3 py-3 text-left transition-colors hover:text-foreground outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <ActivityIcon
-              aria-hidden
-              strokeWidth={1.5}
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            {gt`Watchdog diagnostics`}
-          </span>
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span>
-              {target.settings.botWatchdogSemanticInspection
-                ? gt`Semantic check on`
-                : gt`Basic check`}
-            </span>
-            <ChevronRightIcon aria-hidden strokeWidth={1.5} className="size-4" />
-          </span>
-        </button>
-      </div>
     </div>
   );
 }

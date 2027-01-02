@@ -73,6 +73,7 @@ import * as GitVcsDriver from "./GitVcsDriver.ts";
 import {
   isCommonDirSafeForLinkedWorktreeFastPath,
   resolveLinkedWorktreeFastPath,
+  resolveStandardWorktreeListFastPath,
 } from "./linkedWorktreeFastPath.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { decodeUtf16, utf16ReviewDiff } from "./utf16ReviewDiff.ts";
@@ -13946,59 +13947,77 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const listWorktreePaths: GitVcsDriver.GitVcsDriver["Service"]["listWorktreePaths"] = Effect.fn(
     "GitVcsDriver.listWorktreePaths",
   )(function* (cwd, options) {
-    const { stdout, stdoutTruncated } = yield* executeWorktreeList(
-      "GitVcsDriver.listWorktreePaths",
-      cwd,
-      [],
-      { maxOutputBytes: REF_SNAPSHOT_MAX_OUTPUT_BYTES, appendTruncationMarker: true },
+    const fastPath = yield* resolveStandardWorktreeListFastPath(cwd).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
     );
-    if (stdoutTruncated) return [];
-    const candidates = stdout.split("\0\0").flatMap((record, index) => {
-      const [header, ...fields] = record.split("\0");
-      if (
-        !header?.startsWith("worktree ") ||
-        fields.some(
-          (field) => field === "bare" || field === "prunable" || field.startsWith("prunable "),
-        )
-      ) {
-        return [];
-      }
-      const worktree = header.slice("worktree ".length);
-      return path.isAbsolute(worktree)
-        ? [{ worktree: path.normalize(worktree), main: index === 0 }]
-        : [];
-    });
+    let candidates: ReadonlyArray<{
+      readonly worktree: string;
+      readonly main: boolean;
+      readonly physical?: string;
+    }>;
+    if (fastPath !== null) {
+      candidates = fastPath.candidates;
+    } else {
+      const { stdout, stdoutTruncated } = yield* executeWorktreeList(
+        "GitVcsDriver.listWorktreePaths",
+        cwd,
+        [],
+        { maxOutputBytes: REF_SNAPSHOT_MAX_OUTPUT_BYTES, appendTruncationMarker: true },
+      );
+      if (stdoutTruncated) return [];
+      candidates = stdout.split("\0\0").flatMap((record, index) => {
+        const [header, ...fields] = record.split("\0");
+        if (
+          !header?.startsWith("worktree ") ||
+          fields.some(
+            (field) => field === "bare" || field === "prunable" || field.startsWith("prunable "),
+          )
+        ) {
+          return [];
+        }
+        const worktree = header.slice("worktree ".length);
+        return path.isAbsolute(worktree)
+          ? [{ worktree: path.normalize(worktree), main: index === 0 }]
+          : [];
+      });
+    }
     if (candidates.length === 0) return [];
     const matchPath = options?.matchPath;
     const matchedCandidates =
       matchPath === undefined
-        ? candidates.map((candidate) => ({
-            ...candidate,
-            physical: undefined as string | undefined,
-          }))
+        ? candidates
         : (yield* Effect.forEach(
             candidates,
             (candidate) =>
-              fileSystem.realPath(candidate.worktree).pipe(
+              (candidate.physical === undefined
+                ? fileSystem.realPath(candidate.worktree)
+                : Effect.succeed(candidate.physical)
+              ).pipe(
                 Effect.map((physical) => (matchPath(physical) ? { ...candidate, physical } : null)),
                 Effect.orElseSucceed(() => null),
               ),
             { concurrency: 8 },
           )).filter((candidate) => candidate !== null);
     if (matchedCandidates.length === 0) return [];
-    const commonDir = yield* readGitCommonDir(cwd);
+    const commonDir = fastPath !== null ? fastPath.commonDir : yield* readGitCommonDir(cwd);
     if (commonDir === null) return [];
-    const commonDirSafeForFastPath = matchedCandidates.some((candidate) => !candidate.main)
-      ? yield* isCommonDirSafeForLinkedWorktreeFastPath(commonDir).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        )
-      : false;
+    const commonDirSafeForFastPath =
+      fastPath !== null
+        ? true
+        : matchedCandidates.some((candidate) => !candidate.main)
+          ? yield* isCommonDirSafeForLinkedWorktreeFastPath(commonDir).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            )
+          : false;
+    const mainVerifiedByFastPath = fastPath !== null;
 
     const valid = yield* Effect.filter(
       matchedCandidates,
       ({ worktree, main, physical: resolvedPhysical }) =>
         Effect.gen(function* () {
+          if (main && mainVerifiedByFastPath) return true;
           // Locked registrations can outlive their checkouts, and Git can list a separate metadata
           // directory as the main worktree. Probe the current directory before granting access.
           const physical = resolvedPhysical ?? (yield* fileSystem.realPath(worktree));

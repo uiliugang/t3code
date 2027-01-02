@@ -357,5 +357,12 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),
+    // Hover-card timeline history: metadata only, short-TTL cached per thread.
+    threadRunTimeline: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:thread-run-timeline",
+      tag: ORCHESTRATION_V2_WS_METHODS.getThreadRunTimeline,
+      staleTimeMs: 30_000,
+      idleTtlMs: 60_000,
+    }),
   };
 }
