@@ -5131,6 +5131,7 @@ describe("phone alert hold", () => {
       Effect.gen(function* () {
         const sharedSecrets = yield* makeSharedSecrets();
         let run1At = yield* DateTime.now;
+        let run2At = run1At;
         let visitedAt = run1At;
 
         yield* Effect.scoped(
@@ -5142,7 +5143,7 @@ describe("phone alert hold", () => {
             visitedAt = yield* DateTime.now;
             yield* before.pass("15 seconds");
 
-            const run2At = yield* DateTime.now;
+            run2At = yield* DateTime.now;
             yield* before.show(finished("run-2", run2At, { title: "Second" }));
             yield* before.pass("1 second");
             yield* before.show(
@@ -5176,8 +5177,17 @@ describe("phone alert hold", () => {
           holdPhoneAlerts: true,
           leases,
         });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", run2At, { title: "Renamed", lastVisitedAt: visitedAt }),
+        );
         yield* after.relay.start();
         yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [],
+        );
         const run3At = yield* DateTime.now;
         yield* Ref.set(
           after.currentShell,
@@ -5208,6 +5218,276 @@ describe("phone alert hold", () => {
           after.publications[0]?.state?.updatedAt,
           DateTime.formatIso(DateTime.add(run3At, { minutes: 2 })),
         );
+      }),
+  );
+
+  it.effect.each([{ holdPhoneAlerts: true }, { holdPhoneAlerts: false }])(
+    "does not republish completed when renamed while unsettled then settled (holdPhoneAlerts=$holdPhoneAlerts)",
+    ({ holdPhoneAlerts }) =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk({ holdPhoneAlerts });
+        const run1At = yield* DateTime.now;
+        yield* desk.show(finished("run-1", run1At));
+        yield* desk.pass(holdPhoneAlerts ? "2 minutes" : "5 seconds");
+        assert.deepEqual(desk.phases(), ["running", "completed"]);
+
+        yield* desk.pass("1 second");
+        yield* desk.show(finished("run-1", run1At, { title: "Renamed while unsettled" }));
+        yield* desk.pass("1 second");
+        const settledAt = yield* DateTime.now;
+        yield* desk.show(
+          finished("run-1", run1At, {
+            title: "Renamed while unsettled",
+            settledOverride: "settled",
+            settledAt,
+            lastVisitedAt: null,
+          }),
+        );
+        yield* desk.pass("10 seconds");
+        assert.deepEqual(desk.phases(), ["running", "completed", null]);
+      }),
+  );
+
+  it.effect.each([{ holdPhoneAlerts: true }, { holdPhoneAlerts: false }])(
+    "does not persist held completion or republish after restart when renamed while unsettled (holdPhoneAlerts=$holdPhoneAlerts)",
+    ({ holdPhoneAlerts }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets, holdPhoneAlerts });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass(holdPhoneAlerts ? "2 minutes" : "5 seconds");
+            assert.deepEqual(before.phases(), ["running", "completed"]);
+
+            yield* before.pass("1 second");
+            yield* before.show(finished("run-1", run1At, { title: "Renamed while unsettled" }));
+            const saved = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+            if (Option.isSome(saved)) {
+              const decoded = JSON.parse(new TextDecoder().decode(saved.value)) as {
+                heldCompletions?: ReadonlyArray<unknown>;
+              };
+              assert.lengthOf(decoded.heldCompletions ?? [], 0);
+            }
+          }),
+        );
+
+        yield* TestClock.adjust("1 second");
+        const restartAt = yield* DateTime.now;
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([computer(restartAt)]);
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts,
+          leases,
+        });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-1", run1At, { title: "Renamed while unsettled" }),
+        );
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "10 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [],
+        );
+      }),
+  );
+
+  it.effect.each([{ holdPhoneAlerts: true }, { holdPhoneAlerts: false }])(
+    "does not republish completed after waiting when renamed while unsettled (holdPhoneAlerts=$holdPhoneAlerts)",
+    ({ holdPhoneAlerts }) =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk({ holdPhoneAlerts });
+        const run1At = yield* DateTime.now;
+        yield* desk.show(finished("run-1", run1At));
+        yield* desk.pass(holdPhoneAlerts ? "2 minutes" : "5 seconds");
+        assert.deepEqual(desk.phases(), ["running", "completed"]);
+
+        yield* desk.pass("1 second");
+        yield* desk.show(finished("run-1", run1At, { title: "Renamed while unsettled" }));
+        yield* desk.pass("10 seconds");
+        assert.deepEqual(desk.phases(), ["running", "completed"]);
+      }),
+  );
+
+  it.effect(
+    "republishes completed for latestRunId null when transitioning back through running",
+    () =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk({ holdPhoneAlerts: false });
+        const firstAt = yield* DateTime.now;
+        yield* desk.show(
+          shell({
+            status: "completed",
+            latestRunId: null,
+            latestRunCompletedAt: firstAt,
+            updatedAt: firstAt,
+          }),
+        );
+        yield* desk.pass("5 seconds");
+        assert.deepEqual(desk.phases(), ["running", "completed"]);
+
+        const runningAt = yield* DateTime.now;
+        yield* desk.show(
+          shell({
+            status: "running",
+            latestRunId: null,
+            latestRunCompletedAt: firstAt,
+            updatedAt: runningAt,
+          }),
+        );
+        yield* desk.pass("1 second");
+        assert.deepEqual(desk.phases(), ["running", "completed", "running"]);
+
+        const secondAt = yield* DateTime.now;
+        yield* desk.show(
+          shell({
+            status: "completed",
+            latestRunId: null,
+            latestRunCompletedAt: secondAt,
+            updatedAt: secondAt,
+          }),
+        );
+        yield* desk.pass("5 seconds");
+        assert.deepEqual(desk.phases(), ["running", "completed", "running", "completed"]);
+      }),
+  );
+
+  it.effect(
+    "retains entry.resultAtMs alongside legacy unreadSinceMs when restoring pre-unreadResultTimes records",
+    () =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+        let run2At = run1At;
+        let visitedAt = run1At;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("10 seconds");
+            visitedAt = yield* DateTime.now;
+            yield* before.pass("20 seconds");
+
+            run2At = yield* DateTime.now;
+            yield* before.show(finished("run-2", run2At, { title: "Second" }));
+            yield* before.pass("10 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        const saved = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(saved)) assert.fail("Expected saved pending removals");
+        const parsed = JSON.parse(new TextDecoder().decode(saved.value)) as {
+          source: string;
+          threads: ReadonlyArray<string>;
+          heldCompletions?: Array<{
+            unreadSinceMs?: number;
+            dueMs?: number;
+            resultAtMs?: number;
+            state?: unknown;
+            unreadResultTimes?: ReadonlyArray<number>;
+          }>;
+        };
+        assert.lengthOf(parsed.heldCompletions ?? [], 1);
+        const legacyEntry = parsed.heldCompletions![0]!;
+        assert.isDefined(legacyEntry.unreadSinceMs);
+        assert.isDefined(legacyEntry.dueMs);
+        assert.isDefined(legacyEntry.resultAtMs);
+        assert.isDefined(legacyEntry.state);
+        delete legacyEntry.unreadResultTimes;
+        yield* sharedSecrets.set(
+          AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
+          new TextEncoder().encode(JSON.stringify(parsed)),
+        );
+
+        const restartAt = yield* DateTime.now;
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([computer(restartAt)]);
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts: true,
+          leases,
+        });
+        yield* Ref.set(
+          after.currentShell,
+          shell({ latestRunId: RunId.make("run-3"), title: "Third", lastVisitedAt: visitedAt }),
+        );
+        yield* after.relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+
+        yield* TestClock.adjust("29 seconds");
+        const run3At = yield* DateTime.now;
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-3", run3At, { title: "Third", lastVisitedAt: visitedAt }),
+        );
+        yield* after.relay.publishThread(THREAD_ID);
+
+        // Must alert at T+150s (run-2 + 120s), not T+190s (run-3 + 120s).
+        yield* TestClock.adjust("79 seconds");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["running"],
+        );
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["running", "completed"],
+        );
+        assert.equal(
+          after.publications[1]?.state?.updatedAt,
+          DateTime.formatIso(DateTime.add(run2At, { minutes: 2 })),
+        );
+      }),
+  );
+
+  it.effect(
+    "refreshes persisted held deadline immediately when a standalone visit receipt arrives during confirmation",
+    () =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk();
+        const run1At = yield* DateTime.now;
+        yield* desk.show(finished("run-1", run1At));
+        yield* desk.pass("45 seconds");
+        const visitedAt = yield* DateTime.now;
+        yield* desk.pass("15 seconds");
+
+        const run2At = yield* DateTime.now;
+        yield* desk.show(finished("run-2", run2At, { title: "Second" }));
+        yield* desk.pass("1 second");
+
+        yield* Ref.set(
+          desk.currentShell,
+          finished("run-2", run2At, { title: "Second", lastVisitedAt: visitedAt }),
+        );
+        yield* desk.send(visit(visitedAt));
+
+        const saved = yield* desk.secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(saved)) assert.fail("Expected saved pending removals");
+        const decoded = JSON.parse(new TextDecoder().decode(saved.value)) as {
+          heldCompletions?: Array<{
+            runId: string | null;
+            dueMs?: number;
+            unreadSinceMs?: number;
+            unreadResultTimes?: ReadonlyArray<number>;
+          }>;
+        };
+        assert.lengthOf(decoded.heldCompletions ?? [], 1);
+        assert.equal(decoded.heldCompletions![0]!.runId, "run-2");
+        assert.isUndefined(decoded.heldCompletions![0]!.dueMs);
+        assert.isUndefined(decoded.heldCompletions![0]!.unreadSinceMs);
+        assert.isUndefined(decoded.heldCompletions![0]!.unreadResultTimes);
       }),
   );
 });

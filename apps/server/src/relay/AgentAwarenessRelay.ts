@@ -1051,7 +1051,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             const legacySinceMs =
               entry.unreadSinceMs ??
               (entry.dueMs !== undefined ? entry.dueMs - PHONE_ALERT_HOLD_MS : entry.resultAtMs);
-            unreadResultTimes.set(entry.threadId, [legacySinceMs]);
+            unreadResultTimes.set(
+              entry.threadId,
+              entry.state !== undefined
+                ? mergeUnreadResultTimes([legacySinceMs], entry.resultAtMs)
+                : [legacySinceMs],
+            );
           }
         }
       }
@@ -1503,9 +1508,14 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       if ((!held?.confirmed && held?.holdUntilMs === undefined) || !nextRunWorks)
         heldCompletions.delete(threadId);
     };
+    const alreadyPublishedCompleted =
+      snapshot.state?.phase === "completed" &&
+      publishedCompletedRun.has(threadId) &&
+      publishedCompletedRun.get(threadId) === latestRunId;
     if (
-      publishedStateByThread.get(threadId) === publishIdentity &&
-      !unconfirmedWakes.has(threadId) &&
+      (alreadyPublishedCompleted ||
+        (publishedStateByThread.get(threadId) === publishIdentity &&
+          !unconfirmedWakes.has(threadId))) &&
       !heartbeatDue &&
       // A held completion settled after an earlier clear still has to alert.
       !(
@@ -1983,7 +1993,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     }
     if (state?.phase === "completed") {
       publishedCompletedRun.set(threadId, latestRunId);
-    } else if (state !== null && publishedCompletedRun.get(threadId) !== latestRunId) {
+    } else if (state !== null) {
       publishedCompletedRun.delete(threadId);
     }
     if (state !== null && childRequestId !== undefined) {
@@ -2642,7 +2652,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           }
           const mayReadHeld =
             (event.type === "thread.visit-recorded" || event.type === "thread.visited") &&
-            heldCompletions.get(threadId)?.holdUntilMs !== undefined;
+            (heldCompletions.get(threadId)?.holdUntilMs !== undefined ||
+              unreadResultTimes.has(threadId));
           if (!mayReadHeld && !shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
             return Effect.void;
           }
