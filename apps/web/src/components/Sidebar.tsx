@@ -266,6 +266,11 @@ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "..
 import { useRightPanelStore } from "../rightPanelStore";
 import { popOutThread } from "../threadPopoutActions";
 import {
+  usePreviousThreadHighlightEnabled,
+  usePreviousThreadHighlightStyle,
+} from "../hooks/usePreviousThreadHighlight";
+import { usePreviousVisitedThreadKey } from "./recentThreads/recentThreadVisitsStore";
+import {
   applySidebarThreadDrop,
   groupSidebarThreadsByProject,
   sidebarFolderExpansionKeys,
@@ -277,6 +282,7 @@ import {
   orderItemsByPreferredIds,
   planSidebarThreadDrop,
   resolveAdjacentThreadId,
+  resolvePreviousTrailSegments,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
@@ -291,6 +297,7 @@ import {
   useSnoozeWakeClock,
   threadShortcutContext,
   useThreadJumpHintsVisible,
+  type PreviousTrailSegment,
   type SidebarListItem,
   type SidebarSection,
 } from "./Sidebar.logic";
@@ -1325,6 +1332,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [tagMutationPending, setTagMutationPending] = useState(false);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
+  const [previousThreadHighlightEnabled] = usePreviousThreadHighlightEnabled();
+  const [previousThreadHighlightStyle] = usePreviousThreadHighlightStyle();
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
@@ -1511,6 +1520,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeThreadRef === null
       ? null
       : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
+  const rawPreviousThreadKey = usePreviousVisitedThreadKey(
+    previousThreadHighlightEnabled,
+    routeRowThreadKey,
+    (visitKey) => {
+      const ref = parseScopedThreadKey(visitKey);
+      return ref === null ? null : scopedThreadKey(resolveListedAncestorThreadRef(ref, threads));
+    },
+  );
   // The open draft's first send names its thread in place; a finalized draft reached by
   // navigation resolves through its redirect instead, and still reveals.
   const routeKeyInPlace = routeDraftThread?.promotedTo != null;
@@ -1916,6 +1933,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         collapsedKeys: actionableOnly ? triageCollapsedTagGroupKeys : collapsedTagGroupKeys,
         showAllKeys: showAllTagGroupKeys,
         selectedThreadKey: routeRowThreadKey,
+        previousThreadKey: rawPreviousThreadKey,
         hideEmptyPinnedTags: actionableOnly,
         isUnread: (thread) => {
           const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
@@ -5054,6 +5072,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       }
                     >
                       {(() => {
+                        const hasPreviousThreadInList =
+                          rawPreviousThreadKey !== null &&
+                          (sidebarListItems.some(
+                            (item) =>
+                              item.kind === "thread" &&
+                              !item.hidden &&
+                              !(groupedProjection !== null && item.section === "active") &&
+                              item.key === rawPreviousThreadKey,
+                          ) ||
+                            (groupedProjection?.sections.some((section) =>
+                              section.collapsed
+                                ? section.entries.some(
+                                    (entry) => entry.threadKey === rawPreviousThreadKey,
+                                  )
+                                : section.visibleEntries.some(
+                                    (entry) => entry.threadKey === rawPreviousThreadKey,
+                                  ),
+                            ) ??
+                              false));
+                        const previousThreadKey = hasPreviousThreadInList
+                          ? rawPreviousThreadKey
+                          : null;
+                        const showTrailAnchors =
+                          previousThreadKey !== null && previousThreadHighlightStyle === "trail";
                         const renderThreadRow = (
                           thread: EnvironmentThreadShell,
                           section: SidebarSection,
@@ -5065,6 +5107,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             readonly isScratch: boolean;
                             readonly secondaryTagIds: ReadonlyArray<TagId>;
                           },
+                          trailSegment?: PreviousTrailSegment | null,
                         ) => {
                           const threadKey = scopedThreadKey(
                             scopeThreadRef(thread.environmentId, thread.id),
@@ -5169,6 +5212,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                               wokeAt={threadWokeAt(thread, { now: snoozeNow })}
                               isActive={routeRowThreadKey === threadKey}
+                              previousHighlight={
+                                previousThreadKey === threadKey && routeRowThreadKey !== threadKey
+                                  ? previousThreadHighlightStyle
+                                  : null
+                              }
+                              previousTrailAnchor={
+                                showTrailAnchors && routeRowThreadKey === threadKey
+                              }
+                              previousTrailSegment={trailSegment ?? null}
                               triageEnabled={triageEnabled}
                               revealRef={
                                 routeRowThreadKey === threadKey ? revealActiveRow : undefined
@@ -5258,6 +5310,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             ] of groupedProjection.sections.entries()) {
                               const groupRow = tagGroupRowId(section.key);
                               const showMore = !section.collapsed && section.hiddenCount > 0;
+                              const sectionHasCollapsedPrevious =
+                                section.collapsed &&
+                                previousThreadKey !== null &&
+                                section.entries.some(
+                                  (entry) => entry.threadKey === previousThreadKey,
+                                );
+                              const sectionTrailSegments =
+                                showTrailAnchors && !section.collapsed && dragState === null
+                                  ? resolvePreviousTrailSegments(
+                                      section.visibleEntries.map((entry) => ({
+                                        rowKey: entry.occurrenceKey,
+                                        threadKey: entry.threadKey,
+                                      })),
+                                      routeRowThreadKey,
+                                      previousThreadKey,
+                                    )
+                                  : null;
                               items.push(
                                 <SidebarTagGroupHeader
                                   key={`tag-group:${section.key}`}
@@ -5272,6 +5341,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   first={displayedPinnedThreads.length === 0 && sectionIndex === 0}
                                   totalCount={section.totalCount}
                                   dot={section.dot}
+                                  previousThreadProxy={
+                                    sectionHasCollapsedPrevious
+                                      ? previousThreadHighlightStyle
+                                      : null
+                                  }
                                   onToggle={toggleTagGroup}
                                   onNewThread={(tagId, repositoryKey, options) => {
                                     if (tagId === null && repositoryKey !== null) {
@@ -5296,12 +5370,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               );
                               for (const entry of section.visibleEntries) {
                                 items.push(
-                                  renderThreadRow(entry.thread, "active", groupRow, {
-                                    occurrenceKey: entry.occurrenceKey,
-                                    sourceTagId: entry.sourceTagId,
-                                    isScratch: entry.repositoryKeys.length === 0,
-                                    secondaryTagIds: entry.secondaryTagIds,
-                                  }),
+                                  renderThreadRow(
+                                    entry.thread,
+                                    "active",
+                                    groupRow,
+                                    {
+                                      occurrenceKey: entry.occurrenceKey,
+                                      sourceTagId: entry.sourceTagId,
+                                      isScratch: entry.repositoryKeys.length === 0,
+                                      secondaryTagIds: entry.secondaryTagIds,
+                                    },
+                                    sectionTrailSegments?.get(entry.occurrenceKey) ?? null,
+                                  ),
                                 );
                               }
                               if (showMore || section.canShowLess) {

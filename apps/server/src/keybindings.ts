@@ -136,6 +136,24 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
   },
 ];
 
+// One-to-one default upgrades replace untouched saved defaults in place when the new shortcut is free.
+const DEFAULT_KEYBINDING_REPLACEMENTS: ReadonlyArray<{
+  readonly id: string;
+  readonly previous: KeybindingRule;
+  readonly next: KeybindingRule;
+}> = [
+  {
+    id: "navigation.back:mod+arrowleft",
+    previous: { key: "mod+[", command: "navigation.back", when: "!terminalFocus" },
+    next: defaultKeybinding("navigation.back", "mod+arrowleft"),
+  },
+  {
+    id: "navigation.forward:mod+arrowright",
+    previous: { key: "mod+]", command: "navigation.forward", when: "!terminalFocus" },
+    next: defaultKeybinding("navigation.forward", "mod+arrowright"),
+  },
+];
+
 function keybindingShortcutContext(rule: KeybindingRule): string | null {
   const parsed = parseKeybindingShortcut(rule.key);
   if (!parsed) return null;
@@ -499,13 +517,17 @@ const make = Effect.gen(function* () {
       const pendingLateDefaults = LATE_DEFAULT_KEYBINDINGS.filter(
         (late) => !appliedMigrationIds.has(late.id),
       );
+      const pendingReplacements = DEFAULT_KEYBINDING_REPLACEMENTS.filter(
+        (replacement) => !appliedMigrationIds.has(replacement.id),
+      );
       const configExists = yield* readConfigExists;
       if (!configExists) {
         yield* writeConfigAtomically(DEFAULT_KEYBINDINGS);
-        if (pendingLateDefaults.length > 0) {
+        if (pendingLateDefaults.length > 0 || pendingReplacements.length > 0) {
           yield* recordAppliedMigrations([
             ...appliedMigrationIds,
             ...LATE_DEFAULT_KEYBINDINGS.map((late) => late.id),
+            ...DEFAULT_KEYBINDING_REPLACEMENTS.map((replacement) => replacement.id),
           ]);
         }
         yield* Cache.invalidate(resolvedConfigCache, resolvedConfigCacheKey);
@@ -598,25 +620,38 @@ const make = Effect.gen(function* () {
           commands: skippedDefaults.map((rule) => rule.command),
         });
       }
-      if (defaultsToAppend.length > 0) {
+      const activeReplacements = pendingReplacements.filter(
+        ({ previous, next }) =>
+          customConfig.some((entry) => isSameKeybindingRule(entry, previous)) &&
+          !customConfig.some(
+            (entry) =>
+              hasSameShortcutContext(entry, next) ||
+              isSameKeybindingRule(entry, { ...next, when: "false" }),
+          ),
+      );
+      if (defaultsToAppend.length > 0 || activeReplacements.length > 0) {
         const appendedReplacements = pendingLateDefaults.filter(
           (late) => late.replaceAlongsideWith && defaultsToAppend.includes(late.rule),
         );
         const updatedConfig = customConfig.map(
           (entry) =>
             appendedReplacements.find((late) => isSameKeybindingRule(entry, late.alongside))
-              ?.replaceAlongsideWith ?? entry,
+              ?.replaceAlongsideWith ??
+            activeReplacements.find((replacement) =>
+              isSameKeybindingRule(entry, replacement.previous),
+            )?.next ??
+            entry,
         );
         yield* writeConfigAtomically([...defaultsToAppend, ...updatedConfig]);
       }
-      const settledLateDefaults = pendingLateDefaults.filter(
-        (late) => !skippedDefaults.includes(late.rule),
-      );
-      if (settledLateDefaults.length > 0) {
-        yield* recordAppliedMigrations([
-          ...appliedMigrationIds,
-          ...settledLateDefaults.map((late) => late.id),
-        ]);
+      const settledMigrationIds = [
+        ...pendingLateDefaults
+          .filter((late) => !skippedDefaults.includes(late.rule))
+          .map((late) => late.id),
+        ...pendingReplacements.map((replacement) => replacement.id),
+      ];
+      if (settledMigrationIds.length > 0) {
+        yield* recordAppliedMigrations([...appliedMigrationIds, ...settledMigrationIds]);
       }
       yield* Cache.invalidate(resolvedConfigCache, resolvedConfigCacheKey);
     }),
