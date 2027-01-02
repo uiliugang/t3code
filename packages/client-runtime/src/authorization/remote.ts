@@ -20,6 +20,7 @@ import {
   executeEnvironmentHttpRequest,
   hedgeIdempotentRequest,
   makeEnvironmentHttpApiGroupClient,
+  RemoteEnvironmentAuthTimeoutError,
   RemoteEnvironmentAuthUndeclaredStatusError,
   type RemoteEnvironmentRequestError,
 } from "../rpc/http.ts";
@@ -312,25 +313,43 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
   }) => Effect.Effect<string, E>;
   readonly timeoutMs?: number;
 }) {
-  const ticketProof = yield* input.createProof({
-    method: "POST",
-    url: environmentDpopTargetUrl(input.httpBaseUrl, webSocketTicketPath("rpc")),
-    accessToken: input.accessToken,
-  });
-  const issued = yield* issueRemoteDpopWebSocketTicket({
-    httpBaseUrl: input.httpBaseUrl,
-    accessToken: input.accessToken,
-    dpopProof: ticketProof,
-    use: "rpc",
-    fallbackProof: Effect.suspend(() =>
-      input.createProof({
-        method: "POST",
-        url: environmentDpopTargetUrl(input.httpBaseUrl, webSocketTicketPath(undefined)),
-        accessToken: input.accessToken,
+  let activeTicketUrl = environmentEndpointUrl(input.httpBaseUrl, webSocketTicketPath("rpc"));
+  const issueTicketPhase = Effect.gen(function* () {
+    const ticketProof = yield* input.createProof({
+      method: "POST",
+      url: environmentDpopTargetUrl(input.httpBaseUrl, webSocketTicketPath("rpc")),
+      accessToken: input.accessToken,
+    });
+    return yield* issueRemoteDpopWebSocketTicket({
+      httpBaseUrl: input.httpBaseUrl,
+      accessToken: input.accessToken,
+      dpopProof: ticketProof,
+      use: "rpc",
+      fallbackProof: Effect.suspend(() => {
+        activeTicketUrl = environmentEndpointUrl(input.httpBaseUrl, webSocketTicketPath(undefined));
+        return input.createProof({
+          method: "POST",
+          url: environmentDpopTargetUrl(input.httpBaseUrl, webSocketTicketPath(undefined)),
+          accessToken: input.accessToken,
+        });
       }),
-    ),
-    ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
+      ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
+    });
   });
+  const issued = yield* input.timeoutMs === undefined
+    ? issueTicketPhase
+    : issueTicketPhase.pipe(
+        Effect.timeoutOrElse({
+          duration: input.timeoutMs,
+          orElse: () =>
+            Effect.fail(
+              new RemoteEnvironmentAuthTimeoutError({
+                requestUrl: activeTicketUrl,
+                timeoutMs: input.timeoutMs!,
+              }),
+            ),
+        }),
+      );
   const url = rpcSocketUrl(input.wsBaseUrl);
   (yield* DpopTicketIssued)();
   const upgradeProof = yield* input.createProof({

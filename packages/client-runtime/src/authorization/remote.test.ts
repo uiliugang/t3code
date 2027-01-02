@@ -400,4 +400,70 @@ describe("remote environment authorization", () => {
         );
       }),
   );
+
+  it.effect(
+    "applies timeoutMs to the ticket phase without aborting upgrade proof signing after ticket issuance",
+    () =>
+      Effect.gen(function* () {
+        let resolveTicket!: (response: Response) => void;
+        const fetchFn = (() =>
+          new Promise<Response>((resolve) => {
+            resolveTicket = resolve;
+          })) satisfies typeof fetch;
+
+        const fiber = yield* resolveRemoteDpopWebSocketConnectionUrl({
+          wsBaseUrl: "wss://remote.example.com",
+          httpBaseUrl: "https://remote.example.com",
+          accessToken: "dpop-access-token",
+          timeoutMs: 3_000,
+          createProof: (input) =>
+            input.method === "GET"
+              ? Effect.sleep("350 millis").pipe(Effect.as("upgrade-proof"))
+              : Effect.succeed("ticket-proof"),
+        }).pipe(provideRemoteHttp(fetchFn), Effect.forkChild({ startImmediately: true }));
+
+        yield* TestClock.adjust("2800 millis");
+        resolveTicket(
+          Response.json({ ticket: "issued-ticket", expiresAt: "2030-01-01T00:00:00.000Z" }),
+        );
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("350 millis");
+
+        expect(yield* Fiber.join(fiber)).toBe(
+          "wss://remote.example.com/ws?wsTicket=issued-ticket&dpop=upgrade-proof",
+        );
+      }),
+  );
+
+  it.effect("reports the bare ticket URL when timeoutMs expires after /rpc 404 fallback", () =>
+    Effect.gen(function* () {
+      const fetchFn = ((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/auth/websocket-ticket/rpc")) {
+          return Promise.resolve(new Response("Not Found", { status: 404 }));
+        }
+        return new Promise<Response>(() => undefined);
+      }) satisfies typeof fetch;
+
+      const fiber = yield* resolveRemoteDpopWebSocketConnectionUrl({
+        wsBaseUrl: "wss://remote.example.com",
+        httpBaseUrl: "https://remote.example.com",
+        accessToken: "dpop-access-token",
+        timeoutMs: 3_000,
+        createProof: () => Effect.succeed("proof"),
+      }).pipe(
+        provideRemoteHttp(fetchFn),
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      yield* TestClock.adjust("3000 millis");
+      const error = yield* Fiber.join(fiber);
+      expect(error).toMatchObject({
+        _tag: "RemoteEnvironmentAuthTimeoutError",
+        requestUrl: "https://remote.example.com/api/auth/websocket-ticket",
+        timeoutMs: 3_000,
+      });
+    }),
+  );
 });

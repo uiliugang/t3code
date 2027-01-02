@@ -11,6 +11,7 @@ import { mobileResponseContext } from "../../lib/assistantCitations";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { formatOutputSpeedPair, formatTurnFallbackSpeed } from "@t3tools/shared/uiLocale";
+import { useAssistantMessageText } from "../../state/use-thread-detail";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react-native";
 
@@ -2332,6 +2333,155 @@ function RunFoldButton({
   );
 }
 
+const AssistantMessageRow = memo(function AssistantMessageRow(props: {
+  readonly entry: Extract<GroupedThreadFeedRow, { readonly type: "message" }>;
+  readonly fallbackText: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+  readonly showAssistantMeta: boolean;
+  readonly markdownContentWidth: number;
+  readonly markdownStyles: MarkdownStyleSet;
+  readonly markdownLinkHandlers: MarkdownLinkHandlers;
+  readonly onCiteAssistantText?: ThreadFeedProps["onCiteAssistantText"];
+  readonly onUseArtifactTemplate?: ThreadFeedProps["onUseArtifactTemplate"];
+  readonly renderMarkdownImage: MarkdownImageRenderer;
+  readonly skills?: ThreadFeedProps["skills"];
+  readonly onPressPreview: (source: FilePreviewSource) => void;
+  readonly onPlaybackStart: () => void;
+  readonly onCancelPendingWorkRowCopy: () => void;
+  readonly iconSubtleColor: string | ColorValue;
+  readonly replyActionSize: { readonly button: number; readonly icon: number };
+  readonly canForkThread: ThreadFeedProps["canForkThread"];
+  readonly forkSettings: ThreadFeedProps["forkSettings"];
+  readonly forkDestinationMenu: ThreadFeedProps["forkDestinationMenu"];
+  readonly onQuote?: ThreadFeedProps["onQuote"];
+  readonly formatMessageTime: (input: string) => string;
+  readonly t: ReturnType<typeof useUiTranslation>;
+}) {
+  const { entry, t } = props;
+  const { message } = entry;
+  // The feed holds a streaming assistant row while only its text grows.
+  const liveText = useAssistantMessageText(
+    message.streaming ? scopeThreadRef(props.environmentId, props.threadId) : null,
+    message.projectedItem?.item.id,
+  );
+  const renderedText = liveText ?? props.fallbackText;
+  const attachments = message.attachments ?? [];
+
+  if (renderedText.trim().length === 0 && attachments.length === 0) {
+    return null;
+  }
+
+  // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
+  const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
+  const enterAnimated = isFreshTimestamp(message.createdAt);
+  return (
+    <Animated.View
+      className={cn(
+        props.showAssistantMeta && !entry.failedRun ? "mb-5 px-1" : "mb-1 px-1",
+        hasWideBlock && "w-full",
+      )}
+      {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
+    >
+      {renderedText.trim().length > 0 ? (
+        <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
+          <MobileBookmarkSource
+            messageId={message.id}
+            threadId={props.threadId}
+            text={renderedText}
+          >
+            {(markdown) => (
+              <AssistantMarkdownContent
+                markdown={blankCodexQuestionFences(markdown)}
+                environmentId={props.environmentId}
+                citationSource={{ threadId: props.threadId, messageId: message.id }}
+                onCiteAssistantText={props.onCiteAssistantText}
+                markdownStyles={props.markdownStyles}
+                linkHandlers={props.markdownLinkHandlers}
+                reply={message.projectedItem}
+                onUseArtifactTemplate={props.onUseArtifactTemplate}
+                renderImage={props.renderMarkdownImage}
+                skills={props.skills}
+                citeFormulas={!message.streaming}
+                streaming={message.streaming}
+              />
+            )}
+          </MobileBookmarkSource>
+        </MarkdownImageAvailableWidthContext>
+      ) : null}
+      <MessageAttachmentList
+        attachments={attachments}
+        environmentId={props.environmentId}
+        onPressPreview={props.onPressPreview}
+        onPlaybackStart={props.onPlaybackStart}
+      />
+      {props.showAssistantMeta ? (
+        <View className="mt-1 flex-row flex-wrap items-center gap-1">
+          {!message.streaming ? (
+            <BookmarkActions messageId={message.id} threadId={props.threadId} />
+          ) : null}
+          <CopyTextButton
+            accessibilityLabel={t("Copy message")}
+            text={renderedText}
+            onBeforeCopy={props.onCancelPendingWorkRowCopy}
+            tintColor={props.iconSubtleColor}
+            buttonSize={props.replyActionSize.button}
+            iconSize={props.replyActionSize.icon}
+          />
+          {props.canForkThread && message.projectedItem ? (
+            <AssistantForkButton
+              environmentId={props.environmentId}
+              conversationThreadId={props.threadId}
+              iconColor={props.iconSubtleColor}
+              buttonSize={props.replyActionSize.button}
+              iconSize={props.replyActionSize.icon}
+              projectedItem={message.projectedItem}
+              sourceTitle={props.threadTitle}
+              forkSettings={props.forkSettings}
+              forkDestinationMenu={props.forkDestinationMenu}
+            />
+          ) : null}
+          {props.onQuote && message.projectedItem && renderedText.trim() ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("Reply to this response")}
+              hitSlop={8}
+              style={{
+                width: props.replyActionSize.button,
+                height: props.replyActionSize.button,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+              onPress={() => {
+                const response = mobileResponseContext(
+                  {
+                    environmentId: props.environmentId,
+                    threadId: props.threadId,
+                    messageId: message.id,
+                  },
+                  message.projectedItem!.sourceItemId,
+                  renderedText,
+                );
+                if (response) props.onQuote?.(response);
+              }}
+            >
+              <SymbolView
+                name="arrow.uturn.backward"
+                size={props.replyActionSize.icon}
+                tintColor={props.iconSubtleColor}
+              />
+            </Pressable>
+          ) : null}
+          <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+            {props.formatMessageTime(message.updatedAt)}
+          </Text>
+        </View>
+      ) : null}
+    </Animated.View>
+  );
+});
+
 function renderFeedEntry(
   info: { item: GroupedThreadFeedRow; index: number },
   props: Pick<
@@ -2712,8 +2862,6 @@ function renderFeedEntry(
     const styles = isUser ? markdownStyles.user : markdownStyles.assistant;
     const attachments = message.attachments ?? [];
     const hasReviewCommentContext = presentation.text.includes("<review_comment");
-    // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
-    const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
     const showAssistantMeta =
       entry.terminalAssistant && message.runId !== props.unsettledTurnId && !message.streaming;
 
@@ -2779,6 +2927,8 @@ function renderFeedEntry(
       );
     }
     if (isUser) {
+      // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
+      const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
       const enterAnimated = isFreshTimestamp(message.createdAt);
       const foldRowId = presentation.attribution === "agent" ? `agent:${message.id}` : null;
       // A linked environment's agent sent it from a thread there.
@@ -3119,114 +3269,33 @@ function renderFeedEntry(
       );
     }
 
-    if (renderedText.trim().length === 0 && attachments.length === 0) {
-      return null;
-    }
-
-    const enterAnimated = isFreshTimestamp(message.createdAt);
     return (
-      <Animated.View
-        className={cn(
-          showAssistantMeta && !entry.failedRun ? "mb-5 px-1" : "mb-1 px-1",
-          hasWideBlock && "w-full",
-        )}
-        {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
-      >
-        {renderedText.trim().length > 0 ? (
-          <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
-            <MobileBookmarkSource
-              messageId={message.id}
-              threadId={props.threadId}
-              text={renderedText}
-            >
-              {(markdown) => (
-                <AssistantMarkdownContent
-                  markdown={blankCodexQuestionFences(markdown)}
-                  environmentId={props.environmentId}
-                  citationSource={{ threadId: props.threadId, messageId: message.id }}
-                  onCiteAssistantText={props.onCiteAssistantText}
-                  markdownStyles={styles}
-                  linkHandlers={props.markdownLinkHandlers}
-                  reply={message.projectedItem}
-                  onUseArtifactTemplate={props.onUseArtifactTemplate}
-                  renderImage={props.renderMarkdownImage}
-                  skills={props.skills}
-                  citeFormulas={!message.streaming}
-                  streaming={message.streaming}
-                />
-              )}
-            </MobileBookmarkSource>
-          </MarkdownImageAvailableWidthContext>
-        ) : null}
-        <MessageAttachmentList
-          attachments={attachments}
-          environmentId={props.environmentId}
-          onPressPreview={props.onPressPreview}
-          onPlaybackStart={props.onPlaybackStart}
-        />
-        {showAssistantMeta ? (
-          <View className="mt-1 flex-row flex-wrap items-center gap-1">
-            {!message.streaming ? (
-              <BookmarkActions messageId={message.id} threadId={props.threadId} />
-            ) : null}
-            <CopyTextButton
-              accessibilityLabel={t("Copy message")}
-              text={renderedText}
-              onBeforeCopy={props.onCancelPendingWorkRowCopy}
-              tintColor={iconSubtleColor}
-              buttonSize={props.replyActionSize.button}
-              iconSize={props.replyActionSize.icon}
-            />
-            {props.canForkThread && message.projectedItem ? (
-              <AssistantForkButton
-                environmentId={props.environmentId}
-                conversationThreadId={props.threadId}
-                iconColor={iconSubtleColor}
-                buttonSize={props.replyActionSize.button}
-                iconSize={props.replyActionSize.icon}
-                projectedItem={message.projectedItem}
-                sourceTitle={props.threadTitle}
-                forkSettings={props.forkSettings}
-                forkDestinationMenu={props.forkDestinationMenu}
-              />
-            ) : null}
-            {props.onQuote && message.projectedItem && renderedText.trim() ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("Reply to this response")}
-                hitSlop={8}
-                style={{
-                  width: props.replyActionSize.button,
-                  height: props.replyActionSize.button,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-                onPress={() => {
-                  const response = mobileResponseContext(
-                    {
-                      environmentId: props.environmentId,
-                      threadId: props.threadId,
-                      messageId: message.id,
-                    },
-                    message.projectedItem!.sourceItemId,
-                    renderedText,
-                  );
-                  if (response) props.onQuote?.(response);
-                }}
-              >
-                <SymbolView
-                  name="arrow.uturn.backward"
-                  size={props.replyActionSize.icon}
-                  tintColor={iconSubtleColor}
-                />
-              </Pressable>
-            ) : null}
-            <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
-              {props.formatMessageTime(message.updatedAt)}
-            </Text>
-          </View>
-        ) : null}
-      </Animated.View>
+      <AssistantMessageRow
+        entry={entry}
+        fallbackText={renderedText}
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        threadTitle={props.threadTitle}
+        showAssistantMeta={showAssistantMeta}
+        markdownContentWidth={props.markdownContentWidth}
+        markdownStyles={styles}
+        markdownLinkHandlers={props.markdownLinkHandlers}
+        onCiteAssistantText={props.onCiteAssistantText}
+        onUseArtifactTemplate={props.onUseArtifactTemplate}
+        renderMarkdownImage={props.renderMarkdownImage}
+        skills={props.skills}
+        onPressPreview={props.onPressPreview}
+        onPlaybackStart={props.onPlaybackStart}
+        onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
+        iconSubtleColor={iconSubtleColor}
+        replyActionSize={props.replyActionSize}
+        canForkThread={props.canForkThread}
+        forkSettings={props.forkSettings}
+        forkDestinationMenu={props.forkDestinationMenu}
+        onQuote={props.onQuote}
+        formatMessageTime={props.formatMessageTime}
+        t={t}
+      />
     );
   }
 

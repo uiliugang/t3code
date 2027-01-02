@@ -17,12 +17,7 @@ import {
   filterVisibleEnvironments,
   useGlobalEnvironmentFilter,
 } from "../../state/global-environment-filter";
-import {
-  BotBriefSegmentedControl,
-  BotBriefTabBody,
-  BotQuickHandoffBar,
-  type BotBriefTab,
-} from "./BotBriefShared";
+import { BotBriefContent, BotQuickHandoffBar } from "./BotBriefShared";
 import { buildMobileBriefActiveThreads, type ActiveBotTarget } from "./bot.logic";
 import { useMobileMultiEnvBotInboxActions } from "./useMobileMultiEnvBotInboxActions";
 
@@ -68,7 +63,6 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
   const [handoffEnvironmentId, setHandoffEnvironmentId] = useState<EnvironmentId | null>(
     props.activeEnvironmentId,
   );
-  const [activeTab, setActiveTab] = useState<BotBriefTab>("decisions");
 
   const isMultiMachine = targets.length >= 2;
   const validFilterEnvId =
@@ -122,9 +116,6 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
       sum + (inbox.aggregation.byEnvironment.get(target.environmentId)?.pendingCount ?? 0),
     0,
   );
-  const visibleHasDanger = filteredTargets.some(
-    (target) => inbox.aggregation.byEnvironment.get(target.environmentId)?.hasDanger === true,
-  );
 
   const activeThreads = buildMobileBriefActiveThreads({
     targets: filteredTargets,
@@ -136,11 +127,11 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
   return (
     <Sheet title={gt`Daily Brief`} onClose={props.onClose} expanded>
       <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
-        <View
-          className="gap-2.5 border-b border-border-subtle px-5 pb-2.5"
-          style={{ paddingTop: barOverlap + 12 }}
-        >
-          {isMultiMachine ? (
+        {isMultiMachine ? (
+          <View
+            className="border-b border-border-subtle px-5 pb-2.5"
+            style={{ paddingTop: barOverlap + 12 }}
+          >
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -246,26 +237,21 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                 );
               })}
             </ScrollView>
-          ) : null}
-
-          <BotBriefSegmentedControl
-            activeTab={activeTab}
-            onChangeTab={setActiveTab}
-            decisionsCount={visibleNeedsYou.length}
-            decisionsHasDanger={visibleHasDanger}
-            activeCount={activeThreads.length}
-          />
-        </View>
+          </View>
+        ) : null}
 
         <SheetScrollView
           className="flex-1"
           nestedScrollEnabled
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 16 }}
+          contentContainerStyle={{
+            paddingHorizontal: 20,
+            paddingTop: isMultiMachine ? 12 : barOverlap + 12,
+            paddingBottom: 16,
+          }}
         >
-          <BotBriefTabBody
-            activeTab={activeTab}
+          <BotBriefContent
             visibleTargets={filteredTargets}
             showEnvironmentMeta={showAllMachines}
             needsYou={visibleNeedsYou}
@@ -274,28 +260,29 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
             inbox={inbox}
             activeThreads={activeThreads}
             dispatchTarget={dispatchTarget}
+            overviewsByEnv={overviewsByEnv}
             onOpenThread={openThreadAndClose}
-            onOpenMemory={(environmentId) => {
-              props.onClose();
-              props.onOpenMemory(environmentId);
-            }}
-            onOpenSettings={(environmentId) => {
-              props.onClose();
-              props.onOpenSettings(environmentId);
-            }}
+            onSelectFilterEnvironment={
+              isMultiMachine
+                ? (environmentId) => {
+                    setFilterEnvironmentId(environmentId);
+                    setHandoffEnvironmentId(environmentId);
+                  }
+                : undefined
+            }
+            onOpenChat={
+              props.onSelectEnvironment
+                ? (environmentId) => {
+                    props.onSelectEnvironment?.(environmentId);
+                    props.onClose();
+                  }
+                : undefined
+            }
             onOpenSupervision={
               props.onOpenSupervision
                 ? (environmentId, targetBotName) => {
                     props.onClose();
                     props.onOpenSupervision?.(environmentId, targetBotName);
-                  }
-                : undefined
-            }
-            onOpenWechat={
-              props.onOpenWechat
-                ? (environmentId) => {
-                    props.onClose();
-                    props.onOpenWechat?.(environmentId);
                   }
                 : undefined
             }

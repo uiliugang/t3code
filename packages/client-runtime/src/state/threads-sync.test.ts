@@ -139,6 +139,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
   readonly historyPaging?: "enabled" | "no-http" | "no-controller";
   readonly socketSnapshots?: true;
+  readonly startAsOpening?: true;
   readonly initialConfig?: Effect.Effect<object>;
   readonly historyHttpClient?: HttpClient.HttpClient;
   readonly getTurnItem?: (input: {
@@ -204,9 +205,20 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const sessionConfig =
     options?.initialConfig ??
     Effect.succeed(options?.socketSnapshots ? { threadSnapshotPagination: true } : {});
+  const initialRpcSession = testSession(client, sessionConfig);
   const supervisorSession = yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(
-    Option.some(testSession(client, sessionConfig)),
+    options?.startAsOpening ? Option.none() : Option.some(initialRpcSession),
   );
+  const supervisorOpeningSession = yield* SubscriptionRef.make<
+    Option.Option<RpcSession.RpcSession>
+  >(options?.startAsOpening ? Option.some(initialRpcSession) : Option.none());
+  let currentAppState = "active";
+  const appStateListeners = new Set<(next: string) => void>();
+  const setAppState = (next: string) =>
+    Effect.sync(() => {
+      currentAppState = next;
+      for (const listener of appStateListeners) listener(next);
+    });
   const prepared = yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
     Option.some(PREPARED),
   );
@@ -226,6 +238,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     target: TARGET,
     state: supervisorState,
     session: supervisorSession,
+    openingSession: supervisorOpeningSession,
     prepared,
     connect: Effect.void,
     disconnect: Effect.void,
@@ -277,7 +290,18 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     Effect.provideService(ThreadSnapshotLoader.ThreadSnapshotLoader, snapshotLoader),
     Effect.provideService(
       ConnectionWakeups.ConnectionWakeups,
-      ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.fromQueue(wakeups) }),
+      ConnectionWakeups.ConnectionWakeups.of({
+        changes: Stream.fromQueue(wakeups),
+        appState: {
+          current: () => currentAppState,
+          onChange: (listener) => {
+            appStateListeners.add(listener);
+            return () => {
+              appStateListeners.delete(listener);
+            };
+          },
+        },
+      }),
     ),
   );
   if (options?.historyPaging !== "no-http") {
@@ -333,6 +357,12 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     lastAcceptCompactTurnItems,
     supervisorState,
     supervisorSession,
+    supervisorOpeningSession,
+    promoteOpeningSession: SubscriptionRef.set(
+      supervisorSession,
+      Option.some(initialRpcSession),
+    ).pipe(Effect.andThen(SubscriptionRef.set(supervisorOpeningSession, Option.none()))),
+    setAppState,
     savedThreads,
     removedThreads,
     wakeups,
@@ -2799,5 +2829,153 @@ describe("EnvironmentThreads", () => {
       expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
       expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE + 4);
     }),
+  );
+
+  it.effect(
+    "buffers openingSession items until initialConfig verifies environmentId and drops mismatched data without polluting cache",
+    () =>
+      Effect.gen(function* () {
+        const configGate = yield* Deferred.make<object>();
+        const harness = yield* makeHarness({
+          cached: BASE_PROJECTION,
+          completionMarker: true,
+          startAsOpening: true,
+          initialConfig: Deferred.await(configGate),
+        });
+        yield* awaitSubscriptionCount(harness, 1);
+
+        const wrongEnvProjection: OrchestrationV2ThreadProjection = {
+          ...BASE_PROJECTION,
+          thread: { ...BASE_PROJECTION.thread, title: "Wrong Env Thread" },
+        };
+        yield* Queue.offerAll(harness.inputs, [snapshot(wrongEnvProjection, 90), synchronized()]);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* harness.setAppState("background");
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        // Before initialConfig resolves, unverified snapshot must not become live or overwrite cache.
+        const beforeVerify = yield* SubscriptionRef.get(harness.threadState);
+        expect(beforeVerify.status).not.toBe("live");
+        expect(beforeVerify.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE);
+        expect(Option.getOrNull(beforeVerify.data)?.thread.title).toBe(
+          BASE_PROJECTION.thread.title,
+        );
+        expect(
+          (yield* Ref.get(harness.savedThreads)).every((snap) => snap.snapshotSequence !== 90),
+        ).toBe(true);
+
+        // Wrong environmentId fails verification: buffered items are discarded cleanly.
+        yield* Deferred.succeed(configGate, {
+          environment: { environmentId: "impostor-environment" },
+        });
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const afterReject = yield* SubscriptionRef.get(harness.threadState);
+        expect(afterReject.status).not.toBe("live");
+        expect(afterReject.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE);
+        expect(Option.getOrNull(afterReject.data)?.thread.title).toBe(BASE_PROJECTION.thread.title);
+        expect(
+          (yield* Ref.get(harness.savedThreads)).every((snap) => snap.snapshotSequence !== 90),
+        ).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "stays live when a verified openingSession promotes through late connecting and connected state transitions",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          cached: BASE_PROJECTION,
+          completionMarker: true,
+          startAsOpening: true,
+          initialConfig: Effect.succeed({
+            environment: { environmentId: TARGET.environmentId },
+          }),
+        });
+        yield* awaitSubscriptionCount(harness, 1);
+
+        yield* Queue.offerAll(harness.inputs, [titleUpdated("Synced Early", 20), synchronized()]);
+        yield* awaitThreadState(
+          harness.observed,
+          (value) =>
+            value.status === "live" &&
+            Option.getOrNull(value.data)?.thread.title === "Synced Early",
+        );
+
+        // Simulate late driver stage notification ("connecting") followed by promotion ("connected").
+        yield* SubscriptionRef.set(harness.supervisorState, {
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connecting",
+          stage: "opening",
+        });
+        yield* Effect.yieldNow;
+        yield* harness.promoteOpeningSession;
+        yield* SubscriptionRef.set(harness.supervisorState, {
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connected",
+          stage: null,
+          generation: 1,
+        });
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(1);
+        expect((yield* SubscriptionRef.get(harness.threadState)).status).toBe("live");
+      }),
+  );
+
+  it.effect(
+    "flushes a running thread's latest committed snapshot at 0ms when the app backgrounds",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          cached: BASE_PROJECTION,
+          completionMarker: true,
+        });
+        yield* awaitSubscriptionCount(harness, 1);
+
+        const runningProjection: OrchestrationV2ThreadProjection = {
+          ...BASE_PROJECTION,
+          thread: { ...BASE_PROJECTION.thread, title: "Streaming Turn" },
+          runs: [
+            {
+              id: RunId.make("run-bg-flush"),
+              threadId: THREAD_ID,
+              ordinal: 1,
+              providerInstanceId: BASE_PROJECTION.thread.providerInstanceId,
+              modelSelection: BASE_PROJECTION.thread.modelSelection,
+              providerThreadId: null,
+              userMessageId: MessageId.make("message-bg-flush"),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: v2Now,
+              startedAt: v2Now,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          ],
+        };
+        yield* Queue.offerAll(harness.inputs, [snapshot(runningProjection, 90), synchronized()]);
+        yield* awaitThreadState(
+          harness.observed,
+          (value) => value.status === "live" && value.sequence === 90,
+        );
+        // Active running turns do not eagerly persist in the foreground.
+        expect(yield* Ref.get(harness.savedThreads)).toEqual([]);
+
+        // Backgrounding immediately queues committed seq 90 and flushes without advancing timers.
+        yield* harness.setAppState("background");
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const saved = yield* Ref.get(harness.savedThreads);
+        expect(saved.at(-1)?.snapshotSequence).toBe(90);
+        expect(saved.at(-1)?.projection.thread.title).toBe("Streaming Turn");
+      }),
   );
 });

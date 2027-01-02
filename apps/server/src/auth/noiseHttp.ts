@@ -2,7 +2,9 @@ import * as NodeZlib from "node:zlib";
 import * as NodeUtil from "node:util";
 import {
   isNoiseHttpRoute,
+  isSignedAssetNoisePath,
   NOISE_HTTP_CHUNK_BYTES,
+  NOISE_HTTP_MAX_ASSET_RESPONSE_BYTES,
   NOISE_HTTP_MAX_REQUEST_BYTES,
   NOISE_HTTP_MAX_RESPONSE_BYTES,
   NOISE_HTTP_ORIGIN,
@@ -114,6 +116,16 @@ export function makeNoiseHttpBridge(session: AuthenticatedSession, router?: Http
             HttpServerRequest.fromWeb(request),
           ),
         );
+        const maxResponseBytes = isSignedAssetNoisePath(url.pathname)
+          ? NOISE_HTTP_MAX_ASSET_RESPONSE_BYTES
+          : NOISE_HTTP_MAX_RESPONSE_BYTES;
+        const declaredLength = response.headers["content-length"];
+        if (declaredLength !== undefined) {
+          const parsedLength = Number(declaredLength);
+          if (Number.isFinite(parsedLength) && parsedLength > maxResponseBytes) {
+            return yield* invalid();
+          }
+        }
         let size = 0;
         // Compress each diff block independently. Credentials, headers and request bytes never enter its dictionary.
         const compressDiff =
@@ -121,7 +133,7 @@ export function makeNoiseHttpBridge(session: AuthenticatedSession, router?: Http
         const chunks = HttpServerResponse.toClientResponse(response).stream.pipe(
           Stream.flatMap((bytes) => {
             size += bytes.length;
-            if (size > NOISE_HTTP_MAX_RESPONSE_BYTES) return Stream.fail(invalid());
+            if (size > maxResponseBytes) return Stream.fail(invalid());
             function* parts() {
               for (let offset = 0; offset < bytes.length; offset += NOISE_HTTP_CHUNK_BYTES) {
                 yield { data: bytes.subarray(offset, offset + NOISE_HTTP_CHUNK_BYTES) };

@@ -5988,8 +5988,11 @@ it.effect(
           ),
         ),
       );
+      const listSyncedStateCalls = yield* Ref.make(0);
       const fakeSkillManager = {
-        listSyncedState: Effect.succeed(syncedState),
+        listSyncedState: Ref.update(listSyncedStateCalls, (n) => n + 1).pipe(
+          Effect.andThen(Effect.succeed(syncedState)),
+        ),
         syncedChanges: Stream.fromEffect(Effect.succeed(syncedState)),
       } as unknown as SkillManager.SkillManager["Service"];
       const fakeTagService = {
@@ -6044,7 +6047,13 @@ it.effect(
                       detail: "simulated open failure",
                     }),
                   )
-                : baseClaudeAdapter.openSession(openInput),
+                : baseClaudeAdapter.openSession(openInput).pipe(
+                    Effect.map((runtime) => ({
+                      ...runtime,
+                      instanceId: claudeInstanceId,
+                      driver: ProviderDriverKind.make("claudeAgent"),
+                    })),
+                  ),
             ),
           ),
       };
@@ -6142,7 +6151,7 @@ it.effect(
         yield* eventSink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: liveThreadId, now })],
         });
-        yield* manager.open({
+        const liveRuntime = yield* manager.open({
           threadId: liveThreadId,
           providerSessionId: liveSessionId,
           modelSelection: claudeSelection,
@@ -6152,6 +6161,17 @@ it.effect(
         assert.isDefined(initialMcp?.tools?.managedSkills?.claudePluginDir);
         const initialProjections = [...(yield* projectionRegistry.activeLeasedProjections)];
         assert.equal(initialProjections.length, 1);
+        // Re-attaching the idle warm thread right after the first native-projection lease must
+        // reuse the prepared skills state instead of paying another full resolution.
+        const listCallsAfterLiveOpen = yield* Ref.get(listSyncedStateCalls);
+        const liveReopen = yield* manager.open({
+          threadId: liveThreadId,
+          providerSessionId: liveSessionId,
+          modelSelection: claudeSelection,
+          runtimePolicy,
+        });
+        assert.equal(liveReopen.providerSession.id, liveRuntime.providerSession.id);
+        assert.equal(yield* Ref.get(listSyncedStateCalls), listCallsAfterLiveOpen);
 
         // Trigger refreshGatewayTools with #dcim tag added -> leases a second projection while the
         // live session is still attached.
@@ -6308,8 +6328,11 @@ it.effect(
           ),
         ),
       );
+      const listSyncedStateCalls = yield* Ref.make(0);
       const fakeSkillManager = {
-        listSyncedState: SubscriptionRef.get(syncedRef),
+        listSyncedState: Ref.update(listSyncedStateCalls, (n) => n + 1).pipe(
+          Effect.andThen(SubscriptionRef.get(syncedRef)),
+        ),
         syncedChanges: SubscriptionRef.changes(syncedRef),
       } as unknown as SkillManager.SkillManager["Service"];
       const fakeTagService = {
@@ -6379,6 +6402,18 @@ it.effect(
           initialMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
           false,
         );
+        const initialListCalls = yield* Ref.get(listSyncedStateCalls);
+        assert.isAtLeast(initialListCalls, 1);
+
+        // Re-attaching an idle warm thread with unchanged inputs reuses the prepared skills state.
+        const idleReopen = yield* manager.open({
+          threadId,
+          providerSessionId: sessionId,
+          modelSelection: agSelection,
+          runtimePolicy,
+        });
+        assert.equal(idleReopen.providerSession.id, runtime1.providerSession.id);
+        assert.equal(yield* Ref.get(listSyncedStateCalls), initialListCalls);
 
         // Upgrade skill v1 -> v2 with disableModelInvocation: true while warm session stays open.
         yield* SubscriptionRef.set(syncedRef, makeSynced(digestV2, true));
@@ -6391,6 +6426,8 @@ it.effect(
           refreshed?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
           true,
         );
+        const afterRefreshListCalls = yield* Ref.get(listSyncedStateCalls);
+        assert.equal(afterRefreshListCalls, initialListCalls + 1);
 
         // Stored mcpSession matches immediately and warm open() reuses the live session without disconnecting.
         const storedMcp = yield* mcpSessions.read(threadId);
@@ -6414,6 +6451,43 @@ it.effect(
           afterOpenMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
           true,
         );
+        assert.equal(yield* Ref.get(listSyncedStateCalls), afterRefreshListCalls);
+
+        // Active leased version changes invalidate the prepared state without synced changes.
+        const openWarm = () =>
+          manager.open({
+            threadId,
+            providerSessionId: sessionId,
+            modelSelection: agSelection,
+            runtimePolicy,
+          });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* projectionRegistry.leaseCodexVersionRoots([{ skillId, digest: digestV1 }]);
+            const beforeLeaseOpen = yield* Ref.get(listSyncedStateCalls);
+            yield* openWarm();
+            assert.equal(yield* Ref.get(listSyncedStateCalls), beforeLeaseOpen + 1);
+          }),
+        );
+        const beforeReleasedOpen = yield* Ref.get(listSyncedStateCalls);
+        yield* openWarm();
+        assert.equal(yield* Ref.get(listSyncedStateCalls), beforeReleasedOpen + 1);
+
+        // Thread input changes force re-resolution before the next prepare.
+        const threadOverride: OrchestrationV2AppThread = {
+          ...(yield* projectionStore.getThread(threadId)),
+          scratchTags: {
+            source: "manual",
+            tagIds: [TagId.make("tag-override")],
+            updatedAt: nowIso,
+          },
+        };
+        const beforeOverrideRefresh = yield* Ref.get(listSyncedStateCalls);
+        const overridden = yield* (yield* mcpSessions.read(threadId))!.refreshGatewayTools!(
+          threadOverride,
+        );
+        assert.equal(yield* Ref.get(listSyncedStateCalls), beforeOverrideRefresh + 1);
+        assert.equal(overridden?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV2);
       }).pipe(
         Effect.provide(
           layerTest({

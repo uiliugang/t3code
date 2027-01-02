@@ -4,10 +4,8 @@ import { useGT } from "gt-react";
 import {
   ActivityIcon,
   BookOpenIcon,
-  CalendarClockIcon,
   EllipsisIcon,
   LayersIcon,
-  MessageCircleIcon,
   PanelRightIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -165,14 +163,6 @@ export function BotRouterOverflowMenu({
             {gt`Delivery ledger`}
           </MenuItem>
         ) : null}
-        <MenuItem onClick={() => void navigate({ to: "/settings/scheduled-tasks" })}>
-          <CalendarClockIcon aria-hidden strokeWidth={1.5} />
-          {gt`Scheduled tasks`}
-        </MenuItem>
-        <MenuItem onClick={() => void navigate({ to: "/settings/access" })}>
-          <MessageCircleIcon aria-hidden strokeWidth={1.5} />
-          {gt`WeChat & channels`}
-        </MenuItem>
         <MenuItem onClick={onOpenWatchdog}>
           <ActivityIcon aria-hidden strokeWidth={1.5} />
           {gt`Watchdog diagnostics`}

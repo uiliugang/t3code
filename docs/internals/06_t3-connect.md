@@ -60,7 +60,10 @@ Deployment and Clerk configuration live in the [Connect setup runbook](../operat
 - **Anti-hijack and anti-SSRF rules.** Managed tunnels expose only the server's own loopback HTTP
   origin (ignoring caller-supplied origins). The relay refuses to relink an active environment ID
   under a different key until unlinked, resolves endpoints only from its own managed allocations,
-  and never follows redirects on health or mint requests.
+  and never follows redirects on health or mint requests. Host-to-relay outbound requests enforce
+  HTTPS-only public-address connect-time checks ([`RelayHttpTransport.ts`](../../apps/server/src/cloud/RelayHttpTransport.ts)),
+  with an explicit local host opt-in (`T3CODE_RELAY_ALLOW_FAKE_IP=true`) strictly limited to
+  `https://relay.t3.codes:443` resolving inside RFC 2544 `198.18.0.0/15` under TUN Fake-IP proxies.
 
 ## Link, allocation, and tunnel lifetimes
 

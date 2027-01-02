@@ -174,14 +174,12 @@ vi.mock("./use-thread-selection", () => ({
   }),
 }));
 vi.mock("./use-thread-detail", () => ({
-  useSelectedThreadProjection: () =>
-    state.projection === null ? null : { projection: state.projection },
-  useSelectedThreadVisibleTurnItems: () => [],
   useSelectedThreadOutline: () =>
     state.projection === null ? null : { projection: state.projection },
   useQuietThreadStructure: (ref: unknown) =>
     ref === null || state.projection === null ? null : { projection: state.projection },
   useQuietVisibleTurnItems: () => [],
+  useTimelineVisibleTurnItems: () => [],
   useThreadStructureValue: <A>(ref: unknown, select: (structure: unknown) => A) =>
     select(ref === null ? null : state.projection),
   useQuietVisibleTurnItemsValue: <A>(_ref: unknown, select: (rows: ReadonlyArray<never>) => A) =>

@@ -1,8 +1,5 @@
 import {
   type EnvironmentId,
-  type ParallelEdit,
-  type ParallelEditRequest,
-  type ParallelEditSnapshot,
   type ServerConfig,
   type ThreadId,
   type VcsListRefsInput,
@@ -20,15 +17,9 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { msg, type M } from "gt-i18n";
+import { Atom, AtomRegistry } from "effect/reactivity";
 
-import {
-  createEnvironmentRpcCommand,
-  createEnvironmentSubscriptionAtomFamily,
-  environmentConnectionAtom,
-  queryVisibilityAtom,
-} from "./runtime.ts";
+import { createEnvironmentRpcCommand, createEnvironmentSubscriptionAtomFamily } from "./runtime.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
@@ -37,7 +28,6 @@ import {
   request,
   requestGuarded,
   subscribe,
-  subscribeDynamicWithSession,
   subscribeVcsBranch,
   refreshVcsBranch,
   type EnvironmentRpcInput,
@@ -379,81 +369,9 @@ const reloadRefsWhenRevisionMoves =
       }),
     );
 
-export function parallelEditLabel(edit: ParallelEdit, m: M) {
-  switch (edit.reason) {
-    case "pending":
-      return m(msg("Pending verification"));
-    case "limit":
-      return m(msg("Same file, overlap unknown: diff too large"));
-    case "binary":
-      return m(msg("Same file, overlap unknown: binary or unsupported text"));
-    case "baseline":
-      return m(msg("Same file, overlap unknown: no unique baseline"));
-    case "mapping":
-      return m(msg("Same file, overlap unknown: ambiguous file mapping"));
-  }
-  const hit = edit.overlap;
-  if (!hit) return m(msg("Edited in another thread"));
-  const start = hit.start;
-  const position = !hit.count
-    ? start === 0
-      ? m(msg("Start of baseline file"))
-      : m(msg`After baseline line ${{ start }}`)
-    : hit.count === 1
-      ? m(msg`Baseline line ${{ start }}`)
-      : m(msg`Baseline lines ${{ start }} to ${{ end: start + hit.count - 1 }}`);
-  return edit.ignored
-    ? m(msg`Overlap ignored · ${{ position }}`)
-    : m(msg`Overlapping edits · ${{ position }}`);
-}
-
 export function createVcsEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
 ) {
-  const setParallelEditIgnored = createEnvironmentRpcCommand(runtime, {
-    label: "environment-data:vcs:ignore-parallel-edit",
-    tag: WS_METHODS.setParallelEditIgnored,
-  });
-  const parallelStream = createEnvironmentSubscriptionAtomFamily(runtime, {
-    label: "environment-data:vcs:parallel-edits",
-    idleTtlMs: 0,
-    sensitiveInput: true,
-    subscribe: (input: ParallelEditRequest) =>
-      subscribeDynamicWithSession(WS_METHODS.subscribeParallelEdits, () =>
-        Effect.succeed(input),
-      ).pipe(
-        Stream.filterEffect(([session]) =>
-          EnvironmentSupervisor.EnvironmentSupervisor.pipe(
-            Effect.flatMap((supervisor) => SubscriptionRef.get(supervisor.session)),
-            Effect.map((active) => Option.getOrNull(active) === session),
-          ),
-        ),
-      ),
-  });
-  const visibleAtom = queryVisibilityAtom(runtime);
-  const parallelReader = Atom.family((key: string) =>
-    Atom.make((get): ParallelEditSnapshot | null => {
-      if (!key) return null;
-      if (!get(visibleAtom)) return null;
-      const [environmentId, input] = JSON.parse(key) as [EnvironmentId, ParallelEditRequest];
-      if (!get(setParallelEditIgnored.permissionAtom(environmentId))) return null;
-      const connection = AsyncResult.getOrElse(
-        get(environmentConnectionAtom(runtime, environmentId)),
-        () => null,
-      );
-      if (!connection || connection[0].phase === "blocked") return null;
-      const result = get(parallelStream({ environmentId, input }));
-      if (!AsyncResult.isSuccess(result)) return null;
-      const [session, snapshot] = result.value;
-      if (connection[0].phase === "connected")
-        return Option.getOrNull(connection[1]) === session ? snapshot : null;
-      return {
-        limited: true,
-        edits: snapshot.edits.map((edit) => ({ ...edit, reason: "pending", base: null })),
-        detail: null,
-      };
-    }).pipe(Atom.setIdleTTL(0)),
-  );
   /**
    * One flat family on purpose: families hold entries via WeakRef, so a nested
    * per-environment family can be collected between lookups, dropping every
@@ -678,13 +596,6 @@ export function createVcsEnvironmentAtoms<R, E>(
 
   return {
     listRefs,
-    parallelEdits: (target: { environmentId: EnvironmentId; input: ParallelEditRequest } | null) =>
-      parallelReader(target ? JSON.stringify([target.environmentId, target.input]) : ""),
-    setParallelEditIgnored,
-    resolveParallelEdit: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:vcs:resolve-parallel-edit",
-      tag: WS_METHODS.resolveParallelEdit,
-    }),
     // An uncached read for decisions that must match the repository now, not
     // the persisted list a picker renders from.
     readRefs: createEnvironmentRpcCommand(runtime, {

@@ -8,6 +8,7 @@ import {
   CommandId,
   EnvironmentId,
   IsoDateTime,
+  MessageId,
   ProjectIconColor,
   ProjectId,
   ProviderInstanceId,
@@ -31,7 +32,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as MobileDatabase from "../persistence/mobile-database";
-import { setListScrolling } from "../lib/list-scroll-activity";
+import { setAppBackgrounded, setListScrolling } from "../lib/list-scroll-activity";
 import { make } from "./environment-cache-store";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -703,6 +704,100 @@ describe("mobile SQLite environment cache store", () => {
         setListScrolling(false, scrollOwner);
       }
     }),
+  );
+
+  it.effect(
+    "wakes an in-flight save paused on a frozen host timer when backgrounded and ignores late scroll events",
+    () =>
+      Effect.gen(function* () {
+        const memory = makeDatabase();
+        const store = yield* make().pipe(
+          Effect.provideService(MobileDatabase.MobileDatabase, memory.database),
+        );
+        const originalSetTimeout = globalThis.setTimeout;
+        const frozenTimers: Array<() => void> = [];
+        globalThis.setTimeout = ((fn: () => void) => {
+          frozenTimers.push(fn);
+          return frozenTimers.length as unknown as ReturnType<typeof setTimeout>;
+        }) as typeof setTimeout;
+        const scrollOwner = {};
+        const multiSectionSnapshot: OrchestrationV2ThreadDetailSnapshot = {
+          ...THREAD_SNAPSHOT,
+          snapshotSequence: 10,
+          projection: {
+            ...THREAD_SNAPSHOT.projection,
+            runs: [
+              {
+                id: RunId.make("run-yield"),
+                threadId: THREAD_ID,
+                ordinal: 1,
+                providerInstanceId: PROVIDER_INSTANCE_ID,
+                modelSelection: THREAD_SNAPSHOT.projection.thread.modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make("msg-yield"),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: NOW,
+                startedAt: NOW,
+                completedAt: NOW,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            ],
+            turnItems: [
+              {
+                id: TurnItemId.make("item-yield"),
+                threadId: THREAD_ID,
+                runId: RunId.make("run-yield"),
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "command_execution",
+                status: "completed",
+                title: null,
+                startedAt: NOW,
+                completedAt: NOW,
+                updatedAt: NOW,
+                input: "echo hi",
+                output: "hi",
+                exitCode: 0,
+              },
+            ],
+          },
+        };
+        try {
+          // Start an in-flight save while foregrounded; encoding yields into the frozen host timer.
+          const firstSave = yield* store
+            .saveThread(ENVIRONMENT_ID, multiSectionSnapshot)
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          expect(frozenTimers.length).toBeGreaterThan(0);
+          expect(memory.values.has(cacheId(ENVIRONMENT_ID, "thread", THREAD_ID))).toBe(false);
+
+          // Backgrounding wakes the suspended yield immediately without firing any host timer.
+          setAppBackgrounded(true);
+          yield* Fiber.join(firstSave);
+          expect(
+            Option.getOrThrow(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).snapshotSequence,
+          ).toBe(10);
+
+          // Late scroll-begin events arriving after backgrounding must not block subsequent flushes.
+          setListScrolling(true, scrollOwner);
+          yield* store.saveThread(ENVIRONMENT_ID, { ...THREAD_SNAPSHOT, snapshotSequence: 11 });
+          expect(
+            Option.getOrThrow(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).snapshotSequence,
+          ).toBe(11);
+        } finally {
+          setAppBackgrounded(false);
+          setListScrolling(false, scrollOwner);
+          globalThis.setTimeout = originalSetTimeout;
+        }
+      }),
   );
 
   it.effect(

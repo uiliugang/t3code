@@ -12,11 +12,6 @@ import {
   RuntimeDebugSession,
 } from "./runtimeDebug.ts";
 import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
-import {
-  ParallelEditPreference,
-  ParallelEditRequest,
-  ParallelEditSnapshot,
-} from "./parallelEdits.ts";
 import * as Verification from "./verification.ts";
 import {
   PersonalPromptError,
@@ -1248,9 +1243,6 @@ export const WS_METHODS = {
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
-  subscribeParallelEdits: "subscribeParallelEdits",
-  setParallelEditIgnored: "review.setParallelEditIgnored",
-  resolveParallelEdit: "review.resolveParallelEdit",
   vcsRefreshBranch: "vcs.refreshBranch",
   subscribeWorktreeSetup: "subscribeWorktreeSetup",
   worktreeSetupCancel: "worktreeSetup.cancel",
@@ -3209,25 +3201,6 @@ const WsMcpGatewaySignOutRpc = Rpc.make(WS_METHODS.mcpGatewaySignOut, {
   error: Schema.Union([ProviderMcpSignInError, EnvironmentAuthorizationError]),
 });
 
-const WsSubscribeParallelEditsRpc = Rpc.make(WS_METHODS.subscribeParallelEdits, {
-  payload: ParallelEditRequest,
-  success: ParallelEditSnapshot,
-  error: EnvironmentAuthorizationError,
-  stream: true,
-});
-
-const WsSetParallelEditIgnoredRpc = Rpc.make(WS_METHODS.setParallelEditIgnored, {
-  payload: ParallelEditPreference,
-  success: Schema.Void,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsResolveParallelEditRpc = Rpc.make(WS_METHODS.resolveParallelEdit, {
-  payload: Schema.Struct({ threadId: ThreadId, id: Schema.String }),
-  success: Schema.NullOr(ThreadId),
-  error: EnvironmentAuthorizationError,
-});
-
 const WsSubscribeVcsBranchRpc = Rpc.make(WS_METHODS.subscribeVcsBranch, {
   payload: VcsStatusInput,
   success: VcsBranchStatus,
@@ -4495,9 +4468,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpGatewaySignOutRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeVcsBranchRpc,
-  WsSubscribeParallelEditsRpc,
-  WsSetParallelEditIgnoredRpc,
-  WsResolveParallelEditRpc,
   WsVcsRefreshBranchRpc,
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,

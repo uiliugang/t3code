@@ -28,6 +28,7 @@ export const BOT_ROUTER_INBOX_KIND_LABELS: Readonly<Record<BotRouterInboxItemKin
     approval: msg`Approval`,
     user_input: msg`Question`,
     milestone_ready: msg`Milestone`,
+    briefing: msg({ context: "bot inbox label for a structured key takeaway" })`Briefing`,
     watchdog_circuit_open: msg`Auto-retry paused`,
     watchdog_confirmation: msg`Needs confirmation`,
     lane_attention: msg`Supervision`,
@@ -43,7 +44,7 @@ export const BOT_ROUTER_INBOX_KIND_LABELS: Readonly<Record<BotRouterInboxItemKin
 
 /** Low-urgency status notifications that fold per thread rather than competing with blockers. */
 function isBotUpdateInboxKind(kind: BotRouterInboxItemKind): boolean {
-  return kind === "milestone_ready" || kind === "mention";
+  return kind === "milestone_ready" || kind === "mention" || kind === "briefing";
 }
 
 export interface BotRouterUpdateGroup {
@@ -86,6 +87,23 @@ export function rankBotRouterInboxItems(
       if (rankDelta !== 0) return rankDelta;
       return right.createdAt.localeCompare(left.createdAt);
     });
+}
+
+/** Flattens markdown syntax and blank lines so brief takeaways read cleanly inside line clamps. */
+export function formatBotBriefPlainText(raw: string): string {
+  return raw
+    .replace(/```[^\n]*\n?/g, "")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join("\n");
 }
 
 /**
@@ -596,6 +614,8 @@ export function formatBotInboxHeadline(item: BotRouterInboxItem, resolve: M = mS
       return resolve(msg`Confirm creating this issue?`);
     case "milestone_ready":
       return resolve(msg`Milestone ready for review`);
+    case "briefing":
+      return item.targetTitle.trim() || resolve(msg`Key takeaway`);
     case "mention":
       return resolve(msg`New mention in this thread`);
     case "lane_attention": {
@@ -920,6 +940,7 @@ export function formatBotInboxSummary(item: BotRouterInboxItem, resolve: M = mSo
       }
     }
     case "milestone_ready":
+    case "briefing":
     case "mention":
       return item.summary.trim() || item.detail?.trim() || "";
   }

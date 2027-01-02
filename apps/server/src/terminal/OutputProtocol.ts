@@ -19,6 +19,10 @@ const MAX_PENDING_BYTES = 64 * 1024;
 // A terminal window starts at MAX_PENDING_BYTES and grows with the link, up to these.
 const MAX_WINDOW_CHUNKS = 64;
 const MAX_WINDOW_BYTES = 1024 * 1024;
+// Bounded inline Noise HTTP stream window: stops synthesizing Acks once 4 chunks or
+// 768 KiB (soft threshold checked after send, so an oversized chunk never deadlocks) are in flight.
+const NOISE_HTTP_MAX_PENDING_CHUNKS = 4;
+const NOISE_HTTP_MAX_PENDING_BYTES = 768 * 1024;
 // The longest terminal output may queue on the link: other responses on the socket wait behind it.
 const MAX_LINK_QUEUE_MS = 60;
 // Charge an envelope so tiny events cannot bypass the byte budget.
@@ -31,6 +35,7 @@ const COUNT_WINDOWED_STREAMS: ReadonlySet<string> = new Set([
   ORCHESTRATION_V2_WS_METHODS.subscribeShell,
   ORCHESTRATION_V2_WS_METHODS.subscribeThread,
 ]);
+const FIXED_BYTE_WINDOWED_STREAMS: ReadonlySet<string> = new Set([WS_METHODS.serverNoiseHttp]);
 
 const byteLengthOf = (value: unknown) => (typeof value === "string" ? Buffer.byteLength(value) : 0);
 
@@ -72,8 +77,19 @@ const chunkSize = (values: ReadonlyArray<unknown>) =>
     EVENT_OVERHEAD,
   );
 
+// Encoded NoiseHttpPart carries either { status, contentType } or { data: base64String }.
+const fixedByteChunkSize = (values: ReadonlyArray<unknown>) =>
+  values.reduce<number>((total, value) => {
+    if (typeof value !== "object" || value === null) return total + EVENT_OVERHEAD;
+    const part = value as { readonly data?: unknown; readonly contentType?: unknown };
+    return total + EVENT_OVERHEAD + byteLengthOf(part.data) + byteLengthOf(part.contentType);
+  }, EVENT_OVERHEAD);
+
+type WindowMode = "count" | "dynamic-bytes" | "fixed-bytes";
+
 interface Window {
-  readonly bytes: boolean;
+  readonly mode: WindowMode;
+  readonly maxChunks: number;
   /** Chunks without an Ack, oldest first, each with the bytes in flight once it was sent. */
   readonly sent: Array<{ readonly size: number; readonly at: number; readonly inFlight: number }>;
   inFlight: number;
@@ -83,13 +99,17 @@ interface Window {
 }
 
 const isFull = (window: Window) =>
-  window.bytes
-    ? window.sent.length >= MAX_WINDOW_CHUNKS || window.inFlight >= window.limit
-    : window.sent.length >= MAX_PENDING_CHUNKS;
+  window.mode === "count"
+    ? window.sent.length >= window.maxChunks
+    : window.sent.length >= window.maxChunks || window.inFlight >= window.limit;
 
 function recordSend(window: Window, size: number, now: number) {
   // The link can change while a terminal is quiet, so the next output measures it again.
-  if (window.sent.length === 0 && now - window.ackedAt > MAX_LINK_QUEUE_MS) {
+  if (
+    window.mode === "dynamic-bytes" &&
+    window.sent.length === 0 &&
+    now - window.ackedAt > MAX_LINK_QUEUE_MS
+  ) {
     window.limit = MAX_PENDING_BYTES;
     window.roundTrip = Infinity;
   }
@@ -107,6 +127,7 @@ function recordAck(window: Window, now: number) {
   if (chunk === undefined) return;
   window.inFlight -= chunk.size;
   window.ackedAt = now;
+  if (window.mode !== "dynamic-bytes") return;
   const elapsed = Math.max(now - chunk.at, Number.EPSILON);
   window.roundTrip = Math.min(window.roundTrip, elapsed);
   const queue = Math.min(window.roundTrip, MAX_LINK_QUEUE_MS);
@@ -139,7 +160,7 @@ export function withOutputWindow(
   const openWindow = Effect.fnUntraced(function* (
     clientId: number,
     requestId: string,
-    bytes: boolean,
+    mode: WindowMode,
   ) {
     const connected = yield* protocol.clientIds;
     for (const id of clients.keys()) if (!connected.has(id)) clients.delete(id);
@@ -148,10 +169,16 @@ export function withOutputWindow(
     let window = windows.get(requestId);
     if (!window) {
       window = {
-        bytes,
+        mode,
+        maxChunks:
+          mode === "dynamic-bytes"
+            ? MAX_WINDOW_CHUNKS
+            : mode === "fixed-bytes"
+              ? NOISE_HTTP_MAX_PENDING_CHUNKS
+              : MAX_PENDING_CHUNKS,
         sent: [],
         inFlight: 0,
-        limit: MAX_PENDING_BYTES,
+        limit: mode === "fixed-bytes" ? NOISE_HTTP_MAX_PENDING_BYTES : MAX_PENDING_BYTES,
         roundTrip: Infinity,
         ackedAt: 0,
       };
@@ -166,9 +193,15 @@ export function withOutputWindow(
       return protocol.run((clientId, message) =>
         Effect.clockWith((clock) => {
           if (message._tag === "Request") {
-            const bytes = SOCKET_BYTE_WINDOWED_STREAMS.has(message.tag);
-            if (bytes || COUNT_WINDOWED_STREAMS.has(message.tag)) {
-              return openWindow(clientId, String(message.id), bytes).pipe(
+            const mode: WindowMode | undefined = SOCKET_BYTE_WINDOWED_STREAMS.has(message.tag)
+              ? "dynamic-bytes"
+              : FIXED_BYTE_WINDOWED_STREAMS.has(message.tag)
+                ? "fixed-bytes"
+                : COUNT_WINDOWED_STREAMS.has(message.tag)
+                  ? "count"
+                  : undefined;
+            if (mode !== undefined) {
+              return openWindow(clientId, String(message.id), mode).pipe(
                 Effect.andThen(write(clientId, message)),
               );
             }
@@ -179,7 +212,7 @@ export function withOutputWindow(
             if (window) {
               const wasFull = isFull(window);
               // Byte-windowed streams stay 1-for-1 on Ack so large chunks cannot over-credit the cap.
-              if (window.bytes) recordAck(window, millis(clock));
+              if (window.mode !== "count") recordAck(window, millis(clock));
               else window.sent.splice(0, ackWindow);
               if (!wasFull || isFull(window)) return Effect.void;
             }
@@ -196,7 +229,13 @@ export function withOutputWindow(
         } else if (response._tag === "Chunk") {
           const requestId = String(response.requestId);
           const pushAndAck = (window: Window) => {
-            recordSend(window, window.bytes ? chunkSize(response.values) : 0, millis(clock));
+            const size =
+              window.mode === "dynamic-bytes"
+                ? chunkSize(response.values)
+                : window.mode === "fixed-bytes"
+                  ? fixedByteChunkSize(response.values)
+                  : 0;
+            recordSend(window, size, millis(clock));
             if (!isFull(window)) {
               return send.pipe(
                 Effect.andThen(() =>
@@ -216,7 +255,7 @@ export function withOutputWindow(
           // When windowed Acks are negotiated, lazily count-window every stream so clients
           // can batch Acks uniformly without stalling on unwindowed 1-chunk streams.
           if (ackWindow > 1) {
-            return openWindow(clientId, requestId, false).pipe(Effect.flatMap(pushAndAck));
+            return openWindow(clientId, requestId, "count").pipe(Effect.flatMap(pushAndAck));
           }
         }
         return send;

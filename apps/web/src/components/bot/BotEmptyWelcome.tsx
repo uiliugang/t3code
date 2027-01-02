@@ -1,5 +1,4 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -16,7 +15,6 @@ const STARTER_PROMPTS = [
 export interface BotEmptyWelcomeProps {
   readonly environmentId?: EnvironmentId | undefined;
   readonly botName: string;
-  readonly globalSupervision: boolean;
   readonly visualState?: BotPetVisualState | undefined;
   readonly activeTaskCount?: number | undefined;
   readonly onSelectPrompt: (prompt: string) => void;
@@ -25,7 +23,6 @@ export interface BotEmptyWelcomeProps {
 export function BotEmptyWelcome({
   environmentId,
   botName,
-  globalSupervision,
   visualState = "idle",
   activeTaskCount = 0,
   onSelectPrompt,
@@ -89,18 +86,6 @@ export function BotEmptyWelcome({
             </Button>
           );
         })}
-      </div>
-      <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-2xs text-muted-foreground">
-        <span>{botName}</span>
-        <span aria-hidden>·</span>
-        <span>{globalSupervision ? gt`Global supervision` : gt`Mention supervision`}</span>
-        <span aria-hidden>·</span>
-        <Link
-          to="/settings/bot"
-          className="font-medium underline-offset-4 hover:text-foreground hover:underline"
-        >
-          {gt`${{ name: botName }} settings`}
-        </Link>
       </div>
     </div>
   );

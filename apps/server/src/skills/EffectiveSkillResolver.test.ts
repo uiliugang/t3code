@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 
 import * as ServerConfig from "../config.ts";
 import {
@@ -681,6 +682,190 @@ describe("EffectiveSkillResolver", () => {
         assert.isUndefined(codexFallback.piProjectionDir);
         assert.deepEqual(codexFallback.enabledManaged, []);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "skips installed-root probes for unchallenged disabled Codex skills and memoizes shared export probes per call",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-resolver-codex-probes-" });
+        const exportDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-resolver-codex-exports-",
+        });
+        const envLocal = EnvironmentId.make("env-local");
+        const disabledTagId = TagId.make("tag-disabled");
+        const enabledAId = SkillId.make("enabled-a");
+        const enabledBId = SkillId.make("enabled-b");
+        const quietDisabledId = SkillId.make("quiet-disabled");
+        const digest = "digest-v1";
+        const sharedCodexExportDir = path.join(exportDir, ".agents", "skills");
+        const enabledADir = path.join(stateDir, "skills", "versions", enabledAId, digest);
+        const enabledBDir = path.join(stateDir, "skills", "versions", enabledBId, digest);
+        const quietDisabledDir = path.join(stateDir, "skills", "versions", quietDisabledId, digest);
+
+        for (const dir of [
+          enabledADir,
+          enabledBDir,
+          quietDisabledDir,
+          path.join(sharedCodexExportDir, "enabled-a"),
+          path.join(sharedCodexExportDir, "enabled-b"),
+        ]) {
+          yield* fs.makeDirectory(dir, { recursive: true });
+          yield* fs.writeFileString(path.join(dir, "SKILL.md"), "---\nname: probe\n---\n");
+        }
+
+        const now = yield* DateTime.now;
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+        const enabledAState = makeSkillState({
+          envId: envLocal,
+          nowIso,
+          skillId: enabledAId,
+          name: "enabled-a",
+          digest,
+          cliExports: [
+            {
+              targetId: "directory:shared",
+              directory: sharedCodexExportDir,
+              entryName: "enabled-a",
+              exportedDigest: digest,
+              status: "exported",
+            },
+          ],
+        });
+        const enabledBState = makeSkillState({
+          envId: envLocal,
+          nowIso,
+          skillId: enabledBId,
+          name: "enabled-b",
+          digest,
+          cliExports: [
+            {
+              targetId: "directory:shared",
+              directory: sharedCodexExportDir,
+              entryName: "enabled-b",
+              exportedDigest: digest,
+              status: "exported",
+            },
+          ],
+        });
+        const quietDisabledState = makeSkillState({
+          envId: envLocal,
+          nowIso,
+          skillId: quietDisabledId,
+          name: "quiet-disabled",
+          digest,
+          tagIds: [disabledTagId],
+        });
+        const syncedState: SkillSyncedState = {
+          environmentId: envLocal,
+          definitions: [
+            ...enabledAState.definitions,
+            ...enabledBState.definitions,
+            ...quietDisabledState.definitions,
+          ],
+          installations: [
+            ...enabledAState.installations,
+            ...enabledBState.installations,
+            ...quietDisabledState.installations,
+          ],
+          releases: [
+            ...enabledAState.releases,
+            ...enabledBState.releases,
+            ...quietDisabledState.releases,
+          ],
+        };
+        const tagSnapshot: TagRegistrySnapshot = {
+          tags: [
+            {
+              id: disabledTagId,
+              name: "disabled",
+              normalizedName: "disabled",
+              color: "blue",
+              sortOrder: 0,
+              pinnedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              updatedByEnvironmentId: envLocal,
+              deletedAt: null,
+              mergedIntoTagId: null,
+            },
+          ],
+          repositoryTags: [],
+        };
+
+        const existsCalls = yield* Ref.make<Array<string>>([]);
+        const realPathCalls = yield* Ref.make<Array<string>>([]);
+        const countingFs: FileSystem.FileSystem = {
+          ...fs,
+          exists: (filePath) =>
+            Ref.updateAndGet(existsCalls, (calls) => [...calls, filePath]).pipe(
+              Effect.andThen(fs.exists(filePath)),
+            ),
+          realPath: (filePath) =>
+            Ref.updateAndGet(realPathCalls, (calls) => [...calls, filePath]).pipe(
+              Effect.andThen(fs.realPath(filePath)),
+            ),
+        };
+        const evaluate = () =>
+          evaluateManagedSkillsForSession({
+            environmentId: envLocal,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerKind: ProviderDriverKind.make("codex"),
+            thread: makeThread(ThreadId.make("thread:codex-probes"), now),
+            settings: DEFAULT_SERVER_SETTINGS,
+            syncedState,
+            tagSnapshot,
+            stateDir,
+            isScratch: true,
+            fileSystem: countingFs,
+            path,
+          });
+
+        const evaluated = yield* evaluate();
+        const realEnabledADir = yield* fs.realPath(enabledADir);
+        const realEnabledBDir = yield* fs.realPath(enabledBDir);
+        const realSharedExportDir = yield* fs.realPath(sharedCodexExportDir);
+        assert.deepEqual(
+          evaluated.previewPlan.codexExtraRoots,
+          [realEnabledADir, realEnabledBDir].toSorted(),
+        );
+        assert.deepEqual(evaluated.previewPlan.codexDisabledNames, ["quiet-disabled"]);
+        assert.deepEqual(
+          evaluated.previewPlan.codexDisabledPaths,
+          [
+            path.join(realSharedExportDir, "enabled-a", "SKILL.md"),
+            path.join(realSharedExportDir, "enabled-b", "SKILL.md"),
+          ].toSorted(),
+        );
+
+        const existed = yield* Ref.get(existsCalls);
+        const realPaths = yield* Ref.get(realPathCalls);
+        assert.isFalse(
+          existed.includes(path.join(quietDisabledDir, "SKILL.md")),
+          "disabled skill without a name conflict must not probe its installed SKILL.md",
+        );
+        assert.isFalse(
+          realPaths.includes(quietDisabledDir),
+          "disabled skill without a name conflict must not resolve its installed version directory",
+        );
+        assert.equal(
+          realPaths.filter((probe) => probe === sharedCodexExportDir).length,
+          1,
+          "shared cliExport directory must be realpath-resolved once per evaluation",
+        );
+
+        // The memoization is scoped to one evaluation: disk changes stay visible on the next call.
+        yield* fs.remove(path.join(enabledADir, "SKILL.md"));
+        yield* Ref.set(realPathCalls, []);
+        const reevaluated = yield* evaluate();
+        assert.deepEqual(reevaluated.previewPlan.codexExtraRoots, [realEnabledBDir]);
+        assert.equal(
+          (yield* Ref.get(realPathCalls)).filter((probe) => probe === sharedCodexExportDir).length,
+          1,
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect(

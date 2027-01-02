@@ -580,6 +580,27 @@ const BotMemoryTool = Tool.make("t3_bot_memory", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
 
+const BotReportTool = Tool.make("t3_bot_report", {
+  ...commandTool,
+  description:
+    "Pin a concise key takeaway (1-3 lines) into the user's Bot overview so conclusions, status summaries, risks, and finished task outcomes do not get buried in chat history. Reusing `dedupeKey` updates the existing unresolved card.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+    summary: TrimmedNonEmptyString.check(Schema.isMaxLength(600)),
+    detail: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+    targetThreadId: Schema.optional(ThreadId),
+    dedupeKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  }),
+  success: Schema.Struct({
+    inboxItemId: Schema.String,
+    recorded: Schema.Boolean,
+  }),
+})
+  .annotate(Tool.Title, "Post key takeaway to Bot overview")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -591,6 +612,7 @@ export const ThreadToolkit = Toolkit.make(
   BotMemoryTool,
   BotTodoTool,
   BotProposeIssueTool,
+  BotReportTool,
   BotLaneEscalateTool,
 
   PendingRequestTool,

@@ -63,7 +63,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { diffFilesCollapsedAtom } from "../../state/diff-preferences";
 import { useDiffColorOverrides } from "../diffs/useDiffColorOverrides";
 import { useReviewDiffData } from "./useReviewDiffData";
-import { ParallelEditNotice } from "./ParallelEditsScreen";
 import { useReviewDiffPrewarming } from "./useReviewDiffPrewarming";
 import { useReviewFileVisibility } from "./reviewFileVisibility";
 import { useReviewSections } from "./useReviewSections";
@@ -875,7 +874,6 @@ export function ReviewSheet(props: ReviewSheetProps) {
         onReturnToThread={handleReturnToThread}
       />
 
-      <ParallelEditNotice thread={{ environmentId, threadId }} review />
       {workspace && workspace.resources.length > 1 ? (
         <View className="flex-row flex-wrap gap-2 border-b border-border px-4 py-2">
           {workspace.resources.map((resource) => (

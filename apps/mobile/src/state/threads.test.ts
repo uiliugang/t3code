@@ -6,10 +6,16 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "./atom-registry";
+import {
+  createGlobalExcludedEnvironmentIdsAtom,
+  globalExcludedEnvironmentIdsOverrideAtom,
+} from "./global-environment-filter-state";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
+import { mobilePreferencesAtom } from "./preferences";
 import { threadOutboxManager } from "./thread-outbox";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
 import { startOpeningEnvironmentThread } from "./threads";
@@ -102,5 +108,48 @@ describe("startOpeningEnvironmentThread", () => {
     startOpeningEnvironmentThread(environmentId, threadId);
     startOpeningEnvironmentThread(environmentId, otherThreadId);
     expect(loads).toEqual([threadKey, `${environmentId}:${otherThreadId}`]);
+  });
+});
+
+describe("createGlobalExcludedEnvironmentIdsAtom", () => {
+  const envA = EnvironmentId.make("env-a");
+  const envB = EnvironmentId.make("env-b");
+  const staleEnv = EnvironmentId.make("env-removed");
+  const prefsAtom = mobilePreferencesAtom as unknown as Atom.Writable<
+    AsyncResult.AsyncResult<Record<string, unknown>>
+  >;
+
+  it("handles preference hydration, stale legacy environmentId, live overrides, and Set identity", () => {
+    const registry = AtomRegistry.make();
+    const knownAtom = Atom.make<ReadonlyArray<EnvironmentId>>([envA, envB]);
+    const excludedAtom = createGlobalExcludedEnvironmentIdsAtom(knownAtom);
+    const release = registry.mount(excludedAtom);
+    try {
+      registry.set(prefsAtom, AsyncResult.initial());
+      expect([...registry.get(excludedAtom)]).toEqual([]);
+
+      // Legacy single-environment filter pointing at a removed host falls back to no exclusions.
+      registry.set(
+        prefsAtom,
+        AsyncResult.success({ threadListFilters: { environmentId: staleEnv } }),
+      );
+      expect([...registry.get(excludedAtom)]).toEqual([]);
+
+      // Valid legacy single-environment filter excludes every other known host.
+      registry.set(prefsAtom, AsyncResult.success({ threadListFilters: { environmentId: envA } }));
+      const fromLegacy = registry.get(excludedAtom);
+      expect([...fromLegacy]).toEqual([envB]);
+
+      // Equivalent update preserves Set reference identity.
+      registry.set(prefsAtom, AsyncResult.success({ globalExcludedEnvironmentIds: [envB] }));
+      expect(registry.get(excludedAtom)).toBe(fromLegacy);
+
+      // Live override takes precedence over persisted preferences.
+      registry.set(globalExcludedEnvironmentIdsOverrideAtom, [envA]);
+      expect([...registry.get(excludedAtom)]).toEqual([envA]);
+    } finally {
+      release();
+      registry.dispose();
+    }
   });
 });

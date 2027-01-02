@@ -1,6 +1,7 @@
 import {
   AuthSessionId,
   NOISE_HTTP_CHUNK_BYTES,
+  NOISE_HTTP_MAX_ASSET_RESPONSE_BYTES,
   NOISE_HTTP_MAX_REQUEST_BYTES,
   ORCHESTRATION_PROTOCOL_HEADER,
   SSH_BRIDGE_AUTH_HEADER,
@@ -126,6 +127,92 @@ it.effect(
       expect((yield* Effect.flip(bridge.upload({ id: 2, offset, data: chunk })))._tag).toBe(
         "NoiseHttpError",
       );
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "serves small signed read-only assets over Noise HTTP with session binding and rejects oversized or invalid asset requests",
+  () =>
+    Effect.gen(function* () {
+      const router = yield* HttpRouter.make;
+      const session = {
+        sessionId: AuthSessionId.make("approved"),
+        subject: NOISE_SESSION_SUBJECT,
+        scopes: [],
+        method: "bearer-access-token" as const,
+      };
+      const bridge = makeNoiseHttpBridge(session, router);
+      const smallPng = new Uint8Array(1024).fill(7);
+      let hugeStreamPulled = false;
+      yield* router.add(
+        "GET",
+        "/api/assets/tok.sig/icon.png",
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          expect(noiseHttpSession(request)).toBe(session);
+          return HttpServerResponse.uint8Array(smallPng, { contentType: "image/png" });
+        }),
+      );
+      yield* router.add(
+        "GET",
+        "/api/assets/tok.sig/huge.bin",
+        Effect.succeed(
+          HttpServerResponse.stream(
+            Stream.suspend(() => {
+              hugeStreamPulled = true;
+              return Stream.succeed(new Uint8Array(NOISE_HTTP_MAX_ASSET_RESPONSE_BYTES + 1));
+            }),
+            {
+              headers: {
+                "content-type": "application/octet-stream",
+                "content-length": String(NOISE_HTTP_MAX_ASSET_RESPONSE_BYTES + 1),
+              },
+            },
+          ),
+        ),
+      );
+      yield* router.add(
+        "GET",
+        "/api/assets/tok.sig/streamed-huge.bin",
+        Effect.succeed(
+          HttpServerResponse.stream(
+            Stream.succeed(new Uint8Array(NOISE_HTTP_MAX_ASSET_RESPONSE_BYTES + 1)),
+            { headers: { "content-type": "application/octet-stream" } },
+          ),
+        ),
+      );
+
+      const parts = yield* bridge
+        .dispatch({ method: "GET", path: "/api/assets/tok.sig/icon.png" })
+        .pipe(Stream.runCollect);
+      expect(parts[0]).toMatchObject({ status: 200, contentType: "image/png" });
+      expect(parts[1]).toEqual({ data: smallPng });
+
+      // Declared Content-Length over 2 MiB rejects upfront without pulling the body stream.
+      expect(
+        (yield* bridge
+          .dispatch({ method: "GET", path: "/api/assets/tok.sig/huge.bin" })
+          .pipe(Stream.runDrain, Effect.flip))._tag,
+      ).toBe("NoiseHttpError");
+      expect(hugeStreamPulled).toBe(false);
+
+      // Unsized streaming body over 2 MiB also rejects cleanly.
+      expect(
+        (yield* bridge
+          .dispatch({ method: "GET", path: "/api/assets/tok.sig/streamed-huge.bin" })
+          .pipe(Stream.runDrain, Effect.flip))._tag,
+      ).toBe("NoiseHttpError");
+
+      // Non-GET and query strings on /api/assets/ remain rejected.
+      for (const req of [
+        { method: "POST" as const, path: "/api/assets/tok.sig/icon.png" },
+        { method: "GET" as const, path: "/api/assets/tok.sig/icon.png?range=1" },
+        { method: "GET" as const, path: "/api/assets/tok.sig/nested/index.html" },
+      ]) {
+        expect((yield* bridge.dispatch(req).pipe(Stream.runDrain, Effect.flip))._tag).toBe(
+          "NoiseHttpError",
+        );
+      }
     }).pipe(Effect.scoped),
 );
 

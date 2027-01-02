@@ -133,6 +133,7 @@ const APPROVAL_REASON_MAX_CHARS = 600;
 const INBOX_RECENT_MESSAGES_MAX = 2;
 const INBOX_RECENT_MESSAGE_FETCH_LIMIT = 6;
 const INBOX_RECENT_MESSAGE_MAX_CHARS = 280;
+const LATEST_ROUTER_MESSAGE_MAX_CHARS = 560;
 
 const isoFromMillisSafe = (ms: number): IsoDateTime | null =>
   Option.match(DateTime.make(ms), {
@@ -148,13 +149,14 @@ const boundedOptionalText = (value: string | undefined, maxChars: number): strin
 
 const extractRecentInboxMessages = (
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  maxChars: number = INBOX_RECENT_MESSAGE_MAX_CHARS,
 ): ReadonlyArray<BotRouterInboxRecentMessage> => {
   const collected: Array<BotRouterInboxRecentMessage> = [];
   for (const message of messages) {
     if (message.role !== "user" && message.role !== "assistant") continue;
     if (message.notification !== undefined || message.workflowScript === true) continue;
     const normalized = message.text.trim().replace(/\n{3,}/g, "\n\n");
-    const bounded = boundedOptionalText(normalized, INBOX_RECENT_MESSAGE_MAX_CHARS);
+    const bounded = boundedOptionalText(normalized, maxChars);
     if (bounded === undefined) continue;
     const createdAt = DateTime.isDateTime(message.createdAt)
       ? IsoDateTime.make(DateTime.formatIso(message.createdAt))
@@ -327,6 +329,14 @@ export interface BotNotifyBotLaunchedMilestoneInput {
   readonly summary?: string | undefined;
 }
 
+export interface BotReportBriefingInput {
+  readonly title: string;
+  readonly summary: string;
+  readonly detail?: string | null | undefined;
+  readonly targetThreadId?: ThreadId | null | undefined;
+  readonly dedupeKey?: string | undefined;
+}
+
 export class BotSupervisionLaneService extends Context.Service<
   BotSupervisionLaneService,
   {
@@ -370,6 +380,8 @@ export class BotSupervisionLaneService extends Context.Service<
     readonly proposeIssueCreate: (
       input: BotRouterInboxIssueCreatePayload,
     ) => Effect.Effect<BotRouterInboxItem>;
+    /** Record a concise key-takeaway briefing card in the Router overview. */
+    readonly reportBriefing: (input: BotReportBriefingInput) => Effect.Effect<BotRouterInboxItem>;
     /** Claim and execute one `issue_create_confirm` card, idempotently. */
     readonly confirmIssueCreate: (
       itemId: string,
@@ -1301,6 +1313,56 @@ const make = Effect.gen(function* () {
         resolvedAtMs: null,
         updatedSeq: inboxMutationSeq,
         issueCreate: resolvedInput,
+      };
+      inbox.push(entry);
+      trimInbox();
+      return toInboxItemOf(entry);
+    });
+    yield* notifyOverviewChanged;
+    yield* persistInboxNow();
+    return item;
+  });
+
+  const reportBriefing: BotSupervisionLaneService["Service"]["reportBriefing"] = Effect.fn(
+    "BotSupervisionLaneService.reportBriefing",
+  )(function* (input) {
+    const title = truncate(input.title.trim(), 120);
+    const summary = truncate(input.summary.trim(), 600);
+    const detail =
+      input.detail === undefined || input.detail === null
+        ? null
+        : truncate(input.detail.trim(), 2000) || null;
+    const targetThreadId = input.targetThreadId ?? null;
+    const dedupeKey = `briefing\0${targetThreadId === null ? "" : String(targetThreadId)}\0${(input.dedupeKey?.trim() || title).slice(0, 120)}`;
+    yield* loadInbox();
+    const atMs = yield* nowMs();
+    const newId = yield* nextInboxId();
+    const item = yield* Effect.sync(() => {
+      const existing = inbox.find(
+        (entry) => entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null,
+      );
+      inboxMutationSeq += 1;
+      if (existing !== undefined) {
+        existing.targetTitle = title;
+        existing.summary = summary;
+        existing.detail = detail;
+        existing.createdAtMs = atMs;
+        existing.updatedSeq = inboxMutationSeq;
+        return toInboxItemOf(existing);
+      }
+      const entry: InboxEntry = {
+        id: newId,
+        kind: "briefing",
+        dedupeKey,
+        targetThreadId,
+        targetTitle: title,
+        laneThreadId: null,
+        summary,
+        detail,
+        requestId: null,
+        createdAtMs: atMs,
+        resolvedAtMs: null,
+        updatedSeq: inboxMutationSeq,
       };
       inbox.push(entry);
       trimInbox();
@@ -4710,6 +4772,25 @@ const make = Effect.gen(function* () {
       return recentMessages !== undefined ? { ...item, recentMessages } : item;
     });
 
+    let latestRouterMessage: BotRouterInboxRecentMessage | undefined;
+    if (botThreadId !== null && typeof projections.getThreadRecords === "function") {
+      latestRouterMessage = yield* projections
+        .getThreadRecords(botThreadId, ["messages"], {
+          messageRoles: ["assistant"],
+          recentMessageLimit: INBOX_RECENT_MESSAGE_FETCH_LIMIT,
+        })
+        .pipe(
+          Effect.map((records) => {
+            const messages = extractRecentInboxMessages(
+              records?.messages ?? [],
+              LATEST_ROUTER_MESSAGE_MAX_CHARS,
+            );
+            return messages.findLast((message) => message.role === "assistant");
+          }),
+          Effect.orElseSucceed(() => undefined),
+        );
+    }
+
     return {
       enabled: settings?.botEnabled ?? false,
       botThreadId,
@@ -4721,6 +4802,7 @@ const make = Effect.gen(function* () {
       totalEscalatedEventCount: NonNegativeInt.make(escalatedTotal),
       inboxItems,
       lanes: lanesOut,
+      ...(latestRouterMessage === undefined ? {} : { latestRouterMessage }),
       updatedAt: IsoDateTime.make(DateTime.formatIso(now)),
     } satisfies BotRouterOverviewSnapshot;
   });
@@ -4753,6 +4835,7 @@ const make = Effect.gen(function* () {
     getRouterOverview,
     getRouterOverviewReadOnly,
     proposeIssueCreate,
+    reportBriefing,
     confirmIssueCreate,
     executeIssueCreateProposal,
     actOnTriageProposal,
