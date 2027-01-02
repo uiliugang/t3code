@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { resolveBotEnvironmentSwitcherStatus } from "@t3tools/client-runtime/bot";
 import {
   formatBotBriefPlainText,
-  formatBotInboxSummary,
+  isBotLatestMessageRecent,
+  resolveBotUpdateTakeaway,
   type ScopedBotRouterUpdateGroup,
 } from "@t3tools/client-runtime/bot-inbox";
 import { partitionBotLedgerItems } from "@t3tools/client-runtime/bot-ledger";
@@ -109,25 +110,6 @@ function formatEditorialDate(nowMs: number, locale: string): string {
   }
 }
 
-function resolveUpdateTakeaway(
-  scopedGroup: ScopedBotRouterUpdateGroup,
-  resolve: ReturnType<typeof useMessages>,
-): string {
-  const first = scopedGroup.group.items[0];
-  if (first === undefined) return "";
-  const summary = formatBotInboxSummary(first, resolve).trim();
-  const latestAssistant = first.recentMessages?.findLast((entry) => entry.role === "assistant");
-  const assistantText = latestAssistant?.text.trim() ?? "";
-  if (
-    assistantText !== "" &&
-    assistantText !== scopedGroup.group.targetTitle.trim() &&
-    (summary === "" || assistantText.length > summary.length)
-  ) {
-    return formatBotBriefPlainText(assistantText);
-  }
-  return formatBotBriefPlainText(summary);
-}
-
 function BriefLatestMessageCard({
   botName,
   message,
@@ -139,6 +121,8 @@ function BriefLatestMessageCard({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const formattedText = formatBotBriefPlainText(message.text);
+  if (formattedText === "") return null;
   const timeLabel = message.createdAt
     ? formatRelativeTimeLabel(message.createdAt, undefined, m)
     : "";
@@ -166,7 +150,7 @@ function BriefLatestMessageCard({
         data-privacy="message"
         className="line-clamp-5 text-sm leading-relaxed whitespace-pre-line text-foreground/90"
       >
-        {formatBotBriefPlainText(message.text)}
+        {formattedText}
       </p>
     </div>
   );
@@ -185,10 +169,21 @@ function BriefUpdatesList({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const [expandedDetailKeys, setExpandedDetailKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   if (updates.length === 0) return null;
 
   const visibleUpdates = expanded ? updates : updates.slice(0, MAX_VISIBLE_UPDATES);
   const hiddenCount = Math.max(0, updates.length - visibleUpdates.length);
+  const toggleDetail = (key: string) => {
+    setExpandedDetailKeys((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   return (
     <div className="flex flex-col gap-1">
@@ -196,7 +191,12 @@ function BriefUpdatesList({
         {visibleUpdates.map((scopedGroup) => {
           const busy = actions.busyGroupKeys.has(scopedGroup.key);
           const canDismiss = actions.permissionsFor(scopedGroup.environmentId).canDismiss;
-          const takeaway = resolveUpdateTakeaway(scopedGroup, m);
+          const takeaway = resolveBotUpdateTakeaway(scopedGroup.group, m);
+          const first = scopedGroup.group.items[0];
+          const formattedDetail =
+            first?.kind === "briefing" && first.detail ? formatBotBriefPlainText(first.detail) : "";
+          const hasExtraDetail = formattedDetail !== "" && formattedDetail !== takeaway;
+          const detailExpanded = expandedDetailKeys.has(scopedGroup.key);
           const timeLabel = formatRelativeTimeLabel(
             scopedGroup.group.latestCreatedAt,
             undefined,
@@ -204,38 +204,71 @@ function BriefUpdatesList({
           );
           return (
             <li key={scopedGroup.key} className="flex items-start justify-between gap-3 py-3">
-              <button
-                type="button"
-                disabled={scopedGroup.group.targetThreadId === null}
-                onClick={() => {
-                  if (scopedGroup.group.targetThreadId !== null) {
-                    actions.openThread(scopedGroup.environmentId, scopedGroup.group.targetThreadId);
-                  }
-                }}
-                className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
-              >
-                <span className="flex items-center gap-2">
-                  <span
-                    data-privacy="title"
-                    className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
-                  >
-                    {scopedGroup.group.targetTitle}
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <button
+                  type="button"
+                  disabled={scopedGroup.group.targetThreadId === null}
+                  onClick={() => {
+                    if (scopedGroup.group.targetThreadId !== null) {
+                      actions.openThread(
+                        scopedGroup.environmentId,
+                        scopedGroup.group.targetThreadId,
+                      );
+                    }
+                  }}
+                  className="flex min-w-0 w-full cursor-pointer flex-col gap-1 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
+                >
+                  <span className="flex items-center gap-2">
+                    <span
+                      data-privacy="title"
+                      className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+                    >
+                      {scopedGroup.group.targetTitle}
+                    </span>
+                    {timeLabel !== "" ? (
+                      <span className="shrink-0 text-2xs tabular-nums text-muted-foreground/75">
+                        {timeLabel}
+                      </span>
+                    ) : null}
                   </span>
-                  {timeLabel !== "" ? (
-                    <span className="shrink-0 text-2xs tabular-nums text-muted-foreground/75">
-                      {timeLabel}
+                  {takeaway !== "" ? (
+                    <span
+                      data-privacy="message"
+                      className="line-clamp-3 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground"
+                    >
+                      {takeaway}
                     </span>
                   ) : null}
-                </span>
-                {takeaway !== "" ? (
-                  <span
-                    data-privacy="message"
-                    className="line-clamp-3 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground"
-                  >
-                    {takeaway}
-                  </span>
+                </button>
+                {hasExtraDetail ? (
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      aria-expanded={detailExpanded}
+                      onClick={() => toggleDetail(scopedGroup.key)}
+                      className="flex w-fit cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      <ChevronDownIcon
+                        aria-hidden
+                        strokeWidth={1.5}
+                        className={cn(
+                          "size-3 transition-transform",
+                          !detailExpanded && "-rotate-90",
+                        )}
+                      />
+                      <span>{detailExpanded ? gt`Hide details` : gt`Details`}</span>
+                    </button>
+                    {detailExpanded ? (
+                      <p
+                        data-privacy="message"
+                        className="m-0 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground/90"
+                      >
+                        {formattedDetail}
+                      </p>
+                    ) : null}
+                  </div>
                 ) : null}
-              </button>
+              </div>
               {canDismiss ? (
                 <Button
                   size="icon-xs"
@@ -489,7 +522,7 @@ export function BotBriefView({
   const m = useMessages();
   const locale = useLocale();
   const navigate = useNavigate();
-  const nowMs = Date.parse(useNowMinute());
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
 
   const visibleThreads = useQuietThreadShells();
   const projects = useProjects();
@@ -594,8 +627,11 @@ export function BotBriefView({
     filteredReceipts,
     actions.receiptsByKey,
   );
-  const { indexedEntries: indexedDecisionEntries, pendingCount } =
-    indexDecisionStreamEntries(decisionEntries);
+  const {
+    indexedEntries: indexedDecisionEntries,
+    pendingEntries,
+    pendingCount,
+  } = indexDecisionStreamEntries(decisionEntries);
   const settledSessionCount = filteredReceipts.filter((receipt) => receipt.suppressPending).length;
 
   const existingLaneKeys = collectExistingBotLaneKeys(botData.targets);
@@ -749,7 +785,7 @@ export function BotBriefView({
     setHandoffEnvironmentId(environmentId);
   };
 
-  const firstPending = filteredNeedsYou[0];
+  const firstPending = pendingEntries[0]?.scopedItem;
   const switcherItems: BotEnvironmentSwitcherItem[] =
     botData.targets.length > 1
       ? botData.targets.map((target) => {
@@ -796,13 +832,18 @@ export function BotBriefView({
           );
           const envTodos = todos.filter((entry) => entry.environmentId === target.environmentId);
           const envSummary = botData.aggregated.byEnvironment.get(target.environmentId);
-          const latestMessage = target.overview?.latestRouterMessage;
+          const rawLatestMessage = target.overview?.latestRouterMessage;
+          const latestMessage =
+            rawLatestMessage !== undefined && formatBotBriefPlainText(rawLatestMessage.text) !== ""
+              ? rawLatestMessage
+              : undefined;
+          const hasRecentLatestMessage = isBotLatestMessageRecent(latestMessage, nowMs);
           const envRunningCount = envThreads.filter((row) => row.status === "running").length;
           const hasDanger =
             envSummary?.hasDanger === true || envThreads.some((row) => row.status === "failed");
           const hasContent =
             envDecisionEntries.indexedEntries.length > 0 ||
-            latestMessage !== undefined ||
+            hasRecentLatestMessage ||
             envUpdates.length > 0 ||
             envThreads.length > 0 ||
             envDeliveries.length > 0 ||
@@ -837,9 +878,14 @@ export function BotBriefView({
   const activeMachineSections = machineSections.filter((section) => section.hasContent);
   const quietMachineSections = machineSections.filter((section) => !section.hasContent);
 
-  const singleTargetLatestMessage = !isGroupedMultiMachine
+  const rawSingleTargetLatestMessage = !isGroupedMultiMachine
     ? filteredTargets[0]?.overview?.latestRouterMessage
     : undefined;
+  const singleTargetLatestMessage =
+    rawSingleTargetLatestMessage !== undefined &&
+    formatBotBriefPlainText(rawSingleTargetLatestMessage.text) !== ""
+      ? rawSingleTargetLatestMessage
+      : undefined;
 
   return (
     <div data-bot-brief-view className="flex h-full min-h-0 flex-col bg-background">
@@ -881,6 +927,7 @@ export function BotBriefView({
           <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
             {dispatchTarget !== null ? (
               <BotRouterOverflowMenu
+                environmentId={dispatchTarget.environmentId}
                 triggerVariant="brief"
                 onOpenMemory={() => setMemoryEnvironmentId(dispatchTarget.environmentId)}
                 onOpenLedger={() => onOpenLedger(dispatchTarget.environmentId)}
@@ -929,6 +976,18 @@ export function BotBriefView({
 
           {isGroupedMultiMachine ? (
             <div data-bot-brief-grouped-machines="" className="flex flex-col gap-8 pb-4">
+              {firstPending !== undefined && pendingCount > 1 ? (
+                <div className="flex items-center justify-end border-t border-border/60 pt-4 -mb-4">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => onOpenReview(firstPending.environmentId, firstPending.item.id)}
+                  >
+                    {gt`Focus review`}
+                    <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                  </Button>
+                </div>
+              ) : null}
               {activeMachineSections.map((section) => {
                 const { target } = section;
                 const dotClass = section.hasDanger

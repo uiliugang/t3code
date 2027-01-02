@@ -1,7 +1,8 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import {
   formatBotBriefPlainText,
-  formatBotInboxSummary,
+  isBotLatestMessageRecent,
+  resolveBotUpdateTakeaway,
   type ScopedBotRouterInboxItem,
   type ScopedBotRouterUpdateGroup,
 } from "@t3tools/client-runtime/bot-inbox";
@@ -28,6 +29,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
+import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import {
   pickComposerImages,
@@ -168,31 +170,14 @@ export interface BotBriefContentProps {
   readonly onSelectFilterEnvironment?: ((environmentId: EnvironmentId) => void) | undefined;
 }
 
-function resolveMobileUpdateTakeaway(
-  scopedGroup: ScopedBotRouterUpdateGroup,
-  resolve: ReturnType<typeof useMessages>,
-): string {
-  const first = scopedGroup.group.items[0];
-  if (first === undefined) return "";
-  const summary = formatBotInboxSummary(first, resolve).trim();
-  const latestAssistant = first.recentMessages?.findLast((entry) => entry.role === "assistant");
-  const assistantText = latestAssistant?.text.trim() ?? "";
-  if (
-    assistantText !== "" &&
-    assistantText !== scopedGroup.group.targetTitle.trim() &&
-    (summary === "" || assistantText.length > summary.length)
-  ) {
-    return formatBotBriefPlainText(assistantText);
-  }
-  return formatBotBriefPlainText(summary);
-}
-
 function MobileLatestBriefingCard(props: {
   readonly botName: string;
   readonly message: BotRouterInboxRecentMessage;
   readonly onOpenChat?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const formattedText = formatBotBriefPlainText(props.message.text);
+  if (formattedText === "") return null;
   const age = props.message.createdAt ? formatMobileCompactAge(props.message.createdAt) : "";
   return (
     <View className="gap-1.5 border-l-2 border-border pl-3 py-0.5">
@@ -218,7 +203,7 @@ function MobileLatestBriefingCard(props: {
         ) : null}
       </View>
       <Text data-privacy="message" numberOfLines={4} className="text-sm leading-5 text-foreground">
-        {formatBotBriefPlainText(props.message.text)}
+        {formattedText}
       </Text>
     </View>
   );
@@ -233,18 +218,34 @@ function MobileUpdatesList(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const [expandedDetailKeys, setExpandedDetailKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   if (props.updates.length === 0) return null;
   const visibleUpdates = props.expanded
     ? props.updates
     : props.updates.slice(0, MAX_MOBILE_VISIBLE_UPDATES);
   const hiddenCount = Math.max(0, props.updates.length - visibleUpdates.length);
+  const toggleDetail = (key: string) => {
+    setExpandedDetailKeys((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   return (
     <View className="gap-1">
       {visibleUpdates.map((scopedGroup) => {
         const busy = props.inbox.busyGroupKeys.has(scopedGroup.key);
         const canDismiss = props.inbox.permissionsFor(scopedGroup.environmentId).canDismiss;
-        const takeaway = resolveMobileUpdateTakeaway(scopedGroup, m);
+        const takeaway = resolveBotUpdateTakeaway(scopedGroup.group, m);
+        const first = scopedGroup.group.items[0];
+        const formattedDetail =
+          first?.kind === "briefing" && first.detail ? formatBotBriefPlainText(first.detail) : "";
+        const hasExtraDetail = formattedDetail !== "" && formattedDetail !== takeaway;
+        const detailExpanded = expandedDetailKeys.has(scopedGroup.key);
         const targetThreadId = scopedGroup.group.targetThreadId;
         const age = formatMobileCompactAge(scopedGroup.group.latestCreatedAt);
         return (
@@ -252,41 +253,72 @@ function MobileUpdatesList(props: {
             key={scopedGroup.key}
             className="flex-row items-start gap-2 border-b border-border-subtle py-2.5"
           >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={scopedGroup.group.targetTitle}
-              disabled={targetThreadId === null}
-              onPress={() => {
-                if (targetThreadId !== null) {
-                  props.onOpenThread(targetThreadId, scopedGroup.environmentId);
-                }
-              }}
-              className="min-w-0 flex-1 gap-1 active:opacity-70"
-            >
-              <View className="flex-row items-center gap-2">
-                <Text
-                  data-privacy="title"
-                  className="min-w-0 flex-1 text-sm font-t3-medium text-foreground"
-                  numberOfLines={1}
-                >
-                  {scopedGroup.group.targetTitle}
-                </Text>
-                {age !== "" ? (
-                  <Text className="shrink-0 text-2xs tabular-nums text-foreground-muted/75">
-                    {age}
+            <View className="min-w-0 flex-1 gap-1">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={scopedGroup.group.targetTitle}
+                disabled={targetThreadId === null}
+                onPress={() => {
+                  if (targetThreadId !== null) {
+                    props.onOpenThread(targetThreadId, scopedGroup.environmentId);
+                  }
+                }}
+                className="min-w-0 gap-1 active:opacity-70"
+              >
+                <View className="flex-row items-center gap-2">
+                  <Text
+                    data-privacy="title"
+                    className="min-w-0 flex-1 text-sm font-t3-medium text-foreground"
+                    numberOfLines={1}
+                  >
+                    {scopedGroup.group.targetTitle}
+                  </Text>
+                  {age !== "" ? (
+                    <Text className="shrink-0 text-2xs tabular-nums text-foreground-muted/75">
+                      {age}
+                    </Text>
+                  ) : null}
+                </View>
+                {takeaway !== "" ? (
+                  <Text
+                    data-privacy="message"
+                    className="text-xs leading-4 text-foreground-muted"
+                    numberOfLines={3}
+                  >
+                    {takeaway}
                   </Text>
                 ) : null}
-              </View>
-              {takeaway !== "" ? (
-                <Text
-                  data-privacy="message"
-                  className="text-xs leading-4 text-foreground-muted"
-                  numberOfLines={3}
-                >
-                  {takeaway}
-                </Text>
+              </Pressable>
+              {hasExtraDetail ? (
+                <View className="gap-1">
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: detailExpanded }}
+                    onPress={() => toggleDetail(scopedGroup.key)}
+                    hitSlop={6}
+                    className="flex-row items-center gap-1 self-start active:opacity-70"
+                  >
+                    <SymbolView
+                      name={detailExpanded ? "chevron.down" : "chevron.right"}
+                      size={10}
+                      tintColorClassName="accent-foreground-muted"
+                      type="monochrome"
+                    />
+                    <Text className="text-2xs font-t3-medium text-foreground-muted">
+                      {detailExpanded ? gt`Hide details` : gt`Details`}
+                    </Text>
+                  </Pressable>
+                  {detailExpanded ? (
+                    <Text
+                      data-privacy="message"
+                      className="text-xs leading-4 text-foreground-muted"
+                    >
+                      {formattedDetail}
+                    </Text>
+                  ) : null}
+                </View>
               ) : null}
-            </Pressable>
+            </View>
             {canDismiss ? (
               <Pressable
                 accessibilityRole="button"
@@ -478,6 +510,7 @@ function MobileActiveThreadRow(props: {
 export function BotBriefContent(props: BotBriefContentProps) {
   const gt = useGT();
   const m = useMessages();
+  const nowMs = useNowMinuteMs();
   const machineKindByEnvId = new Map(
     props.visibleTargets.map((target) => [target.environmentId, target.machineKind ?? "server"]),
   );
@@ -517,7 +550,14 @@ export function BotBriefContent(props: BotBriefContentProps) {
         const envThreads = props.activeThreads.filter(
           (row) => row.environmentId === target.environmentId,
         );
-        const latestMessage = props.overviewsByEnv?.get(target.environmentId)?.latestRouterMessage;
+        const rawLatestMessage = props.overviewsByEnv?.get(
+          target.environmentId,
+        )?.latestRouterMessage;
+        const latestMessage =
+          rawLatestMessage !== undefined && formatBotBriefPlainText(rawLatestMessage.text) !== ""
+            ? rawLatestMessage
+            : undefined;
+        const hasRecentLatestMessage = isBotLatestMessageRecent(latestMessage, nowMs);
         const hasDanger =
           props.inbox.aggregation.byEnvironment.get(target.environmentId)?.hasDanger === true ||
           envThreads.some((row) => row.status === "failed");
@@ -527,7 +567,7 @@ export function BotBriefContent(props: BotBriefContentProps) {
           envReceipts.length > 0 ||
           envUpdates.length > 0 ||
           envThreads.length > 0 ||
-          latestMessage !== undefined;
+          hasRecentLatestMessage;
         const urgency = hasDanger
           ? 0
           : envNeedsYou.length > 0
@@ -770,9 +810,14 @@ export function BotBriefContent(props: BotBriefContentProps) {
     singleTarget !== null
       ? localizedBotName(singleTarget.settings.botName, m)
       : m(DEFAULT_BOT_NAME_MSG);
-  const singleLatestMessage =
+  const rawSingleLatestMessage =
     singleTarget !== null
       ? props.overviewsByEnv?.get(singleTarget.environmentId)?.latestRouterMessage
+      : undefined;
+  const singleLatestMessage =
+    rawSingleLatestMessage !== undefined &&
+    formatBotBriefPlainText(rawSingleLatestMessage.text) !== ""
+      ? rawSingleLatestMessage
       : undefined;
   const singleHasDanger =
     singleTarget !== null &&

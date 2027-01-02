@@ -631,12 +631,10 @@ const typeHandoff = async (value: string) => {
 };
 
 describe("BotBriefSheet", () => {
-  it("applies barOverlap header padding, wraps in KeyboardAvoidingView, filters by machine, toggles autonomy, and submits multiline + image cross-machine handoff", async () => {
+  it("applies barOverlap header padding, wraps in KeyboardAvoidingView, filters by machine, and submits multiline + image cross-machine handoff", async () => {
     const onClose = vi.fn();
     const onSelectEnvironment = vi.fn();
-    const updateSettings = vi.fn(async () => ({ _tag: "Success", value: {} }));
     const ensureBot = vi.fn(async () => ({ _tag: "Success", value: { threadId: BOT_B } }));
-    mocks.commands.updateSettings = updateSettings;
     mocks.commands.ensureBot = ensureBot;
     const sampleImage: DraftComposerImageAttachment = {
       id: "img-1",
@@ -656,8 +654,6 @@ describe("BotBriefSheet", () => {
           currentThreadId={BOT_A}
           onClose={onClose}
           onOpenThread={vi.fn()}
-          onOpenMemory={vi.fn()}
-          onOpenSettings={vi.fn()}
           onSelectEnvironment={onSelectEnvironment}
         />,
       ),
@@ -720,8 +716,6 @@ describe("BotBriefSheet", () => {
           currentThreadId={BOT_A}
           onClose={onClose}
           onOpenThread={onOpenThread}
-          onOpenMemory={vi.fn()}
-          onOpenSettings={vi.fn()}
         />,
       ),
     );
@@ -884,5 +878,120 @@ describe("BotBriefHomeScreen", () => {
     expect(container.querySelector('[data-testid="empty-state"]')?.textContent).toContain(
       "No Bot environments shown",
     );
+  });
+
+  it("renders briefing latest message, hides blank markdown, expands detail, dismisses updates, and folds stale quiet machines", async () => {
+    vi.useFakeTimers();
+    try {
+      const nowMs = Date.parse("2026-08-20T12:00:00.000Z");
+      vi.setSystemTime(nowMs);
+      const nowIso = "2026-08-20T12:00:00.000Z";
+      const staleIso = "2026-08-18T12:00:00.000Z";
+      const dismissMany = vi.fn(async () => ({
+        _tag: "Success",
+        value: { ok: true, dismissedIds: ["brief:1"] },
+      }));
+      mocks.commands.dismissMany = dismissMany;
+      mocks.overviewsByEnv = new Map([
+        [
+          ENV_A,
+          {
+            botThreadId: BOT_A,
+            latestRouterMessage: {
+              role: "assistant",
+              text: "Fresh summary from Alpha",
+              createdAt: nowIso,
+            },
+            inboxItems: [
+              {
+                id: "brief:1",
+                kind: "briefing",
+                targetThreadId: null,
+                targetTitle: "Release summary",
+                laneThreadId: null,
+                summary: "All checks green",
+                detail: "Full rollout notes for release 1.2",
+                requestId: null,
+                createdAt: nowIso,
+                resolvedAt: null,
+              },
+            ],
+            lanes: [],
+            updatedAt: nowIso,
+          },
+        ],
+        [
+          ENV_B,
+          {
+            botThreadId: BOT_B,
+            latestRouterMessage: {
+              role: "assistant",
+              text: "Stale message from Build Box",
+              createdAt: staleIso,
+            },
+            inboxItems: [],
+            lanes: [],
+            updatedAt: nowIso,
+          },
+        ],
+      ]);
+
+      act(() => root.render(<BotBriefHomeScreen />));
+      expect(container.textContent).toContain("Fresh summary from Alpha");
+      expect(container.textContent).toContain("Release summary");
+      expect(container.textContent).toContain("All checks green");
+      expect(container.textContent).toContain("Standing by");
+      expect(container.textContent).not.toContain("Stale message from Build Box");
+
+      // Expand briefing detail disclosure.
+      const detailsButton = buttonByText("Details");
+      expect(detailsButton).toBeDefined();
+      act(() => detailsButton!.click());
+      expect(container.textContent).toContain("Full rollout notes for release 1.2");
+
+      // Dismiss update row.
+      await act(async () => buttonByAria("Dismiss update")!.click());
+      expect(dismissMany).toHaveBeenCalledWith({
+        environmentId: ENV_A,
+        input: { itemIds: ["brief:1"] },
+      });
+
+      // Empty markdown latestRouterMessage must not render a card.
+      mocks.overviewsByEnv = new Map([
+        [
+          ENV_A,
+          {
+            botThreadId: BOT_A,
+            latestRouterMessage: {
+              role: "assistant",
+              text: "```\n```",
+              createdAt: nowIso,
+            },
+            inboxItems: [],
+            lanes: [],
+            updatedAt: nowIso,
+          },
+        ],
+        [
+          ENV_B,
+          {
+            botThreadId: BOT_B,
+            latestRouterMessage: {
+              role: "assistant",
+              text: "```\n```",
+              createdAt: nowIso,
+            },
+            inboxItems: [],
+            lanes: [],
+            updatedAt: nowIso,
+          },
+        ],
+      ]);
+      act(() => root.render(<BotBriefHomeScreen />));
+      expect(container.textContent).not.toContain("Latest from");
+      expect(container.textContent).toContain("Standing by");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
