@@ -1,5 +1,6 @@
 import {
   canDismissBotRouterInboxItem,
+  formatBotBriefPlainText,
   formatBotInboxKindLabel,
   formatBotInboxSummary,
   type BotRouterUpdateGroup,
@@ -495,6 +496,7 @@ function UpdateGroupRow({
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const busy = inbox.busyGroupKeys.has(group.key) || inbox.clearingAllUpdates;
   const laneExists =
     group.laneThreadId !== null && inbox.existingLaneIds.has(String(group.laneThreadId));
@@ -509,7 +511,15 @@ function UpdateGroupRow({
     }
   };
 
+  const firstItem = group.items[0];
+  const briefingSummary =
+    firstItem?.kind === "briefing"
+      ? formatBotBriefPlainText(formatBotInboxSummary(firstItem, m))
+      : "";
   const parts = [
+    group.briefingCount > 0 && firstItem?.kind === "briefing"
+      ? formatBotInboxKindLabel(firstItem, m)
+      : null,
     group.milestoneCount > 0
       ? gt`${plural(
           { count: group.milestoneCount },
@@ -529,6 +539,7 @@ function UpdateGroupRow({
         )}`
       : null,
   ].filter((entry): entry is string => entry !== null);
+  const subtitle = briefingSummary !== "" ? briefingSummary : parts.join(" · ");
 
   return (
     <div
@@ -557,7 +568,7 @@ function UpdateGroupRow({
             </span>
           ) : null}
         </div>
-        <span className="truncate text-2xs text-muted-foreground">{parts.join(" · ")}</span>
+        <span className="truncate text-2xs text-muted-foreground">{subtitle}</span>
       </button>
       {inbox.permissions.canDismiss ? (
         <SharedTooltipTrigger

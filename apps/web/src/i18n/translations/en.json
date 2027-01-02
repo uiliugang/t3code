@@ -1945,7 +1945,6 @@
   "17705d2a5c2f4986": "refresh availability versions auth state models background probes seconds off",
   "1772cf06f647b1bf": "Voice recording was interrupted.",
   "1775821f0139c131": "Could not update supervision",
-  "17764599aa65a78c": ["Sentinel scope for ", ["name"], " on this machine."],
   "177c6502c9d19566": "Add todo (Ctrl or ⌘ + Enter)",
   "177da5784383d339": "Summarize your review or add line comments",
   "1781e62a22258800": "Overlay",
@@ -3952,7 +3951,6 @@
   "2ddc8e12899a5f25": "Use credit",
   "2decd7b55c7e3ff2": ["Searched ", ["query"]],
   "2deeb2e7526036bb": "Show title details",
-  "2df69a8962204a35": "Command execution",
   "2df76011417604dd": "This thread will continue in an empty folder. Its conversation stays here.",
   "2dffea5b1668724a": "Required for Gemini Enterprise. Agent Platform uses it when no API key is set.",
   "2e082100bad0e2a6": [
@@ -5858,7 +5856,6 @@
   ],
   "44f68ce47f8eaa20": "Encrypted activity wakes are preferred. If the official relay requires compatibility mode, it can read environment and thread IDs, project and thread titles, model names, activity status, timestamps, and notification links without end-to-end encryption. Push providers can read notification content. Notification metadata does not include chat messages, tool output, files, or provider credentials. Private relays keep encrypted wake delivery.",
   "44f7c61f6dae5296": "Search commands, projects, and threads...",
-  "44fee0d3b1200ea5": "Automatically recover stalled runs within safe retry limits.",
   "44ffe89f0d8b4186": [
     [
       "count",
@@ -9339,7 +9336,6 @@
   "6ee680ce140df035": "Known only through a link",
   "6eec45bef8f0e62d": ["Goes in ", ["root"]],
   "6eefc4a4a2fea182": "Code",
-  "6ef66fb46a69b476": "Always requires your approval",
   "6efe47ed9a984825": "Transcript cleanup failed",
   "6f06b922ea9c03e7": "Machine not in this app",
   "6f07262f55e55748": "Connected",
@@ -9510,7 +9506,6 @@
   ],
   "7172eeffaee089bc": "Disable auto-expand wide tables",
   "717fd012104018c8": "Archived",
-  "7184197a7f542d22": "Allow background recovery on stalled runs before escalating.",
   "71891fc6045ccfaf": "Toggle",
   "7189314b73d9fe61": "Unassigned",
   "7190e762ca0ec658": [
@@ -10886,7 +10881,6 @@
   "80d5fd529885598b": "Optional for local Ollama",
   "80d7f39019e4e48e": "Resource timeline",
   "80de5b45f1bfe113": "Failed to resume goal.",
-  "80e5560a0128bca9": "Auto-remediate",
   "80eea8bf570080ab": "Review",
   "80f2e896f90df81a": "The environment is not connected.",
   "80f4072d6a200117": "Checking out...",
@@ -12361,7 +12355,6 @@
   "94722bcbd8fb621e": "Enable a provider in Settings to send a message",
   "94745d08c731bde8": "The font took too long to load.",
   "948cc5eca744e056": "SSH bridge",
-  "948dc536cbe5b2ce": "Could not update Bot settings",
   "94906bc2c1703d86": "Codex setup failed. Try again.",
   "949398bd7daa657e": "Resizing preview...",
   "949a62297ff4f474": "Search skills, or enter #tag",
@@ -15636,7 +15629,6 @@
     ]
   ],
   "bc8a80b073b7c898": "Synced",
-  "bc8acc6a37e1df58": "Command approvals",
   "bc9204b56ac17f2f": "Review dismissed earlier changes",
   "bcaf6f2463a2b080": [
     "Currently unavailable on ",
@@ -21439,7 +21431,6 @@
   "ff97ee611373f57a": "completions",
   "ff98175d9ea0ed3b": ["Failed to edit ", ["label"]],
   "ff9d14c71cfe9ba0": "Agent device",
-  "ffa63d98daac97da": ["Controls which threads ", ["name"], " watches automatically."],
   "ffa97dd5c4bd21b8": "Region for Gemini Enterprise or Agent Platform.",
   "ffa99661c1bed786": "Reset monospace font to default",
   "ffabe82493bb2edc": "Selection is too long to cite",

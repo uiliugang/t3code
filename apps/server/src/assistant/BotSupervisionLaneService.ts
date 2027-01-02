@@ -154,6 +154,7 @@ const extractRecentInboxMessages = (
   const collected: Array<BotRouterInboxRecentMessage> = [];
   for (const message of messages) {
     if (message.role !== "user" && message.role !== "assistant") continue;
+    if (message.streaming === true) continue;
     if (message.notification !== undefined || message.workflowScript === true) continue;
     const normalized = message.text.trim().replace(/\n{3,}/g, "\n\n");
     const bounded = boundedOptionalText(normalized, maxChars);
@@ -540,7 +541,10 @@ function detailMatchesTerminalPullRequestRefs(
 
 function usesLiveThreadTitle(kind: BotRouterInboxItemKind): boolean {
   return (
-    kind !== "issue_create_confirm" && kind !== "delivery_attention" && kind !== "triage_proposal"
+    kind !== "issue_create_confirm" &&
+    kind !== "delivery_attention" &&
+    kind !== "triage_proposal" &&
+    kind !== "briefing"
   );
 }
 
@@ -580,6 +584,19 @@ function targetThreadIdOf(threadId: ThreadId): ThreadId {
 function truncate(value: string, max: number): string {
   const normalized = value.trim().replace(/\s+/gu, " ");
   return normalized.length <= max ? normalized : `${normalized.slice(0, max)}…`;
+}
+
+function truncateMultiline(value: string, max: number): string {
+  const normalized = value
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (normalized.length <= max) return normalized;
+  const end =
+    max > 0 && normalized.charCodeAt(max - 1) >= 0xd800 && normalized.charCodeAt(max - 1) <= 0xdbff
+      ? max - 1
+      : max;
+  return `${normalized.slice(0, end)}…`;
 }
 
 const make = Effect.gen(function* () {
@@ -1326,13 +1343,16 @@ const make = Effect.gen(function* () {
   const reportBriefing: BotSupervisionLaneService["Service"]["reportBriefing"] = Effect.fn(
     "BotSupervisionLaneService.reportBriefing",
   )(function* (input) {
-    const title = truncate(input.title.trim(), 120);
-    const summary = truncate(input.summary.trim(), 600);
+    const title = truncate(input.title, 120);
+    const summary = truncateMultiline(input.summary, 600);
     const detail =
       input.detail === undefined || input.detail === null
         ? null
-        : truncate(input.detail.trim(), 2000) || null;
-    const targetThreadId = input.targetThreadId ?? null;
+        : truncateMultiline(input.detail, 2000) || null;
+    const targetThreadId =
+      input.targetThreadId === undefined || input.targetThreadId === null
+        ? null
+        : targetThreadIdOf(input.targetThreadId);
     const dedupeKey = `briefing\0${targetThreadId === null ? "" : String(targetThreadId)}\0${(input.dedupeKey?.trim() || title).slice(0, 120)}`;
     yield* loadInbox();
     const atMs = yield* nowMs();
@@ -4555,6 +4575,7 @@ const make = Effect.gen(function* () {
           entry.resolvedAtMs === null &&
           entry.updatedSeq <= snapshotSeq &&
           entry.kind !== "issue_create_confirm" &&
+          entry.kind !== "briefing" &&
           entry.targetThreadId !== null &&
           // BotWatchdogService records bot_router self-health cards against botThreadId, which
           // isSupervisedTarget intentionally excludes and may be missing/archived when unhealthy.
@@ -4625,6 +4646,7 @@ const make = Effect.gen(function* () {
     if (mutate && typeof projections.getThreadRecords === "function") {
       const threadIdsToRead = new Set<ThreadId>();
       for (const item of sortedInboxItems) {
+        if (item.kind === "briefing") continue;
         const previewThreadId =
           item.kind === "approval" || item.kind === "user_input"
             ? (item.requestThreadId ?? item.targetThreadId)
@@ -4663,6 +4685,7 @@ const make = Effect.gen(function* () {
     }
 
     const inboxItems = sortedInboxItems.map((item) => {
+      if (item.kind === "briefing") return item;
       const previewThreadId =
         item.kind === "approval" || item.kind === "user_input"
           ? (item.requestThreadId ?? item.targetThreadId)
@@ -4673,7 +4696,12 @@ const make = Effect.gen(function* () {
     });
 
     let latestRouterMessage: BotRouterInboxRecentMessage | undefined;
-    if (botThreadId !== null && typeof projections.getThreadRecords === "function") {
+    if (
+      mutate &&
+      settings?.botEnabled === true &&
+      botThreadId !== null &&
+      typeof projections.getThreadRecords === "function"
+    ) {
       latestRouterMessage = yield* projections
         .getThreadRecords(botThreadId, ["messages"], {
           messageRoles: ["assistant"],
