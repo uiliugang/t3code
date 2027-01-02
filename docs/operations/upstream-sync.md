@@ -1,6 +1,6 @@
 # 上游 Provider 适配追踪说明
 
-本仓库现已转为独立演进分支，**不再全量合并 `pingdotgg/t3code` 上游提交**，仅按需参考并移植上游的 **Provider 适配变更**（如 Codex、Claude、Cursor / Grok Build、OpenCode、Pi、ACP Registry 及相关协议包）。
+本仓库现已转为独立演进分支，**不再全量合并 `pingdotgg/t3code` 上游提交**，仅按需参考并移植上游的 **Provider 适配变更**（如 Codex、Claude、GitHub Copilot、Cursor / Grok Build、OpenCode、Pi、ACP Registry 及相关协议包）。
 
 已移除的上游组件与提供商：
 
