@@ -287,8 +287,42 @@ const PersistedHeldCompletion = Schema.Struct({
   read: Schema.optionalKey(Schema.Boolean),
   dueMs: Schema.optionalKey(Schema.Number),
   unreadSinceMs: Schema.optionalKey(Schema.Number),
+  unreadResultTimes: Schema.optionalKey(Schema.Array(Schema.Number)),
 });
 type PersistedHeldCompletionEntry = Omit<typeof PersistedHeldCompletion.Type, "threadId">;
+
+const MAX_UNREAD_RESULT_TIMES = 32;
+
+function mergeUnreadResultTimes(
+  existing: ReadonlyArray<number> | undefined,
+  addedMs?: number,
+): ReadonlyArray<number> {
+  const next = new Set(existing ?? []);
+  if (addedMs !== undefined) next.add(addedMs);
+  const sorted = [...next].sort((a, b) => a - b);
+  return sorted.length > MAX_UNREAD_RESULT_TIMES ? sorted.slice(-MAX_UNREAD_RESULT_TIMES) : sorted;
+}
+
+function pruneUnreadResultTimes(
+  thread: Pick<AgentAwarenessThread, "lastVisitedAt">,
+  times: ReadonlyArray<number> | undefined,
+): ReadonlyArray<number> {
+  if (times === undefined || times.length === 0) return [];
+  return times.filter((resultAtMs) => !resultReadSince(thread, resultAtMs));
+}
+
+function sameNumberArray(
+  a: ReadonlyArray<number> | undefined,
+  b: ReadonlyArray<number> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 function toPersistedHeldFields(entry: PersistedHeldCompletionEntry): PersistedHeldCompletionEntry {
   return {
@@ -299,6 +333,9 @@ function toPersistedHeldFields(entry: PersistedHeldCompletionEntry): PersistedHe
     ...(entry.read !== undefined ? { read: entry.read } : {}),
     ...(entry.dueMs !== undefined ? { dueMs: entry.dueMs } : {}),
     ...(entry.unreadSinceMs !== undefined ? { unreadSinceMs: entry.unreadSinceMs } : {}),
+    ...(entry.unreadResultTimes !== undefined
+      ? { unreadResultTimes: entry.unreadResultTimes }
+      : {}),
   };
 }
 
@@ -632,7 +669,10 @@ function backgroundOwesResult(thread: AgentAwarenessThread): boolean {
   );
 }
 
-function resultReadSince(thread: AgentAwarenessThread, resultAtMs: number): boolean {
+function resultReadSince(
+  thread: Pick<AgentAwarenessThread, "lastVisitedAt">,
+  resultAtMs: number,
+): boolean {
   return thread.lastVisitedAt != null && DateTime.toEpochMillis(thread.lastVisitedAt) >= resultAtMs;
 }
 
@@ -720,12 +760,23 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   // timers, and nothing else re-sends a removal; the relay would show the row until its 24 h TTL.
   const pendingRemovals = new Set<ThreadId>();
   const persistedHeldCompletions = new Map<ThreadId, PersistedHeldCompletionEntry>();
-  // Earliest unread confirmed hold deadline for this thread, kept across unconfirmed intermediate
-  // runs so rapid back-to-back turns cannot reset the 2-minute hold window.
-  const unreadHoldDue = new Map<
-    ThreadId,
-    { readonly dueMs: number; readonly unreadSinceMs: number }
-  >();
+  // Confirmed unread completion timestamps for this thread, sorted ascending so partial delayed
+  // read receipts preserve the earliest remaining unread hold deadline regardless of arrival order.
+  const unreadResultTimes = new Map<ThreadId, ReadonlyArray<number>>();
+  const syncUnreadResultTimes = (
+    thread: Pick<AgentAwarenessThread, "id" | "lastVisitedAt">,
+  ): ReadonlyArray<number> => {
+    const next = pruneUnreadResultTimes(thread, unreadResultTimes.get(thread.id));
+    if (next.length === 0) {
+      unreadResultTimes.delete(thread.id);
+      return [];
+    }
+    unreadResultTimes.set(thread.id, next);
+    return next;
+  };
+  // Last completed run published for this thread, so renames during the settle-clear window do not
+  // republish the same run's completion.
+  const publishedCompletedRun = new Map<ThreadId, AgentAwarenessThread["latestRunId"]>();
   let savedRemovals = yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
     Effect.map(Option.flatMap((bytes) => decodePendingRemovals(new TextDecoder().decode(bytes)))),
     Effect.orElseSucceed(() => Option.none()),
@@ -770,6 +821,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         current.read === entry.read &&
         current.dueMs === entry.dueMs &&
         current.unreadSinceMs === entry.unreadSinceMs &&
+        sameNumberArray(current.unreadResultTimes, entry.unreadResultTimes) &&
         sameRelayAgentActivityState(current.state, entry.state) &&
         pendingRemovals.has(threadId)
       ) {
@@ -931,7 +983,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
     persistedHeldCompletions.clear();
-    unreadHoldDue.clear();
+    unreadResultTimes.clear();
+    publishedCompletedRun.clear();
     backgroundRuns.clear();
     unconfirmedWakes.clear();
     yield* activityBootstrap.withPermit(Effect.sync(clearActivityDetails));
@@ -991,11 +1044,15 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       for (const entry of savedRemovals.value.heldCompletions ?? []) {
         persistedHeldCompletions.set(entry.threadId, toPersistedHeldFields(entry));
         pendingRemovals.add(entry.threadId);
-        if (entry.read !== true && (entry.dueMs !== undefined || entry.state !== undefined)) {
-          unreadHoldDue.set(entry.threadId, {
-            dueMs: entry.dueMs ?? entry.resultAtMs + PHONE_ALERT_HOLD_MS,
-            unreadSinceMs: entry.unreadSinceMs ?? entry.resultAtMs,
-          });
+        if (entry.read !== true) {
+          if (entry.unreadResultTimes !== undefined && entry.unreadResultTimes.length > 0) {
+            unreadResultTimes.set(entry.threadId, mergeUnreadResultTimes(entry.unreadResultTimes));
+          } else if (entry.dueMs !== undefined || entry.state !== undefined) {
+            const legacySinceMs =
+              entry.unreadSinceMs ??
+              (entry.dueMs !== undefined ? entry.dueMs - PHONE_ALERT_HOLD_MS : entry.resultAtMs);
+            unreadResultTimes.set(entry.threadId, [legacySinceMs]);
+          }
         }
       }
     }
@@ -1283,15 +1340,24 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const latestRunId = threadShell?.latestRunId ?? null;
     if (threadShell === null || threadShell.archivedAt !== null) {
       backgroundRuns.delete(threadId);
-      unreadHoldDue.delete(threadId);
+      unreadResultTimes.delete(threadId);
+      publishedCompletedRun.delete(threadId);
       if (threadShell === null) readRuns.delete(threadId);
       if (persistedHeldCompletions.has(threadId)) {
         yield* setPersistedHeldCompletion(threadId, null);
       }
     } else {
-      const trackedDue = unreadHoldDue.get(threadId);
-      if (trackedDue !== undefined && resultReadSince(threadShell, trackedDue.unreadSinceMs)) {
-        unreadHoldDue.delete(threadId);
+      const activeTimes = syncUnreadResultTimes(threadShell);
+      const trackedHeld = heldCompletions.get(threadId);
+      if (
+        trackedHeld !== undefined &&
+        !trackedHeld.restarted &&
+        trackedHeld.holdUntilMs === undefined
+      ) {
+        const earliestUnreadMs = activeTimes[0] ?? null;
+        trackedHeld.dueMs =
+          earliestUnreadMs === null ? null : earliestUnreadMs + PHONE_ALERT_HOLD_MS;
+        trackedHeld.dueSinceMs = earliestUnreadMs;
       }
       if (backgroundOwesResult(threadShell)) {
         backgroundRuns.set(threadId, threadShell.latestRunId);
@@ -1337,8 +1403,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const keepsPersistedForPendingDue =
       persistedHeld !== undefined &&
       persistedHeld.read !== true &&
-      persistedHeld.dueMs !== undefined &&
-      unreadHoldDue.has(threadId) &&
+      ((persistedHeld.unreadResultTimes?.length ?? 0) > 0 || persistedHeld.dueMs !== undefined) &&
+      unreadResultTimes.has(threadId) &&
       threadShell !== null &&
       threadShell.archivedAt === null &&
       isActivePhase(snapshot.state?.phase);
@@ -1355,15 +1421,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       isWaitingPhase(snapshot.state?.phase) &&
       persistedHeld.state !== undefined
     ) {
-      const trackedDue = unreadHoldDue.get(threadId);
-      if (trackedDue !== undefined) {
+      const activeTimes = unreadResultTimes.get(threadId);
+      if (activeTimes !== undefined && activeTimes.length > 0) {
+        const earliestUnreadMs = activeTimes[0]!;
         // Keep the old runId so a visit while waiting still clears the stale deadline
         // without masking the waiting run's own resultAtMs when it completes.
         yield* setPersistedHeldCompletion(threadId, {
           runId: persistedHeld.runId,
           resultAtMs: persistedHeld.resultAtMs,
-          dueMs: trackedDue.dueMs,
-          unreadSinceMs: trackedDue.unreadSinceMs,
+          unreadResultTimes: activeTimes,
+          dueMs: earliestUnreadMs + PHONE_ALERT_HOLD_MS,
+          unreadSinceMs: earliestUnreadMs,
         });
       }
     }
@@ -1528,7 +1596,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           ) {
             readRuns.set(threadId, latestRunId);
             backgroundRuns.delete(threadId);
-            unreadHoldDue.delete(threadId);
+            unreadResultTimes.delete(threadId);
             yield* setPersistedHeldCompletion(threadId, {
               runId: latestRunId,
               resultAtMs: persisted.resultAtMs,
@@ -1637,8 +1705,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         });
         if (
           unsettled.state?.phase === "completed" &&
-          publishedStateByThread.get(threadId) !==
-            agentAwarenessPublishIdentity(unsettled.state, null, latestRunId)
+          !(
+            publishedCompletedRun.has(threadId) &&
+            publishedCompletedRun.get(threadId) === latestRunId
+          )
         ) {
           held = holdCompletion(
             thread.value,
@@ -1704,28 +1774,48 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 
       if (completion === null || held?.holdUntilMs === undefined) {
         const persistPendingHeld = (currentHeld: HeldCompletion) => {
-          const trackedDue = unreadHoldDue.get(threadId);
+          const activeTimes = Option.isSome(thread)
+            ? syncUnreadResultTimes(thread.value)
+            : (unreadResultTimes.get(threadId) ?? []);
+          if (!currentHeld.restarted && currentHeld.holdUntilMs === undefined) {
+            const earliestUnreadMs = activeTimes[0] ?? null;
+            currentHeld.dueMs =
+              earliestUnreadMs === null ? null : earliestUnreadMs + PHONE_ALERT_HOLD_MS;
+            currentHeld.dueSinceMs = earliestUnreadMs;
+          }
           if (currentHeld.confirmed || currentHeld.holdUntilMs !== undefined) {
+            const mergedTimes = mergeUnreadResultTimes(activeTimes, currentHeld.resultAtMs);
+            const persistedTimes = Option.isSome(thread)
+              ? pruneUnreadResultTimes(thread.value, mergedTimes)
+              : mergedTimes;
+            const earliestMs = persistedTimes[0];
             return setPersistedHeldCompletion(threadId, {
               runId: currentHeld.runId,
               resultAtMs: currentHeld.resultAtMs,
               projectId: currentHeld.projectId,
               state: currentHeld.state,
+              ...(persistedTimes.length > 0 ? { unreadResultTimes: persistedTimes } : {}),
               dueMs:
                 currentHeld.holdUntilMs ??
+                (earliestMs !== undefined ? earliestMs + PHONE_ALERT_HOLD_MS : undefined) ??
                 currentHeld.dueMs ??
                 currentHeld.resultAtMs + PHONE_ALERT_HOLD_MS,
-              unreadSinceMs: trackedDue?.unreadSinceMs ?? currentHeld.resultAtMs,
+              unreadSinceMs: earliestMs ?? currentHeld.resultAtMs,
             });
           }
-          const pendingDueMs = currentHeld.dueMs ?? trackedDue?.dueMs ?? null;
+          if (activeTimes.length > 0) {
+            const earliestMs = activeTimes[0]!;
+            return setPersistedHeldCompletion(threadId, {
+              runId: currentHeld.runId,
+              resultAtMs: currentHeld.resultAtMs,
+              unreadResultTimes: activeTimes,
+              dueMs: earliestMs + PHONE_ALERT_HOLD_MS,
+              unreadSinceMs: earliestMs,
+            });
+          }
           return setPersistedHeldCompletion(threadId, {
             runId: currentHeld.runId,
             resultAtMs: currentHeld.resultAtMs,
-            ...(pendingDueMs !== null ? { dueMs: pendingDueMs } : {}),
-            ...(pendingDueMs !== null && trackedDue !== undefined
-              ? { unreadSinceMs: trackedDue.unreadSinceMs }
-              : {}),
           });
         };
         const deadline = publishConfirmDeadlines.get(threadId);
@@ -1771,7 +1861,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           // Clear the card through a fresh pass, which sees the run as read.
           readRuns.set(threadId, latestRunId);
           backgroundRuns.delete(threadId);
-          unreadHoldDue.delete(threadId);
+          unreadResultTimes.delete(threadId);
           heldCompletions.delete(threadId);
           publishConfirmDeadlines.set(threadId, nowMs);
           yield* setPersistedHeldCompletion(threadId, {
@@ -1787,21 +1877,25 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           held.confirmed = true;
           hidePendingCompletion();
           publishConfirmDeadlines.delete(threadId);
-          const existingDue = unreadHoldDue.get(threadId);
-          const unreadSinceMs =
-            existingDue !== undefined && !resultReadSince(thread.value, existingDue.unreadSinceMs)
-              ? existingDue.unreadSinceMs
-              : held.resultAtMs;
-          const dueMs = held.holdUntilMs ?? held.dueMs ?? held.resultAtMs + PHONE_ALERT_HOLD_MS;
-          unreadHoldDue.set(threadId, { dueMs, unreadSinceMs });
+          const activeTimes = mergeUnreadResultTimes(
+            syncUnreadResultTimes(thread.value),
+            held.resultAtMs,
+          );
+          unreadResultTimes.set(threadId, activeTimes);
+          const earliestMs = activeTimes[0]!;
+          const dueMs = Math.min(
+            earliestMs + PHONE_ALERT_HOLD_MS,
+            held.holdUntilMs ?? held.resultAtMs + PHONE_ALERT_HOLD_MS,
+          );
           // A restart loses the hold, and the removal list then sends the result.
           yield* setPersistedHeldCompletion(threadId, {
             runId: held.runId,
             resultAtMs: held.resultAtMs,
             projectId: held.projectId,
             state: held.state,
+            unreadResultTimes: activeTimes,
             dueMs,
-            unreadSinceMs,
+            unreadSinceMs: earliestMs,
           });
           yield* setPendingRemoval(threadId, true);
           return false;
@@ -1819,7 +1913,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             reason: snapshot.reason,
           });
           if (keepRetry) return true;
-          unreadHoldDue.delete(threadId);
+          unreadResultTimes.delete(threadId);
+          publishedCompletedRun.set(threadId, held.runId);
           heldCompletions.delete(threadId);
           yield* setPersistedHeldCompletion(threadId, {
             runId: latestRunId,
@@ -1884,7 +1979,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     // A cooldown deferral recorded no identity, so its retry must publish this snapshot again.
     if (keepRetry) return true;
     if (state?.phase === "completed" || state?.phase === "failed") {
-      unreadHoldDue.delete(threadId);
+      unreadResultTimes.delete(threadId);
+    }
+    if (state?.phase === "completed") {
+      publishedCompletedRun.set(threadId, latestRunId);
+    } else if (state !== null && publishedCompletedRun.get(threadId) !== latestRunId) {
+      publishedCompletedRun.delete(threadId);
     }
     if (state !== null && childRequestId !== undefined) {
       childAlertByThread.set(threadId, { requestId: childRequestId, updatedAt: state.updatedAt });
@@ -1937,15 +2037,15 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         : DateTime.toEpochMillis(thread.latestRunCompletedAt);
     const fromBackground = backgroundRuns.get(thread.id) === thread.latestRunId;
     const restarted = !fromBackground && completedAtMs <= startedAt;
-    const activeDue = unreadHoldDue.get(thread.id);
+    const activeTimes = syncUnreadResultTimes(thread);
+    const earliestActiveMs = activeTimes[0] ?? null;
     const inheritedDueMs =
-      activeDue !== undefined && !resultReadSince(thread, activeDue.unreadSinceMs)
-        ? activeDue.dueMs
-        : null;
+      earliestActiveMs === null ? null : earliestActiveMs + PHONE_ALERT_HOLD_MS;
     const previousDueMs = previous?.holdUntilMs ?? (previous?.confirmed ? previous.dueMs : null);
     const previousDueSinceMs = previous?.dueSinceMs ?? previous?.resultAtMs ?? null;
     const usePersistedDue = persistedConfirmed && persistedDueMs !== null;
-    const useInheritedDue = !usePersistedDue && inheritedDueMs !== null && activeDue !== undefined;
+    const useInheritedDue =
+      !usePersistedDue && inheritedDueMs !== null && earliestActiveMs !== null;
     const usePreviousDue =
       !usePersistedDue &&
       !useInheritedDue &&
@@ -1962,7 +2062,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const dueSinceMs = usePersistedDue
       ? (persistedUnreadSinceMs ?? persistedResultAtMs ?? completedAtMs)
       : useInheritedDue
-        ? activeDue.unreadSinceMs
+        ? earliestActiveMs
         : usePreviousDue
           ? previousDueSinceMs
           : null;
@@ -1992,6 +2092,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (held.restarted && resultAgeMs >= RESTARTED_ALERT_MAX_AGE_MS) {
       return "read";
     }
+    const activeTimes = syncUnreadResultTimes(thread);
     if (held.holdUntilMs === undefined) {
       if (held.restarted) {
         if (resultReadSince(thread, held.resultAtMs)) return "read";
@@ -2001,24 +2102,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         if (resultAgeMs >= PHONE_ALERT_HOLD_MS) return "alert";
         if (!(yield* holdPhoneAlerts)) return "alert";
         if (!(yield* atComputer)) return "alert";
-        const activeDue = unreadHoldDue.get(thread.id);
-        const liveDueMs =
-          activeDue !== undefined && !resultReadSince(thread, activeDue.unreadSinceMs)
-            ? activeDue.dueMs
-            : null;
-        if (held.dueSinceMs !== null && resultReadSince(thread, held.dueSinceMs)) {
-          held.dueMs = null;
-          held.dueSinceMs = null;
-        }
-        const effectiveDueMs = liveDueMs ?? held.dueMs;
-        held.holdUntilMs = Math.min(
-          effectiveDueMs ?? Infinity,
-          held.resultAtMs + PHONE_ALERT_HOLD_MS,
-        );
-        if (liveDueMs !== null && activeDue !== undefined) {
-          held.dueMs = liveDueMs;
-          held.dueSinceMs = activeDue.unreadSinceMs;
-        }
+        const earliestUnreadMs = activeTimes[0] ?? null;
+        held.dueMs = earliestUnreadMs === null ? null : earliestUnreadMs + PHONE_ALERT_HOLD_MS;
+        held.dueSinceMs = earliestUnreadMs;
+        held.holdUntilMs = Math.min(held.dueMs ?? Infinity, held.resultAtMs + PHONE_ALERT_HOLD_MS);
       }
       if (nowMs < held.holdUntilMs && !resultReadSince(thread, held.resultAtMs)) {
         yield* Effect.logInfo("phone alert held while the user is at a computer", {
@@ -2029,18 +2116,21 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       }
     }
     const read = resultReadSince(thread, held.resultAtMs);
-    if (
-      !read &&
-      !held.restarted &&
-      held.dueSinceMs !== null &&
-      resultReadSince(thread, held.dueSinceMs)
-    ) {
-      held.dueMs = null;
-      held.dueSinceMs = null;
-      held.holdUntilMs = Math.max(held.holdUntilMs, held.resultAtMs + PHONE_ALERT_HOLD_MS);
-      if (nowMs < held.holdUntilMs) {
-        yield* schedulePublishConfirm(thread.id, held.holdUntilMs - nowMs);
-        return "hold";
+    if (!read && !held.restarted) {
+      const refreshedTimes = mergeUnreadResultTimes(activeTimes, held.resultAtMs);
+      const nextEarliestMs = refreshedTimes[0]!;
+      const refreshedUntilMs = Math.min(
+        nextEarliestMs + PHONE_ALERT_HOLD_MS,
+        held.resultAtMs + PHONE_ALERT_HOLD_MS,
+      );
+      if (refreshedUntilMs > held.holdUntilMs) {
+        held.holdUntilMs = refreshedUntilMs;
+        held.dueMs = nextEarliestMs + PHONE_ALERT_HOLD_MS;
+        held.dueSinceMs = nextEarliestMs;
+        if (nowMs < held.holdUntilMs) {
+          yield* schedulePublishConfirm(thread.id, held.holdUntilMs - nowMs);
+          return "hold";
+        }
       }
     }
     if (!read && nowMs < held.holdUntilMs) return "hold";
