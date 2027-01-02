@@ -224,7 +224,6 @@ function setClientSettings(overrides: Partial<typeof DEFAULT_CLIENT_SETTINGS>) {
 
 function renderBotDetailsPanel(props?: {
   readonly backgroundWork?: BotPanelBackgroundWork | null;
-  readonly contextWindow?: React.ComponentProps<typeof BotDetailsPanel>["contextWindow"];
 }) {
   return render(
     <BotDetailsPanel
@@ -232,7 +231,6 @@ function renderBotDetailsPanel(props?: {
       threadId={THREAD}
       taskList={null}
       backgroundWork={props?.backgroundWork}
-      contextWindow={props?.contextWindow}
       anchor={{ current: null }}
       handle={PopoverCreateHandle()}
     />,
@@ -264,6 +262,12 @@ it("renders Bot details items independently of regular thread details items", as
   expect(page.getByRole("region", { name: "Standing instructions" }).query()).toBeNull();
   expect(page.getByRole("button", { name: /Choose what to show/ }).query()).toBeNull();
 
+  expect(
+    [...document.querySelectorAll<HTMLElement>("[data-thread-details-block-id]")].map(
+      (element) => element.dataset.threadDetailsBlockId,
+    ),
+  ).toEqual(["supervisedThreads", "lineage", "machineLoad", "inbox"]);
+
   const card = document.querySelector("[data-thread-details-card]");
   await act(async () => {
     card?.dispatchEvent(
@@ -271,16 +275,22 @@ it("renders Bot details items independently of regular thread details items", as
     );
   });
 
-  for (const name of [
+  const expectedMenuItems = [
     "Supervised threads",
-    "Todos & deliveries",
     "Subagents & lineage",
     "Automations",
     "Agent tasks",
-    "Context & machine load",
-  ]) {
+    "Machine load",
+    "Todos & deliveries",
+  ];
+  for (const name of expectedMenuItems) {
     await expect.element(page.getByRole("menuitemcheckbox", { name })).toBeVisible();
   }
+  expect(
+    [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].map((element) =>
+      element.textContent?.trim(),
+    ),
+  ).toEqual(expectedMenuItems);
   await expect.element(page.getByRole("menuitem", { name: "Reset to default" })).toBeVisible();
   expect(page.getByRole("menuitemcheckbox", { name: "Memory" }).query()).toBeNull();
   expect(page.getByRole("menuitemcheckbox", { name: "Standing instructions" }).query()).toBeNull();
@@ -451,7 +461,7 @@ it("merges Bot self-check and the Watchdog entry into the supervised threads sec
   });
 });
 
-it("shows active background work and context window inside the configured Bot details blocks", async () => {
+it("shows active background work and machine load without context window inside the configured Bot details blocks", async () => {
   setupState({
     ...DEFAULT_SERVER_SETTINGS,
     botEnabled: true,
@@ -480,35 +490,11 @@ it("shows active background work and context window inside the configured Bot de
       onStop,
       onOpenThread: vi.fn(),
     },
-    contextWindow: {
-      usedTokens: 42_000,
-      totalProcessedTokens: 42_000,
-      maxTokens: 200_000,
-      remainingTokens: 158_000,
-      usedPercentage: 21,
-      remainingPercentage: 79,
-      inputTokens: null,
-      cachedInputTokens: null,
-      outputTokens: null,
-      reasoningOutputTokens: null,
-      lastUsedTokens: null,
-      lastInputTokens: null,
-      lastCachedInputTokens: null,
-      lastOutputTokens: null,
-      lastReasoningOutputTokens: null,
-      toolUses: null,
-      durationMs: null,
-      compactsAutomatically: true,
-      autoCompactThreshold: null,
-      cost: null,
-      updatedAt: "2026-08-07T10:00:00Z",
-    },
   });
 
   await expect.element(page.getByText("Inspect BotQueueDock count bug")).toBeVisible();
-  await expect.element(page.getByText("42k / 200k")).toBeVisible();
-  await expect.element(page.getByRole("img", { name: /21% used/ })).toBeVisible();
   await expect.element(page.getByTestId("bot-machine-load")).toBeVisible();
+  expect(page.getByRole("region", { name: "Context" }).query()).toBeNull();
   await page.getByRole("button", { name: "Stop" }).click();
   expect(onStop).toHaveBeenCalledTimes(1);
 

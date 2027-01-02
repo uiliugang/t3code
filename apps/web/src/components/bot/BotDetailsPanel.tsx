@@ -1,4 +1,3 @@
-import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { reconcileBotRouterOverviewWithShells } from "@t3tools/client-runtime/bot-inbox";
 import { DEFAULT_BOT_ACTIVITY_WINDOW, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -19,7 +18,6 @@ import { ThreadDetailsCard } from "../chat/ThreadDetailsCard";
 import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
 import { ThreadDetailsMachineLoad } from "../chat/ThreadDetailsMachineLoad";
 import { ThreadDetailsTasks } from "../chat/ThreadDetailsTasks";
-import { ThreadDetailsContext } from "../chat/ThreadDetailsUsage";
 import { ThreadRelationshipsPanel } from "../chat/ThreadRelationshipsControl";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -50,7 +48,6 @@ export interface BotDetailsPanelBodyProps {
   readonly density: "full" | "compact" | "essential";
   readonly taskList?: TaskListPlan | null | undefined;
   readonly backgroundWork?: BotPanelBackgroundWork | null | undefined;
-  readonly contextWindow?: ContextWindowSnapshot | null | undefined;
   readonly runtime?: BotWatchingRuntime | null | undefined;
   readonly onOpenWatchdog?: (() => void) | undefined;
   readonly onHandoffStarted?: (() => void) | undefined;
@@ -142,7 +139,6 @@ export function BotDetailsPanelBody({
   density,
   taskList = null,
   backgroundWork = null,
-  contextWindow = null,
   runtime = null,
   onOpenWatchdog,
   onHandoffStarted,
@@ -192,10 +188,7 @@ export function BotDetailsPanelBody({
         <ThreadDetailsTasks plan={taskList} compact={density !== "full"} />
       ) : null,
     machineLoad: visible.machineLoad ? (
-      <>
-        {contextWindow !== null ? <ThreadDetailsContext usage={contextWindow} /> : null}
-        <ThreadDetailsMachineLoad environmentId={environmentId} />
-      </>
+      <ThreadDetailsMachineLoad environmentId={environmentId} />
     ) : null,
   };
 
@@ -298,7 +291,6 @@ interface BotDetailsPanelProps extends Pick<
   readonly threadId: ThreadId;
   readonly taskList: TaskListPlan | null;
   readonly backgroundWork?: BotPanelBackgroundWork | null | undefined;
-  readonly contextWindow?: ContextWindowSnapshot | null | undefined;
   readonly runtime?: BotWatchingRuntime | null | undefined;
   readonly onOpenWatchdog?: (() => void) | undefined;
   readonly onHandoffStarted?: (() => void) | undefined;
@@ -333,7 +325,6 @@ export function BotDetailsPanel(props: BotDetailsPanelProps) {
             density={density}
             taskList={props.taskList}
             backgroundWork={props.backgroundWork}
-            contextWindow={props.contextWindow}
             runtime={props.runtime}
             onOpenWatchdog={props.onOpenWatchdog}
             onHandoffStarted={props.onHandoffStarted}

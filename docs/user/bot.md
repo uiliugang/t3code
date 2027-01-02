@@ -15,7 +15,7 @@ Bot (Beta) gives an environment a single persistent coordinator session that act
    - **Automatically fix issues before reporting** — Enabled by default; wakes background supervision only when a supervised thread needs recovery or follow-up. Tool and command permission approvals always require your confirmation.
    - **Custom instructions** — Optional coordination instructions synced into Bot's `AGENTS.md`.
    - **Memory** — Inspect, search, add, pin, pause, consolidate, or edit scoped structured memories and `MEMORY.md` directly in **Settings → Bot**.
-   - **Bot details** — Choose which sections appear in the Bot chat right-hand details panel (**Supervised threads** and **Todos & deliveries** by default; **Subagents & lineage**, **Automations**, **Agent tasks**, and **Context & machine load** are optional). Right-click the panel to toggle items or drag sections to reorder.
+   - **Bot details** — Choose which sections appear in the Bot chat right-hand details panel (**Supervised threads** and **Todos & deliveries** by default; **Subagents & lineage**, **Automations**, **Agent tasks**, and **Machine load** are optional). Right-click the panel to toggle items or drag sections to reorder.
 3. **WeChat** sits directly on the same page. Additional options (**Semantic stall inspection**, **Pre-triage newly assigned issues**, and **Subagent and side chat history**) live under **Advanced** on the same page.
 
 ## Open Bot
