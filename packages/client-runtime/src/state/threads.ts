@@ -1756,12 +1756,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           const recheckDeletion = authoritativelyDeleted && httpMisses === 0;
 
           const config =
-            session.transport !== "noise" &&
-            !recheckDeletion &&
-            Option.isNone(current.data) &&
-            canLoadHistory
-              ? yield* Effect.option(session.initialConfig)
-              : Option.none();
+            session.transport === "noise"
+              ? Option.none()
+              : yield* Effect.option(session.initialConfig);
           yield* Ref.set(awaitingCompletion, true);
           yield* markSynchronizing(session);
           yield* Ref.set(resumingLive, false);
