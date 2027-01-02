@@ -1,5 +1,6 @@
 import { makeThreadShellFixture } from "../../test-fixtures";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { activeOrderKeyAt } from "@t3tools/client-runtime/state/thread-sort";
 import {
   AuthOrchestrationOperateScope,
   EnvironmentId,
@@ -371,6 +372,70 @@ describe("thread reorder connection availability", () => {
     expect(state.requests).toEqual([
       expect.objectContaining({ action: "reorderActive", environmentId: primaryEnvironmentId }),
     ]);
+  });
+
+  it("moves an actionable thread past hidden working threads when actionableOnly is enabled", async () => {
+    const newer = makeThread({
+      id: ThreadId.make("newer"),
+      createdAt: "2026-09-02T01:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-newer"),
+        status: "completed",
+        assistantMessageId: null,
+        requestedAt: "2026-09-02T01:00:00.000Z",
+        startedAt: "2026-09-02T01:00:01.000Z",
+        completedAt: "2026-09-02T01:05:00.000Z",
+      },
+      runtime: null,
+    });
+    // Placed between `newer` and `older` by creation time so ignoring `actionableOnly` would only swap past `working`, not `newer`.
+    const working = makeThread({
+      id: ThreadId.make("working"),
+      createdAt: "2026-09-02T00:50:00.000Z",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-09-02T01:04:00.000Z",
+      },
+    });
+    const older = makeThread({
+      id: ThreadId.make("older"),
+      createdAt: "2026-09-02T00:30:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-older"),
+        status: "completed",
+        assistantMessageId: null,
+        requestedAt: "2026-09-02T00:30:00.000Z",
+        startedAt: "2026-09-02T00:30:01.000Z",
+        completedAt: "2026-09-02T00:35:00.000Z",
+      },
+      runtime: null,
+    });
+    state.shells = [newer, working, older];
+    state.connectedEnvironmentIds = [primaryEnvironmentId];
+
+    expect(
+      await useThreadListActions().moveThread(older, "up", {
+        actionableOnly: true,
+        workingShelfEnabled: true,
+      }),
+    ).toBe(true);
+    expect(state.requests).toHaveLength(1);
+    const request = state.requests[0]!;
+    expect(request).toEqual(
+      expect.objectContaining({
+        action: "reorderActive",
+        environmentId: primaryEnvironmentId,
+        input: expect.objectContaining({ threadId: older.id }),
+      }),
+    );
+    expect(request.input.orderKey).toBeDefined();
+    expect(request.input.orderKey! < activeOrderKeyAt(Date.parse("2026-09-02T01:05:00.000Z"))).toBe(
+      true,
+    );
   });
 });
 

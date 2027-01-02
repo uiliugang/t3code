@@ -46,6 +46,7 @@ import {
   useThreadListOnScreen,
 } from "../../state/threads";
 import { filterMobileNonBotProjects, isMobileBotThread } from "../bot/bot.logic";
+import type { ThreadMoveDestination } from "./threadOrder";
 import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
 import { useThreadListNow } from "./use-thread-list-now";
 import {
@@ -489,6 +490,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     }
     toggleTagGroup(groupKey);
   };
+  const effectiveWorkingShelfEnabled = workingShelfEnabled && sidebarGroupBy === "none";
+  const handleMoveThread = (thread: EnvironmentThreadShell, direction: ThreadMoveDestination) =>
+    moveThread(thread, direction, {
+      actionableOnly,
+      workingShelfEnabled: effectiveWorkingShelfEnabled,
+    });
   const { buildGroupedProjection, toggleShowAll: toggleTagGroupShowAll } = useThreadListTagGroups({
     groupBy: sidebarGroupBy,
     membershipMode: sidebarTagMembershipMode,
@@ -498,6 +505,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     collapsedKeys: effectiveCollapsedTagGroupKeys,
     selectedThreadKey,
     hideEmptyPinnedTags: actionableOnly,
+    preserveThreadOrder: actionableOnly,
   });
   const now = useThreadListNow(threads);
   const actionableCounts = useMemo(
@@ -564,7 +572,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
     workingShelfExpanded,
     actionableOnly,
     projectFolders,
@@ -899,7 +907,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onPinThread={pinThread}
             onUnpinThread={unpinThread}
             onSetThreadAutoSettle={setThreadAutoSettle}
-            onMoveThread={moveThread}
+            onMoveThread={handleMoveThread}
             onSwipeableClose={handleSwipeableClose}
             onSwipeableWillOpen={handleSwipeableWillOpen}
             simultaneousSwipeGesture={sidebarScrollGesture}

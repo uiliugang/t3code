@@ -706,6 +706,74 @@ export function planSidebarThreadDrop(input: {
   }
 }
 
+export function planGroupedSidebarReorder(input: {
+  readonly sectionKeys: readonly string[];
+  readonly allSectionKeys: readonly string[];
+  readonly activeKey: string;
+  readonly overKey: string;
+  readonly keysById: ReadonlyMap<string, string | null | undefined>;
+  readonly reorderableKeys: ReadonlySet<string>;
+  readonly section: "pinned" | "active";
+}): {
+  readonly order: readonly string[];
+  readonly assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>;
+} | null {
+  const { sectionKeys, allSectionKeys, activeKey, overKey, keysById, reorderableKeys, section } =
+    input;
+  const from = sectionKeys.indexOf(activeKey);
+  const to = sectionKeys.indexOf(overKey);
+  if (from === -1 || to === -1 || from === to || !reorderableKeys.has(activeKey)) return null;
+
+  const nextSectionKeys = [...sectionKeys];
+  nextSectionKeys.splice(from, 1);
+  nextSectionKeys.splice(to, 0, activeKey);
+
+  const assignments = planPinnedReorder({
+    orderedIds: nextSectionKeys.filter(
+      (key) => reorderableKeys.has(key) || keysById.get(key) != null,
+    ),
+    keysById,
+    movedId: activeKey,
+    writableIds: reorderableKeys,
+    topKey: section === "active" ? activeOrderKeyAt(Date.now()) : null,
+  });
+  if (assignments.length === 0 || assignments.some(({ id }) => !reorderableKeys.has(id))) {
+    return null;
+  }
+
+  const assignedIds = new Set(assignments.map(({ id }) => id));
+  let hasFrozenKeylessBefore = false;
+  let hasAssignedBefore = false;
+  for (const id of nextSectionKeys) {
+    const isFrozenKeyless = !reorderableKeys.has(id) && keysById.get(id) == null;
+    const isAssigned = assignedIds.has(id);
+    if (
+      (section === "active" && isFrozenKeyless && hasAssignedBefore) ||
+      (section === "pinned" && isAssigned && hasFrozenKeylessBefore)
+    ) {
+      return null;
+    }
+    hasFrozenKeylessBefore ||= isFrozenKeyless;
+    hasAssignedBefore ||= isAssigned;
+  }
+
+  if (section === "pinned") {
+    return { order: nextSectionKeys, assignments };
+  }
+
+  const rest = allSectionKeys.filter((key) => key !== activeKey);
+  if (to < nextSectionKeys.length - 1) {
+    const afterIndex = rest.indexOf(nextSectionKeys[to + 1]!);
+    if (afterIndex === -1) return null;
+    rest.splice(afterIndex, 0, activeKey);
+  } else {
+    const beforeIndex = rest.indexOf(nextSectionKeys[to - 1]!);
+    if (beforeIndex === -1) return null;
+    rest.splice(beforeIndex + 1, 0, activeKey);
+  }
+  return { order: rest, assignments };
+}
+
 export function applySidebarThreadDrop<
   T extends Pick<
     SidebarThreadSummary,
