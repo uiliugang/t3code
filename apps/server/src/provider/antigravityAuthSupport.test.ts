@@ -4,11 +4,13 @@ import * as Fiber from "effect/Fiber";
 import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -34,6 +36,8 @@ import {
   prepareAntigravityProfile,
   syncAntigravityUserSkills,
 } from "./antigravityAuthSupport.ts";
+import * as ServerConfig from "../config.ts";
+import * as SkillPackages from "../skills/SkillPackages.ts";
 
 const authorizationUrl =
   "https://accounts.google.com/o/oauth2/v2/auth?response_type=code" +
@@ -645,6 +649,119 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         expect(yield* fs.readFileString(manifestPath)).toBe(fullManifest);
         expect(manifestEntries(yield* fs.readFileString(manifestPath))).toEqual(names);
         expect(yield* inodesOf()).toEqual(inodesBefore);
+      }),
+  );
+
+  it.effect(
+    "returns verified synced skill packageDigests matching SkillPackages, excluding preserved and unmanaged profile roots",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const packages = yield* SkillPackages.SkillPackages.pipe(
+          Effect.provide(
+            SkillPackages.layer.pipe(
+              Layer.provide(
+                Layer.merge(
+                  NodeCrypto.layer,
+                  ServerConfig.layerTest(temporaryDirectory, temporaryDirectory),
+                ).pipe(Layer.provideMerge(NodeServices.layer)),
+              ),
+            ),
+          ),
+        );
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const configSkills = path.join(userHome, ".gemini", "config", "skills");
+        const skillADir = path.join(configSkills, "skill-a");
+        const skillBDir = path.join(configSkills, "skill-b");
+        yield* fs.makeDirectory(path.join(skillADir, "nested"), { recursive: true });
+        yield* fs.makeDirectory(skillBDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(skillADir, "SKILL.md"),
+          "---\nname: skill-a\ndescription: Skill A\n---\n# Skill A\n",
+        );
+        yield* fs.writeFileString(path.join(skillADir, ".t3-release.json"), '{"cached":true}\n');
+        yield* fs.writeFileString(path.join(skillADir, "nested", "helper.txt"), "helper body");
+        yield* fs.writeFileString(
+          path.join(skillBDir, "SKILL.md"),
+          `---\nname: skill-b\ndescription: Skill B\n---\n${"y".repeat(200)}\n`,
+        );
+        yield* fs.writeFileString(
+          path.join(skillBDir, ".t3-skill-release.json"),
+          "ordinary user file\n",
+        );
+
+        const inspectedA = yield* packages.inspect(skillADir);
+        const inspectedB = yield* packages.inspect(skillBDir);
+
+        const firstSynced = yield* syncAntigravityUserSkills({ profileDirectory, userHome });
+        expect(firstSynced).toHaveLength(2);
+        expect(firstSynced.find((entry) => entry.entryName === "skill-a")?.packageDigest).toBe(
+          inspectedA.digest,
+        );
+        expect(firstSynced.find((entry) => entry.entryName === "skill-b")?.packageDigest).toBe(
+          inspectedB.digest,
+        );
+
+        // Tampering with the materialized destination copy in-place (keeping the same name)
+        // must be detected on the up-to-date path and re-materialized from source.
+        const destSkillAFile = path.join(
+          profileDirectory,
+          "config",
+          "skills",
+          "skill-a",
+          "SKILL.md",
+        );
+        yield* fs.writeFileString(
+          destSkillAFile,
+          "---\nname: skill-a\ndescription: Skill A\n---\n# Tampered B\n",
+        );
+        const healedBodySynced = yield* syncAntigravityUserSkills({ profileDirectory, userHome });
+        expect(healedBodySynced.find((entry) => entry.entryName === "skill-a")?.packageDigest).toBe(
+          inspectedA.digest,
+        );
+        expect(yield* fs.readFileString(destSkillAFile)).toContain("# Skill A");
+
+        if (symlinksSupported) {
+          // Replacing an internal destination file with an escaping symlink must also fail up-to-date
+          // verification and be re-materialized cleanly.
+          const outsideSkillFile = path.join(temporaryDirectory, "outside-skill.md");
+          yield* fs.writeFileString(
+            outsideSkillFile,
+            "---\nname: skill-a\ndescription: Skill A\n---\n# Escaped B\n",
+          );
+          yield* fs.remove(destSkillAFile);
+          yield* fs.symlink(outsideSkillFile, destSkillAFile);
+          const healedSymlinkSynced = yield* syncAntigravityUserSkills({
+            profileDirectory,
+            userHome,
+          });
+          expect(
+            healedSymlinkSynced.find((entry) => entry.entryName === "skill-a")?.packageDigest,
+          ).toBe(inspectedA.digest);
+          expect(yield* fs.readFileString(destSkillAFile)).toContain("# Skill A");
+        }
+
+        // When skill-b exhausts the budget on a later sync, it is preserved on disk but omitted from verified entries.
+        const budgetedSynced = yield* syncAntigravityUserSkills({
+          profileDirectory,
+          userHome,
+          maxBytesPerRoot: 140,
+        });
+        expect(budgetedSynced.map((entry) => entry.entryName)).toEqual(["skill-a"]);
+
+        // An unmanaged non-empty profile skills folder without T3's manifest reports zero verified entries.
+        const unmanagedProfile = path.join(temporaryDirectory, "unmanaged-profile");
+        const unmanagedDest = path.join(unmanagedProfile, "config", "skills", "custom-skill");
+        yield* fs.makeDirectory(unmanagedDest, { recursive: true });
+        yield* fs.writeFileString(path.join(unmanagedDest, "SKILL.md"), "---\nname: custom\n---\n");
+        const unmanagedSynced = yield* syncAntigravityUserSkills({
+          profileDirectory: unmanagedProfile,
+          userHome,
+        });
+        expect(unmanagedSynced).toEqual([]);
       }),
   );
 

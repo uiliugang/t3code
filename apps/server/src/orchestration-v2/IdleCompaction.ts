@@ -22,6 +22,10 @@ const MIN_CONTEXT_TOKENS = COMPACTION_SUGGESTION_MIN_TOKENS;
 // Start this long before the cache expires: enough for the session to resume
 // and send the compaction while the cache is still warm.
 const LEAD_MS = 2 * 60_000;
+export const BOT_ANTIGRAVITY_IDLE_COMPACTION_MIN_TOKENS = 120_000;
+export const ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS = 90_000;
+export const ANTIGRAVITY_IDLE_COMPACTION_CACHE_WINDOW_MS = 270_000;
+const ANTIGRAVITY_IDLE_COMPACTION_CLOCK_SKEW_MS = 60_000;
 const CLAUDE_SESSION_CRON_TASK_PREFIX = "claude-session-cron:";
 
 // ScheduleWakeup and session crons live only in the Claude process without
@@ -38,12 +42,41 @@ function blocksIdleCompaction(
 
 export const IDLE_COMPACTION_MESSAGE_ID_PREFIX = "idle-compact:";
 
+export interface IdleCompactionPolicy {
+  readonly allowAntigravityBot?: boolean | undefined;
+}
+
+/** Extracts the run id encoded in an idle compaction message id, if present. */
+export function expectedIdleCompactionRunId(messageId: string, threadId: string): string | null {
+  const prefix = `${IDLE_COMPACTION_MESSAGE_ID_PREFIX}${threadId}:`;
+  if (!messageId.startsWith(prefix)) return null;
+  const runId = messageId.slice(prefix.length);
+  return runId.length > 0 ? runId : null;
+}
+
 function latestTokenUsage(
   providerTurns: OrchestrationV2ThreadProjection["providerTurns"],
   providerThreadId: ProviderThreadId | null,
 ) {
   return providerTurns
     .filter((turn) => turn.providerThreadId === providerThreadId && turn.tokenUsage !== undefined)
+    .map((turn) => turn.tokenUsage!)
+    .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
+}
+
+function latestAttemptTokenUsage(
+  providerTurns: OrchestrationV2ThreadProjection["providerTurns"],
+  providerThreadId: ProviderThreadId | null,
+  runAttemptId: string | null,
+) {
+  if (runAttemptId === null) return undefined;
+  return providerTurns
+    .filter(
+      (turn) =>
+        turn.providerThreadId === providerThreadId &&
+        turn.runAttemptId === runAttemptId &&
+        turn.tokenUsage !== undefined,
+    )
     .map((turn) => turn.tokenUsage!)
     .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
 }
@@ -96,11 +129,13 @@ export function idleCompactionWindow(
     contextTransfers,
   }: IdleCompactionRecords,
   nowMs: number,
+  policy?: IdleCompactionPolicy,
 ): {
   readonly runId: (typeof runs)[number]["id"];
   readonly startMs: number;
   readonly endMs: number;
   readonly hasNativeBackgroundWork: boolean;
+  readonly driver: "claudeAgent" | "antigravity";
 } | null {
   if (thread.deletedAt !== null || thread.archivedAt !== null) return null;
   if (thread.settledAt !== null || thread.settledOverride === "settled") return null;
@@ -143,24 +178,55 @@ export function idleCompactionWindow(
   const providerThread = providerThreads.find(
     (candidate) => candidate.id === thread.activeProviderThreadId,
   );
-  // The thread's current selection receives the /compact, so it must still be this Claude session.
+  // The thread's current selection receives the /compact, so it must still match this session.
   if (
-    providerThread?.driver !== "claudeAgent" ||
+    providerThread === undefined ||
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
     latestRun.providerInstanceId !== thread.providerInstanceId
   )
     return null;
-  const usage = latestTokenUsage(providerTurns, providerThread.id);
-  if ((usage?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
-  const endMs = promptCacheEndMs(usage);
-  if (endMs === null || nowMs >= endMs) return null;
-  return {
-    runId: latestRun.id,
-    startMs: endMs - LEAD_MS,
-    endMs,
-    hasNativeBackgroundWork: pendingNativeBackgroundWork.length > 0,
-  };
+  if (providerThread.driver === "claudeAgent") {
+    const usage = latestTokenUsage(providerTurns, providerThread.id);
+    if ((usage?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
+    const endMs = promptCacheEndMs(usage);
+    if (endMs === null || nowMs >= endMs) return null;
+    return {
+      runId: latestRun.id,
+      startMs: endMs - LEAD_MS,
+      endMs,
+      hasNativeBackgroundWork: pendingNativeBackgroundWork.length > 0,
+      driver: "claudeAgent",
+    };
+  }
+  if (providerThread.driver === "antigravity" && policy?.allowAntigravityBot === true) {
+    // Only trust fresh usage tied to the latest run's active attempt so pre-compaction turns never re-trigger.
+    const usage = latestAttemptTokenUsage(
+      providerTurns,
+      providerThread.id,
+      latestRun.activeAttemptId,
+    );
+    if (usage === undefined || usage.usedTokens < BOT_ANTIGRAVITY_IDLE_COMPACTION_MIN_TOKENS) {
+      return null;
+    }
+    const anchorMs = Date.parse(usage.updatedAt);
+    if (
+      !Number.isFinite(anchorMs) ||
+      anchorMs > nowMs + ANTIGRAVITY_IDLE_COMPACTION_CLOCK_SKEW_MS
+    ) {
+      return null;
+    }
+    const endMs = anchorMs + ANTIGRAVITY_IDLE_COMPACTION_CACHE_WINDOW_MS;
+    if (nowMs >= endMs) return null;
+    return {
+      runId: latestRun.id,
+      startMs: anchorMs + ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS,
+      endMs,
+      hasNativeBackgroundWork: pendingNativeBackgroundWork.length > 0,
+      driver: "antigravity",
+    };
+  }
+  return null;
 }
 
 /**

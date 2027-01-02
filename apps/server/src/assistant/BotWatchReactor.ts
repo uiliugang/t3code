@@ -6304,6 +6304,15 @@ const make = Effect.gen(function* () {
               );
             }
           }
+          if (
+            Option.isSome(laneService) &&
+            routerSettings?.botEnabled === true &&
+            routerSettings.botThreadId != null &&
+            event.threadId === routerSettings.botThreadId &&
+            !isSilentIdleCompactionRun(event.payload)
+          ) {
+            yield* laneService.value.notifyOverviewChanged().pipe(Effect.ignore);
+          }
           if (trackedMention?.botThreadId === event.threadId) {
             if (event.payload.status === "completed") {
               pendingMentionWakes.delete(event.payload.userMessageId);
@@ -6780,6 +6789,26 @@ const make = Effect.gen(function* () {
         if (event.type === "thread.deleted") {
           completedRunRetryEpochs.delete(event.threadId);
         }
+      }
+      return;
+    }
+
+    if (
+      event.type === "message.updated" &&
+      event.payload.role === "assistant" &&
+      !event.payload.streaming &&
+      event.payload.notification === undefined &&
+      event.payload.workflowScript !== true &&
+      event.payload.text.trim().length > 0 &&
+      Option.isSome(laneService)
+    ) {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      if (
+        settings?.botEnabled === true &&
+        settings.botThreadId !== null &&
+        event.threadId === settings.botThreadId
+      ) {
+        yield* laneService.value.notifyOverviewChanged().pipe(Effect.ignore);
       }
       return;
     }

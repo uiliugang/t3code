@@ -6903,6 +6903,7 @@
   "7fc9b5db11995463": "After the turn",
   "7fcd2323ff2d0db8": "It may be incomplete or damaged. Save the ZIP to open it in another app.",
   "7fd508716da071e1": "Compact idle threads",
+  "3b0084202a721cef": "For Claude threads over 200,000 tokens. “Before cache expires” (beta) also compacts an idle Antigravity Bot router thread over 120,000 tokens.",
   "7fecb313008b2173": [
     [
       "count",
@@ -7256,7 +7257,6 @@
   "8589743dd6d95593": "The environment's T3 Connect tunnel is still being set up.",
   "8594db67359d5fac": ["Answered ", ["choice"]],
   "8596c2ed86e11334": "Invalid speech stream response.",
-  "85a695899f0fee37": "For Claude threads over 200,000 tokens. “Before cache expires” is in beta.",
   "85bc02790a389d5b": "Tried to check linked issues",
   "85c008045c774474": ["Connecting to ", ["machine"], "…"],
   "85cec19205032d9a": "Usage",
