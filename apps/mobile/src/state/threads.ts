@@ -11,6 +11,7 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
+import { createEnabledEnvironmentIdsAtom } from "@t3tools/client-runtime/state/connections";
 import {
   createAppReturningAtom,
   createShownConnectionPhaseAtom,
@@ -23,6 +24,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
+import { createGlobalExcludedEnvironmentIdsAtom } from "./global-environment-filter-state";
 import {
   pendingThreadCreationOutcomesAtom,
   selectThreadCreationDetail,
@@ -133,6 +135,12 @@ function mountedFlag(label: string) {
 const threadListOnScreen = mountedFlag("mobile-thread-list-on-screen");
 const liveThreadRowView = mountedFlag("mobile-live-thread-row-view");
 const noViewAtom = Atom.make(null).pipe(Atom.keepAlive, Atom.withLabel("mobile-no-view"));
+const enabledEnvironmentIdsAtom = createEnabledEnvironmentIdsAtom(
+  environmentCatalog.catalogValueAtom,
+  "mobile-enabled-environment-ids",
+);
+const excludedEnvironmentIdsAtom =
+  createGlobalExcludedEnvironmentIdsAtom(enabledEnvironmentIdsAtom);
 const steadyShells = createSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
@@ -143,6 +151,7 @@ const steadyShells = createSteadyShellAtoms({
   foregroundAtom: foregroundReturnsAtom,
   appOpenedAtAtom,
   onScreenAtom: Atom.make((get) => get(threadListOnScreen.flag) && !get(liveThreadRowView.flag)),
+  excludedEnvironmentIdsAtom,
 });
 /**
  * True while lists show older rows than the client holds. After the app returns or an
