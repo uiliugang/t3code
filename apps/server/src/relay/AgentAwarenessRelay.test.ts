@@ -4986,4 +4986,53 @@ describe("phone alert hold", () => {
         assert.deepEqual(desk.phases(), ["running", "running", "completed", null]);
       }),
   );
+
+  it.effect(
+    "releases a restarted held completion immediately instead of extending hold when only an earlier run was read",
+    () =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+        let run2At = run1At;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("60 seconds");
+
+            run2At = yield* DateTime.now;
+            yield* before.show(finished("run-2", run2At, { title: "Second" }));
+            yield* before.pass("10 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        const visitedAt = DateTime.add(run1At, { seconds: 30 });
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([]);
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts: true,
+          leases,
+        });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", run2At, {
+            title: "Second",
+            lastVisitedAt: visitedAt,
+          }),
+        );
+        yield* after.relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+        yield* TestClock.adjust("5 seconds");
+        yield* after.relay.drain;
+
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["completed"],
+        );
+      }),
+  );
 });

@@ -1626,7 +1626,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         thread.value.latestRunQuiet !== true &&
         readRuns.get(threadId) !== latestRunId &&
         hasLivePublishedState(publishedStateByThread, threadId) &&
-        terminalWorkSinceStart(thread.value, startedAt)
+        (terminalWorkSinceStart(thread.value, startedAt) ||
+          (isFromBackground && latestRunId !== null))
       ) {
         const unsettled = resolveAgentAwarenessRelayPublishSnapshot({
           environmentId,
@@ -2028,7 +2029,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       }
     }
     const read = resultReadSince(thread, held.resultAtMs);
-    if (!read && held.dueSinceMs !== null && resultReadSince(thread, held.dueSinceMs)) {
+    if (
+      !read &&
+      !held.restarted &&
+      held.dueSinceMs !== null &&
+      resultReadSince(thread, held.dueSinceMs)
+    ) {
       held.dueMs = null;
       held.dueSinceMs = null;
       held.holdUntilMs = Math.max(held.holdUntilMs, held.resultAtMs + PHONE_ALERT_HOLD_MS);
