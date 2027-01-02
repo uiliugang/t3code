@@ -253,6 +253,7 @@ export const make = Effect.gen(function* () {
         )
           return;
         if (!compactNow && nowMs < window.startMs) {
+          yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
           yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
           continue;
         }

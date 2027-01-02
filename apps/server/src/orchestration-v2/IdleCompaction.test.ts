@@ -584,6 +584,7 @@ describe("IdleCompactionService", () => {
         };
         let historyReads = 0;
         let dispatches = 0;
+        let longLived: unknown;
         const done = yield* Deferred.make<void>();
         const tracer = Tracer.make({
           span(options) {
@@ -592,6 +593,7 @@ describe("IdleCompactionService", () => {
             span.end = (...args) => {
               end(...args);
               if (span.name === "IdleCompactionService.compactWhenDue") {
+                longLived = span.attributes.get("t3.trace.long_lived");
                 Deferred.doneUnsafe(done, Effect.void);
               }
             };
@@ -648,6 +650,7 @@ describe("IdleCompactionService", () => {
         }).pipe(Effect.provide(runtimeLayer), Effect.withTracer(tracer));
         expect(historyReads).toBe(test.reads);
         expect(dispatches).toBe(test.reads);
+        expect(longLived).toBeUndefined();
       });
     },
   );
@@ -1339,6 +1342,23 @@ describe("IdleCompactionService", () => {
         // 1. IdleCompactionService skips non-Bot Antigravity threads and dispatches for the Bot router thread at 90s.
         const dispatched: Array<string> = [];
         const dispatchedSignal = yield* Deferred.make<void>();
+        const compactSpanDone = yield* Deferred.make<unknown>();
+        const sleepTracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (...args) => {
+              end(...args);
+              if (span.name === "IdleCompactionService.compactWhenDue") {
+                Deferred.doneUnsafe(
+                  compactSpanDone,
+                  Effect.succeed(span.attributes.get("t3.trace.long_lived")),
+                );
+              }
+            };
+            return span;
+          },
+        });
         const botSettings = {
           idleCompaction: "beforeCacheExpires" as const,
           botEnabled: true,
@@ -1395,7 +1415,8 @@ describe("IdleCompactionService", () => {
           yield* TestClock.adjust("1 second");
           yield* Deferred.await(dispatchedSignal);
           expect(dispatched).toEqual([`server:idle-compact:${threadId}:${runId}`]);
-        }).pipe(Effect.provide(serviceLayer));
+          expect(yield* Deferred.await(compactSpanDone)).toBe(true);
+        }).pipe(Effect.provide(serviceLayer), Effect.withTracer(sleepTracer));
 
         // 2. Orchestrator dispatch guard rejects early (< 90s), stale runId, and expired (>= 270s) dispatches, and accepts in-window matching runId.
         const adapter = {

@@ -2329,6 +2329,8 @@ it.effect(
               ),
             getViewerPermissions: (input) =>
               Effect.gen(function* () {
+                assert.equal(input.includeUpdateBranch, false);
+                assert.equal(input.includeHeadSha, true);
                 const login = (yield* pinned) ?? current;
                 current = "b";
                 if (login !== "a") {
