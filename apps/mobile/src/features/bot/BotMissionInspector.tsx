@@ -424,7 +424,11 @@ function UpdateDigestGroup(props: {
             </Text>
           ) : null}
         </View>
-        <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+        <Text
+          data-privacy={briefingSummary !== "" ? "message" : undefined}
+          className="text-xs text-foreground-muted"
+          numberOfLines={1}
+        >
           {subtitle}
         </Text>
       </Pressable>

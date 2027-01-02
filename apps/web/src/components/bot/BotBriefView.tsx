@@ -522,7 +522,7 @@ export function BotBriefView({
   const m = useMessages();
   const locale = useLocale();
   const navigate = useNavigate();
-  const nowMs = Date.parse(useNowMinute());
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
 
   const visibleThreads = useQuietThreadShells();
   const projects = useProjects();
@@ -627,8 +627,11 @@ export function BotBriefView({
     filteredReceipts,
     actions.receiptsByKey,
   );
-  const { indexedEntries: indexedDecisionEntries, pendingCount } =
-    indexDecisionStreamEntries(decisionEntries);
+  const {
+    indexedEntries: indexedDecisionEntries,
+    pendingEntries,
+    pendingCount,
+  } = indexDecisionStreamEntries(decisionEntries);
   const settledSessionCount = filteredReceipts.filter((receipt) => receipt.suppressPending).length;
 
   const existingLaneKeys = collectExistingBotLaneKeys(botData.targets);
@@ -782,7 +785,7 @@ export function BotBriefView({
     setHandoffEnvironmentId(environmentId);
   };
 
-  const firstPending = filteredNeedsYou[0];
+  const firstPending = pendingEntries[0]?.scopedItem;
   const switcherItems: BotEnvironmentSwitcherItem[] =
     botData.targets.length > 1
       ? botData.targets.map((target) => {

@@ -98,18 +98,43 @@ export function formatBotBriefPlainText(raw: string): string {
   const codeSpans: string[] = [];
   let sentinel = "\uE000";
   while (raw.includes(sentinel)) {
-    sentinel += "_";
+    sentinel += "\uE001";
   }
   const stash = (code: string): string => {
     const index = codeSpans.push(code) - 1;
     return `${sentinel}${index}${sentinel}`;
   };
   const placeholderRe = new RegExp(`${sentinel}(\\d+)${sentinel}`, "g");
-  return raw
+
+  const lines = raw.split(/\r?\n/);
+  const processed: string[] = [];
+  let inFence = false;
+  for (let line of lines) {
+    while (line.length > 0) {
+      if (inFence) {
+        const closeMatch = line.match(/^[ \t]*```(?:[ \t]+(.*)|[ \t]*)$/);
+        if (closeMatch === null) {
+          processed.push(stash(line));
+          break;
+        }
+        inFence = false;
+        const remainder = closeMatch[1] ?? "";
+        if (remainder.length === 0) break;
+        line = remainder;
+        continue;
+      }
+      if (/^[ \t]*```[^\r\n`]*$/.test(line)) {
+        inFence = true;
+        break;
+      }
+      processed.push(line);
+      break;
+    }
+  }
+
+  return processed
+    .join("\n")
     .replace(/```([^\r\n`]+)```/g, (_, code: string) => stash(code))
-    .replace(/```[^\r\n`]*\r?\n([\s\S]*?)```/g, (_, code: string) => stash(code))
-    .replace(/^[ \t]*```[^\r\n`]*$/gm, "")
-    .replace(/^[ \t]*```[ \t]+/gm, "")
     .replace(/`([^`\r\n]+)`/g, (_, code: string) => stash(code))
     .replace(/!\[([^\]]*)\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)/g, "$1")
     .replace(/\[([^\]]+)\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)/g, "$1")

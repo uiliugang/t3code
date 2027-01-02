@@ -568,7 +568,12 @@ function UpdateGroupRow({
             </span>
           ) : null}
         </div>
-        <span className="truncate text-2xs text-muted-foreground">{subtitle}</span>
+        <span
+          data-privacy={briefingSummary !== "" ? "message" : undefined}
+          className="truncate text-2xs text-muted-foreground"
+        >
+          {subtitle}
+        </span>
       </button>
       {inbox.permissions.canDismiss ? (
         <SharedTooltipTrigger

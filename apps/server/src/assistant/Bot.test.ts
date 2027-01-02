@@ -14713,6 +14713,72 @@ describe("BotWatchReactor supervision routing", () => {
           yield* TestClock.adjust(0);
           assert.equal((yield* Fiber.join(refreshFiber)).length, 1);
 
+          // message.updated only refreshes overview on finalized non-notification assistant messages.
+          const assistantRefreshQueue = yield* Queue.unbounded<number>();
+          const assistantRefreshFiber = yield* lane.subscribeOverviewRefreshes.pipe(
+            Stream.runForEach((revision) => Queue.offer(assistantRefreshQueue, revision)),
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust(0);
+          const makeAssistantMessageEvent = (input: {
+            readonly id: string;
+            readonly text: string;
+            readonly streaming: boolean;
+            readonly notification?: { readonly source: "system_notice" };
+          }): OrchestrationV2DomainEvent => ({
+            id: EventId.make(`evt:${input.id}`),
+            type: "message.updated",
+            threadId: botThreadId,
+            occurredAt: NOW_UTC,
+            payload: {
+              id: MessageId.make(input.id),
+              threadId: botThreadId,
+              runId: null,
+              nodeId: null,
+              role: "assistant",
+              text: input.text,
+              attachments: [],
+              streaming: input.streaming,
+              createdAt: NOW_UTC,
+              updatedAt: NOW_UTC,
+              createdBy: "agent",
+              creationSource: "provider",
+              ...(input.notification !== undefined
+                ? { notification: input.notification as never }
+                : {}),
+            },
+          });
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeAssistantMessageEvent({
+              id: "msg:bot-streaming-skip",
+              text: "Partial",
+              streaming: true,
+            }),
+          );
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeAssistantMessageEvent({
+              id: "msg:bot-notif-skip",
+              text: "Notice",
+              streaming: false,
+              notification: { source: "system_notice" },
+            }),
+          );
+          yield* TestClock.adjust(0);
+          assert.equal(yield* Queue.size(assistantRefreshQueue), 0);
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeAssistantMessageEvent({
+              id: "msg:bot-final-refresh",
+              text: "Final reply",
+              streaming: false,
+            }),
+          );
+          yield* TestClock.adjust(0);
+          assert.equal(yield* Queue.size(assistantRefreshQueue), 1);
+          yield* Fiber.interrupt(assistantRefreshFiber);
+
           // Archiving or deleting a supervised thread resolves all of its supervision inbox cards.
           for (const eventType of ["thread.archived", "thread.deleted"] as const) {
             yield* seedCards;

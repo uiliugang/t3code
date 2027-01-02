@@ -1676,6 +1676,13 @@ describe("bot router inbox shell reconciliation", () => {
     expect(
       formatBotBriefPlainText("See [layout](file:///app/(tabs)/layout.tsx) and **bold** __text__"),
     ).toBe("See layout and bold text");
+    expect(formatBotBriefPlainText("```md\nbefore ```inline``` after\n```")).toBe(
+      "before ```inline``` after",
+    );
+    expect(formatBotBriefPlainText("```js\na\n``` ```py\nb\n```")).toBe("a\nb");
+    expect(formatBotBriefPlainText("\uE000_ Check **bold** and `code`")).toBe(
+      "\uE000_ Check bold and code",
+    );
   });
 
   it("keeps briefing items isolated from same-thread update groups and preserves curated summary", () => {
