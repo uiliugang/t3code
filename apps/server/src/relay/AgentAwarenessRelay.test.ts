@@ -3061,6 +3061,61 @@ describe("phone alert hold", () => {
       }),
   );
 
+  it.effect(
+    "does not revive an unconfirmed completion when a continuation run finishes quietly",
+    () =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let resultAt = yield* DateTime.now;
+        let quiet: OrchestrationV2ThreadShell = finished("run-2", resultAt);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            resultAt = yield* DateTime.now;
+            yield* before.show(
+              finished("run-1", resultAt, { title: "First result", updatedAt: resultAt }),
+            );
+            yield* before.pass("2 seconds");
+            yield* before.show(shell({ latestRunId: RunId.make("run-2"), title: "Checking" }));
+            yield* before.pass("8 seconds");
+            quiet = finished("run-2", yield* DateTime.now, {
+              title: "Checking",
+              latestRunQuiet: true,
+              settledOverride: "settled",
+            });
+            yield* before.show(quiet);
+            for (const step of ["5 seconds", "5 minutes"] as const) {
+              yield* before.pass(step);
+            }
+            assert.deepEqual(before.phases(), ["running", "running", null]);
+          }),
+        );
+
+        yield* TestClock.adjust("30 seconds");
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(after.currentShell, quiet);
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.equal(
+          after.publications.filter((publication) => publication.state?.phase === "completed")
+            .length,
+          0,
+        );
+        const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+        const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+          threads: string[];
+          heldCompletions?: unknown[];
+        };
+        assert.deepStrictEqual(decoded.threads, []);
+        assert.isUndefined(decoded.heldCompletions);
+      }),
+  );
+
   it.effect.each([
     { case: "unread", mode: "unread" as const, waitBeforeStart: "30 seconds" as const },
     { case: "read", mode: "read" as const, waitBeforeStart: "30 seconds" as const },

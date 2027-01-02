@@ -1486,12 +1486,20 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         if (deadline === undefined) {
           if (completion !== null && held !== undefined) {
             hidePendingCompletion();
-            yield* setPersistedHeldCompletion(threadId, {
-              runId: held.runId,
-              resultAtMs: held.resultAtMs,
-              projectId: held.projectId,
-              state: held.state,
-            });
+            yield* setPersistedHeldCompletion(
+              threadId,
+              held.holdUntilMs !== undefined || held.runId !== latestRunId
+                ? {
+                    runId: held.runId,
+                    resultAtMs: held.resultAtMs,
+                    projectId: held.projectId,
+                    state: held.state,
+                  }
+                : {
+                    runId: held.runId,
+                    resultAtMs: held.resultAtMs,
+                  },
+            );
           } else if (completion !== null) {
             hidePendingCompletion();
           }
@@ -1509,12 +1517,20 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         if (nowMs < deadline) {
           if (completion !== null && held !== undefined) {
             hidePendingCompletion();
-            yield* setPersistedHeldCompletion(threadId, {
-              runId: held.runId,
-              resultAtMs: held.resultAtMs,
-              projectId: held.projectId,
-              state: held.state,
-            });
+            yield* setPersistedHeldCompletion(
+              threadId,
+              held.holdUntilMs !== undefined || held.runId !== latestRunId
+                ? {
+                    runId: held.runId,
+                    resultAtMs: held.resultAtMs,
+                    projectId: held.projectId,
+                    state: held.state,
+                  }
+                : {
+                    runId: held.runId,
+                    resultAtMs: held.resultAtMs,
+                  },
+            );
           } else if (completion !== null) {
             hidePendingCompletion();
           }
