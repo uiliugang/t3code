@@ -23,20 +23,25 @@ function subscribeToThreadVisits(listener: () => void): () => void {
 export function resolvePreviousVisitedThreadKey(
   threadVisits: readonly string[],
   activeThreadKey: string | null,
+  normalizeKey?: (key: string) => string | null,
 ): string | null {
   if (activeThreadKey === null) return null;
-  const activeIndex = threadVisits.indexOf(activeThreadKey);
+  const normalizedVisits: string[] = [];
+  for (const rawKey of threadVisits) {
+    if (rawKey.startsWith(":draft:")) continue;
+    const key = normalizeKey ? normalizeKey(rawKey) : rawKey;
+    if (key === null) continue;
+    if (normalizedVisits.at(-1) !== key) normalizedVisits.push(key);
+  }
+  const activeIndex = normalizedVisits.indexOf(activeThreadKey);
   if (activeIndex !== -1) {
-    for (let index = activeIndex + 1; index < threadVisits.length; index += 1) {
-      const key = threadVisits[index]!;
-      if (!key.startsWith(":draft:")) return key;
+    for (let index = activeIndex + 1; index < normalizedVisits.length; index += 1) {
+      const key = normalizedVisits[index]!;
+      if (key !== activeThreadKey) return key;
     }
     return null;
   }
-  for (const key of threadVisits) {
-    if (!key.startsWith(":draft:")) return key;
-  }
-  return null;
+  return normalizedVisits[0] ?? null;
 }
 
 const noopSubscribe = () => () => {};
@@ -45,10 +50,14 @@ const noopSubscribe = () => () => {};
 export function usePreviousVisitedThreadKey(
   enabled: boolean,
   activeThreadKey: string | null,
+  normalizeKey?: (key: string) => string | null,
 ): string | null {
   return useSyncExternalStore(
     enabled ? subscribeToThreadVisits : noopSubscribe,
-    () => (enabled ? resolvePreviousVisitedThreadKey(readThreadVisits(), activeThreadKey) : null),
+    () =>
+      enabled
+        ? resolvePreviousVisitedThreadKey(readThreadVisits(), activeThreadKey, normalizeKey)
+        : null,
     () => null,
   );
 }

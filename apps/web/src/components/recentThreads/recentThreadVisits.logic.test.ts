@@ -40,7 +40,10 @@ describe("resolvePreviousVisitedThreadKey", () => {
     // In-flight onBeforeLoad records destination `b` before route flips from `a` to `b`.
     assert.strictEqual(resolvePreviousVisitedThreadKey(["b", "a"], "a"), null);
     assert.strictEqual(resolvePreviousVisitedThreadKey(["b", "a", "prev"], "a"), "prev");
-    // Subagent route `b1` sits ahead of its listed parent `b`.
-    assert.strictEqual(resolvePreviousVisitedThreadKey(["b1", "b", "a"], "b"), "a");
+    // Subagent visits normalize to their listed parent so leaving or deep-linking a subagent keeps the highlight.
+    const ancestorOf = (key: string) => (key === "a1" ? "a" : key === "b1" ? "b" : key);
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b1", "b", "a"], "b", ancestorOf), "a");
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b", "a1", "a"], "b", ancestorOf), "a");
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b1", "a"], "b", ancestorOf), "a");
   });
 });
