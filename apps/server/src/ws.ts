@@ -241,6 +241,7 @@ import {
   isThreadReplayRawPayloadSafe,
   threadReplayEncodedBytes,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
+  THREAD_RESUME_MAX_SCAN_EVENTS,
   withLiveTextDeltas,
 } from "./orchestration-v2/ThreadStream.ts";
 import {
@@ -1727,7 +1728,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           threadId: input.threadId,
           afterSequence,
           throughSequence,
-          limit: THREAD_RESUME_MAX_REPLAY_EVENTS + 1,
+          limit: THREAD_RESUME_MAX_SCAN_EVENTS + 1,
           // Downgrades can leave unknown rows; skip them and resume live from highWater so later events survive.
           skipUnknownEventTypes: true,
         })
@@ -1867,7 +1868,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           threadId: input.threadId,
           afterSequence: input.afterSequence,
           throughSequence: highWater,
-          maxEvents: THREAD_RESUME_MAX_REPLAY_EVENTS,
+          maxEvents: THREAD_RESUME_MAX_SCAN_EVENTS,
         })
         .pipe(
           Effect.mapError(
@@ -1875,7 +1876,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
       // Bound stored and projected payload bytes separately; neither bounds process memory.
-      if (stats.eventCount > THREAD_RESUME_MAX_REPLAY_EVENTS) {
+      if (stats.eventCount > THREAD_RESUME_MAX_SCAN_EVENTS) {
         yield* Effect.annotateCurrentSpan({
           "thread.resume.mode": "snapshot",
           "thread.resume.fallback_reason": "event_count_exceeded",

@@ -16,6 +16,7 @@ import { derive as deriveIds } from "@t3tools/provider-core/server/IdAllocator";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous SHA-256 digest avoids per-row WebCrypto async overhead in pull request sweeps.
 import * as NodeCrypto from "node:crypto";
+import * as Clock from "effect/Clock";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
@@ -4915,6 +4916,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadId: ThreadId,
       window: ProjectionWindow,
     ) {
+      const clock = yield* Clock.Clock;
+      const elapsedMs = (startNanos: bigint) =>
+        Math.round(Number(clock.monotonicTimeNanosUnsafe() - startNanos) / 1e5) / 10;
+      const anchorsStartedAt = clock.monotonicTimeNanosUnsafe();
       const deferWorkMode = normalizeDeferredWorkMode(window.deferWork);
       const deferWorkEnabled = deferWorkMode !== undefined;
       const deferTurnEnabled = deferWorkMode === "turn";
@@ -5125,6 +5130,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ) END AS can_fold
                 FROM boundary CROSS JOIN totals
               `;
+      const anchorsMs = elapsedMs(anchorsStartedAt);
       const boundary = anchors[0]!;
       const canFold = boundary.can_fold === 1;
       // Probe each run only when run_sizes saw them all. Otherwise seek by ordinal
@@ -5282,12 +5288,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `;
       // Live rows can still affect the page size when nothing folds. Keep the tail check
       // for large windows unless a negative or fractional LIMIT would disagree with tailRows.
+      const tailStartedAt = clock.monotonicTimeNanosUnsafe();
       const tail =
         boundary.item_count > THREAD_HISTORY_PAGE_POLICY.maxTurnItems &&
         Number.isSafeInteger(window.rowLimit) &&
         window.rowLimit >= 0
           ? (yield* tailWorkStart)[0]
           : undefined;
+      const tailMs = tail === undefined ? 0 : elapsedMs(tailStartedAt);
       const longTurn = tail?.long_turn === 1;
       const workStart = Math.max(boundary.ordinal, tail?.ordinal ?? 0);
       const turnOmittedItemIds: string[] = [];
@@ -5297,7 +5305,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       >();
       const planTurns = deferTurnEnabled && canFold && !longTurn && window.rowLimit !== 0;
       let needsWorkFold = canFold;
+      let candidateRunsMs = 0;
+      let runMetaMs = 0;
       if (planTurns) {
+        const candidateRunsStartedAt = clock.monotonicTimeNanosUnsafe();
         const candidateRuns = yield* sql<{ readonly run_id: string; readonly completed: number }>`
           ${eligible}, candidate_runs AS (
             SELECT counts.run_key AS run_id
@@ -5329,12 +5340,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND anchor.type IN ${sql.in(DEFERRED_WORK_ITEM_TYPES)}
             )
         `;
+        candidateRunsMs = elapsedMs(candidateRunsStartedAt);
         // Only superseded attempts in unfinished runs still need SQL grouping.
         const completedRunIds = candidateRuns
           .filter((row) => row.completed === 1)
           .map((row) => row.run_id);
         needsWorkFold = completedRunIds.length !== candidateRuns.length;
         if (completedRunIds.length > 0) {
+          const runMetaStartedAt = clock.monotonicTimeNanosUnsafe();
           const [latestStartedRunId, anchorCutoffRows, runMetaRows] = yield* Effect.all([
             readLatestStartedRunId(threadId),
             window.anchorItemId === undefined
@@ -5418,6 +5431,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ORDER BY base.ordinal ASC, base.turn_item_id ASC
             `,
           ]);
+          runMetaMs = elapsedMs(runMetaStartedAt);
           const anchorCutoffOrdinal = anchorCutoffRows[0]?.ordinal;
           const runMetaByRunId = new Map<string, Array<(typeof runMetaRows)[number]>>();
           for (const row of runMetaRows) {
@@ -5617,6 +5631,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ORDER BY ordinal ASC, turn_item_id ASC
                 )
               `;
+      yield* Effect.annotateCurrentSpan({
+        "projection.window.anchors_ms": anchorsMs,
+        "projection.window.tail_ms": tailMs,
+        "projection.window.candidate_runs_ms": candidateRunsMs,
+        "projection.window.run_meta_ms": runMetaMs,
+        "projection.window.sampled_item_count": boundary.item_count,
+        "projection.window.sampled_run_count": boundary.run_count,
+      });
       return { query, turnDeferredWorkByAnchorId };
     });
 

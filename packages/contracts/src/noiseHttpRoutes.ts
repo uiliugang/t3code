@@ -1,3 +1,5 @@
+import { NOISE_HTTP_MAX_PATH_LENGTH } from "./noiseHttp.ts";
+
 const readPaths = new Set([
   "/api/bot/diagnostics",
   "/api/connect/link-state",
@@ -31,11 +33,22 @@ const writePaths = new Set([
   "/api/voice/post-process",
 ]);
 
+const SIGNED_ASSET_NOISE_PATH_PATTERN =
+  /^\/api\/assets\/(?!\.{1,2}\/)[\w.-]+\/(?!(?:\.|%2[eE]){1,2}$)[^/\\?#\s]+$/u;
+
+export function isSignedAssetNoisePath(path: string): boolean {
+  return path.length <= NOISE_HTTP_MAX_PATH_LENGTH && SIGNED_ASSET_NOISE_PATH_PATTERN.test(path);
+}
+
 /** Only finite environment API calls can reuse the principal authenticated by Noise. */
 export function isNoiseHttpRoute(method: string, url: URL): boolean {
   const path = url.pathname;
   if (method === "GET") {
-    return readPaths.has(path) || /^\/api\/orchestration\/threads\/[^/]+\/transcript$/.test(path);
+    return (
+      readPaths.has(path) ||
+      /^\/api\/orchestration\/threads\/[^/]+\/transcript$/.test(path) ||
+      (url.search === "" && isSignedAssetNoisePath(path))
+    );
   }
   return (
     method === "POST" &&

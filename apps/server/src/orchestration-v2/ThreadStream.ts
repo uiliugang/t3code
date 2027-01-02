@@ -32,6 +32,10 @@ import {
 
 export const THREAD_RESUME_MAX_REPLAY_EVENTS = 128;
 
+// Scan up to 512 raw events before coalescing so streaming turns that collapse under 128
+// coalesced items resume via replay instead of falling back to a full snapshot.
+export const THREAD_RESUME_MAX_SCAN_EVENTS = 512;
+
 export const THREAD_RESUME_MAX_REPLAY_ENCODED_BYTES = 1_048_576;
 
 /** Decoded objects and temporary strings exceed stored JSON size, even before wire slimming. */

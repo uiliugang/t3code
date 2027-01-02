@@ -1,7 +1,12 @@
 import type { DeviceMediaTransport } from "@t3tools/client-runtime/device/hub-access";
-import { AssetCreateUrlResult } from "@t3tools/contracts";
+import {
+  AssetCreateUrlResult,
+  isSignedAssetNoisePath,
+  NOISE_HTTP_ORIGIN,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type { HttpClient } from "effect/http";
 
 const signedAssetPath = Schema.is(AssetCreateUrlResult.fields.relativeUrl);
 class NoiseAssetError extends Schema.TaggedError<
@@ -10,12 +15,38 @@ class NoiseAssetError extends Schema.TaggedError<
 >()("NoiseAssetError", {}) {}
 const invalid = () => new NoiseAssetError({});
 
-export const downloadNoiseAsset = Effect.fn("web.downloadNoiseAsset")((
+type NoiseHttpAssetOutcome =
+  | { readonly _tag: "ok"; readonly blob: Blob }
+  | { readonly _tag: "denied" }
+  | { readonly _tag: "fallback" };
+
+const downloadViaNoiseHttp = Effect.fn("web.downloadNoiseAsset.inline")(
+  function* (noiseHttpClient: HttpClient.HttpClient, path: string) {
+    const response = yield* noiseHttpClient.get(NOISE_HTTP_ORIGIN + path);
+    if (response.status !== 200) {
+      return { _tag: "denied" } as const;
+    }
+    const type = (response.headers["content-type"] ?? "").split(";", 1)[0] ?? "";
+    const buffer = yield* response.arrayBuffer;
+    return { _tag: "ok", blob: new Blob([buffer], { type }) } as const;
+  },
+  // Fall back to dedicated media transport on transport/size/unsupported errors, not 403/404.
+  Effect.orElseSucceed((): NoiseHttpAssetOutcome => ({ _tag: "fallback" })),
+);
+
+export const downloadNoiseAsset = Effect.fn("web.downloadNoiseAsset")(function* (
   media: DeviceMediaTransport | undefined,
   path: string,
-) => {
-  if (!media || !signedAssetPath(path)) return Effect.fail(invalid());
-  return Effect.tryPromise({
+  noiseHttpClient?: HttpClient.HttpClient,
+) {
+  if (!signedAssetPath(path)) return yield* invalid();
+  if (noiseHttpClient !== undefined && isSignedAssetNoisePath(path)) {
+    const inline = yield* downloadViaNoiseHttp(noiseHttpClient, path);
+    if (inline._tag === "ok") return inline.blob;
+    if (inline._tag === "denied") return yield* invalid();
+  }
+  if (!media) return yield* invalid();
+  return yield* Effect.tryPromise({
     try: async (signal) => {
       const response = await media.fetch("https://noise.invalid" + path, { signal });
       if (response.status !== 200) {

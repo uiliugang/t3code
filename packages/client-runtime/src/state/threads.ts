@@ -20,6 +20,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -586,43 +587,128 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
   // Each save rewrites the whole snapshot (often an IndexedDB blob file), and
   // closing the thread saves the latest state anyway, so this only bounds crash staleness.
-  yield* runCachePersistence(persistence, persist, "2 minutes").pipe(Effect.forkScoped);
+  // On mobile/hidden transitions, queue the latest committed snapshot (even while a run is active)
+  // and flush immediately so the latest cursor survives OS suspension.
+  const flushPersistence = yield* Queue.sliding<void>(1);
+  if (Option.isSome(wakeups)) {
+    const triggerFlush = () => {
+      const { state: current, sequence: snapshotSequence, eventLogId: committedLogId } = committed;
+      if (current.status !== "deleted" && Option.isSome(current.data)) {
+        const toQueue = !current.history.expanded
+          ? snapshotToPersist(
+              snapshotSequence,
+              committedLogId,
+              current.data.value,
+              current.history,
+              committed.acceptsBoundedSnapshots === true,
+            )
+          : queuedSnapshot !== undefined && queuedSnapshot !== savedSnapshot
+            ? queuedSnapshot
+            : undefined;
+        if (toQueue !== undefined) {
+          queuedSnapshot = toQueue;
+          Queue.offerUnsafe(persistence, toQueue);
+        }
+      }
+      Queue.offerUnsafe(flushPersistence, undefined);
+    };
+    const removeAppState = wakeups.value.appState?.onChange((next) => {
+      if (next !== "active") triggerFlush();
+    });
+    const removeVisibility = wakeups.value.visibility?.onChange((visible) => {
+      if (!visible) triggerFlush();
+    });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        removeAppState?.();
+        removeVisibility?.();
+      }),
+    );
+  }
+  yield* runCachePersistence(
+    persistence,
+    persist,
+    "2 minutes",
+    "500 millis",
+    flushPersistence,
+  ).pipe(Effect.forkScoped);
 
-  const setConnecting = SubscriptionRef.update(state, (current) =>
-    current.status === "deleted" || Option.isSome(current.error)
-      ? current
-      : {
-          ...current,
-          status: "synchronizing" as const,
-          error: Option.none(),
-        },
-  );
-  const setReady = SubscriptionRef.update(state, (current) =>
-    current.status === "live" || current.status === "deleted" || Option.isSome(current.error)
-      ? current
-      : {
-          ...current,
-          status: "synchronizing" as const,
-          error: Option.none(),
-        },
-  );
-  const setDisconnected = Effect.gen(function* () {
-    yield* Ref.set(awaitingCompletion, false);
-    yield* SubscriptionRef.update(state, (current) => ({
-      ...current,
-      status: current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
-    }));
+  const stateScope = yield* Effect.scope;
+  const isCurrentSession = Effect.fnUntraced(function* (session: RpcSession) {
+    // Promotion writes `session` before clearing `openingSession`, so reading `openingSession`
+    // first ensures promotion between the two reads cannot make both miss the socket.
+    if (
+      supervisor.openingSession !== undefined &&
+      Option.getOrNull(yield* SubscriptionRef.get(supervisor.openingSession)) === session
+    ) {
+      return true;
+    }
+    return Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) === session;
   });
+  let synchronizedSession: RpcSession | undefined;
+
+  const setConnecting = applyLock.withPermits(1)(
+    Effect.gen(function* () {
+      if (
+        synchronizedSession !== undefined &&
+        !(yield* Ref.get(awaitingCompletion)) &&
+        (yield* isCurrentSession(synchronizedSession))
+      ) {
+        return;
+      }
+      yield* SubscriptionRef.update(state, (current) =>
+        current.status === "deleted" || Option.isSome(current.error)
+          ? current
+          : {
+              ...current,
+              status: "synchronizing" as const,
+              error: Option.none(),
+            },
+      );
+    }),
+  );
+  const setReady = applyLock.withPermits(1)(
+    Effect.gen(function* () {
+      const currentSession = Option.getOrNull(yield* SubscriptionRef.get(supervisor.session));
+      const syncedOnCurrent =
+        synchronizedSession !== undefined &&
+        currentSession === synchronizedSession &&
+        !(yield* Ref.get(awaitingCompletion));
+      yield* SubscriptionRef.update(state, (current) => {
+        if (current.status === "deleted" || Option.isSome(current.error)) return current;
+        if (syncedOnCurrent && Option.isSome(current.data)) {
+          return current.status === "live"
+            ? current
+            : { ...current, status: "live" as const, error: Option.none() };
+        }
+        return current.status === "live"
+          ? current
+          : { ...current, status: "synchronizing" as const, error: Option.none() };
+      });
+    }),
+  );
+  const setDisconnected = applyLock.withPermits(1)(
+    Effect.gen(function* () {
+      synchronizedSession = undefined;
+      yield* Ref.set(awaitingCompletion, false);
+      yield* SubscriptionRef.update(state, (current) => ({
+        ...current,
+        status: current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
+      }));
+    }),
+  );
   const setStreamError = (message: string) =>
-    Ref.set(awaitingCompletion, false).pipe(
-      Effect.andThen(
-        SubscriptionRef.update(state, (current) => ({
+    applyLock.withPermits(1)(
+      Effect.gen(function* () {
+        synchronizedSession = undefined;
+        yield* Ref.set(awaitingCompletion, false);
+        yield* SubscriptionRef.update(state, (current) => ({
           ...current,
           status:
             current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
           error: Option.some(message),
-        })),
-      ),
+        }));
+      }),
     );
 
   // Bumped whenever a snapshot or deletion replaces history so in-flight loads detect
@@ -1036,19 +1122,50 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // A new attempt drops the previous attempt's held and late items (unapplied, so its cursor
   // replays them). Both run under applyLock: each batch lands wholly before or after an attempt.
   let attempt: unknown;
+  let attemptSession: RpcSession | undefined;
+  let attemptVerification: Deferred.Deferred<boolean> | undefined;
+  let attemptVerificationFiber: Fiber.Fiber<void> | undefined;
   let catchUp: OrchestrationV2ThreadStreamItem[] = [];
   const startAttempt = applyLock.withPermits(1)(
-    Effect.sync(() => {
+    Effect.gen(function* () {
+      const previousVerification = attemptVerificationFiber;
       attempt = undefined;
+      attemptSession = undefined;
+      attemptVerification = undefined;
+      attemptVerificationFiber = undefined;
       catchUp = [];
+      if (previousVerification !== undefined) {
+        yield* Fiber.interrupt(previousVerification);
+      }
     }),
   );
   // Keep this per-batch streaming path untraced for the same reason as applyEventsLocked.
   const receiveItems = Effect.fnUntraced(function* (
     received: ReadonlyArray<readonly [input: unknown, item: OrchestrationV2ThreadStreamItem]>,
   ) {
+    // Buffer opening-session items until initialConfig validates environmentId so an unverified
+    // or wrong-environment socket cannot publish or persist data under environmentId.
+    const pendingVerification = attemptVerification;
+    if (pendingVerification !== undefined && received.some(([input]) => input === attempt)) {
+      yield* Deferred.await(pendingVerification);
+    }
     yield* applyLock.withPermits(1)(
       Effect.gen(function* () {
+        if (
+          attempt === undefined ||
+          attemptSession === undefined ||
+          !(yield* isCurrentSession(attemptSession))
+        ) {
+          catchUp = [];
+          return;
+        }
+        if (attemptVerification !== undefined) {
+          const settled = yield* Deferred.poll(attemptVerification);
+          if (Option.isNone(settled) || (yield* settled.value) !== true) {
+            catchUp = [];
+            return;
+          }
+        }
         let completes = false;
         for (const [input, item] of received) {
           if (input !== attempt) continue;
@@ -1099,7 +1216,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
         if (resyncing) {
           attempt = undefined;
+          synchronizedSession = undefined;
           yield* Ref.set(awaitingCompletion, true);
+        } else if (live) {
+          synchronizedSession = attemptSession;
         }
         yield* remember(items);
       }),
@@ -1708,7 +1828,28 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           }
           const recheckDeletion = authoritativelyDeleted && httpMisses === 0;
 
-          const config = yield* Effect.option(session.initialConfig);
+          // Cached threads and Noise connections do not need initialConfig before subscribing,
+          // so pipeline subscribeThread on the opening session while verifying environmentId
+          // before applying any buffered items.
+          const isOpening =
+            supervisor.openingSession !== undefined &&
+            Option.getOrNull(yield* SubscriptionRef.get(supervisor.openingSession)) === session &&
+            Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) !== session;
+          const matchesEnvironment = (value: {
+            readonly environment?: { readonly environmentId?: string };
+          }) =>
+            value.environment?.environmentId === undefined ||
+            value.environment.environmentId === environmentId;
+          const needsInitialConfig = Option.isNone(current.data) && session.transport !== "noise";
+          let config = Option.none<Awaited<Effect.Success<RpcSession["initialConfig"]>>>();
+          if (needsInitialConfig) {
+            const configResult = yield* Effect.result(session.initialConfig);
+            if (Result.isFailure(configResult) || !matchesEnvironment(configResult.success)) {
+              if (isOpening) return yield* Effect.never;
+            } else {
+              config = Option.some(configResult.success);
+            }
+          }
           yield* Ref.set(awaitingCompletion, true);
           yield* markSynchronizing(session);
           yield* Ref.set(resumingLive, false);
@@ -1841,6 +1982,25 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 acceptCompactItemBodies: true as const,
               };
               attempt = input;
+              attemptSession = session;
+              if (isOpening && !needsInitialConfig) {
+                const verification = yield* Deferred.make<boolean>();
+                const verifyFiber = yield* Effect.result(session.initialConfig).pipe(
+                  Effect.flatMap((result) =>
+                    Deferred.succeed(
+                      verification,
+                      Result.isSuccess(result) && matchesEnvironment(result.success),
+                    ),
+                  ),
+                  Effect.onInterrupt(() =>
+                    Deferred.succeed(verification, false).pipe(Effect.asVoid),
+                  ),
+                  Effect.asVoid,
+                  Effect.forkIn(stateScope),
+                );
+                attemptVerification = verification;
+                attemptVerificationFiber = verifyFiber;
+              }
               return input;
             }),
           );
@@ -1870,6 +2030,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }),
         retryExpectedFailureAfter: THREAD_SUBSCRIPTION_RETRY_DELAY,
         resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
+        includeOpeningSession: true,
       },
     ).pipe(
       Stream.runForEachArray((items) =>
