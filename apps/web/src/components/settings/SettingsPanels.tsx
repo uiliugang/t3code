@@ -1834,6 +1834,31 @@ function ScreenReaderWindowTitleRow() {
   );
 }
 
+function IncrementalPrReviewRow() {
+  const setting = useSearchableSetting()("incremental-pr-review");
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...setting}
+      serverScoped
+      settingKeys={["incrementalPrReviewEnabled"]}
+      description={gt`Compare two commits or see changes since your last review. Progress is saved for your hosting account in this environment.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["incrementalPrReviewEnabled"]}
+          checked={settings.incrementalPrReviewEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ incrementalPrReviewEnabled: Boolean(checked) })
+          }
+          aria-label={setting.title}
+        />
+      }
+    />
+  );
+}
+
 export function DiffsSettingsPanel() {
   const t = useUiTranslation();
   const messages = useMessages();
@@ -1948,6 +1973,7 @@ export function DiffsSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="pull-requests" title={gt`Pull requests`}>
+        <IncrementalPrReviewRow />
         <PullRequestLinksOpenInAppSetting />
         <GitFetchIntervalRow />
       </SettingsSection>

@@ -606,6 +606,9 @@ describe("settings search targets", () => {
         expect(isSettingsSearchScopeAvailable(target.scope, scope)).toBe(true);
       }
     }
+    const incrementalReview = getSettingsSearchTargetScope("incremental-pr-review")!;
+    expect(incrementalReview.scope).toBe("environment-defaults");
+    expect(isSettingsSearchScopeAvailable(incrementalReview.scope, "project")).toBe(false);
   });
 });
 
@@ -766,6 +769,13 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/labs", "guest-links")).toBe("/settings/access");
     expect(movedSettingsPath("/settings/labs", "workflows-beta")).toBe("/settings/scheduled-tasks");
     expect(movedSettingsPath("/settings/labs", "bot-beta")).toBe("/settings/bot");
+    expect(movedSettingsPath("/settings/labs", "incremental-pr-review")).toBe("/settings/diffs");
+    expect(movedSettingsPath("/settings/labs", "previous-thread-highlight")).toBe(
+      "/settings/appearance",
+    );
+    expect(movedSettingsPath("/settings/labs", "thread-popout-windows")).toBe(
+      "/settings/appearance",
+    );
     expect(movedSettingsPath("/settings/skills", "skills-in-slash-menu")).toBe("/settings/threads");
     expect(movedSettingsPath("/settings/skills", "skills-composer")).toBe("/settings/threads");
     expect(movedSettingsPath("/settings/beta", "toString")).toBe("/settings/labs");
