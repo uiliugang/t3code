@@ -4468,9 +4468,10 @@ export default function ChatView(props: ChatViewProps) {
     useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
   });
   const botPanelHostsBackgroundWork =
+    detailsCardThread !== null &&
     (botPage || isActiveBot) &&
     inlineDetailsPanelOpen &&
-    botDetailsVisibility.supervisedThreads &&
+    botDetailsVisibility.lineage &&
     backgroundWork !== null;
   const visibleWorkNow = botPanelHostsBackgroundWork && !runStopping ? null : workNow;
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
@@ -5717,6 +5718,9 @@ export default function ChatView(props: ChatViewProps) {
                     environmentId={detailsEnvironmentId}
                     threadId={detailsThreadId}
                     details={botMissionDetails}
+                    taskList={detailsTaskList}
+                    backgroundWork={backgroundWork}
+                    contextWindow={contextWindowIsSelectedProviders ? activeContextWindow : null}
                     onHandoffStarted={
                       threadPanelPresentation === "popover"
                         ? closePopoverAfterBotHandoffStable
@@ -5731,6 +5735,12 @@ export default function ChatView(props: ChatViewProps) {
                     threadId={detailsThreadId}
                     taskList={detailsTaskList}
                     backgroundWork={backgroundWork}
+                    contextWindow={contextWindowIsSelectedProviders ? activeContextWindow : null}
+                    onHandoffStarted={
+                      threadPanelPresentation === "popover"
+                        ? closePopoverAfterBotHandoffStable
+                        : undefined
+                    }
                   />
                 ) : (
                   <ThreadDetailsPanelHost

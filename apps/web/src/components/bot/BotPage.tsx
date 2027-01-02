@@ -60,7 +60,7 @@ import { serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadPopout } from "../../threadPopoutStore";
-import ChatView, { type BotDetailsPanelControls } from "../ChatView";
+import ChatView from "../ChatView";
 import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { useOpenThreadFamily } from "../ThreadRouteView";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
@@ -72,12 +72,7 @@ import { BotBriefView } from "./BotBriefView";
 import { BotEnvironmentSwitcher, type BotEnvironmentSwitcherItem } from "./BotEnvironmentSwitcher";
 import { BotLaneView } from "./BotLaneView";
 import { BotLedgerView } from "./BotLedgerView";
-import type { BotMemoryTab } from "./BotMemoryInstructionsPanel";
-import {
-  BotMissionFallbackPopover,
-  type BotMissionDetailsState,
-  type BotMissionDetailsView,
-} from "./BotMissionDetailsCard";
+import { BotMissionFallbackPopover, type BotMissionDetailsState } from "./BotMissionDetailsCard";
 import type { BotWatchingRuntime } from "./BotWatchingPanel";
 import { TaskBudgetControl } from "../chat/TaskBudgetControl";
 import { BotPendingSummaryBar } from "./BotPendingSummaryBar";
@@ -664,8 +659,6 @@ function BotRouterView({
     readonly message: string;
   } | null>(null);
   const [retryCount, setRetryCount] = useState(0);
-  const [detailsView, setDetailsView] = useState<BotMissionDetailsView>("mission");
-  const [memoryTab, setMemoryTab] = useState<BotMemoryTab>("memory");
   const [fallbackDetailsOpen, setFallbackDetailsOpen] = useState(false);
   const fallbackHeaderRef = useRef<HTMLElement | null>(null);
   const ensuredAttemptKeyRef = useRef<string | null>(null);
@@ -770,37 +763,17 @@ function BotRouterView({
     working: botThreadWorking || laneSummary.runningCount > 0,
     celebrating,
   });
-  const openMemoryPanel = (controls: BotDetailsPanelControls) => {
-    setDetailsView("memory");
-    controls.setOpen(true);
-  };
-  const renderHeaderTrailing = (controls: BotDetailsPanelControls) => (
-    <BotRouterOverflowMenu
-      environmentId={environmentId}
-      onOpenMemory={() => openMemoryPanel(controls)}
-      onOpenWatchdog={onOpenWatchdog}
-    />
+  const headerTrailing = (
+    <BotRouterOverflowMenu environmentId={environmentId} onOpenWatchdog={onOpenWatchdog} />
   );
-  const fallbackControls: BotDetailsPanelControls = {
-    open: fallbackDetailsOpen,
-    presentation: "popover",
-    setOpen: setFallbackDetailsOpen,
-  };
   const fallbackTrailing = (
     <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-      <BotRouterOverflowMenu
-        environmentId={environmentId}
-        onOpenMemory={() => openMemoryPanel(fallbackControls)}
-        onOpenWatchdog={onOpenWatchdog}
-      />
+      <BotRouterOverflowMenu environmentId={environmentId} onOpenWatchdog={onOpenWatchdog} />
       <BotRouterHeaderTrailing
         missionPanelOpen={fallbackDetailsOpen}
         pendingCount={pendingCount}
         hasDanger={hasDanger}
-        onToggleMissionPanel={() => {
-          setDetailsView("mission");
-          setFallbackDetailsOpen((open) => !open);
-        }}
+        onToggleMissionPanel={() => setFallbackDetailsOpen((open) => !open)}
       />
     </div>
   );
@@ -813,10 +786,6 @@ function BotRouterView({
   };
   const missionDetails: BotMissionDetailsState = {
     runtime: watchingRuntime,
-    view: detailsView,
-    memoryTab,
-    onViewChange: setDetailsView,
-    onMemoryTabChange: setMemoryTab,
     onOpenWatchdog,
   };
   const showingFallback = readyThreadId === null || (poppedOut && activeThreadRef !== null);
@@ -854,7 +823,7 @@ function BotRouterView({
             botPetVisualState={petVisualState}
             botActiveTaskCount={laneSummary.runningCount}
             botHeaderAddon={routerHeaderAddon}
-            botHeaderTrailing={renderHeaderTrailing}
+            botHeaderTrailing={headerTrailing}
             botSubHeader={
               <>
                 <TaskBudgetControl environmentId={environmentId} notice />
@@ -917,6 +886,7 @@ function BotRouterView({
         {showingFallback ? (
           <BotMissionFallbackPopover
             environmentId={environmentId}
+            threadId={readyThreadId}
             anchor={fallbackHeaderRef}
             open={fallbackDetailsOpen}
             onOpenChange={setFallbackDetailsOpen}

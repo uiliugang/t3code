@@ -123,19 +123,18 @@ export function BotViewModeToggle({
 
 export function BotRouterOverflowMenu({
   environmentId,
-  onOpenMemory,
   onOpenLedger,
   onOpenWatchdog,
   triggerVariant = "router",
 }: {
   readonly environmentId?: EnvironmentId | undefined;
-  readonly onOpenMemory: () => void;
   readonly onOpenLedger?: (() => void) | undefined;
   readonly onOpenWatchdog: () => void;
   readonly triggerVariant?: "router" | "brief" | undefined;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const settingsSearch = environmentId !== undefined ? { machine: environmentId } : undefined;
 
   return (
     <Menu>
@@ -155,7 +154,15 @@ export function BotRouterOverflowMenu({
         <EllipsisIcon className="size-4" aria-hidden strokeWidth={1.5} />
       </MenuTrigger>
       <MenuPopup align="end">
-        <MenuItem onClick={onOpenMemory}>
+        <MenuItem
+          onClick={() => {
+            void navigate({
+              to: "/settings/bot",
+              hash: "bot-memory",
+              ...(settingsSearch !== undefined ? { search: settingsSearch } : {}),
+            });
+          }}
+        >
           <BookOpenIcon aria-hidden strokeWidth={1.5} />
           {gt`Memory & instructions`}
         </MenuItem>
@@ -174,7 +181,7 @@ export function BotRouterOverflowMenu({
           onClick={() =>
             void navigate({
               to: "/settings/bot",
-              ...(environmentId !== undefined ? { search: { machine: environmentId } } : {}),
+              ...(settingsSearch !== undefined ? { search: settingsSearch } : {}),
             })
           }
         >

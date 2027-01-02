@@ -23,7 +23,6 @@ export function ThreadDetailsItemsMenuItems() {
   const visibility = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
   const m = useMessages();
-  const separate = useClientSettings((settings) => settings.branchIssuesPlacement === "separate");
   const expanded = useClientSettings((settings) => settings.branchIssuesExpanded);
   const showEmpty = useClientSettings((settings) => settings.branchIssuesShowEmpty);
   const issuesDefault = useClientSettings(isDefaultBranchIssuesSettings);
@@ -48,14 +47,6 @@ export function ThreadDetailsItemsMenuItems() {
       <MenuSeparator />
       <MenuGroup>
         <MenuGroupLabel>{t("Linked issues")}</MenuGroupLabel>
-        <MenuCheckboxItem
-          checked={separate}
-          onCheckedChange={(checked) =>
-            updateClientSettings({ branchIssuesPlacement: checked ? "separate" : "inline" })
-          }
-        >
-          {t("Group issues across repositories")}
-        </MenuCheckboxItem>
         <MenuCheckboxItem
           checked={expanded}
           onCheckedChange={(checked) => updateClientSettings({ branchIssuesExpanded: checked })}

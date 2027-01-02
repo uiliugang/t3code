@@ -158,19 +158,14 @@ export const RESET_THREAD_DETAILS_ITEMS = {
   threadDetailsItems: DEFAULT_CLIENT_SETTINGS.threadDetailsItems,
   threadDetailsOrder: DEFAULT_CLIENT_SETTINGS.threadDetailsOrder,
   threadDetailsUsageEnabled: DEFAULT_CLIENT_SETTINGS.threadDetailsUsageEnabled,
-  branchIssuesPlacement: DEFAULT_CLIENT_SETTINGS.branchIssuesPlacement,
   branchIssuesExpanded: DEFAULT_CLIENT_SETTINGS.branchIssuesExpanded,
   branchIssuesShowEmpty: DEFAULT_CLIENT_SETTINGS.branchIssuesShowEmpty,
 } satisfies Partial<ClientSettings>;
 
 export function isDefaultBranchIssuesSettings(
-  settings: Pick<
-    ClientSettings,
-    "branchIssuesPlacement" | "branchIssuesExpanded" | "branchIssuesShowEmpty"
-  >,
+  settings: Pick<ClientSettings, "branchIssuesExpanded" | "branchIssuesShowEmpty">,
 ) {
   return (
-    settings.branchIssuesPlacement === DEFAULT_CLIENT_SETTINGS.branchIssuesPlacement &&
     settings.branchIssuesExpanded === DEFAULT_CLIENT_SETTINGS.branchIssuesExpanded &&
     settings.branchIssuesShowEmpty === DEFAULT_CLIENT_SETTINGS.branchIssuesShowEmpty
   );

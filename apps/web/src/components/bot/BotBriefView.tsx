@@ -40,7 +40,6 @@ import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Dialog, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
@@ -59,7 +58,6 @@ import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
 import { BotEnvironmentSwitcher, type BotEnvironmentSwitcherItem } from "./BotEnvironmentSwitcher";
 import { BotHandoffImageStrip, useBotHandoffImages } from "./BotHandoffImages";
 import { useBotAmbientState } from "./botAmbientStore";
-import { BotMemoryInstructionsPanel } from "./BotMemoryInstructionsPanel";
 import { BotPetIcon } from "./BotPetIcon";
 import { BotRouterOverflowMenu, BotViewModeToggle } from "./BotRouterHeader";
 import { applyBotBriefHandoffSelection, formatBotBriefMastheadLead } from "./botSuperAgent.logic";
@@ -537,7 +535,6 @@ export function BotBriefView({
   const [expandedUpdateGroups, setExpandedUpdateGroups] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [memoryEnvironmentId, setMemoryEnvironmentId] = useState<EnvironmentId | null>(null);
   const [celebrating, setCelebrating] = useState(false);
   const celebrateTimerRef = useRef<number | null>(null);
 
@@ -548,7 +545,7 @@ export function BotBriefView({
 
   const ambientOpen = useBotAmbientState().open;
   const handoffImages = useBotHandoffImages({
-    enableWindowPaste: botData.targets.length > 0 && memoryEnvironmentId === null && !ambientOpen,
+    enableWindowPaste: botData.targets.length > 0 && !ambientOpen,
     focusInputRef: handoffInputRef,
   });
 
@@ -929,7 +926,6 @@ export function BotBriefView({
               <BotRouterOverflowMenu
                 environmentId={dispatchTarget.environmentId}
                 triggerVariant="brief"
-                onOpenMemory={() => setMemoryEnvironmentId(dispatchTarget.environmentId)}
                 onOpenLedger={() => onOpenLedger(dispatchTarget.environmentId)}
                 onOpenWatchdog={() => onOpenWatchdog(dispatchTarget.environmentId)}
               />
@@ -1508,22 +1504,6 @@ export function BotBriefView({
             </Button>
           </div>
         </footer>
-      ) : null}
-
-      {memoryEnvironmentId !== null ? (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setMemoryEnvironmentId(null);
-          }}
-        >
-          <DialogPopup>
-            <DialogTitle className="sr-only">{gt`Memory & instructions`}</DialogTitle>
-            <DialogPanel>
-              <BotMemoryInstructionsPanel environmentId={memoryEnvironmentId} />
-            </DialogPanel>
-          </DialogPopup>
-        </Dialog>
       ) : null}
     </div>
   );

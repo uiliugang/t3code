@@ -154,7 +154,7 @@ describe("built-in preferences", () => {
       terminalCommandBlocksSince: 0,
       terminalCommandNotifications: false,
       threadPopoutWindowsEnabled: true,
-      branchIssuesPlacement: "separate",
+      branchIssuesPlacement: "inline",
       fileTreeLayout: "vertical",
       timestampFormat: "24-hour",
       wordWrap: true,
@@ -177,7 +177,7 @@ describe("built-in preferences", () => {
       terminalCommandBlocksSince: 123,
       terminalCommandNotifications: true,
       threadPopoutWindowsEnabled: false,
-      branchIssuesPlacement: "inline",
+      branchIssuesPlacement: "separate",
       fileTreeLayout: "horizontal",
       wordWrap: false,
     };
