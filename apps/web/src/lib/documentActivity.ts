@@ -85,6 +85,7 @@ let desktopWindowHidden = false;
 // Set only when the page itself read hidden as desktop said so: what turns it visible next is a
 // capture. A pop-out's page already reads visible then, and someone may be looking at the pop-out.
 let pageWasHidden = false;
+const windowListeners = new Set<() => void>();
 const pageListeners = new Set<() => void>();
 if (typeof window !== "undefined") {
   const onHiddenChange = window.desktopBridge?.onWindowHiddenStateChange;
@@ -94,6 +95,7 @@ if (typeof window !== "undefined") {
       desktopWindowHidden = hidden;
       const pageReturned = pageWasHidden;
       pageWasHidden = hidden && window.document.visibilityState === "hidden";
+      for (const listener of windowListeners) listener();
       if (pageReturned) for (const listener of pageListeners) listener();
     };
     onHiddenChange(setHidden);
@@ -109,6 +111,13 @@ if (typeof window !== "undefined") {
 }
 
 const isMainWindow = (view: Window) => typeof window !== "undefined" && view === window;
+
+/** Whether `view` itself can be seen. The main window's page also draws the thread pop-outs. */
+export function isWindowInView(view: Window): boolean {
+  return (
+    view.document.visibilityState === "visible" && !(desktopWindowHidden && isMainWindow(view))
+  );
+}
 
 /** Whether `view`'s page is in use: its visibility, except when only a capture turned it visible. */
 export function isPageInView(view: Window): boolean {
@@ -126,6 +135,7 @@ const subscribeVisibility =
     };
   };
 
+export const subscribeWindowInView = subscribeVisibility(windowListeners);
 export const subscribePageInView = subscribeVisibility(pageListeners);
 
 /** Fires each time the main window's page comes back into view. */

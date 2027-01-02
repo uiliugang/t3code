@@ -1054,6 +1054,7 @@ export function PullRequestDetailPanel({
   const canFixFindings = attachTarget !== null || canPrepareWorktree;
   const handoffLabels = pullRequestHandoffLabels(attachTarget !== null, resolve);
   const guideWriter = useReviewGuideWriter({
+    enabled: reviewGuidesEnabled,
     environmentId,
     reference,
     title: detail?.title ?? null,
@@ -1863,7 +1864,7 @@ export function PullRequestDetailPanel({
                 canFixFindings={canFixFindings}
                 startFixFindings={startFixFindings}
                 handoffLabels={handoffLabels}
-                canWriteGuide={reviewGuidesEnabled && guideWriter.canWrite}
+                canWriteGuide={guideWriter.canWrite}
                 guideRunning={guideWriter.running}
                 guideWritten={guideWriter.data?.guide != null}
                 writeGuide={writeGuide}
@@ -2374,10 +2375,11 @@ export function PullRequestDetailPanel({
                 data-guide-shown={tab === "guide" ? guideKey : undefined}
               >
                 <PullRequestGuideTab
+                  key={guideKey}
                   environmentId={environmentId}
                   reference={reference}
                   active={tab === "guide"}
-                  title={detail.title}
+                  writer={guideWriter}
                   workspaceRoot={detail.workspaceRoot}
                   canComment={
                     detail.capabilities.review.inlineComment && detail.viewerPermissions.comment
