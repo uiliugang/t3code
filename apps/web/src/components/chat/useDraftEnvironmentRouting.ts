@@ -220,11 +220,16 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     };
   }, [draftId, activeProjectKey]);
   const readRouting = useStableCallback(() => ({ input, loadBalancingCandidates }));
-  const readWorktreeBase = async (projectRef: ScopedProjectRef, branch: string | null) => {
+  const readWorktreeBase = async (
+    projectRef: ScopedProjectRef,
+    branch: string | null,
+    signal = AbortSignal.timeout(5_000),
+  ) => {
     const cwd = readProject(projectRef)?.workspaceRoot;
     if (!cwd) return null;
     const { environmentId } = projectRef;
-    const call = { signal: AbortSignal.timeout(5_000) };
+    const call = { signal };
+    let refreshDefaults = false;
     if (branch) {
       let cursor: number | undefined;
       do {
@@ -235,7 +240,10 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
               cwd,
               query: branch.slice(0, 256),
               cursor,
-              includeMatchingRemoteRefs: true,
+              // Remote refs have a remote-name prefix. A bare name only needs local heads.
+              ...(branch.includes("/")
+                ? { includeMatchingRemoteRefs: true }
+                : { refKind: "local" as const, checkLocalBranchOnly: branch.length <= 256 }),
               // Only a refresh confirms a base created outside T3 Code since the last listing.
               refresh: cursor === undefined,
             },
@@ -243,11 +251,21 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           call,
         );
         if (matching._tag !== "Success") break;
+        if (matching.value.localBranchExists !== undefined) {
+          if (matching.value.localBranchExists) return branch;
+          // The exact check bypassed the snapshot, which may still list a deleted branch.
+          refreshDefaults = true;
+          break;
+        }
         if (matching.value.refs.some((ref) => ref.name === branch)) return branch;
         cursor = matching.value.nextCursor ?? undefined;
       } while (cursor !== undefined && !call.signal.aborted);
     }
-    const result = await readRefs({ environmentId, input: { cwd, limit: 2 } }, call);
+    if (signal.aborted) return null;
+    const result = await readRefs(
+      { environmentId, input: { cwd, limit: 2, refresh: refreshDefaults } },
+      call,
+    );
     return result._tag === "Success" ? resolveDefaultWorktreeBaseBranch(result.value.refs) : null;
   };
   const readWorktreeBaseStable = useStableCallback(readWorktreeBase);
@@ -583,19 +601,22 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const unsubscribe = subscribeProjects((projects) => {
         if (findDestination(projects)?.workspaceRoot !== workspaceRoot) controller.abort();
       });
+      const signal = AbortSignal.any([
+        request.controller.signal,
+        controller.signal,
+        AbortSignal.timeout(5_000),
+      ]);
       const workspaceRead =
         initialForcesWorktree || workspaceRoot === undefined
           ? Promise.resolve({})
-          : retargetDraftWorkspace(
-              draft,
-              projectRef,
-              AbortSignal.any([request.controller.signal, controller.signal]),
-            );
+          : retargetDraftWorkspace(draft, projectRef, signal);
       const base = worktreeBase(draft);
       const [defaultWorkspace, resolvedBase] = await Promise.all([
-        workspaceRead.finally(unsubscribe),
-        base === null ? null : readWorktreeBase(projectRef, base),
-      ]);
+        workspaceRead,
+        base === null || !changesProject(draft, projectRef)
+          ? null
+          : readWorktreeBase(projectRef, base, signal),
+      ]).finally(unsubscribe);
       const currentDraft = readSwitchingDraft();
       if (!currentDraft) return;
       const latestProjects = readProjects();
@@ -737,7 +758,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     loadBalancing,
     refreshBeforeSend,
     onAutoEnvironmentStable,
-    autoEnvironmentLabel,
+    autoEnvironmentLabel: isEnvironmentChanging ? undefined : autoEnvironmentLabel,
+    pendingEnvironmentId: isEnvironmentChanging ? busyEnvironmentChange.environmentId : undefined,
     isEnvironmentChanging,
     readPendingEnvironmentChange,
     onEnvironmentChangeStable,

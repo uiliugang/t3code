@@ -159,6 +159,8 @@ export const VcsListRefsInput = Schema.Struct({
   query: Schema.optional(GitRefName.check(Schema.isMaxLength(4_096))),
   cursor: Schema.optional(NonNegativeInt),
   includeMatchingRemoteRefs: Schema.optional(Schema.Boolean),
+  /** For a local query, check the exact name without listing refs. Older servers return a page. */
+  checkLocalBranchOnly: Schema.optionalKey(Schema.Boolean),
   refKind: Schema.optional(Schema.Literals(["all", "local", "remote"])),
   refresh: Schema.optional(Schema.Boolean),
   limit: Schema.optional(
@@ -332,6 +334,8 @@ export const VcsStatusStreamEvent = Schema.Union([
 export type VcsStatusStreamEvent = typeof VcsStatusStreamEvent.Type;
 
 export const VcsListRefsResult = Schema.Struct({
+  /** When set, only this answer and isRepo are meaningful. */
+  localBranchExists: Schema.optionalKey(Schema.Boolean),
   isAtRepositoryRoot: Schema.optional(Schema.Boolean),
   repositoryId: Schema.optional(TrimmedNonEmptyString),
   refs: Schema.Array(VcsRef),

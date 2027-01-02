@@ -94,6 +94,7 @@ interface ThreadDetailsPanelProps extends Pick<
   envLocked: boolean;
   machineLocked?: boolean;
   availableEnvironments: readonly EnvironmentOption[];
+  pendingEnvironmentId?: EnvironmentId | undefined;
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
@@ -263,6 +264,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
           layout: "panel",
           availableEnvironments: props.availableEnvironments,
           ...(props.onEnvironmentChange ? { onEnvironmentChange: props.onEnvironmentChange } : {}),
+          pendingEnvironmentId: props.pendingEnvironmentId,
           autoEnvironmentLabel: props.autoEnvironmentLabel,
           onAutoEnvironment: props.onAutoEnvironment,
           ...branchToolbarProps,
