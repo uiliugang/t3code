@@ -1344,6 +1344,8 @@ describe("WorktreeReuseService", () => {
             args: ["worktree", "add", "-b", "t3/detach-old", detachWt, detachBase],
           });
           const canonicalDetachWt = yield* fs.realPath(detachWt);
+          yield* fs.makeDirectory(path.join(canonicalDetachWt, ".t3"), { recursive: true });
+          yield* fs.writeFileString(path.join(canonicalDetachWt, ".t3/setup-done"), "1\n");
           const detachHook = path.join(detachRepo, ".git", "hooks", "post-checkout");
           yield* fs.writeFileString(
             detachHook,
@@ -1363,6 +1365,7 @@ describe("WorktreeReuseService", () => {
             origin: "bot-launch",
             projectId: detachProjectId,
           });
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
           assert.isNull(
             yield* reuse.tryAcquire({
               targetThreadId: ThreadId.make("thread-detach-new"),
@@ -1374,6 +1377,28 @@ describe("WorktreeReuseService", () => {
               origin: "bot-launch",
             }),
           );
+          // Rollback must restore the source checkout, keep its setup marker, delete the
+          // created target branch, and clear the transfer journal.
+          assert.isTrue(yield* fs.exists(canonicalDetachWt));
+          assert.isTrue(yield* fs.exists(path.join(canonicalDetachWt, ".t3/setup-done")));
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: canonicalDetachWt,
+              args: ["symbolic-ref", "--short", "HEAD"],
+            })).stdout.trim(),
+            "t3/detach-old",
+          );
+          assert.notEqual(
+            (yield* git.execute({
+              operation: "test",
+              cwd: detachRepo,
+              args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/detach-new"],
+              allowNonZeroExit: true,
+            })).exitCode,
+            0,
+          );
+          assert.equal((yield* sql`SELECT transfer_id FROM worktree_reuse_transfers`).length, 0);
 
           // Pre-existing symbolic recovery ref on a legacy candidate must refuse reuse without
           // overwriting or deleting `main`.
@@ -1443,6 +1468,34 @@ describe("WorktreeReuseService", () => {
               repositoryCwd: symRecRepo,
               targetBaseRef: "main",
               newBranch: "t3/sym-rec-new",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: symRecRepo,
+              args: ["rev-parse", "refs/heads/main"],
+            })).stdout.trim(),
+            symRecSecond,
+          );
+          // Even when the legacy thread's recorded branch matches HEAD (`recoveryRef === null`),
+          // a pre-existing symbolic saved head ref pointing to `main` must be rejected.
+          yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${symRecOldThreadId}`;
+          yield* insertThreadProjection({
+            threadId: symRecOldThreadId,
+            projectId: symRecProjectId,
+            worktreePath: canonicalSymRecWt,
+            branch: "t3/sym-rec-old",
+          });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-sym-rec-match"),
+              projectId: symRecProjectId,
+              repositoryCwd: symRecRepo,
+              targetBaseRef: "main",
+              newBranch: "t3/sym-rec-match",
               targetPath: null,
               origin: "bot-launch",
             }),

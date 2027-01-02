@@ -380,26 +380,48 @@ const make = Effect.gen(function* () {
     );
 
   // Small internal helper called inside traced service operations.
-  const readHeadBranchAndSha = Effect.fnUntraced(function* (cwd: string) {
-    const result = yield* git
+  const readHeadState = Effect.fnUntraced(function* (cwd: string) {
+    const commitRes = yield* git
       .execute({
-        operation: "WorktreeReuseService.readHead",
+        operation: "WorktreeReuseService.readHeadCommit",
         cwd,
-        args: ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"],
+        args: ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         allowNonZeroExit: true,
         routine: true,
       })
       .pipe(Effect.option);
-    if (Option.isNone(result) || result.value.exitCode !== 0) return null;
-    const lines = result.value.stdout
-      .trim()
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (lines.length !== 2 || !lines[1]!.startsWith("refs/heads/")) return null;
+    if (Option.isNone(commitRes) || commitRes.value.exitCode !== 0) return null;
+    const headSha = commitRes.value.stdout.trim();
+    if (headSha === "") return null;
+    const symRes = yield* git
+      .execute({
+        operation: "WorktreeReuseService.readHeadSymbolic",
+        cwd,
+        args: ["symbolic-ref", "--quiet", "HEAD"],
+        allowNonZeroExit: true,
+        routine: true,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(symRes)) return null;
+    if (symRes.value.exitCode === 1) {
+      return { headSha, branch: null as string | null };
+    }
+    if (symRes.value.exitCode !== 0) return null;
+    const fullRef = symRes.value.stdout.trim();
+    if (!fullRef.startsWith("refs/heads/")) return null;
     return {
-      headSha: lines[0]!,
-      branch: lines[1]!.slice("refs/heads/".length),
+      headSha,
+      branch: fullRef.slice("refs/heads/".length),
+    };
+  });
+
+  // Small internal helper called inside traced service operations.
+  const readHeadBranchAndSha = Effect.fnUntraced(function* (cwd: string) {
+    const state = yield* readHeadState(cwd);
+    if (state === null || state.branch === null) return null;
+    return {
+      headSha: state.headSha,
+      branch: state.branch,
     };
   });
 
@@ -1154,7 +1176,7 @@ const make = Effect.gen(function* () {
         return;
       }
 
-      const head = yield* readHeadBranchAndSha(targetPath);
+      const head = yield* readHeadState(targetPath);
       if (head === null) {
         yield* Effect.logWarning("worktree_reuse_recovered", {
           transferId: row.transfer_id,
@@ -1171,6 +1193,12 @@ const make = Effect.gen(function* () {
         (currentStage === "rolling_back" ||
           currentStage === "checked_out" ||
           currentStage === "cleaning_metadata");
+      const isDetachedAtTargetCommit =
+        head.branch === null &&
+        head.headSha === row.target_base_commit &&
+        (currentStage === "moved" ||
+          currentStage === "checked_out" ||
+          currentStage === "rolling_back");
       if (head.branch === row.source_branch && head.headSha === row.source_head_sha) {
         if (!(yield* isWorkingTreeClean(targetPath))) {
           yield* Effect.logWarning("worktree_reuse_recovered", {
@@ -1181,7 +1209,10 @@ const make = Effect.gen(function* () {
           });
           return;
         }
-      } else if (head.branch === row.target_branch && head.headSha === row.target_base_commit) {
+      } else if (
+        (head.branch === row.target_branch && head.headSha === row.target_base_commit) ||
+        isDetachedAtTargetCommit
+      ) {
         if (!(yield* isWorkingTreeClean(targetPath))) {
           yield* Effect.logWarning("worktree_reuse_recovered", {
             transferId: row.transfer_id,
@@ -1218,7 +1249,14 @@ const make = Effect.gen(function* () {
             .execute({
               operation: "WorktreeReuseService.recoverRestoreSourceBranch",
               cwd: targetPath,
-              args: ["checkout", "--no-overwrite-ignore", "--quiet", row.source_branch],
+              args: [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "checkout",
+                "--no-overwrite-ignore",
+                "--quiet",
+                row.source_branch,
+              ],
             })
             .pipe(
               Effect.as(true),
@@ -2161,18 +2199,25 @@ const make = Effect.gen(function* () {
         return true;
       }
 
-      if (recoveryRef === null) return true;
       const existingSaved = yield* git
         .findSavedWorktreeHead({ cwd: identity.checkoutRoot, path: identity.checkoutRoot })
         .pipe(Effect.orElseSucceed(() => null));
+      if (existingSaved === null && recoveryRef === null) return true;
       return yield* withWorkspaceLease(
         commonDir,
         Effect.gen(function* () {
+          // Validate both target and pre-existing saved refs BEFORE mutating anything.
+          if (recoveryRef !== null && !(yield* isNonSymbolicRef(commonDir, recoveryRef))) {
+            return false;
+          }
+          if (
+            existingSaved !== null &&
+            !(yield* isNonSymbolicRef(commonDir, existingSaved.savedRef))
+          ) {
+            return false;
+          }
           if (existingSaved !== null) {
-            if (!(yield* isNonSymbolicRef(commonDir, existingSaved.savedRef))) {
-              return false;
-            }
-            yield* git
+            const deletedExisting = yield* git
               .execute({
                 operation: "WorktreeReuseService.deleteLegacySavedHead",
                 cwd: identity.checkoutRoot,
@@ -2186,11 +2231,13 @@ const make = Effect.gen(function* () {
                 ],
                 allowNonZeroExit: true,
               })
-              .pipe(Effect.ignore);
+              .pipe(
+                Effect.map((res) => res.exitCode === 0),
+                Effect.orElseSucceed(() => false),
+              );
+            if (!deletedExisting) return false;
           }
-          if (!(yield* isNonSymbolicRef(commonDir, recoveryRef))) {
-            return false;
-          }
+          if (recoveryRef === null) return true;
           return yield* git
             .execute({
               operation: "WorktreeReuseService.retainLegacyHead",
@@ -2806,15 +2853,9 @@ const make = Effect.gen(function* () {
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
 
-                      // Remove only previously identified untracked setup markers inside a verified
-                      // real `.t3` directory so target commits with tracked `.t3` symlinks or files are safe.
-                      yield* removeUntrackedSetupMarkers(
-                        allocatedTargetPath,
-                        untrackedSetupMarkers,
-                      );
-
-                      // Reverify branch, commit, and cleanliness before handoff so a zero-exit
-                      // post-checkout hook cannot silently detach/switch HEAD or leave dirty files.
+                      // Reverify branch, commit, and cleanliness BEFORE deleting setup markers or
+                      // handing off so a zero-exit post-checkout hook cannot silently detach/switch
+                      // HEAD, leave dirty files, or lose source setup markers on rollback.
                       const verifiedCheckout = yield* readHeadBranchAndSha(allocatedTargetPath);
                       if (
                         verifiedCheckout === null ||
@@ -2825,6 +2866,13 @@ const make = Effect.gen(function* () {
                         yield* rollbackCurrentTransfer;
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
+
+                      // Remove only previously identified untracked setup markers inside a verified
+                      // real `.t3` directory so target commits with tracked `.t3` symlinks or files are safe.
+                      yield* removeUntrackedSetupMarkers(
+                        allocatedTargetPath,
+                        untrackedSetupMarkers,
+                      );
 
                       yield* removeEmptyWorkspaceContainer(sourcePath, managedRoots);
 

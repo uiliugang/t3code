@@ -13123,6 +13123,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "-c",
       "core.hooksPath=/dev/null",
       "update-ref",
+      "--no-deref",
       "-d",
       input.saved.savedRef,
     ]);
