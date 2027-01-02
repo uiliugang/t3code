@@ -22,6 +22,7 @@ import {
 import {
   supportsVerifiedRuns,
   verificationReview,
+  workItemBlockedByVerification,
   buildWorkItemContinuePrompt,
   selectWorkItemResultIds,
   workItemExecutionIsActive,
@@ -386,7 +387,18 @@ export function TaskDetail(props: {
   );
   const gt = useGT();
   const config = useEnvironmentServerConfig(environmentId);
-  const review = verificationReview(item);
+  const [selectedTrack, setSelectedTrack] = useState<{ runId: string; trackId: string }>();
+  const evidence = item.submission?.verificationEvidence;
+  const trackId =
+    evidence?.requiresTrackSelection && selectedTrack?.runId === evidence.runId
+      ? selectedTrack.trackId
+      : undefined;
+  const selectTrack = (trackId: string) => {
+    if (evidence?.requiresTrackSelection) setSelectedTrack({ runId: evidence.runId, trackId });
+  };
+  const review = verificationReview(item, trackId);
+  const canAssign =
+    !item.archived && item.status !== "done" && !workItemBlockedByVerification(item);
   const active = item.executions.some(workItemExecutionIsActive);
   const openThread = (threadId: ThreadId, messageId?: string) => {
     if (messageId)
@@ -506,21 +518,30 @@ export function TaskDetail(props: {
         ) : null}
       </Section>
       {supportsVerifiedRuns(config?.environment.capabilities) &&
-      !item.delivery &&
       (item.verification || review.canStart) ? (
         <Section title={gt`Verified Runs`}>
           {item.verification ? (
             <VerifiedRun
-              key={item.verification.runId}
+              key={`${environmentId}/${item.verification.runId}`}
               environmentId={environmentId}
               summary={item.verification}
               parent={review.reverifyParent}
+              accepted={
+                !!item.submission?.verificationEvidence?.acceptedBundleSha &&
+                item.submission.verificationEvidence.runId === item.verification.runId
+              }
+              trackId={trackId}
+              selectTrack={
+                item.submission?.verificationEvidence?.requiresTrackSelection
+                  ? selectTrack
+                  : undefined
+              }
               openThread={openThread}
             />
           ) : null}
           {review.canStart ? (
             <StartVerifiedRun
-              key={`${item.projectId}/${item.verification?.runId ?? ""}`}
+              key={`${environmentId}/${item.id}/${item.verification?.runId ?? ""}`}
               environmentId={environmentId}
               item={item}
               cwd={project?.workspaceRoot}
@@ -535,13 +556,7 @@ export function TaskDetail(props: {
           <Button
             label={t("Add agents")}
             icon="plus"
-            disabled={
-              props.disabled ||
-              item.archived ||
-              review.active ||
-              item.status === "done" ||
-              (item.status === "in_review" && !!item.submission?.verificationEvidence)
-            }
+            disabled={props.disabled || !canAssign}
             onPress={() => setAssigning(!assigning)}
           />
           {active ? (
@@ -553,7 +568,7 @@ export function TaskDetail(props: {
             />
           ) : null}
         </View>
-        {assigning && !review.active ? (
+        {assigning && canAssign ? (
           <AgentAssignment
             environmentId={environmentId}
             item={item}
@@ -600,11 +615,7 @@ export function TaskDetail(props: {
               {!workItemExecutionIsActive(execution) && !item.archived && item.status !== "done" ? (
                 <Button
                   label={t("Retry agent")}
-                  disabled={
-                    props.disabled ||
-                    review.active ||
-                    (item.status === "in_review" && !!item.submission?.verificationEvidence)
-                  }
+                  disabled={props.disabled || !canAssign}
                   onPress={() =>
                     void props.run({
                       type: "start",
@@ -666,7 +677,8 @@ export function TaskDetail(props: {
             </Text>
           ))}
           <Text className="text-sm text-foreground-muted">v{item.submission.specRevision}</Text>
-          {item.submission.verificationEvidence ? (
+          {item.submission.verificationEvidence &&
+          !item.submission.verificationEvidence.requiresTrackSelection ? (
             <View className="gap-1.5 border-t border-border-subtle py-3">
               <Text className="font-t3-medium">
                 {gt`Host verification`} ·{" "}
@@ -683,6 +695,9 @@ export function TaskDetail(props: {
                   selectable
                   className="font-mono text-xs text-foreground-muted"
                 >
+                  {repo.branch !== undefined
+                    ? `${repo.repoKey} · ${repo.branch ?? gt`Detached HEAD`}\n${gt`Base commit`} ${repo.baseCommitSha}\n${gt`Candidate commit`} ${repo.candidateCommitSha}\n`
+                    : null}
                   {repo.checkpointRef}
                 </Text>
               ))}
@@ -739,6 +754,7 @@ export function TaskDetail(props: {
                       id: item.id,
                       expectedVersion: item.version,
                       decision: "accept",
+                      ...(trackId ? { trackId } : {}),
                       note: reviewNote,
                     })
                   }

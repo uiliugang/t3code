@@ -53,7 +53,9 @@ export function limitRecoveryCommand(
     return null;
   const identity = `${thread.id}:${thread.latestRunId}:${resetMs}`;
   const recovery = thread.limitRecovery;
-  const automatic = autoResume && !thread.lineage?.workflowStep;
+  // A thread delegated from a linked environment is resumed by its parent environment,
+  // whose budget and authorization this server cannot verify.
+  const automatic = autoResume && !thread.lineage?.workflowStep && thread.delegatedFrom == null;
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
     if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
     if (!automatic && (!snooze || resetMs <= nowMs)) return null;
@@ -90,6 +92,7 @@ export function limitRecoveryCommand(
     messageId: MessageId.make(deliveryIdentity),
     threadId: thread.id,
     usageLimitContinuationOfRunId: thread.latestRunId,
+    ...(recovery.requestId === undefined ? { automaticRetry: true as const } : {}),
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),

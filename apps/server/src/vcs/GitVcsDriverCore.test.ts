@@ -50,6 +50,7 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
 import {
   batchExplicitFetchRefspecs,
+  batchLsRemoteRefs,
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
 } from "./GitVcsDriverCore.ts";
@@ -1791,7 +1792,7 @@ describe("pullCurrentBranch", () => {
       Effect.gen(function* () {
         const { cwd, remote, remoteHead, initialBranch } = yield* cloneBehindRemote;
         const extraBranches = Array.from(
-          { length: 60 },
+          { length: 70 },
           (_, index) => `feature/${String(index).padStart(2, "0")}-${"x".repeat(110)}`,
         );
         yield* gitWithStdin(
@@ -1824,10 +1825,14 @@ describe("pullCurrentBranch", () => {
         );
         let waitFailures = 0;
         let statusFetchCalls = 0;
+        let listRemoteRefsCalls = 0;
         const tracer = Tracer.make({
           span(options) {
             const span = new Tracer.NativeSpan(options);
             if (options.name === "GitVcsDriver.fetchRemoteForStatus") statusFetchCalls += 1;
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus.listRemoteRefs") {
+              listRemoteRefsCalls += 1;
+            }
             if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
               const end = span.end.bind(span);
               span.end = (endTime, exit) => {
@@ -1846,6 +1851,7 @@ describe("pullCurrentBranch", () => {
           );
         assert.equal(firstStatus.behindCount, 1);
         assert.equal(waitFailures, 0);
+        assert.equal(listRemoteRefsCalls, 1);
         const expectedRefspecs = [initialBranch, ...extraBranches].map(
           (branch) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
         );
@@ -1875,6 +1881,7 @@ describe("pullCurrentBranch", () => {
           );
         assert.equal(waitFailures, 0);
         assert.equal(statusFetchCalls - fetchesAfterFirst, 1);
+        assert.equal(listRemoteRefsCalls, 1);
 
         const oversizedPositive = Array.from(
           { length: 500 },
@@ -1892,6 +1899,33 @@ describe("pullCurrentBranch", () => {
           splitBatches.flatMap((batch) => batch.slice(0, -1)),
           oversizedPositive,
         );
+
+        const manyRefs = Array.from(
+          { length: 513 },
+          (_, index) => `refs/heads/feature/${String(index)}`,
+        );
+        const refBatches = batchLsRemoteRefs(manyRefs);
+        assert.equal(refBatches.length, 2);
+        assert.equal(refBatches[0]!.length, 512);
+        assert.deepEqual(refBatches[1], manyRefs.slice(512));
+
+        const longRefs = Array.from(
+          { length: 500 },
+          (_, index) => `refs/heads/feature/${String(index).padStart(3, "0")}-${"x".repeat(300)}`,
+        );
+        const longRefBatches = batchLsRemoteRefs(longRefs);
+        assert.isAtLeast(longRefBatches.length, 2);
+        for (const batch of longRefBatches) {
+          assert.isTrue(batchChars(batch) <= 128_000);
+          assert.isAtMost(batch.length, 512);
+        }
+        assert.deepEqual(longRefBatches.flat(), longRefs);
+
+        const oversizedRef = `refs/heads/${"x".repeat(128_001)}`;
+        assert.deepEqual(batchLsRemoteRefs([oversizedRef, "refs/heads/next"]), [
+          [oversizedRef],
+          ["refs/heads/next"],
+        ]);
       }).pipe(Effect.provide(layerTest)),
   );
 
@@ -5464,6 +5498,54 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.equal(source.files![0]!.additions, 1);
           assert.include(source.diff, "\n+xxx");
         }
+
+        // Oversized binary working-tree files probed for UTF-16 must skip cleanly without
+        // emitting readWorkingTreeReviewBytes failure spans, while explicit expansion still fails.
+        yield* fileSystem.writeFile(
+          NodePath.join(cwd, "liboversized.a"),
+          Buffer.alloc(1024 * 1024 + 64, 0),
+        );
+        const spans: Array<Tracer.NativeSpan> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        yield* driver
+          .getReviewDiffPreview({
+            ...comparison,
+            files: [
+              {
+                path: "liboversized.a",
+                previousPath: null,
+                sourceKind,
+                changeType: "new",
+              },
+            ],
+          })
+          .pipe(Effect.withTracer(tracer));
+        assert.isEmpty(
+          spans.filter(
+            (span) =>
+              span.name === "readWorkingTreeReviewBytes" &&
+              span.status._tag === "Ended" &&
+              Exit.isFailure(span.status.exit),
+          ),
+        );
+        const expandError = yield* driver
+          .getReviewDiffFileContents({
+            cwd,
+            sourceKind,
+            changeType: "new",
+            baseRef: null,
+            headRef: null,
+            oldPath: "liboversized.a",
+            newPath: "liboversized.a",
+          })
+          .pipe(Effect.flip);
+        assert.include(expandError.detail, "exceeds the 1 MB expansion limit");
       }),
     );
 

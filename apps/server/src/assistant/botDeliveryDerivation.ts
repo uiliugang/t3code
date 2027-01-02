@@ -7,6 +7,8 @@ import type {
 
 import { executionIsActive } from "../work-items/decide.ts";
 import {
+  canManageAcceptedRelease,
+  deliveryNeedsAcceptance,
   decideDelivery,
   isDeliveryCompleteAndSynced,
   isReleaseSkipped,
@@ -43,6 +45,8 @@ export function deriveDeliveryAttention(item: WorkItem): BotDeliveryAttention | 
     releaseSkipped,
   });
   const syncError = delivery.syncError ?? null;
+  const releaseAllowed =
+    !deliveryNeedsAcceptance(item) && (item.status !== "done" || canManageAcceptedRelease(item));
 
   if (isDeliveryCompleteAndSynced(delivery)) return null;
 
@@ -111,7 +115,7 @@ export function deriveDeliveryAttention(item: WorkItem): BotDeliveryAttention | 
       );
     const canManageRelease =
       provider === "meituan" &&
-      item.status !== "done" &&
+      releaseAllowed &&
       !releaseSkipped &&
       (decision.progress === "awaiting_plan" ||
         decision.progress === "awaiting_release" ||
@@ -155,8 +159,8 @@ export function deriveDeliveryAttention(item: WorkItem): BotDeliveryAttention | 
             .join(", ")} ${deletedOrCancelled.length === 1 ? "was" : "were"} deleted or cancelled.`;
     return {
       ...attention("awaiting_plan", `${baseSummary}${staleSummary}`, false, true),
-      canCreateMcm: item.status !== "done",
-      canSkipRelease: item.status !== "done",
+      canCreateMcm: releaseAllowed,
+      canSkipRelease: releaseAllowed,
       ...(activeMcmExecution === undefined
         ? {}
         : { activeMcmThreadId: activeMcmExecution.threadId }),

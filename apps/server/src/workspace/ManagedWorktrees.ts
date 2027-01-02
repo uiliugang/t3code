@@ -186,6 +186,20 @@ const resolveGroupKeepWhen = (
   return "tracked-changes";
 };
 
+export interface ManagedWorktreesRemoveOptions {
+  readonly beforeRemove: Effect.Effect<void, ManagedWorktreeError>;
+  readonly releaseIdleSessions: boolean;
+  readonly keepWhen: WorktreeKeepWhen;
+  /** Caller-known group paths and live thread IDs used to skip the pre-lease full inventory. */
+  readonly initialGroups?: ReadonlyMap<
+    string,
+    {
+      readonly paths: ReadonlyArray<string>;
+      readonly threadIds: ReadonlyArray<ThreadId>;
+    }
+  >;
+}
+
 export class ManagedWorktrees extends Context.Service<
   ManagedWorktrees,
   {
@@ -194,11 +208,7 @@ export class ManagedWorktrees extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<ManagedWorktreeGroup>, ManagedWorktreeError>;
     readonly remove: (
       input: ManagedWorktreesRemoveInput,
-      options?: {
-        readonly beforeRemove: Effect.Effect<void, ManagedWorktreeError>;
-        readonly releaseIdleSessions: boolean;
-        readonly keepWhen: WorktreeKeepWhen;
-      },
+      options?: ManagedWorktreesRemoveOptions,
     ) => Effect.Effect<ReadonlyArray<ManagedWorktreeResult>, ManagedWorktreeError>;
     readonly restore: (
       input: ManagedWorktreesRestoreInput,
@@ -206,6 +216,7 @@ export class ManagedWorktrees extends Context.Service<
     readonly listResiduals: Effect.Effect<ResidualWorktreesListResult, ManagedWorktreeError>;
     readonly removeResiduals: (
       input: ResidualWorktreesRemoveInput,
+      options?: { readonly emptyFoldersOnly: true },
     ) => Effect.Effect<ReadonlyArray<ManagedWorktreeResult>, ManagedWorktreeError>;
   }
 >()("t3/workspace/ManagedWorktrees") {}
@@ -215,6 +226,30 @@ const make = Effect.gen(function* () {
   const repoMetadataLocks = yield* KeyedLock.make<string>();
   const containerCleanupLocks = yield* KeyedLock.make<string>();
   const sql = yield* SqlClient.SqlClient;
+  const verificationOwners = sql`
+    WITH protected_runs AS (
+      SELECT id FROM verification_runs WHERE (
+          status IN ('queued','preparing','agent_running','checkpoint_wait','checking','reviewing','finalizing','paused','stopping')
+          OR (
+            status = 'passed'
+            AND EXISTS (
+              SELECT 1 FROM work_items w
+              WHERE w.id = verification_runs.work_item_id
+                AND CASE WHEN json_valid(w.item_json)
+                  THEN json_extract(w.item_json, '$.status') = 'in_review'
+                    AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
+                    AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
+                  ELSE 0 END
+            )
+          )
+        )
+    )
+    SELECT executor_thread_id AS thread_id FROM verification_runs
+      WHERE executor_thread_id IS NOT NULL AND id IN (SELECT id FROM protected_runs)
+    UNION ALL
+    SELECT thread_id FROM verification_parallel_tracks
+      WHERE run_id IN (SELECT id FROM protected_runs)
+  `;
   const fs = yield* FileSystem.FileSystem;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hasGitDirectory = yield* makeHasGitDirectory;
@@ -844,23 +879,7 @@ const make = Effect.gen(function* () {
     const verificationProtected = yield* sql<{
       thread_id: string;
     }>`
-      SELECT DISTINCT executor_thread_id AS thread_id FROM verification_runs
-      WHERE executor_thread_id IS NOT NULL
-        AND (
-          status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
-          OR (
-            status = 'passed'
-            AND EXISTS (
-              SELECT 1 FROM work_items w
-              WHERE w.id = verification_runs.work_item_id
-                AND CASE WHEN json_valid(w.item_json)
-                  THEN json_extract(w.item_json, '$.status') = 'in_review'
-                    AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
-                    AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
-                  ELSE 0 END
-            )
-          )
-        )
+      SELECT DISTINCT thread_id FROM (${verificationOwners})
     `.pipe(NodeSqliteClient.readOnly);
     const busyThreadIds = new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id));
     const pendingBackgroundTaskThreadIds = new Set<string>();
@@ -1053,23 +1072,7 @@ const make = Effect.gen(function* () {
         yield* sql`SELECT 1 FROM workspace_restores WHERE thread_id = ${thread.id} AND stage != 'complete' LIMIT 1`;
       if (pending.length > 0) return "Finish group recovery before cleaning these worktrees.";
       const protectedVerification = yield* sql`
-        SELECT 1 FROM verification_runs
-        WHERE executor_thread_id = ${thread.id}
-          AND (
-            status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
-            OR (
-              status = 'passed'
-              AND EXISTS (
-                SELECT 1 FROM work_items w
-                WHERE w.id = verification_runs.work_item_id
-                  AND CASE WHEN json_valid(w.item_json)
-                    THEN json_extract(w.item_json, '$.status') = 'in_review'
-                      AND COALESCE(json_extract(w.item_json, '$.archived'), 0) = 0
-                      AND json_extract(w.item_json, '$.submission.verificationEvidence.runId') = verification_runs.id
-                    ELSE 0 END
-              )
-            )
-          )
+        SELECT 1 FROM (${verificationOwners}) WHERE thread_id = ${thread.id}
         LIMIT 1
       `.pipe(NodeSqliteClient.readOnly);
       if (protectedVerification.length > 0)
@@ -2048,16 +2051,39 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(failure));
   const remove = Effect.fn("ManagedWorktrees.remove")(function* (
     input: ManagedWorktreesRemoveInput,
-    options?: {
-      readonly beforeRemove: Effect.Effect<void, ManagedWorktreeError>;
-      readonly releaseIdleSessions: boolean;
-      readonly keepWhen: WorktreeKeepWhen;
-    },
+    options?: ManagedWorktreesRemoveOptions,
   ) {
-    const targetGroupIds = new Set(input.targets.map((target) => target.id));
-    const initialGroups =
-      targetGroupIds.size > 0 ? yield* inventory({ groupIds: targetGroupIds }) : [];
-    const initialGroupsById = new Map(initialGroups.map((entry) => [entry.id, entry]));
+    const initialGroupsById = new Map<string, Group>();
+    const fallbackGroupIds = new Set<string>();
+    for (const target of input.targets) {
+      const hint = options?.initialGroups?.get(target.id);
+      if (hint === undefined || hint.paths.length === 0 || hint.threadIds.length === 0) {
+        fallbackGroupIds.add(target.id);
+        continue;
+      }
+      const canonicalPaths = yield* Effect.forEach(Array.from(new Set(hint.paths)), canonical, {
+        concurrency: 16,
+      });
+      const sortedPaths = Array.from(new Set(canonicalPaths)).sort();
+      if ((yield* fingerprint(sortedPaths)) !== target.id) {
+        fallbackGroupIds.add(target.id);
+        continue;
+      }
+      const threads = yield* readThreadsByIds(new Set(hint.threadIds));
+      if (threads.length === 0) {
+        fallbackGroupIds.add(target.id);
+        continue;
+      }
+      initialGroupsById.set(target.id, {
+        id: target.id,
+        paths: sortedPaths,
+        threads: threads.sort((left, right) => left.id.localeCompare(right.id)),
+      });
+    }
+    if (fallbackGroupIds.size > 0) {
+      const fallbackGroups = yield* inventory({ groupIds: fallbackGroupIds });
+      for (const group of fallbackGroups) initialGroupsById.set(group.id, group);
+    }
     const removedPaths = new Set<string>();
     return yield* Effect.forEach(
       input.targets,
@@ -2893,6 +2919,7 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.mapError(failure));
   const removeResiduals = Effect.fn("ManagedWorktrees.removeResiduals")(function* (
     input: ResidualWorktreesRemoveInput,
+    options?: { readonly emptyFoldersOnly: true },
   ) {
     const resolveCanonical = makeCanonicalCache();
     const rootCommonByRoot = new Map<string, string | null>();
@@ -2996,6 +3023,12 @@ const make = Effect.gen(function* () {
                   Effect.provideService(Path.Path, path),
                   Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 );
+              } else if (options?.emptyFoldersOnly) {
+                // A verification container may hold unrelated files added after inspection.
+                yield* Effect.tryPromise({
+                  try: () => NodeFSP.rmdir(checked.path),
+                  catch: failure,
+                });
               } else
                 yield* fs.remove(checked.path, { recursive: true }).pipe(
                   Effect.catch((firstError) =>

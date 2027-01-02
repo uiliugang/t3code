@@ -3943,7 +3943,13 @@ export const layer: Layer.Layer<
                     ...(text === ownText
                       ? {}
                       : { inlineContextLength: text.length - requestText.length }),
-                    ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
+                    ...(delivery.inlineHandoffs.length === 0
+                      ? {}
+                      : {
+                          onPromptOffer: turnInput.onPromptOffer
+                            ? Effect.andThen(turnInput.onPromptOffer, onPromptOffer)
+                            : onPromptOffer,
+                        }),
                     ...(bareCommand === undefined ? {} : { bareCommand }),
                   });
             yield* operation.pipe(

@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   ContextTransferId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -1068,6 +1069,22 @@ it.effect("includes shared sessions and provider-owned background rosters in rec
       [preparedSessionId],
     );
     assert.equal(restartContinuationRun(preparedState, yield* DateTime.now)?.id, preparedRunId);
+    assert.isUndefined(
+      restartContinuationRun(
+        {
+          ...preparedState,
+          thread: {
+            ...preparedState.thread,
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("linked-parent"),
+              threadId: ThreadId.make("thread:linked-parent"),
+              title: "Linked parent",
+            },
+          },
+        },
+        yield* DateTime.now,
+      ),
+    );
     assert.deepEqual(yield* projections.getUnreadableThreadIds(), []);
     const sql = yield* SqlClient.SqlClient;
     yield* sql`

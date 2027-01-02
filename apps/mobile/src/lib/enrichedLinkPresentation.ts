@@ -26,6 +26,7 @@ import {
   assistantCitationLabel,
   parseAssistantCitationHref,
 } from "@t3tools/shared/assistantCitations";
+import { parseCodeProvenanceCitationHref } from "@t3tools/shared/codeProvenanceCitations";
 import { INLINE_CODE_FILE_LINK_REGEX } from "@t3tools/shared/markdownLinks";
 import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
 
@@ -42,6 +43,13 @@ export function enrichedContextLinkPresentation(
       accent: presentation.accent,
       icon: contextChipIcon(presentation, ""),
       label: assistantCitationLabel(citation),
+    };
+  }
+  if (parseCodeProvenanceCitationHref(href)) {
+    const presentation = contextChipPresentation("citation");
+    return {
+      ...(presentation.accent ? { accent: presentation.accent } : {}),
+      icon: contextChipIcon(presentation, ""),
     };
   }
   const reference = parseComposerContextHref(href);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, type ModelCapabilities } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ModelCapabilities } from "@t3tools/contracts";
 
 import {
   applyClaudePromptEffortPrefix,
@@ -10,6 +10,7 @@ import {
   readCustomModelEntries,
   modelSelectionsEqual,
   pickModelSelection,
+  providerTextGenerationAcceptsImages,
   withImplicitFastModeDefault,
 } from "./model.ts";
 
@@ -206,5 +207,24 @@ describe("withImplicitFastModeDefault", () => {
     expect(withImplicitFastModeDefault(caps, [{ id: "fastMode", value: true }])).toEqual([
       { id: "fastMode", value: true },
     ]);
+  });
+});
+
+describe("providerTextGenerationAcceptsImages", () => {
+  it("accepts images only for channels whose structured runner forwards attachments", () => {
+    for (const driver of ["claudeAgent", "codex", "githubCopilot", "opencode"]) {
+      expect(providerTextGenerationAcceptsImages(ProviderDriverKind.make(driver))).toBe(true);
+    }
+    for (const driver of [
+      "anthropic",
+      "openai",
+      "openaiCompatible",
+      "cursor",
+      "pi",
+      "acpRegistry",
+      "antigravity",
+    ]) {
+      expect(providerTextGenerationAcceptsImages(ProviderDriverKind.make(driver))).toBe(false);
+    }
   });
 });

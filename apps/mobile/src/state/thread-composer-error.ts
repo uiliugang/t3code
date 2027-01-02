@@ -1,4 +1,6 @@
 import { Atom } from "effect/reactivity";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { msg, type M } from "gt-react-native";
 
 import { appAtomRegistry } from "./atom-registry";
 
@@ -34,6 +36,30 @@ export function clearThreadComposerError(threadKey: string, messageId?: string):
   const next = { ...current };
   delete next[threadKey];
   appAtomRegistry.set(threadComposerErrorsAtom, next);
+}
+
+const exhaustedBudget = msg("Task budget exhausted. Add budget to continue.");
+const budgetFailures: readonly string[] = [
+  exhaustedBudget,
+  msg("This task has ended."),
+  msg("Task subagent limit reached."),
+  msg("Task automatic retry limit reached."),
+  msg("Cannot verify the parent task budget."),
+  msg("Parent task budget exhausted."),
+];
+
+// Composer errors are resolved by ThreadDetailScreen at render time. Queue actions
+// show an immediate dialog and must resolve server budget messages here.
+export function threadCommandErrorMessage(error: unknown, m: M) {
+  const message = errorDisplayMessage(error, m);
+  return message && budgetFailures.includes(message) ? m(message) : message;
+}
+
+export function clearExhaustedBudgetError(threadKey: string): void {
+  const error = appAtomRegistry.get(threadComposerErrorsAtom)[threadKey];
+  if (error?.message === exhaustedBudget) {
+    clearThreadComposerError(threadKey);
+  }
 }
 
 export function clearThreadComposerErrorsForEnvironment(environmentId: string): void {

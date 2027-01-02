@@ -3679,7 +3679,17 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
               }),
           },
         });
-        const turn = yield* thread.startTurn("Continue.");
+        let prompts = 0;
+        const retries: number[] = [];
+        const turn = yield* thread.startTurn("Continue.", {
+          onPromptOffer: Effect.sync(() => {
+            prompts++;
+          }),
+          onRetryOffer: (ordinal) =>
+            Effect.sync(() => {
+              retries.push(ordinal);
+            }),
+        });
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
           yield* harness
             .awaitEventOf(
@@ -3748,6 +3758,9 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         assert.lengthOf(harness.terminals(), 1);
         const starts = controller.requests().filter((r) => r.method === "turn/start");
         assert.lengthOf(starts, mode === "stop-preparing" ? 2 : 1 + maxRetries);
+        assert.equal(prompts, 1);
+        assert.lengthOf(retries, starts.length - 1);
+        if (mode === "recover") assert.deepEqual(retries, [2]);
         for (const start of starts.slice(1)) {
           const params = start.params as { readonly input: unknown };
           assert.deepEqual(params.input, []);

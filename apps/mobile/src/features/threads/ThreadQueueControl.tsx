@@ -1,6 +1,6 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { threadCommandErrorMessage } from "../../state/thread-composer-error";
 import { useAtomValue } from "@effect/atom-react";
 import {
   finishQueuedEditMessage,
@@ -329,7 +329,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         beforeRunId !== undefined
           ? m(msg("Could not save the queued message"))
           : m(msg("Could not send queued message")),
-        errorDisplayMessage(error, m) ?? m(msg("Try again.")),
+        threadCommandErrorMessage(error, m) ?? m(msg("Try again.")),
       );
     }
   };
@@ -365,7 +365,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                   const error = squashAtomCommandFailure(result);
                   Dialog.alert(
                     gt`Could not resume queue`,
-                    errorDisplayMessage(error, m) ?? gt`Try again.`,
+                    threadCommandErrorMessage(error, m) ?? gt`Try again.`,
                   );
                 }
                 return;

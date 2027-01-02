@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import * as NodeZlib from "node:zlib";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -226,6 +227,8 @@ it.effect("refuses an approval-only host and closes the peer before returning th
     expect(JSON.parse(new TextDecoder().decode(messages[1]))).toMatchObject({
       mode: "rpc",
       orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+      wsAckWindow: 4,
+      deflate: true,
     });
     expect(released).toBe(true);
   }),
@@ -279,6 +282,7 @@ it.effect("hands the first queued RPC record and the live peer to the session sc
         }),
       });
       if (reply.status !== "connected") throw new Error("Expected an RPC session");
+      expect(reply.wsAckWindow).toBe(1);
       expect(yield* (yield* reply.socket.reader).pull).toEqual([encoder.encode("{}")]);
       expect(released).toBe(false);
     }).pipe(
@@ -287,5 +291,81 @@ it.effect("hands the first queued RPC record and the live peer to the session sc
       Effect.provide(deviceProofSignerLayer),
     );
     expect(released).toBe(true);
+  }),
+);
+
+it.effect("negotiates wsAckWindow and per-frame deflate when the server advertises them", () =>
+  Effect.gen(function* () {
+    const events = new EventTarget();
+    const emit = (data: Uint8Array) => events.dispatchEvent(new MessageEvent("message", { data }));
+    const encoder = new TextEncoder();
+    const largePayload = JSON.stringify({ sync: "mobile-message-sync-".repeat(200) });
+    const rawBytes = encoder.encode(largePayload);
+    // Compress with NodeZlib to verify server->client cross-codec interop with fflate streaming Inflate.
+    const compressed = NodeZlib.deflateRawSync(rawBytes, { level: 1 });
+    const makeCompressedFrame = (payload: Uint8Array, declaredSize: number) => {
+      const frame = new Uint8Array(8 + payload.length);
+      const view = new DataView(frame.buffer);
+      view.setUint32(0, ((4 + payload.length) | 0x8000_0000) >>> 0);
+      view.setUint32(4, declaredSize);
+      frame.set(payload, 8);
+      return frame;
+    };
+    const compressedFrame = makeCompressedFrame(compressed, rawBytes.length);
+    const bombCompressed = NodeZlib.deflateRawSync(new Uint8Array(1024 * 1024), { level: 9 });
+    const bombFrame = makeCompressedFrame(bombCompressed, 1024);
+    const raw = Object.assign(events, {
+      readyState: 1,
+      send(data: Uint8Array | string) {
+        if (typeof data === "string") throw new Error("Unexpected plaintext");
+        if (data.length === 0) {
+          emit(new Uint8Array(32));
+          return;
+        }
+        emit(
+          encoder.encode(
+            JSON.stringify({
+              status: "connected",
+              orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+              wsAckWindow: 4,
+              deflate: true,
+              auth: {
+                policy: "remote-reachable",
+                bootstrapMethods: [],
+                sessionMethods: [],
+                sessionCookieName: "test",
+              },
+              scopes: ["orchestration:read"],
+              expiresAt: "2026-01-01T00:00:00.000Z",
+            }),
+          ),
+        );
+        emit(compressedFrame);
+      },
+      close() {},
+    });
+    yield* Effect.gen(function* () {
+      const reply = yield* openNoiseRpc({
+        pin: readNoisePin(link)!,
+        credential: "one-time",
+        wsBaseUrl: "wss://relay.test/ws",
+        createPeer: () => ({
+          read: (bytes) => bytes,
+          write: (bytes) => bytes,
+          release() {},
+        }),
+      });
+      if (reply.status !== "connected") throw new Error("Expected an RPC session");
+      expect(reply.wsAckWindow).toBe(4);
+      const reader = yield* reply.socket.reader;
+      const [received] = yield* reader.pull;
+      expect(new TextDecoder().decode(received as Uint8Array)).toBe(largePayload);
+      emit(bombFrame);
+      expect(yield* Effect.isFailure(reader.pull)).toBe(true);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(Socket.WebSocketConstructor, () => raw),
+      Effect.provide(deviceProofSignerLayer),
+    );
   }),
 );

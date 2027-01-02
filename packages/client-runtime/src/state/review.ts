@@ -420,6 +420,18 @@ export function createReviewEnvironmentAtoms<R, E>(
           : previewRevision({ environmentId, input: input.preview }, input.request.file, patch),
       execute: (input: ReviewFilePatchInput) => requestPatch(input.request, input.preview),
     }),
+    selectiveUndo: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:review:selective-undo",
+      tag: WS_METHODS.reviewSelectiveUndo,
+    }),
+    codeProvenanceSummary: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:review:code-provenance-summary",
+      tag: WS_METHODS.reviewCodeProvenanceSummary,
+    }),
+    codeProvenance: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:review:code-provenance",
+      tag: WS_METHODS.reviewCodeProvenance,
+    }),
     diffFileContents: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:review:diff-file-contents",
       tag: WS_METHODS.reviewGetDiffFileContents,

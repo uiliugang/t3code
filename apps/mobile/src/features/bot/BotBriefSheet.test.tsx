@@ -361,6 +361,7 @@ vi.mock("../../native/v5-workspace-context", async () => {
     } | null>(null),
   };
 });
+vi.mock("../threads/TaskBudgetNotice", () => ({ TaskBudgetNotice: () => null }));
 vi.mock("../../state/bot", () => ({
   useActiveBotTargets: () => mocks.targets,
   useConfiguredBotTargets: () => mocks.configuredTargets ?? mocks.targets,

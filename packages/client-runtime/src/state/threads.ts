@@ -1408,7 +1408,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       let fetchCursor: string = activeCursor;
       let continuationBudget = EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET;
       while (true) {
-        const session = Option.getOrNull(yield* SubscriptionRef.get(supervisor.session));
+        // Read openingSession before session: promotion writes session before clearing openingSession.
+        const opening =
+          supervisor.openingSession === undefined
+            ? Option.none<RpcSession>()
+            : yield* SubscriptionRef.get(supervisor.openingSession);
+        const session =
+          Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) ??
+          Option.getOrNull(opening);
         const entryId = workAnchorId ?? throughEntryId;
         const deferTurns = !(yield* Ref.get(deferTurnsDisabled));
         let pageResult: Result.Result<OrchestrationV2ThreadHistoryPage, unknown>;
@@ -1428,6 +1435,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
             Effect.result,
           );
+        } else if (Option.exists(preparedOption, (prepared) => prepared.transport === "noise")) {
+          return yield* failLoad("Environment is not connected.");
         } else {
           if (Option.isNone(preparedOption) || Option.isNone(httpClient))
             return yield* failLoad("Environment is not connected.");

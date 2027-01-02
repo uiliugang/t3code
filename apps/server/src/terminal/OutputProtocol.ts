@@ -45,7 +45,9 @@ const queuedSize = (event: TerminalEvent | TerminalAttachStreamEvent) =>
   EVENT_OVERHEAD +
   ("threadId" in event ? byteLengthOf(event.threadId) + byteLengthOf(event.terminalId) : 0) +
   (event.type === "output"
-    ? byteLengthOf(event.data)
+    ? byteLengthOf(event.data) +
+      byteLengthOf(event.commandMark?.cwd) +
+      byteLengthOf(event.commandMark?.command)
     : event.type === "error"
       ? byteLengthOf(event.message)
       : event.type === "activity"
@@ -56,6 +58,11 @@ const queuedSize = (event: TerminalEvent | TerminalAttachStreamEvent) =>
             ? byteLengthOf(event.snapshot.threadId) +
               byteLengthOf(event.snapshot.terminalId) +
               byteLengthOf(event.snapshot.history) +
+              (event.snapshot.commandMarks?.reduce(
+                (bytes, mark) =>
+                  bytes + EVENT_OVERHEAD + byteLengthOf(mark.cwd) + byteLengthOf(mark.command),
+                0,
+              ) ?? 0) +
               byteLengthOf(event.snapshot.cwd) +
               byteLengthOf(event.snapshot.worktreePath) +
               byteLengthOf(event.snapshot.label) +
@@ -279,6 +286,7 @@ function coalesceBatch<A extends TerminalEvent | TerminalAttachStreamEvent>(
       const candidate = batch[end]!;
       if (
         candidate.type !== "output" ||
+        candidate.commandMark !== undefined ||
         candidate.threadId !== first.threadId ||
         candidate.terminalId !== first.terminalId
       ) {

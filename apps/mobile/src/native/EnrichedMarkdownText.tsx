@@ -1,3 +1,5 @@
+import { MobileBookmarkSelection } from "./MobileBookmarkSelection";
+import { use as useBookmarkContext } from "react";
 import { useUiTranslation } from "../lib/useUiTranslation";
 import { decodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
@@ -1739,6 +1741,7 @@ export function MobileEnrichedMarkdownText(
   const t = useUiTranslation();
 
   const { renderImage, resolveImageSource, fileEmbedLabel, windowsDrivePaths } = props;
+  const bookmark = useBookmarkContext(MobileBookmarkSelection);
   const gt = useGT();
   const { themeAppearance, mathRenderingEnabled } = useAppearancePreferences();
   const mathEnabled = mathRenderingEnabled && !props.userMessage;
@@ -1954,10 +1957,19 @@ export function MobileEnrichedMarkdownText(
       selectionMenuConfig,
       copyLinksAs: contextClipboardFragment ? "markdown" : undefined,
       contextMenuItems:
-        props.onCopyThought || props.onCiteText
+        props.onCopyThought || props.onCiteText || bookmark
           ? [
               ...(props.onCopyThought
                 ? [{ text: gt`Copy thought`, icon: "doc.on.doc", onPress: props.onCopyThought }]
+                : []),
+              ...(bookmark
+                ? [
+                    {
+                      text: gt`Bookmark`,
+                      icon: "bookmark",
+                      onPress: ({ text }: { text: string }) => bookmark(text),
+                    },
+                  ]
                 : []),
               ...(props.onCiteText
                 ? [

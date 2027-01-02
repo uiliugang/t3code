@@ -18,7 +18,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "./presentation";
 import { useServerConfigs } from "./entities";
-import { formatEnvironmentQueryError, useEnvironmentQueryData } from "./query";
+import { formatEnvironmentQueryError, useEnvironmentQuery, useEnvironmentQueryData } from "./query";
 
 export type { IssueListTarget };
 
@@ -55,6 +55,13 @@ function linkedIssueQuery(
   return mode === "summary" && link.tracker === "gitlab"
     ? issueEnvironment.summary(target, mountScope)
     : issueEnvironment.detail(target, mountScope);
+}
+
+export function useLinkedIssueQuery(environmentId: EnvironmentId, link: ThreadIssueLink) {
+  const mode = useLinkedIssueReadMode(environmentId, true);
+  return useEnvironmentQuery(
+    mode ? linkedIssueQuery(environmentId, link, mode, "linked-items") : null,
+  );
 }
 
 export function useLinkedIssueDetail(

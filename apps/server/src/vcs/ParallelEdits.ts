@@ -14,6 +14,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -30,6 +31,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { readPackedHeadRefs, resolveWorktreeHeadFastPath } from "./linkedWorktreeFastPath.ts";
 import { trackFindings, type Finding } from "./parallelEditFindings.ts";
 import { focus, overlaps, parseBlocks } from "./parallelEditRanges.ts";
 import { worktreeStartShaConfigKey } from "./worktreeBranchConfig.ts";
@@ -55,6 +57,8 @@ const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all"];
 const MAX_SCOPED_PATHSPECS = 128;
 const MAX_SCOPED_PATHSPEC_BYTES = 8_000;
+const NON_REPO_PEER_TTL_MS = 30_000;
+const MAX_NON_REPO_PEERS = 512;
 
 function canScopePathspecs(paths: readonly string[]) {
   if (paths.length === 0 || paths.length > MAX_SCOPED_PATHSPECS) return false;
@@ -63,6 +67,20 @@ function canScopePathspecs(paths: readonly string[]) {
     if (!entry || entry.includes("\0") || entry.includes("\uFFFD")) return false;
     totalLength += entry.length + 1;
     if (totalLength > MAX_SCOPED_PATHSPEC_BYTES) return false;
+  }
+  return true;
+}
+
+function isAllModifiedWithoutRenames(tracked: string): boolean {
+  if (!tracked) return true;
+  const fields = tracked.split("\0");
+  if (fields.length < 3 || fields[fields.length - 1] !== "" || (fields.length - 1) % 2 !== 0) {
+    return false;
+  }
+  for (let i = 0; i < fields.length - 1; i += 2) {
+    if (fields[i] !== "M" || !fields[i + 1] || fields[i + 1]!.includes("\uFFFD")) {
+      return false;
+    }
   }
   return true;
 }
@@ -152,11 +170,40 @@ const make = Effect.gen(function* () {
   const repositories = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
   const folders = yield* TaskFolderStore.TaskFolderStore;
   const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const settings = yield* ServerSettings.ServerSettingsService;
   const secrets = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
   const random = yield* SecureRandom.SecureRandom;
   const slots = yield* Semaphore.make(6);
+  const nonRepoPeers = new Map<string, number>();
+  const recordNonRepoPeer = (cwd: string, expiresAt: number) => {
+    nonRepoPeers.delete(cwd);
+    if (nonRepoPeers.size >= MAX_NON_REPO_PEERS) {
+      const oldest = nonRepoPeers.keys().next().value;
+      if (oldest !== undefined) nonRepoPeers.delete(oldest);
+    }
+    nonRepoPeers.set(cwd, expiresAt);
+  };
+  // Shares the enclosing ParallelEdits.scan span; invalidates cached non-repo peers immediately if .git appears.
+  const hasCachedNonRepoPeer = Effect.fnUntraced(function* (cwd: string, now: number) {
+    const expiresAt = nonRepoPeers.get(cwd);
+    if (expiresAt === undefined) return false;
+    if (now >= expiresAt) {
+      nonRepoPeers.delete(cwd);
+      return false;
+    }
+    const stillWithoutDotGit = yield* fs.lstat(path.join(cwd, ".git")).pipe(
+      Effect.as(false),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(true)),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!stillWithoutDotGit) {
+      nonRepoPeers.delete(cwd);
+      return false;
+    }
+    return true;
+  });
 
   const viewer = Effect.fn("ParallelEdits.viewer")(function* (session: AuthenticatedSession) {
     // Pairing labels and subjects aren't people. Only Connect ties different sessions
@@ -241,35 +288,51 @@ const make = Effect.gen(function* () {
       if (!own.length || candidates.length === own.length) return { limited: false, findings: [] };
       const inspectedByCwd = new Map<string, WorkspaceCheckoutIdentity | null | "failed">();
       // Shares the enclosing ParallelEdits.scan span while deduplicating shared checkout paths.
-      const inspectCwds = Effect.fnUntraced(function* (cwds: readonly string[]) {
+      const inspectCwds = Effect.fnUntraced(function* (
+        cwds: readonly string[],
+        useNonRepoCache: boolean,
+      ) {
+        const now = yield* Clock.currentTimeMillis;
         yield* Effect.forEach(
           cwds,
           (cwd) =>
-            repositories.inspectIfRepository(cwd).pipe(
-              slots.withPermits(1),
-              Effect.tap((identity) =>
-                Effect.sync(() => {
-                  inspectedByCwd.set(cwd, identity);
-                }),
-              ),
-              Effect.catch(() =>
-                Effect.sync(() => {
-                  inspectedByCwd.set(cwd, "failed");
-                }),
-              ),
-            ),
+            Effect.gen(function* () {
+              if (useNonRepoCache && (yield* hasCachedNonRepoPeer(cwd, now))) {
+                inspectedByCwd.set(cwd, null);
+                return;
+              }
+              yield* repositories.inspectIfRepository(cwd).pipe(
+                slots.withPermits(1),
+                Effect.tap((identity) =>
+                  Effect.sync(() => {
+                    inspectedByCwd.set(cwd, identity);
+                    if (identity === null) {
+                      recordNonRepoPeer(cwd, now + NON_REPO_PEER_TTL_MS);
+                    } else {
+                      nonRepoPeers.delete(cwd);
+                    }
+                  }),
+                ),
+                Effect.catch(() =>
+                  Effect.sync(() => {
+                    nonRepoPeers.delete(cwd);
+                    inspectedByCwd.set(cwd, "failed");
+                  }),
+                ),
+              );
+            }),
           { concurrency: 6, discard: true },
         );
       });
       const ownCwds = [...new Set(own.map((item) => item.cwd))];
-      yield* inspectCwds(ownCwds);
+      yield* inspectCwds(ownCwds, false);
       if (ownCwds.every((cwd) => inspectedByCwd.get(cwd) === null)) {
         return { limited: false, findings: [] };
       }
       const peerCwds = [...new Set(candidates.map((item) => item.cwd))].filter(
         (cwd) => !inspectedByCwd.has(cwd),
       );
-      yield* inspectCwds(peerCwds);
+      yield* inspectCwds(peerCwds, true);
       const checkouts: Checkout[] = [];
       for (const item of candidates) {
         const identity = inspectedByCwd.get(item.cwd);
@@ -330,10 +393,45 @@ const make = Effect.gen(function* () {
         run(cwd, args).pipe(
           Effect.map((r) => (r && !r.stdoutTruncated && r.exitCode === 0 ? r.stdout : null)),
         );
-      const revision = Effect.fn("ParallelEdits.revision")(function* (c: Checkout) {
-        const head = (yield* text(c.checkoutRoot, ["rev-parse", "--verify", "HEAD"]))?.trim();
-        if (!head || !sha.test(head)) return null;
-        const start =
+      const packedHeadRefsCache = yield* Cache.make({
+        capacity: 64,
+        timeToLive: Duration.infinity,
+        lookup: (commonDir: string) =>
+          readPackedHeadRefs(commonDir).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+          ),
+      });
+      const loadPackedHeadRefs = (commonDir: string) => Cache.get(packedHeadRefsCache, commonDir);
+      const resolveHead = Effect.fn("ParallelEdits.revision")(function* (c: Checkout) {
+        const fastHead = yield* resolveWorktreeHeadFastPath(c, { loadPackedHeadRefs }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        );
+        const head =
+          fastHead?.commitSha ??
+          (yield* text(c.checkoutRoot, ["rev-parse", "--verify", "HEAD"]))?.trim();
+        return head && sha.test(head) ? head : null;
+      });
+      const headInputs = new Map<string, Checkout>();
+      const headCache = yield* Cache.make({
+        capacity: 512,
+        timeToLive: Duration.infinity,
+        lookup: (key: string) => {
+          const checkout = headInputs.get(key);
+          if (!checkout) return Effect.succeed(null);
+          return resolveHead(checkout);
+        },
+      });
+      const headOf = (c: Checkout) =>
+        Effect.suspend(() => {
+          const key = [c.checkoutRoot, c.gitDir, c.commonDir].join("\0");
+          if (!headInputs.has(key)) headInputs.set(key, c);
+          return Cache.get(headCache, key);
+        });
+      // Shares the enclosing ParallelEdits.compare span; skips git config when not needed.
+      const startOf = Effect.fnUntraced(function* (c: Checkout) {
+        const candidate =
           c.start ??
           (c.branch
             ? (yield* text(c.checkoutRoot, [
@@ -343,19 +441,45 @@ const make = Effect.gen(function* () {
                 worktreeStartShaConfigKey(c.branch),
               ]))?.trim()
             : null);
-        if (
-          start &&
-          sha.test(start) &&
-          (start === head ||
-            (yield* run(c.checkoutRoot, ["merge-base", "--is-ancestor", start, head]))?.exitCode ===
-              0)
-        ) {
-          return { start, head };
-        }
-        return { start: null, head };
+        return candidate && sha.test(candidate) ? candidate : null;
+      });
+      // Shares the enclosing ParallelEdits.compare span; runs only when both worktrees share a start SHA.
+      const isAncestor = Effect.fnUntraced(function* (
+        cwd: string,
+        ancestor: string,
+        descendant: string,
+      ) {
+        if (ancestor === descendant) return true;
+        return (
+          (yield* run(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]))?.exitCode === 0
+        );
       });
       // Shares the enclosing ParallelEdits.list span while avoiding repeated full working-tree scans.
-      const trackedChanges = Effect.fnUntraced(function* (cwd: string, head: string, base: string) {
+      const trackedChanges = Effect.fnUntraced(function* (
+        cwd: string,
+        head: string,
+        base: string,
+        scopedPaths?: readonly string[],
+      ) {
+        if (scopedPaths && canScopePathspecs(scopedPaths)) {
+          // A `--no-renames` pathspec probe matches every change on `scopedPaths` (including
+          // renames out of a path, which report as `D`). Empty or all-`M` outputs are identical
+          // to unscoped `-M`, while `D`/`A`/etc. fall through for full rename resolution.
+          const scopedResult = yield* run(cwd, [
+            "diff",
+            ...diffOptions,
+            "--no-renames",
+            "--name-status",
+            "-z",
+            base,
+            "--",
+            ...scopedPaths,
+          ]);
+          if (!scopedResult || scopedResult.exitCode !== 0) return null;
+          if (!scopedResult.stdoutTruncated && isAllModifiedWithoutRenames(scopedResult.stdout)) {
+            return scopedResult.stdout;
+          }
+        }
         const wtResult = yield* run(cwd, [
           "diff",
           ...diffOptions,
@@ -419,14 +543,17 @@ const make = Effect.gen(function* () {
         cwd: string,
         head: string,
         base: string,
-        untrackedPathspecs?: readonly string[],
+        scopedPaths?: readonly string[],
       ) {
-        const untrackedArgs =
-          untrackedPathspecs && canScopePathspecs(untrackedPathspecs)
-            ? ["ls-files", "--others", "--exclude-standard", "-z", "--", ...untrackedPathspecs]
-            : ["ls-files", "--others", "--exclude-standard", "-z"];
+        const canScope = scopedPaths !== undefined && canScopePathspecs(scopedPaths);
+        const untrackedArgs = canScope
+          ? ["ls-files", "--others", "--exclude-standard", "-z", "--", ...scopedPaths]
+          : ["ls-files", "--others", "--exclude-standard", "-z"];
         const [tracked, newFiles] = yield* Effect.all(
-          [trackedChanges(cwd, head, base), text(cwd, untrackedArgs)],
+          [
+            trackedChanges(cwd, head, base, canScope ? scopedPaths : undefined),
+            text(cwd, untrackedArgs),
+          ],
           { concurrency: 2 },
         );
         return tracked === null || newFiles === null ? null : changes(tracked, newFiles);
@@ -491,30 +618,37 @@ const make = Effect.gen(function* () {
           result.limited = true;
           prior.forEach((f) => retain(f));
         };
-        const [left, right] = yield* Effect.all([revision(a), revision(b)], { concurrency: 2 });
-        if (!left || !right) return unavailable();
-        const common =
-          left.start && left.start === right.start
-            ? left.start
-            : left.head === right.head
-              ? left.head
-              : null;
-        const merge = common
-          ? null
-          : yield* run(cwd, ["merge-base", "--all", left.head, right.head]);
+        const [leftHead, rightHead] = yield* Effect.all([headOf(a), headOf(b)], {
+          concurrency: 2,
+        });
+        if (!leftHead || !rightHead) return unavailable();
+        let sharedStart: string | null = null;
+        const leftStart = yield* startOf(a);
+        if (leftStart !== null) {
+          const rightStart = yield* startOf(b);
+          if (rightStart === leftStart) {
+            const [leftOk, rightOk] = yield* Effect.all(
+              [isAncestor(cwd, leftStart, leftHead), isAncestor(peerCwd, rightStart, rightHead)],
+              { concurrency: 2 },
+            );
+            if (leftOk && rightOk) sharedStart = leftStart;
+          }
+        }
+        const common = sharedStart ?? (leftHead === rightHead ? leftHead : null);
+        const merge = common ? null : yield* run(cwd, ["merge-base", "--all", leftHead, rightHead]);
         if (!common && (!merge || merge.exitCode > 1 || merge.stdoutTruncated))
           return unavailable();
         const candidate = common ?? merge?.stdout.trim();
         const base = candidate && sha.test(candidate) ? candidate : null;
         if (!base) result.limited = true;
-        const local = yield* list(cwd, left.head, base ?? left.head);
+        const local = yield* list(cwd, leftHead, base ?? leftHead);
         if (!local) return unavailable();
         if (base && local.size === 0) return;
         const localPaths =
           local.size > 0 && local.size <= MAX_SCOPED_PATHSPECS
             ? [...local.keys()].sort()
             : undefined;
-        const remote = yield* list(peerCwd, right.head, base ?? right.head, localPaths);
+        const remote = yield* list(peerCwd, rightHead, base ?? rightHead, localPaths);
         if (!remote) return unavailable();
         if (!base) prior.forEach((f) => retain(f, "baseline"));
         for (const [original, file] of local) {
@@ -604,6 +738,7 @@ const make = Effect.gen(function* () {
           Stream.switchMap((on) => {
             if (!on) {
               states.clear();
+              nonRepoPeers.clear();
               return Stream.succeed(empty);
             }
             return Stream.unwrap(

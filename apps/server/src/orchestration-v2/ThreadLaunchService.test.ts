@@ -37,6 +37,7 @@ import * as Stream from "effect/Stream";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as Comparison from "../comparison/ModelComparisonService.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { toPersistenceSqlError } from "../persistence/Errors.ts";
@@ -391,6 +392,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
   const layerLaunch = ThreadLaunch.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        layerDb,
         layerOrchestrator,
         layerExternal,
         layerThreadManagement,
@@ -406,6 +408,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     closedTerminals,
     layer: Layer.mergeAll(
       layerLaunch,
+      layerDb,
       layerThreadManagement,
       layerOutbox,
       layerOrchestrator,
@@ -506,6 +509,62 @@ const preparationSettled = (threadId: ThreadId) =>
     );
     return yield* threads.getThreadProjection(threadId);
   });
+
+it.live(
+  "uses the registered comparison baseline after the branch advances even without client pins",
+  () =>
+    withGitRepo("launch-comparison-", ({ repo, git }) =>
+      Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const store = yield* Comparison.makeComparisonStore;
+        const head = (cwd: string) =>
+          git
+            .resolveCommit({ cwd, revision: "HEAD" })
+            .pipe(Effect.map((result) => result.commitSha));
+        const original = yield* head(repo);
+        const candidates = ["one", "two"].map((id) => ({
+          threadId: ThreadId.make(id),
+          messageId: MessageId.make(id + ":message"),
+          selection: modelSelection,
+        }));
+        const batch = yield* store.insert(
+          { projectId, candidates, task: "compare", branch: "main", startFromOrigin: false },
+          [{ path: repo, commit: original }],
+        );
+        yield* git.execute({
+          operation: "launch-test",
+          cwd: repo,
+          args: ["commit", "--allow-empty", "-m", "advance"],
+        });
+        const advanced = yield* head(repo);
+        assert.notEqual(advanced, original);
+        for (const id of ["one", "two", "ordinary"]) {
+          const request = launchInput({
+            command: id,
+            thread: id,
+            message: "compare",
+            workspace: {
+              type: "worktree",
+              baseRef: "main",
+              ...(id === "two" ? { pinnedCommits: [{ path: repo, commit: advanced }] } : {}),
+            },
+          });
+          const launched = yield* launches.launch(request);
+          const settled = yield* preparationSettled(launched.threadId);
+          assert.equal(
+            yield* head(settled.thread.worktreePath!),
+            id === "ordinary" ? advanced : original,
+          );
+          const strategy = settled.runs[0]?.workspacePreparation;
+          assert.deepEqual(
+            strategy?.type === "worktree" && strategy.pinnedCommits,
+            id === "ordinary" ? undefined : batch.baselines,
+          );
+          assert.equal(settled.thread.fanoutBatchId, id === "ordinary" ? undefined : batch.id);
+        }
+      }).pipe(Effect.provide(makeLaunchFixture({ workspaceRoot: repo }).layer)),
+    ),
+);
 
 it.live("bounds concurrent first launches to one thread per command and replays idempotently", () =>
   withGitRepo("launch-concurrent-", ({ repo }) =>
@@ -1992,6 +2051,39 @@ it.live(
           });
           assert.equal(resolvedStrategy.type, "worktree");
 
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const store = yield* Comparison.makeComparisonStore;
+          yield* git.execute({
+            cwd: repoB,
+            operation: "launch-test",
+            args: ["commit", "--allow-empty", "-m", "distinct baseline"],
+          });
+          const pins: Array<{ path: string; commit: string }> = [];
+          for (const cwd of [repoA, repoB]) {
+            const commit = (yield* git.resolveCommit({ cwd, revision: "HEAD" })).commitSha;
+            pins.push({ path: cwd, commit });
+          }
+          yield* store.insert(
+            {
+              projectId: multiProject.id,
+              candidates: ["multi-worktree", "other"].map((id) => ({
+                threadId: ThreadId.make(`thread:launch-${id}`),
+                messageId: MessageId.make(`command:launch-${id}:message`),
+                selection: modelSelection,
+              })),
+              task: "Update both repositories in isolated worktrees",
+              branch: "main",
+              startFromOrigin: false,
+            },
+            pins,
+          );
+          for (const cwd of [repoA, repoB]) {
+            yield* git.execute({
+              cwd,
+              operation: "launch-test",
+              args: ["commit", "--allow-empty", "-m", "advance"],
+            });
+          }
           const launched = yield* launches.launch({
             ...launchInput({
               command: "command:launch-multi-worktree",
@@ -2010,7 +2102,29 @@ it.live(
             const realExec = yield* fs.realPath(binding.executionPath);
             assert.notEqual(realExec, realRepoA);
             assert.notEqual(realExec, realRepoB);
+            const expected = pins.find((pin) => pin.path === binding.sourcePathAtBind)?.commit;
+            assert.equal(binding.launchBaseCommit, expected);
+            assert.equal(
+              (yield* git.resolveCommit({ cwd: realExec, revision: "HEAD" })).commitSha,
+              expected,
+            );
           }
+          const unregistered = yield* launches.launch({
+            ...launchInput({
+              command: "command:unregistered",
+              thread: "thread:unregistered",
+              message: "Same pins without a comparison",
+              workspace: { type: "worktree", baseRef: "main", pinnedCommits: pins },
+            }),
+            projectId: multiProject.id,
+          });
+          const refused = yield* preparationSettled(unregistered.threadId);
+          assert.equal(refused.runs[0]?.status, "failed");
+          assert.isTrue(
+            refused.turnItems.some(
+              (item) => item.type === "error" && item.failure.message.includes("main or master"),
+            ),
+          );
         }).pipe(
           Effect.provide(
             makeLaunchFixture({ workspaceRoot: repoA, realWorkspaceProvisioner: true }).layer,

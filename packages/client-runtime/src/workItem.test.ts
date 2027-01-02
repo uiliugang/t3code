@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   VerificationAttemptId,
   VerificationRunId,
   CommandId,
@@ -15,6 +16,7 @@ import {
   verificationDefaults,
   verificationDraftFromSpec,
   verificationProgress,
+  verificationTaskLink,
   verificationReview,
   workItemBlockedByVerification,
   workItemVerificationActive,
@@ -24,6 +26,7 @@ import {
   formatWorkItemDraftBody,
   mergeWorkItemPages,
   parseMcmPlanIdInput,
+  prepareVerificationCommandRetry,
   prepareWorkItemCommandRetry,
   selectWorkItemResultIds,
   deliveryStages,
@@ -135,6 +138,9 @@ it("skips the release stage when release was skipped and gates ONES release acti
   expect(
     canManageMeituanRelease("meituan", { progress: "awaiting_plan", releaseSkipped: true }),
   ).toBe(false);
+  expect(canManageMeituanRelease("meituan", { progress: "awaiting_plan", synced: true })).toBe(
+    false,
+  );
   expect(canManageMeituanRelease("meituan", { progress: "needs_confirmation" })).toBe(false);
   expect(canManageMeituanRelease("meituan", { progress: "awaiting_merge" })).toBe(false);
   expect(canManageMeituanRelease("meituan", { progress: "delivery_complete" })).toBe(false);
@@ -255,6 +261,20 @@ it("binds checks and protection to the inspected repository and rejects unsafe c
     repoKey: ".",
     outputGuards: { mustContain: [" ok", "passed"] },
   });
+  const optimized = {
+    ...spec!,
+    optimization: {
+      metricCheckId: check.id,
+      direction: "maximize" as const,
+      extractor: { type: "json_path" as const, path: "metrics.total" },
+      targetValue: 0,
+    },
+  };
+  const restored = verificationDraftFromSpec(optimized);
+  expect(buildVerificationSpec(target, restored)).toEqual(optimized);
+  expect(
+    buildVerificationSpec(target, { ...restored, checks: [{ ...check, id: "other" }] }),
+  ).toBeNull();
   expect(spec?.protectedPaths).toContainEqual({ repoKey: ".", pattern: "**/package.json" });
   expect(buildVerificationSpec(target, { ...draft, checks: [check, check] })).toBeNull();
   for (const patch of [
@@ -267,6 +287,55 @@ it("binds checks and protection to the inspected repository and rejects unsafe c
     expect(
       buildVerificationSpec(target, { ...draft, checks: [{ ...check, ...patch }] }),
     ).toBeNull();
+});
+
+it("round-trips approved combined checks, service commands and per-repository protections without retargeting them", () => {
+  const repositories = ["api", "web"].map((repoKey) => ({
+    repoKey,
+    readOnly: repoKey === "web",
+    repoIdentity: { kind: "local" as const, canonicalId: repoKey },
+  }));
+  const draft = verificationDefaults("Tests");
+  const check = { ...draft.checks[0]!, command: "test --all", repoKey: "web" };
+  const spec = buildVerificationSpec(repositories, {
+    ...draft,
+    checks: [check, { ...check, id: "contract", repoKey: null }],
+    services: [
+      {
+        rowKey: "row",
+        id: "api",
+        name: "API",
+        repoKey: "api",
+        command: "start",
+        readiness: { type: "tcp", portOffset: 1 },
+        startupTimeoutSeconds: 30,
+      },
+    ],
+    protectedPaths: "shared",
+    repositoryPatterns: new Map([["api", "specific"]]),
+  });
+  expect(spec?.protectedPaths).toEqual([
+    { repoKey: "api", pattern: "shared" },
+    { repoKey: "api", pattern: "specific" },
+  ]);
+  const restored = verificationDraftFromSpec(spec!);
+  expect(buildVerificationSpec(repositories, restored)).toEqual(spec);
+  expect(buildVerificationSpec([repositories[0]!], restored)).toBeNull();
+  expect(buildVerificationSpec([repositories[1]!], restored)).toBeNull();
+});
+
+it("keeps a verification backlink on its execution host and hides it on older hosts", () => {
+  const workItemId = WorkItemId.make("same-item");
+  const thread = {
+    environmentId: EnvironmentId.make("linked"),
+    verificationRun: { runId: VerificationRunId.make("run"), workItemId },
+  };
+  expect(verificationTaskLink(thread, { verifiedRuns: true })).toEqual({
+    detailEnvironmentId: thread.environmentId,
+    workItemId,
+  });
+  expect(verificationTaskLink(thread, {})).toBeNull();
+  expect(verificationTaskLink(thread, { verifiedRuns: false })).toBeNull();
 });
 
 it("rechecks the original evidence after a failed retry but never accepts stale, paused or superseded work", () => {
@@ -293,6 +362,21 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
   const item = task({
     status: "in_review",
     verification,
+    delivery: {
+      issue: {
+        provider: "github",
+        repository: "acme/app",
+        id: "1",
+        url: "https://github.com/acme/app/issues/1",
+      },
+      scope: {
+        revision: 1,
+        confirmedRevision: null,
+        requiredPullRequests: [],
+        changedServices: [],
+      },
+      evidence: { pullRequests: [], releases: [], planIds: [], anomaly: null },
+    },
     submission: {
       summary: "review",
       executionIds: [],
@@ -314,6 +398,22 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
     },
   });
   expect(verificationReview(item).canAccept).toBe(true);
+  const parallel = {
+    ...item,
+    submission: {
+      ...item.submission!,
+      verificationEvidence: {
+        ...item.submission!.verificationEvidence!,
+        requiresTrackSelection: true,
+      },
+    },
+  };
+  expect(verificationReview(parallel).canAccept).toBe(false);
+  expect(verificationReview(parallel, "track-B").canAccept).toBe(true);
+  expect(verificationReview(item).canStart).toBe(false);
+  expect(verificationReview({ ...item, submission: null, status: "in_progress" }).canStart).toBe(
+    true,
+  );
   const retry = {
     ...verification,
     status: "failed",
@@ -534,6 +634,31 @@ it("reuses a failed dispatch identity but keeps an explicit additional dispatch 
   expect(afterSuccess.input.commandId).toBe("after-success");
 });
 
+it("reuses a verification command identity only for the same host and intent key", () => {
+  const retries = new Map<string, CommandId>();
+  const startKey = JSON.stringify(["start", EnvironmentId.make("env-a"), { workItemId: "task" }]);
+  const original = prepareVerificationCommandRetry(retries, startKey, CommandId.make("first"));
+  const retried = prepareVerificationCommandRetry(retries, startKey, CommandId.make("retry"));
+  expect(retried.commandId).toBe(original.commandId);
+  const otherHost = prepareVerificationCommandRetry(
+    retries,
+    JSON.stringify(["start", EnvironmentId.make("env-b"), { workItemId: "task" }]),
+    CommandId.make("other-host"),
+  );
+  expect(otherHost.commandId).toBe("other-host");
+  expect(
+    prepareVerificationCommandRetry(
+      retries,
+      JSON.stringify(["reverify", EnvironmentId.make("env-a"), { parentRunId: "run" }]),
+      CommandId.make("reverify"),
+    ).commandId,
+  ).toBe("reverify");
+  retries.delete(original.key);
+  expect(prepareVerificationCommandRetry(retries, startKey, CommandId.make("next")).commandId).toBe(
+    "next",
+  );
+});
+
 it("merges issue sources and local tasks without duplicating tracked issues", () => {
   const projectId = ProjectId.make("project");
   const local = { ...task(), executionCount: 1, activeExecutionCount: 1 };
@@ -640,6 +765,30 @@ it("merges issue sources and local tasks without duplicating tracked issues", ()
     },
   };
   expect(requirementGroup(awaitingRelease.status, awaitingRelease.deliverySummary)).toBe("release");
+  const pendingReview = {
+    ...tracked,
+    status: "in_review" as const,
+    hasVerificationEvidence: true,
+    deliverySummary: {
+      ...awaitingRelease.deliverySummary,
+      progress: "delivery_complete" as const,
+      synced: true,
+    },
+  };
+  const rejected = {
+    ...pendingReview,
+    status: "in_progress" as const,
+    hasVerificationEvidence: false,
+    deliveryAcceptanceRequired: true,
+  };
+  expect(workItemBlockedByVerification(rejected)).toBe(false);
+  expect(mergeRequirementEntries([], [rejected], new Map())[0]?.group).toBe("active");
+  const byIssue = new Map([[issue.url, pendingReview]]);
+  expect(mergeRequirementEntries([result], [pendingReview], byIssue)[0]?.group).toBe("active");
+  expect(mergeRequirementEntries([], [pendingReview], byIssue)[0]?.group).toBe("active");
+  expect(
+    mergeRequirementEntries([], [{ ...pendingReview, status: "done" }], byIssue)[0]?.group,
+  ).toBe("done");
   expect(
     mergeRequirementEntries([], [awaitingRelease], new Map(), { issueState: "closed" }).map(
       (entry) => entry.key,

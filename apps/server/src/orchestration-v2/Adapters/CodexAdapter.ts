@@ -35,6 +35,7 @@ import {
   getCodexTurnAccumulator,
   accumulateCodexTurnTokenUsage,
   completeCodexTurnTokenUsage,
+  readCodexTurnTokenUsage,
   recordCodexTurnOutputItemStarted,
   recordCodexTurnOutputItemCompleted,
   closeCodexTurnGenerationStep,
@@ -7062,6 +7063,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 status: "running",
                 startedAt: context.startedAt,
                 completedAt: null,
+                ...(context.input.meterTurnUsage && !context.subagent
+                  ? { turnTokenUsage: readCodexTurnTokenUsage(usageState, payload.turnId, false) }
+                  : {}),
                 tokenUsage: codexProviderTurnTokenUsage(
                   payload.tokenUsage,
                   DateTime.formatIso(now),
@@ -10368,9 +10372,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const goal = continuesRestartGoal ? goalsByNativeThread.get(threadId) : undefined;
               const activeGoal = goal?.status === "active" ? goal : undefined;
               if (activeGoal?.objective === restartObjective) {
-                if (offered || turnInput.onPromptOffer === undefined) break;
+                if (offered) break;
+                const offer =
+                  continuation === undefined
+                    ? turnInput.onPromptOffer
+                    : turnInput.onRetryOffer?.(turnInput.providerTurnOrdinal);
+                if (offer === undefined) break;
                 offered = true;
-                yield* turnInput.onPromptOffer;
+                yield* offer;
                 continue;
               }
               restartObjective = activeGoal?.objective;
@@ -11260,6 +11269,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           resumeTurn: (input) => runtime.startTurn(ProviderAdapter.resumeTurnInput(input)),
           supportsRestartSteerReceipts: () => supportsRestartSteerReceipts,
           reportsSteerAcceptance: true,
+          offersPromptBeforeSend: true,
           startTurn: (turnInput) => {
             const continuation =
               turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true;

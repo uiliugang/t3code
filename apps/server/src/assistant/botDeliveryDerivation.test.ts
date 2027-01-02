@@ -109,7 +109,7 @@ describe("deriveDeliveryAttention", () => {
     expect(github).toBeNull();
   });
 
-  it("hides MCM and skip actions once a task is manually completed", () => {
+  it("keeps MCM and skip actions for an accepted task with a pending release", () => {
     const base = delivery({
       issue: { provider: "meituan", id: "123", url: "https://mep.example/123", repository: "123" },
       scope: {
@@ -130,6 +130,9 @@ describe("deriveDeliveryAttention", () => {
     expect(attention?.reason).toBe("awaiting_plan");
     expect(attention?.canCreateMcm).toBe(false);
     expect(attention?.canSkipRelease).toBe(false);
+    const accepted = deriveDeliveryAttention({ ...item, acceptedAt: item.updatedAt });
+    expect(accepted?.canCreateMcm).toBe(true);
+    expect(accepted?.canSkipRelease).toBe(true);
   });
 
   it("points to an active MCM session and hides a skipped release", () => {

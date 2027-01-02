@@ -115,17 +115,17 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
         ...(stdin === undefined ? {} : { stdin }),
         maxOutputBytes: 1024 * 1024,
       });
-    const sparse = yield* inspect([
-      "config",
-      "--type=bool",
-      "--default=false",
-      "core.sparseCheckout",
-    ]);
-    // Sparse checkouts flag every file outside the cone; Git 2.37+ unflags those it finds on disk.
-    const hiddenTag = sparse.stdout.trim() === "true" ? /^[a-z]$/ : /^(?:S|[a-z])$/;
-    const flagged: Array<{ readonly mode: string; readonly id: string; readonly file: string }> =
-      [];
-    let overflow: string | null = null;
+    const overflowReason = "hidden tracked files exceed the inspection limit";
+    const assumeUnchanged: Array<{
+      readonly mode: string;
+      readonly id: string;
+      readonly file: string;
+    }> = [];
+    const allFlagged: typeof assumeUnchanged = [];
+    let skipWorktreeCount = 0;
+    let gitlinkOverflow: string | null = null;
+    let assumeUnchangedOverflow: string | null = null;
+    let allFlaggedOverflow: string | null = null;
     yield* git.execute({
       operation: "StorageCleanup.hiddenTrackedChanges",
       cwd,
@@ -144,18 +144,39 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
             if (match === null) return;
             if (match[2] === "160000") {
               if (!gitlinks) return;
-              overflow ??= appendGitlink(cwd, gitlinks, match[4]!);
+              gitlinkOverflow ??= appendGitlink(cwd, gitlinks, match[4]!);
               return;
             }
-            if (!hiddenTag.test(match[1]!)) return;
-            if (flagged.length < 10_000)
-              flagged.push({ mode: match[2]!, id: match[3]!, file: match[4]! });
-            else overflow = "hidden tracked files exceed the inspection limit";
+            const tag = match[1]!;
+            if (tag === "S") {
+              skipWorktreeCount++;
+              if (allFlagged.length < 10_000)
+                allFlagged.push({ mode: match[2]!, id: match[3]!, file: match[4]! });
+              else allFlaggedOverflow = overflowReason;
+              return;
+            }
+            if (!/^[a-z]$/.test(tag)) return;
+            const entry = { mode: match[2]!, id: match[3]!, file: match[4]! };
+            if (assumeUnchanged.length < 10_000) assumeUnchanged.push(entry);
+            else assumeUnchangedOverflow = overflowReason;
+            if (allFlagged.length < 10_000) allFlagged.push(entry);
+            else allFlaggedOverflow = overflowReason;
           });
         },
       },
     });
+    // Sparse checkouts flag every file outside the cone; Git 2.37+ unflags those it finds on disk.
+    const sparseMode =
+      skipWorktreeCount === 0 ||
+      (yield* inspect([
+        "config",
+        "--type=bool",
+        "--default=false",
+        "core.sparseCheckout",
+      ])).stdout.trim() === "true";
+    const overflow = (sparseMode ? assumeUnchangedOverflow : allFlaggedOverflow) ?? gitlinkOverflow;
     if (overflow !== null) return overflow;
+    const flagged = sparseMode ? assumeUnchanged : allFlagged;
     const reason = (file: string) => `has uncommitted changes hidden from git status (${file})`;
     // Quoted names (control characters, quotes, backslashes) and names that are not valid UTF-8
     // decode to text that is not the path on disk.

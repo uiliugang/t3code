@@ -1,3 +1,6 @@
+import type { DiffTextSelection } from "./diffTextSelection";
+import { Button } from "../ui/button";
+import { UndoChange } from "./SelectiveUndo";
 import type {
   AnnotationSide,
   CodeViewDiffItem,
@@ -38,6 +41,7 @@ interface DiffCommentAnnotationEntry {
 interface DiffCommentAnnotationGroup {
   entries: DiffCommentAnnotationEntry[];
   imagePath?: string;
+  undo?: { path: string; ranges: Array<{ start: number; count: number }> };
 }
 
 type DiffCommentLineAnnotation = DiffLineAnnotation<DiffCommentAnnotationGroup>;
@@ -90,6 +94,8 @@ function appendAnnotationEntry(
 }
 
 interface AnnotatableCodeViewProps {
+  onTrace?: ((file: FileDiffMetadata, range: SelectedLineRange) => void) | undefined;
+  undoHunks?: boolean;
   environmentId?: EnvironmentId | undefined;
   projectId?: ProjectId | null | undefined;
   codeViewKey: string;
@@ -117,11 +123,26 @@ interface AnnotatableCodeViewProps {
   renderImagePreview?: (path: string) => ReactNode;
 }
 
+function hunkChanges(hunk: FileDiffMetadata["hunks"][number]) {
+  let start = hunk.additionStart - (hunk.additionCount ? 1 : 0);
+  const ranges = [];
+  for (const segment of hunk.hunkContent) {
+    if (segment.type === "context") start += segment.lines;
+    else {
+      ranges.push({ start, count: segment.additions });
+      start += segment.additions;
+    }
+  }
+  return ranges;
+}
+
 interface DiffSelectionContext {
   item: CodeViewItem<DiffCommentAnnotationGroup>;
 }
 
 export function AnnotatableCodeView({
+  onTrace,
+  undoHunks,
   environmentId,
   projectId,
   codeViewKey,
@@ -148,6 +169,8 @@ export function AnnotatableCodeView({
   const reviewComments = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.reviewComments ?? EMPTY_REVIEW_COMMENTS,
   );
+  const [textRange, setTextRange] =
+    useState<ReturnType<DiffTextSelection<DiffCommentAnnotationGroup>["selectedLines"]>>(null);
   const [selectedLines, setSelectedLines] = useState<{
     id: string;
     range: SelectedLineRange;
@@ -240,7 +263,19 @@ export function AnnotatableCodeView({
           });
         }, []);
       const imagePath = imagePreviewPath?.(fileDiff) ?? null;
-      const annotations = [
+      const annotations: DiffCommentLineAnnotation[] = [
+        ...(undoHunks
+          ? fileDiff.hunks.map((hunk): DiffCommentLineAnnotation => ({
+              side: hunk.additionCount ? "additions" : "deletions",
+              lineNumber: hunk.additionCount
+                ? hunk.additionStart + hunk.additionCount - 1
+                : hunk.deletionStart + hunk.deletionCount - 1,
+              metadata: {
+                entries: [],
+                undo: { path: filePath, ranges: hunkChanges(hunk) },
+              },
+            }))
+          : []),
         ...persisted,
         ...(draftEntry && draft?.fileKey === fileKey ? [draftEntry] : []),
         ...(imagePath === null
@@ -254,7 +289,7 @@ export function AnnotatableCodeView({
         annotations,
         collapsed,
         version: fnv1a32(
-          `${fileVersion}:${collapsed ? "1" : "0"}:${imagePath ?? ""}:${annotations
+          `${fileVersion}:${undoHunks ? "undo" : ""}:${collapsed ? "1" : "0"}:${imagePath ?? ""}:${annotations
             .flatMap((annotation) =>
               annotation.metadata.entries.map(
                 (entry) => `${entry.id}:${entry.rangeLabel}:${entry.text}`,
@@ -311,76 +346,106 @@ export function AnnotatableCodeView({
     });
   };
 
+  const selectedSource =
+    textRange ??
+    (selectedFileDiff && selectedLines
+      ? { diff: selectedFileDiff, range: selectedLines.range }
+      : null);
   return (
-    <StyledDiffCodeView<DiffCommentAnnotationGroup>
-      key={codeViewKey}
-      {...(viewerRef ? { viewerRef } : {})}
-      {...(onScroll ? { onScroll } : {})}
-      {...(className ? { className } : {})}
-      {...(unsafeCSSExtra ? { unsafeCSSExtra } : {})}
-      {...(renderHeaderMetadata
-        ? {
-            renderHeaderMetadata: (item: CodeViewItem<DiffCommentAnnotationGroup>) =>
-              item.type === "diff" ? renderHeaderMetadata(item.fileDiff) : null,
-          }
-        : {})}
-      {...(renderCodeViewFooter ? { renderCodeViewFooter } : {})}
-      items={items}
-      selectedLines={selectedLines}
-      onSelectedLinesChange={setSelectedLines}
-      options={{
-        ...options,
-        enableGutterUtility: draft === null,
-        enableLineSelection: draft === null,
-        onGutterUtilityClick: beginComment,
-      }}
-      renderHeaderFilenameSuffix={(item) =>
-        item.type === "diff" ? renderHeaderFilenameSuffix(item.fileDiff) : null
-      }
-      renderAnnotation={(...[annotation]) => {
-        if (annotation.metadata.imagePath !== undefined) {
-          return renderImagePreview?.(annotation.metadata.imagePath) ?? null;
-        }
-        const hasDraft = annotation.metadata.entries.some((entry) => entry.kind === "draft");
-        return (
-          <div
-            className={hasDraft ? "py-1" : "divide-y divide-border/30 border-y border-border/30"}
-          >
-            {annotation.metadata.entries.map((entry) => (
-              <DiffCommentAnnotation
-                key={entry.id}
-                environmentId={environmentId}
-                projectId={projectId}
-                ownerKey={JSON.stringify([
-                  environmentId,
-                  composerDraftTarget,
-                  codeViewKey,
-                  entry.id,
-                ])}
-                kind={entry.kind}
-                rangeLabel={entry.rangeLabel}
-                text={entry.kind === "draft" ? draftText : entry.text}
-                onTextChange={setDraftText}
-                onCancel={() => removeEntry(entry.id)}
-                onComment={(text) => submitEntry(entry.id, text)}
-                onDelete={() => removeEntry(entry.id)}
-                {...(entry.kind === "draft"
-                  ? {
-                      secondaryAction: {
-                        label: gt({
-                          context: "verb, quotes selected code into the prompt",
-                        })`Quote`,
-                        icon: <QuoteIcon className="size-3" aria-hidden="true" />,
-                        allowEmpty: true,
-                        onAction: (text: string) => submitEntry(entry.id, text),
-                      },
-                    }
-                  : {})}
-              />
-            ))}
+    <>
+      {selectedSource && onTrace ? (
+        selectedSource === "mixed" ? (
+          <p className="p-1 text-xs">{gt`Select consecutive lines on one side of one file.`}</p>
+        ) : (
+          <div className="sticky top-0 z-10 flex justify-end border-b bg-background p-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => onTrace(selectedSource.diff, selectedSource.range)}
+            >{gt`View change source`}</Button>
           </div>
-        );
-      }}
-    />
+        )
+      ) : null}
+      <StyledDiffCodeView<DiffCommentAnnotationGroup>
+        key={codeViewKey}
+        onTextRange={onTrace ? setTextRange : undefined}
+        {...(viewerRef ? { viewerRef } : {})}
+        {...(onScroll ? { onScroll } : {})}
+        {...(className ? { className } : {})}
+        {...(unsafeCSSExtra ? { unsafeCSSExtra } : {})}
+        {...(renderHeaderMetadata
+          ? {
+              renderHeaderMetadata: (item: CodeViewItem<DiffCommentAnnotationGroup>) =>
+                item.type === "diff" ? renderHeaderMetadata(item.fileDiff) : null,
+            }
+          : {})}
+        {...(renderCodeViewFooter ? { renderCodeViewFooter } : {})}
+        items={items}
+        selectedLines={selectedLines}
+        onSelectedLinesChange={setSelectedLines}
+        options={{
+          ...options,
+          enableGutterUtility: draft === null,
+          enableLineSelection: draft === null,
+          onGutterUtilityClick: beginComment,
+        }}
+        renderHeaderFilenameSuffix={(item) =>
+          item.type === "diff" ? renderHeaderFilenameSuffix(item.fileDiff) : null
+        }
+        renderAnnotation={(...[annotation]) => {
+          if (annotation.metadata.undo) {
+            const { path, ranges } = annotation.metadata.undo;
+            return (
+              <div className="flex justify-end border-b px-2 py-1">
+                <UndoChange path={path} hunk={ranges} />
+              </div>
+            );
+          }
+          if (annotation.metadata.imagePath !== undefined) {
+            return renderImagePreview?.(annotation.metadata.imagePath) ?? null;
+          }
+          const hasDraft = annotation.metadata.entries.some((entry) => entry.kind === "draft");
+          return (
+            <div
+              className={hasDraft ? "py-1" : "divide-y divide-border/30 border-y border-border/30"}
+            >
+              {annotation.metadata.entries.map((entry) => (
+                <DiffCommentAnnotation
+                  key={entry.id}
+                  environmentId={environmentId}
+                  projectId={projectId}
+                  ownerKey={JSON.stringify([
+                    environmentId,
+                    composerDraftTarget,
+                    codeViewKey,
+                    entry.id,
+                  ])}
+                  kind={entry.kind}
+                  rangeLabel={entry.rangeLabel}
+                  text={entry.kind === "draft" ? draftText : entry.text}
+                  onTextChange={setDraftText}
+                  onCancel={() => removeEntry(entry.id)}
+                  onComment={(text) => submitEntry(entry.id, text)}
+                  onDelete={() => removeEntry(entry.id)}
+                  {...(entry.kind === "draft"
+                    ? {
+                        secondaryAction: {
+                          label: gt({
+                            context: "verb, quotes selected code into the prompt",
+                          })`Quote`,
+                          icon: <QuoteIcon className="size-3" aria-hidden="true" />,
+                          allowEmpty: true,
+                          onAction: (text: string) => submitEntry(entry.id, text),
+                        },
+                      }
+                    : {})}
+                />
+              ))}
+            </div>
+          );
+        }}
+      />
+    </>
   );
 }

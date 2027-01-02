@@ -1,4 +1,10 @@
 import {
+  AppliedPreset,
+  restorePresetText,
+  restorePresetSettings,
+  trackPresetSkills,
+} from "@t3tools/client-runtime/development-presets";
+import {
   type AttachmentAddition,
   insertInAddedOrder,
 } from "@t3tools/client-runtime/state/attachments";
@@ -11,6 +17,7 @@ import { getMessages, msg } from "gt-react-native";
 
 import {
   EnvironmentId as EnvironmentIdSchema,
+  isRuntimeModeAbove,
   ModelSelection as ModelSelectionSchema,
   ComposerContextId,
   ComposerContextRecord,
@@ -29,6 +36,7 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ScopedProjectRef,
   type ScopedThreadRef,
   type TagId,
   type ThreadId,
@@ -552,6 +560,7 @@ export class ComposerDraftPersistenceError extends Schema.TaggedError<
 const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError);
 
 export interface ComposerDraft {
+  readonly preset?: typeof MobileDraftPreset.Type;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -631,6 +640,8 @@ export interface ComposerDraftWorkspaceSelection {
    * server's default applies.
    */
   readonly repositories?: ReadonlyArray<string>;
+  /** Per-root base refs restored with a failed multi-repository task's selection. */
+  readonly baseRefByRootId?: Readonly<Record<string, string>>;
 }
 
 export type ComposerDraftSettingsUpdate = Pick<
@@ -653,6 +664,7 @@ const ComposerDraftWorkspaceSelectionSchema = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
   followsCurrentCheckout: Schema.optional(Schema.Boolean),
   repositories: Schema.optional(Schema.Array(Schema.String)),
+  baseRefByRootId: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
 const ComposerDraftProjectSchema = Schema.Struct({
@@ -667,7 +679,20 @@ const PersistedComposerContextSchema = Schema.Struct({
   records: ForwardCompatibleArray(ComposerContextRecord),
 });
 
+const MobileDraftPreset = Schema.Struct({
+  ...AppliedPreset.fields,
+  previous: Schema.Struct({
+    modelSelection: Schema.optional(ModelSelectionSchema),
+    runtimeMode: Schema.optional(RuntimeModeSchema),
+    interactionMode: Schema.optional(ProviderInteractionModeSchema),
+    workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
+    project: Schema.optional(ComposerDraftProjectSchema),
+    botSupervision: Schema.optional(Schema.Boolean),
+    initialScratchTagIds: Schema.optional(Schema.Array(TagIdSchema)),
+  }),
+});
 const ComposerDraftSchema = Schema.Struct({
+  preset: Schema.optional(MobileDraftPreset),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -925,6 +950,11 @@ function withComposerDraft(
     const next = { ...current };
     delete next[draftKey];
     return next;
+  }
+  const previous = current[draftKey];
+  if (draft.preset && draft.preset === previous?.preset && draft.text !== previous.text) {
+    const preset = trackPresetSkills(draft.preset, draft.text);
+    if (preset !== draft.preset) return { ...current, [draftKey]: { ...draft, preset } };
   }
   return { ...current, [draftKey]: draft };
 }
@@ -1702,8 +1732,15 @@ export function setComposerDraftText(draftKey: string, value: string): void {
   scheduleUnusedComposerAttachmentCleanup(removed);
 }
 
-export function insertComposerCitation(draftKey: string, citation: AssistantCitation): boolean {
-  const target = captureComposerDraftInsertion(draftKey);
+export function insertComposerCitation(
+  draftKey: string,
+  citation: AssistantCitation,
+  append = false,
+): boolean {
+  const insertion = captureComposerDraftInsertion(draftKey);
+  const target = append
+    ? { text: insertion.text, start: insertion.text.length, end: insertion.text.length }
+    : insertion;
   const prefix = target.start > 0 && !/\s/.test(target.text[target.start - 1]!) ? " " : "";
   const value = `${prefix}${serializeAssistantCitation(citation)} `;
   const text = target.text.slice(0, target.start) + value + target.text.slice(target.end);
@@ -1952,6 +1989,69 @@ export function setComposerDraftAttachmentUpload(
   return previous !== undefined;
 }
 
+export function applyMobilePresetDraft(key: string, source: ComposerDraft, next: ComposerDraft) {
+  updateComposerDrafts((current) =>
+    current[key] === source ? withComposerDraft(current, key, next) : current,
+  );
+}
+
+export function restoreMobilePresetDrafts(canAccessProject: (ref: ScopedProjectRef) => boolean) {
+  updateComposerDrafts((current) => {
+    let next = current;
+    for (const [key, draft] of Object.entries(current)) {
+      if (!draft.preset) continue;
+      const { preset, ...rest } = draft;
+      const before = preset.previous;
+      const { runtimeMode, interactionMode, restoreWorkspace, restoreModel } =
+        restorePresetSettings(preset, before, {
+          modelSelection: draft.modelSelection,
+          runtimeMode: draft.runtimeMode,
+          interactionMode: draft.interactionMode,
+          workspace: draft.workspaceSelection,
+        });
+      const canRestore =
+        draft.project?.environmentId === preset.environmentId &&
+        draft.project.projectId === preset.projectId &&
+        (before.project?.environmentId === draft.project.environmentId ||
+          (before.project !== undefined &&
+            canAccessProject({
+              environmentId: before.project.environmentId,
+              projectId: before.project.projectId,
+            }) &&
+            !isRuntimeModeAbove(runtimeMode, before.runtimeMode ?? "approval-required") &&
+            !draft.workspaceSelection?.worktreePath &&
+            !draft.workspaceSelection?.pullRequestReference &&
+            !draft.workspaceSelection?.repositories &&
+            !draft.attachments.length &&
+            !draft.context?.records.length &&
+            !pastedSecretReferenceFiles(draft.text).length));
+      next = withComposerDraft(next, key, {
+        ...rest,
+        ...(canRestore ? { project: before.project } : {}),
+        ...(canRestore && restoreModel ? { modelSelection: before.modelSelection } : {}),
+        ...(canRestore &&
+        restoreWorkspace &&
+        !draft.workspaceSelection?.repositories &&
+        !draft.workspaceSelection?.pullRequestReference
+          ? { workspaceSelection: before.workspaceSelection }
+          : {}),
+        text: restorePresetText(draft.text, preset),
+        ...(canRestore && draft.botSupervision === undefined && before.botSupervision !== undefined
+          ? { botSupervision: before.botSupervision }
+          : {}),
+        ...(canRestore &&
+        draft.initialScratchTagIds === undefined &&
+        before.initialScratchTagIds !== undefined &&
+        before.initialScratchTagIds.length > 0
+          ? { initialScratchTagIds: [...before.initialScratchTagIds] }
+          : {}),
+        runtimeMode,
+        interactionMode,
+      });
+    }
+    return next;
+  });
+}
 export function updateComposerDraftSettings(
   draftKey: string,
   settings: Partial<ComposerDraftSettingsUpdate>,
@@ -2075,6 +2175,7 @@ export function clearComposerDraftContentState(
     return current;
   }
   const {
+    preset: _preset,
     importedShareIds: _importedShareIds,
     context: _context,
     modelSelection,
@@ -2238,6 +2339,7 @@ export async function mergeComposerDraftContent(
 
 export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): boolean {
   return (
+    a.preset === b.preset &&
     a.text === b.text &&
     a.attachments === b.attachments &&
     a.context === b.context &&
@@ -2474,7 +2576,10 @@ export function retargetNewTaskDraft(
     const base = options?.keepWorktreeBase ? newWorktreeBase(workspaceSelection) : null;
     const keptWorkspaceSelection =
       options?.keepPullRequestWorkspace && workspaceSelection?.pullRequestReference !== undefined
-        ? { ...workspaceSelection, worktreePath: null }
+        ? (({ baseRefByRootId: _baseRefByRootId, ...rest }) => ({
+            ...rest,
+            worktreePath: null,
+          }))(workspaceSelection)
         : base !== null
           ? // Tracked repositories are paths on the old machine, so only the base goes along.
             {

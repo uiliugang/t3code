@@ -118,12 +118,14 @@ const makeHarness = Effect.gen(function* () {
   return {
     fs,
     path,
+    repo,
     wtA: realWtA,
     wtB: realWtB,
     recorded,
     runGit,
     insertThread,
     scanOnce,
+    parallelEditsLayer,
   };
 });
 
@@ -157,9 +159,16 @@ it.live(
       const peerReads = recorded.filter(
         (call) => call.cwd === wtB && call.args.includes("--literal-pathspecs"),
       );
+      const localReads = recorded.filter(
+        (call) => call.cwd === wtA && call.args.includes("--literal-pathspecs"),
+      );
       assert.lengthOf(
-        peerReads.filter((call) => call.args.includes("rev-parse")),
-        1,
+        [...localReads, ...peerReads].filter((call) => call.args.includes("rev-parse")),
+        0,
+      );
+      assert.lengthOf(
+        peerReads.filter((call) => call.args.includes("config")),
+        0,
       );
       assert.lengthOf(
         peerReads.filter((call) => call.args.includes("diff") || call.args.includes("ls-files")),
@@ -192,7 +201,7 @@ it.live(
 );
 
 it.live(
-  "reuses tree-to-tree diffs for clean peers, scopes peer ls-files, and detects rename-chain and untracked overlaps",
+  "scopes peer tracked diffs and ls-files, skips full peer scans for untouched or modified-only paths, and detects rename-chain and untracked overlaps",
   () =>
     Effect.gen(function* () {
       const { fs, path, wtA, wtB, recorded, runGit, insertThread, scanOnce } = yield* makeHarness;
@@ -204,10 +213,12 @@ it.live(
       yield* fs.writeFileString(path.join(wtA, "c.txt"), "line1\nlocal-edit\nline3\nline4\n");
       yield* fs.writeFileString(path.join(wtA, "shared.txt"), "local-untracked\n");
 
-      // Worktree B commits an overlapping edit to a.txt (clean tracked wt) plus untracked shared.txt.
+      // Worktree B commits an overlapping edit to a.txt, has an unrelated dirty change to
+      // other.txt, and adds untracked shared.txt.
       yield* fs.writeFileString(path.join(wtB, "a.txt"), "line1\npeer-edit\nline3\nline4\n");
       yield* runGit(wtB, ["add", "a.txt"]);
       yield* runGit(wtB, ["commit", "-m", "peer edit a"]);
+      yield* fs.writeFileString(path.join(wtB, "other.txt"), "unrelated-dirty-edit\n");
       yield* fs.writeFileString(path.join(wtB, "shared.txt"), "peer-untracked\n");
 
       yield* insertThread("thread-a", "Thread A", "branch-a", wtA);
@@ -238,20 +249,15 @@ it.live(
       assert.include(peerLsFiles[0]!.args, "a.txt");
       assert.include(peerLsFiles[0]!.args, "shared.txt");
 
+      // Peer tracked diff only touches modified-only a.txt so the scoped --no-renames probe
+      // resolves it in one call without running an unscoped working-tree or tree-to-tree diff.
       const peerNameStatusDiffs = peerReads.filter(
         (call) => call.args.includes("diff") && call.args.includes("--name-status"),
       );
-      const peerHeadSha = (yield* runGit(wtB, ["rev-parse", "HEAD"])).stdout.trim();
-      assert.isTrue(
-        peerNameStatusDiffs.some((call) => {
-          const dashDash = call.args.indexOf("--");
-          return (
-            dashDash >= 2 &&
-            call.args[dashDash - 1] === peerHeadSha &&
-            call.args[dashDash - 2] !== "-z"
-          );
-        }),
-      );
+      assert.lengthOf(peerNameStatusDiffs, 1);
+      assert.include(peerNameStatusDiffs[0]!.args, "--no-renames");
+      assert.include(peerNameStatusDiffs[0]!.args, "a.txt");
+      assert.include(peerNameStatusDiffs[0]!.args, "shared.txt");
 
       const localNameStatusDiffs = recorded.filter(
         (call) =>
@@ -269,5 +275,155 @@ it.live(
           assert.isAbove(call.args.length, dashDash + 1);
         }
       }
+    }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+);
+
+it.live(
+  "falls back to full rename detection when a peer renames a locally edited file or renames into a locally added path",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, wtA, wtB, recorded, runGit, insertThread, scanOnce } = yield* makeHarness;
+
+      // Worktree A edits a.txt and adds new.txt.
+      yield* fs.writeFileString(path.join(wtA, "a.txt"), "line1\nlocal-edit\nline3\nline4\n");
+      yield* fs.writeFileString(path.join(wtA, "new.txt"), "brand new local file\n");
+
+      // Worktree B commits a rename a.txt -> peer-a.txt with an overlapping edit, and renames
+      // other.txt -> new.txt (clean tracked wt so fallback reuses tree-to-tree diff).
+      yield* runGit(wtB, ["mv", "a.txt", "peer-a.txt"]);
+      yield* fs.writeFileString(path.join(wtB, "peer-a.txt"), "line1\npeer-edit\nline3\nline4\n");
+      yield* runGit(wtB, ["mv", "other.txt", "new.txt"]);
+      yield* runGit(wtB, ["add", "-A"]);
+      yield* runGit(wtB, ["commit", "-m", "peer renames"]);
+
+      yield* insertThread("thread-a", "Thread A", "branch-a", wtA);
+      yield* insertThread("thread-b", "Thread B", "branch-b", wtB);
+
+      recorded.length = 0;
+      const snap = yield* scanOnce(ThreadId.make("thread-a"));
+
+      assert.isFalse(snap.limited);
+      const renamedOverlap = snap.edits.find((edit) => edit.original === "a.txt");
+      assert.isDefined(renamedOverlap);
+      assert.equal(renamedOverlap?.peerPath, "peer-a.txt");
+      assert.isNotNull(renamedOverlap?.overlap);
+      // Peer renamed other.txt -> new.txt, so new.txt is not a shared addition at original "new.txt".
+      assert.isUndefined(snap.edits.find((edit) => edit.original === "new.txt"));
+
+      const peerNameStatusDiffs = recorded.filter(
+        (call) =>
+          call.cwd === wtB &&
+          call.args.includes("--literal-pathspecs") &&
+          call.args.includes("diff") &&
+          call.args.includes("--name-status"),
+      );
+      const peerHeadSha = (yield* runGit(wtB, ["rev-parse", "HEAD"])).stdout.trim();
+      assert.isTrue(
+        peerNameStatusDiffs.some((call) => {
+          const dashDash = call.args.indexOf("--");
+          return (
+            dashDash >= 2 &&
+            call.args[dashDash - 1] === peerHeadSha &&
+            call.args[dashDash - 2] !== "-z"
+          );
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+);
+
+it.live(
+  "skips ancestor probes when worktree start commits differ and uses shared start commits when they match",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, wtA, wtB, recorded, runGit, insertThread, scanOnce } = yield* makeHarness;
+      const baseSha = (yield* runGit(wtA, ["rev-parse", "HEAD"])).stdout.trim();
+
+      yield* fs.writeFileString(path.join(wtA, "a.txt"), "line1\nlocal-a\nline3\nline4\n");
+      yield* runGit(wtA, ["add", "a.txt"]);
+      yield* runGit(wtA, ["commit", "-m", "commit a"]);
+      const headA = (yield* runGit(wtA, ["rev-parse", "HEAD"])).stdout.trim();
+
+      yield* fs.writeFileString(path.join(wtB, "a.txt"), "line1\npeer-b\nline3\nline4\n");
+      yield* runGit(wtB, ["add", "a.txt"]);
+      yield* runGit(wtB, ["commit", "-m", "commit b"]);
+
+      yield* runGit(wtA, ["config", "--local", "branch.branch-a.t3-worktree-start-sha", headA]);
+      yield* runGit(wtB, ["config", "--local", "branch.branch-b.t3-worktree-start-sha", baseSha]);
+      yield* insertThread("thread-a", "Thread A", "branch-a", wtA);
+      yield* insertThread("thread-b", "Thread B", "branch-b", wtB);
+
+      recorded.length = 0;
+      const mismatched = yield* scanOnce(ThreadId.make("thread-a"));
+      assert.isFalse(mismatched.limited);
+      assert.equal(mismatched.edits[0]?.base, baseSha);
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--is-ancestor")),
+        0,
+      );
+
+      yield* runGit(wtA, ["config", "--local", "branch.branch-a.t3-worktree-start-sha", baseSha]);
+      recorded.length = 0;
+      const matched = yield* scanOnce(ThreadId.make("thread-a"));
+      assert.isFalse(matched.limited);
+      assert.equal(matched.edits[0]?.base, baseSha);
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--is-ancestor")),
+        2,
+      );
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--all")),
+        0,
+      );
+    }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+);
+
+it.live(
+  "caches non-repository peer directories across scans and invalidates immediately once .git appears",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, repo, wtA, recorded, runGit, insertThread, parallelEditsLayer } =
+        yield* makeHarness;
+      const scratchDir = yield* fs.makeTempDirectoryScoped({ prefix: "parallel-edits-scratch-" });
+      const realScratchDir = yield* fs.realPath(scratchDir);
+      yield* insertThread("thread-a", "Thread A", "branch-a", wtA);
+      yield* insertThread("thread-scratch", "Scratch", "main", realScratchDir);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ParallelEdits.ParallelEdits;
+        const watchOnce = () =>
+          service
+            .watch({ threadId: ThreadId.make("thread-a") }, session)
+            .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+
+        recorded.length = 0;
+        const first = yield* watchOnce();
+        assert.deepEqual(first.edits, []);
+        assert.isAbove(recorded.filter((call) => call.cwd === realScratchDir).length, 0);
+
+        recorded.length = 0;
+        const second = yield* watchOnce();
+        assert.deepEqual(second.edits, []);
+        assert.lengthOf(
+          recorded.filter((call) => call.cwd === realScratchDir),
+          0,
+        );
+
+        // Replacing the scratch directory with a real linked worktree creates `.git`, which must
+        // invalidate the negative cache on the next scan without waiting for TTL expiry.
+        yield* fs.remove(realScratchDir, { recursive: true });
+        yield* runGit(repo, ["worktree", "add", "-b", "branch-c", realScratchDir, "HEAD"]);
+        yield* fs.writeFileString(path.join(wtA, "a.txt"), "line1\nlocal-edit\nline3\nline4\n");
+        yield* fs.writeFileString(
+          path.join(realScratchDir, "a.txt"),
+          "line1\nscratch-edit\nline3\nline4\n",
+        );
+
+        const third = yield* watchOnce();
+        assert.isFalse(third.limited);
+        const overlap = third.edits.find((edit) => edit.peer === ThreadId.make("thread-scratch"));
+        assert.isDefined(overlap);
+        assert.equal(overlap?.original, "a.txt");
+        assert.isNotNull(overlap?.overlap);
+      }).pipe(Effect.provide(parallelEditsLayer));
     }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
 );

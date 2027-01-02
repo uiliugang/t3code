@@ -30,6 +30,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  TagId,
   RunId,
   ThreadId,
   type OrchestrationV2ThreadShell,
@@ -1040,6 +1041,194 @@ describe("composerDraftStore project draft thread mapping", () => {
 
   beforeEach(() => {
     resetComposerDraftStore();
+  });
+
+  it("preserves manual draft edits and removes only preset skills on disable", async () => {
+    const { useComposerDraftStore: presetDraftStore } = await import("./composerDraftStore");
+    const { applyDraftPreset, restoreDraftPresets } =
+      await import("./components/chat/developmentPresetDraft");
+    const { removeLocalStorageItem, setLocalStorageItem } = await import("./hooks/useLocalStorage");
+    const Schema = await import("effect/Schema");
+    const key = "t3code:development-presets-enabled";
+    setLocalStorageItem(key, true, Schema.Boolean);
+    onTestFinished(() => removeLocalStorageItem(key));
+    const store = presetDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, {
+      threadId,
+      envMode: "local",
+      interactionMode: "plan",
+    });
+    store.setPrompt(draftId, "keep $K3");
+    const selection = modelSelection(CODEX_DRIVER, "M", { reasoningEffort: "high" });
+    const original = modelSelection(CLAUDE_AGENT_DRIVER, "N");
+    applyDraftPreset(
+      draftId,
+      "owner",
+      projectRef,
+      {
+        id: "review",
+        name: "Review",
+        project: null,
+        environmentId: TEST_ENVIRONMENT_ID,
+        instanceId: selection.instanceId,
+        model: "M",
+        effort: "high",
+        workspace: "worktree",
+        branch: "release",
+        startFromOrigin: false,
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+        skills: ["K1", "K2", "K3"],
+        prompt: "",
+      },
+      selection,
+      original,
+      "approval-required",
+      "session",
+    );
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("keep $K3\n$K1 $K2");
+    store.setPrompt(draftId, "keep $K3\n$K1");
+    store.setPrompt(draftId, "keep $K3\n$K1 edited $K2");
+    store.setDraftThreadContext(draftId, { branch: "main" });
+    store.setRuntimeMode(draftId, "auto-accept-edits");
+    store.setInteractionMode(draftId, "default");
+    restoreDraftPresets();
+    expect(store.getComposerDraft(draftId)).toMatchObject({
+      prompt: "keep $K3 edited $K2",
+      activeProvider: original.instanceId,
+      runtimeMode: "auto-accept-edits",
+      interactionMode: "default",
+    });
+    expect(store.getDraftSession(draftId)).toMatchObject({ branch: "main", envMode: "worktree" });
+    expect(store.getDraftSession(draftId)?.preset).toBeUndefined();
+  });
+
+  it("keeps multi-repository preset branches and restores environment-scoped draft settings on disable", async () => {
+    const { useComposerDraftStore: presetDraftStore } = await import("./composerDraftStore");
+    const { applyDraftPreset, restoreDraftPresets } =
+      await import("./components/chat/developmentPresetDraft");
+    const { removeLocalStorageItem, setLocalStorageItem } = await import("./hooks/useLocalStorage");
+    const Schema = await import("effect/Schema");
+    const key = "t3code:development-presets-enabled";
+    setLocalStorageItem(key, true, Schema.Boolean);
+    onTestFinished(() => removeLocalStorageItem(key));
+    const store = presetDraftStore.getState();
+    const presetDraftId = DraftId.make("draft-multi-preset");
+    store.setProjectDraftThreadId(projectRef, presetDraftId, {
+      threadId,
+      envMode: "worktree",
+      branch: "release",
+      interactionMode: "plan",
+    });
+    store.setPrompt(presetDraftId, "keep");
+    store.setDraftThreadContext(presetDraftId, {
+      selectedProjectIds: [projectId, otherProjectId],
+      groupTitle: "P + Q",
+      worktreeRepositories: ["/work/api"],
+      botSupervision: true,
+    });
+    const selection = modelSelection(CODEX_DRIVER, "M", { reasoningEffort: "high" });
+    const original = modelSelection(CLAUDE_AGENT_DRIVER, "N");
+    applyDraftPreset(
+      presetDraftId,
+      "owner",
+      otherProjectRef,
+      {
+        id: "review",
+        name: "Review",
+        project: null,
+        environmentId: TEST_ENVIRONMENT_ID,
+        instanceId: selection.instanceId,
+        model: "M",
+        effort: "high",
+        workspace: "worktree",
+        branch: "release",
+        branchesByRoot: {
+          "/work/api": "release",
+          "/work/web": "main",
+        },
+        startFromOrigin: false,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        skills: ["K1"],
+        prompt: "check",
+      },
+      selection,
+      original,
+      "approval-required",
+      "session",
+      [projectId, otherProjectId],
+    );
+    expect(store.getDraftSession(presetDraftId)?.preset?.branchesByRoot).toEqual({
+      "/work/api": "release",
+      "/work/web": "main",
+    });
+    expect(store.getDraftSession(presetDraftId)?.worktreeRepositories).toBeUndefined();
+    restoreDraftPresets();
+    const restored = store.getDraftSession(presetDraftId);
+    expect(restored).toMatchObject({
+      environmentId: projectRef.environmentId,
+      projectId: projectRef.projectId,
+      selectedProjectIds: [projectId, otherProjectId],
+      groupTitle: "P + Q",
+      worktreeRepositories: ["/work/api"],
+      botSupervision: true,
+    });
+    expect(restored?.preset).toBeUndefined();
+    expect(store.getComposerDraft(presetDraftId)?.prompt).toBe("keep");
+  });
+
+  it("restores scratch tags cleared by a preset's project change on disable", async () => {
+    const { useComposerDraftStore: presetDraftStore } = await import("./composerDraftStore");
+    const { applyDraftPreset, restoreDraftPresets } =
+      await import("./components/chat/developmentPresetDraft");
+    const { removeLocalStorageItem, setLocalStorageItem } = await import("./hooks/useLocalStorage");
+    const Schema = await import("effect/Schema");
+    const key = "t3code:development-presets-enabled";
+    setLocalStorageItem(key, true, Schema.Boolean);
+    onTestFinished(() => removeLocalStorageItem(key));
+    const store = presetDraftStore.getState();
+    const presetDraftId = DraftId.make("draft-scratch-preset");
+    const tagId = TagId.make("tag-b");
+    store.setProjectDraftThreadId(projectRef, presetDraftId, { threadId });
+    store.setDraftThreadContext(presetDraftId, {
+      initialScratchTagIds: [tagId],
+      botSupervision: true,
+    });
+    const selection = modelSelection(CODEX_DRIVER, "M");
+    const original = modelSelection(CLAUDE_AGENT_DRIVER, "N");
+    applyDraftPreset(
+      presetDraftId,
+      "owner",
+      otherProjectRef,
+      {
+        id: "fix",
+        name: "Fix",
+        project: null,
+        environmentId: TEST_ENVIRONMENT_ID,
+        instanceId: selection.instanceId,
+        model: "M",
+        effort: null,
+        workspace: "local",
+        branch: "",
+        startFromOrigin: false,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        skills: [],
+        prompt: "",
+      },
+      selection,
+      original,
+      "approval-required",
+      "session",
+    );
+    expect(store.getDraftSession(presetDraftId)?.initialScratchTagIds).toBeUndefined();
+    restoreDraftPresets();
+    expect(store.getDraftSession(presetDraftId)).toMatchObject({
+      projectId: projectRef.projectId,
+      initialScratchTagIds: [tagId],
+      botSupervision: true,
+    });
   });
 
   it("persists a draft's Bot supervision override and drops it on an environment change", () => {

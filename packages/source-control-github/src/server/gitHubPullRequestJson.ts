@@ -2203,6 +2203,19 @@ function filePage(
 export const decodePullRequestFilesJson = (raw: string) =>
   Result.map(decodeUnknownList(raw), filePage);
 
+const decodeComparison = decodeJsonResult(
+  Schema.Struct({
+    merge_base_commit: Schema.Struct({ sha: Schema.String }),
+    files: Schema.Array(Schema.Unknown),
+  }),
+);
+
+export const decodeComparisonJson = (raw: string) =>
+  Result.map(decodeComparison(raw), (comparison) => ({
+    mergeBase: comparison.merge_base_commit.sha,
+    ...filePage(comparison.files),
+  }));
+
 const decodeCommitFiles = decodeJsonResult(
   Schema.Struct({
     files: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),

@@ -205,6 +205,7 @@ function makeThreadShell(input: {
   readonly status?: OrchestrationV2ShellThreadStatus;
   readonly activityRunStatus?: OrchestrationV2ShellThreadStatus;
   readonly workflowRun?: OrchestrationV2ThreadShell["workflowRun"];
+  readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
   readonly activeRunId?: RunId | null;
   readonly latestRunId?: RunId | null;
   readonly pendingRuntimeRequest?: OrchestrationV2PendingRuntimeRequestSummary | null;
@@ -252,6 +253,7 @@ function makeThreadShell(input: {
       ? { activityRunStatus: input.activityRunStatus }
       : {}),
     ...(input.workflowRun !== undefined ? { workflowRun: input.workflowRun } : {}),
+    ...(input.delegatedFrom !== undefined ? { delegatedFrom: input.delegatedFrom } : {}),
     activeRunId: input.activeRunId ?? null,
     latestRunId: input.latestRunId ?? input.activeRunId ?? null,
     pendingRuntimeRequest: input.pendingRuntimeRequest ?? null,
@@ -1590,12 +1592,26 @@ describe("BotWatchReactor", () => {
         const workerThreadId = ThreadId.make("thread:worker-1");
         const excludedThreadId = ThreadId.make("thread:excluded-1");
         const subagentThreadId = ThreadId.make("thread:subagent-1");
+        const delegatedThreadId = ThreadId.make("thread:delegated-1");
         const projectId = ProjectId.make("project:app");
 
         const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
           [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Bot" })],
           [workerThreadId, makeThreadShell({ id: workerThreadId, projectId, title: "Fix CI" })],
           [excludedThreadId, makeThreadShell({ id: excludedThreadId, projectId, title: "Muted" })],
+          [
+            delegatedThreadId,
+            makeThreadShell({
+              id: delegatedThreadId,
+              projectId,
+              title: "Linked task",
+              delegatedFrom: {
+                environmentId: EnvironmentId.make("env:linked-parent"),
+                threadId: ThreadId.make("thread:linked-parent"),
+                title: "Parent",
+              },
+            }),
+          ],
           [
             subagentThreadId,
             makeThreadShell({
@@ -1696,10 +1712,11 @@ describe("BotWatchReactor", () => {
             yield* TestClock.adjust("2 seconds");
           });
 
-          // Ignored events: self, subagent child flag, subagent thread shell, excluded thread.
+          // Ignored events: self, subagent child flag, subagent/delegated shells, excluded thread.
           yield* hub.publish(runSettled(botThreadId, "completed"));
           yield* hub.publish(runSettled(workerThreadId, "completed", true));
           yield* hub.publish(runSettled(subagentThreadId, "completed"));
+          yield* hub.publish(runSettled(delegatedThreadId, "failed"));
           yield* hub.publish(runSettled(excludedThreadId, "completed"));
 
           yield* hub.publish({
@@ -1728,6 +1745,7 @@ describe("BotWatchReactor", () => {
           assert.notInclude(firstWake.text, "Asked a question");
           assert.notInclude(firstWake.text, excludedThreadId);
           assert.notInclude(firstWake.text, subagentThreadId);
+          assert.notInclude(firstWake.text, delegatedThreadId);
           assert.equal(yield* Queue.size(wakes), 0);
 
           // Anti-loop cap: 3 normal failure wakes, 4th escalates, 5th is suppressed.
@@ -3757,6 +3775,7 @@ describe("BotSweeper", () => {
         const stuckThreadId = ThreadId.make("thread:stuck-run");
         const approvalThreadId = ThreadId.make("thread:waiting-approval");
         const subagentParentThreadId = ThreadId.make("thread:waiting-subagent");
+        const delegatedThreadId = ThreadId.make("thread:delegated-stuck");
         const projectId = ProjectId.make("project:app");
         const startUtc = yield* DateTime.now;
 
@@ -3773,6 +3792,19 @@ describe("BotSweeper", () => {
           status: "running",
           activeRunId: RunId.make("run:stuck-1"),
           updatedAt: startUtc,
+        });
+        const delegatedShell = makeThreadShell({
+          id: delegatedThreadId,
+          projectId,
+          title: "Linked delegated task",
+          status: "running",
+          activeRunId: RunId.make("run:delegated-stuck-1"),
+          updatedAt: startUtc,
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env:linked-parent"),
+            threadId: ThreadId.make("thread:linked-parent"),
+            title: "Parent",
+          },
         });
         const waitingApprovalShell = makeThreadShell({
           id: approvalThreadId,
@@ -3837,7 +3869,13 @@ describe("BotSweeper", () => {
                 Effect.succeed({
                   schemaVersion: 1,
                   snapshotSequence: 1,
-                  threads: [botShell, stuckShell, waitingApprovalShell, waitingSubagentShell],
+                  threads: [
+                    botShell,
+                    stuckShell,
+                    delegatedShell,
+                    waitingApprovalShell,
+                    waitingSubagentShell,
+                  ],
                   archivedThreads: [],
                 }),
             }),
@@ -3891,6 +3929,7 @@ describe("BotSweeper", () => {
           );
           assert.notInclude(wake.text, approvalThreadId);
           assert.notInclude(wake.text, subagentParentThreadId);
+          assert.notInclude(wake.text, delegatedThreadId);
 
           // Subsequent 5-minute tick must not alert again for the same stalled run.
           yield* TestClock.adjust("5 minutes");
@@ -9679,6 +9718,61 @@ describe("BotWatchdogService", () => {
       }).pipe(Effect.provide(targetedFixture.layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("does not supervise or auto-resume a thread delegated from a linked environment", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "bot-watchdog-delegated-",
+      });
+      yield* TestClock.setTime(WATCHDOG_NOW_MS);
+      const botThreadId = ThreadId.make("bot:delegated");
+      const projectId = ProjectId.make("project:delegated");
+      const delegatedId = ThreadId.make("thread:delegated");
+      const runId = RunId.make("run:delegated");
+      const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Bot" });
+      const delegatedShell = makeThreadShell({
+        id: delegatedId,
+        projectId,
+        title: "Linked delegated task",
+        status: "interrupted",
+        latestRunId: runId,
+        updatedAt: WATCHDOG_NOW,
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env:linked-parent"),
+          threadId: ThreadId.make("thread:linked-parent"),
+          title: "Parent",
+        },
+      });
+      const watchdogOptions: Array<ProjectionStore.WatchdogThreadSnapshotOptions | undefined> = [];
+      const shellSnapshotCounter = { value: 0 };
+      const fixture = makeWatchdogTestLayer({
+        baseDir,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+        },
+        shells: [botShell, delegatedShell],
+        watchdogSnapshotOptions: watchdogOptions,
+        shellSnapshotCounter,
+        getWatchdogThreadSnapshot: () =>
+          Effect.succeed({
+            threads: [botShell, delegatedShell],
+            archivedThreads: [],
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const watchdog = yield* BotWatchdogService.BotWatchdogService;
+        yield* watchdog.probeOnce();
+        assert.lengthOf(watchdogOptions, 1);
+        assert.equal(shellSnapshotCounter.value, 0);
+        assert.deepEqual((yield* watchdog.getSnapshot()).targets, []);
+        assert.isFalse(fixture.commands.some((command) => command.type === "message.dispatch"));
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("BotLaneStateStore", () => {
@@ -10110,6 +10204,58 @@ function makeSupervisionLaneTestLayer(input: {
 }
 
 describe("BotSupervisionLaneService triage forwarding", () => {
+  it.effect("refuses lanes for threads delegated from a linked environment", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-lane-delegated-" });
+      yield* TestClock.setTime(WATCHDOG_NOW_MS);
+      const botThreadId = ThreadId.make("bot:router-delegated");
+      const target = ThreadId.make("thread:delegated-target");
+      const projectId = ProjectId.make("project:app");
+      const fixture = makeSupervisionLaneTestLayer({
+        baseDir,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+        },
+        shells: [
+          makeThreadShell({
+            id: botThreadId,
+            projectId,
+            title: "Router",
+            worktreePath: `${baseDir}/scratch/bot`,
+          }),
+          makeThreadShell({
+            id: target,
+            projectId,
+            title: "Delegated task",
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("env:linked-parent"),
+              threadId: ThreadId.make("thread:linked-parent"),
+              title: "Parent",
+            },
+          }),
+        ],
+      });
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const ensured = yield* Effect.result(lane.ensureLane({ targetThreadId: target }));
+        assert.isTrue(Result.isFailure(ensured));
+        assert.equal(Result.isFailure(ensured) ? ensured.failure.reason : null, "not_supervised");
+        const delivered = yield* lane.dispatchToLane({
+          targetThreadId: target,
+          text: "remediate",
+          summary: "remediate",
+          outcome: "failed",
+        });
+        assert.isFalse(delivered);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("forwards a triage card dismissal to the permanent ignore", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

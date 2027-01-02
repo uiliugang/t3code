@@ -23,7 +23,11 @@ import {
 } from "@t3tools/contracts";
 
 import { translatableMessage } from "../errors/translatable.ts";
-import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
+import {
+  EnvironmentRpcUnavailableError,
+  isLostTransportCause,
+  requestGuarded,
+} from "../rpc/client.ts";
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
 import {
   type EnvironmentShellState,
@@ -39,6 +43,8 @@ import {
   createAtomCommandScheduler,
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
+  createEnvironmentRpcSubscriptionAtomFamily,
   environmentConnectionAtom,
 } from "./runtime.ts";
 import { openThreadStateChanges } from "./threads.ts";
@@ -93,6 +99,7 @@ import {
   withCommandDispatch,
   visitThread,
   watchThreadPullRequest,
+  resendAfterSocketLoss,
 } from "../operations/commands.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -871,6 +878,36 @@ export function createThreadEnvironmentAtoms<R, E>(
   return {
     ...commands,
     regenerateTitle,
+    runtimeDebug: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:runtime-debug",
+      tag: WS_METHODS.runtimeDebugGet,
+      idleTtlMs: 0,
+    }),
+    debugAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:runtime-debug",
+      tag: WS_METHODS.runtimeDebugAct,
+    }),
+    modelComparison: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:model-comparison",
+      tag: WS_METHODS.modelComparisonGet,
+      staleTimeMs: 2000,
+      idleTtlMs: 5000,
+      refreshIntervalMs: 4000,
+      isFinal: (value) => value === null,
+    }),
+    createModelComparison: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:model-comparison:create",
+      tag: WS_METHODS.modelComparisonCreate,
+    }),
+    actOnModelComparison: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:model-comparison:act",
+      tag: WS_METHODS.modelComparisonAct,
+      // A lost start receipt or retry claim must be replayed after reconnect; both are idempotent.
+      execute: (input) =>
+        input.type === "receipt" || (input.type === "retry" && input.requestId !== undefined)
+          ? resendAfterSocketLoss(requestGuarded(WS_METHODS.modelComparisonAct, input))
+          : requestGuarded(WS_METHODS.modelComparisonAct, input),
+    }),
     rowActionsAtom,
     mcpSignedInAtom,
     snapshotAtom: optimistic.snapshotAtom,

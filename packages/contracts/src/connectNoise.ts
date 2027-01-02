@@ -42,6 +42,8 @@ export const ConnectNoiseRequest = Schema.Struct({
   credential: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(512)),
   mode: Schema.optionalKey(Schema.Literals(["rpc", "media"])),
   orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
+  wsAckWindow: Schema.optionalKey(Schema.Int),
+  deflate: Schema.optionalKey(Schema.Literal(true)),
   proof: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(8192)),
 });
 export const ConnectNoiseResult = Schema.Union([
@@ -54,6 +56,8 @@ export const ConnectNoiseResult = Schema.Union([
     auth: ServerAuthDescriptor,
     expiresAt: Schema.DateTimeUtcFromString,
     orchestrationProtocolVersion: Schema.Int,
+    wsAckWindow: Schema.optionalKey(Schema.Int),
+    deflate: Schema.optionalKey(Schema.Literal(true)),
   }),
   Schema.Struct({ status: Schema.Literal("rejected") }),
 ]);

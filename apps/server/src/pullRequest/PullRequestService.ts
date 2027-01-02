@@ -40,6 +40,11 @@ import {
   type PullRequestDiffStat,
   type PullRequestDiffInput,
   type PullRequestChangeBreakdown,
+  type PullRequestReviewProgress,
+  type PullRequestCompareInput,
+  type PullRequestComparison,
+  type PullRequestMarkReviewedInput,
+  type PullRequestReviewSaveResult,
   type PullRequestFilesViewedResult,
   type PullRequestDiffResult,
   type PullRequestInvalidateInput,
@@ -130,6 +135,7 @@ import {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
+import * as IncrementalReview from "./incrementalReview.ts";
 import * as ViewedFiles from "./pullRequestViewedFiles.ts";
 import * as RepositoryReviewers from "./pullRequestRepositoryReviewers.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
@@ -241,6 +247,8 @@ const routingCredential = Context.Reference<{
 const credentialNamespace = Symbol("pullRequestCredentialNamespace");
 const checksAskedAt = Symbol("pullRequestChecksAskedAt");
 const refillFailed = Symbol("pullRequestListRefillFailed");
+export const truncatedWithoutCursor = Symbol("pullRequestListTruncatedWithoutCursor");
+export type ListResult = PullRequestListResult & { readonly [truncatedWithoutCursor]?: boolean };
 export const checkoutRoot = Symbol("pullRequestCheckoutRoot");
 export type CheckoutRef = PullRequestRef & { readonly [checkoutRoot]?: string };
 type CredentialRef = CheckoutRef & { readonly [credentialNamespace]?: string };
@@ -254,7 +262,7 @@ export class PullRequestService extends Context.Service<
         readonly brief?: boolean;
       },
       workspaceRoot?: string,
-    ) => Effect.Effect<PullRequestListResult, PullRequestError>;
+    ) => Effect.Effect<ListResult, PullRequestError>;
     readonly listStats: (
       input: PullRequestListStatsInput,
     ) => Effect.Effect<PullRequestListStatsResult, PullRequestError>;
@@ -381,6 +389,15 @@ export class PullRequestService extends Context.Service<
     readonly diffFileContents: (
       input: PullRequestDiffFileContentsInput,
     ) => Effect.Effect<PullRequestDiffFileContentsResult, PullRequestError>;
+    readonly reviewProgress: (
+      input: PullRequestRef,
+    ) => Effect.Effect<PullRequestReviewProgress, PullRequestError>;
+    readonly compare: (
+      input: PullRequestCompareInput,
+    ) => Effect.Effect<PullRequestComparison, PullRequestError>;
+    readonly markReviewed: (
+      input: PullRequestMarkReviewedInput,
+    ) => Effect.Effect<PullRequestReviewSaveResult, PullRequestError>;
     readonly filesViewed: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestFilesViewedResult, PullRequestError>;
@@ -408,7 +425,7 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<void, PullRequestError>;
     readonly submitReview: (
       input: PullRequestSubmitReviewInput,
-    ) => Effect.Effect<void, PullRequestError>;
+    ) => Effect.Effect<PullRequestReviewSaveResult | undefined, PullRequestError>;
     readonly replyToThread: (
       input: PullRequestThreadReplyInput,
     ) => Effect.Effect<void, PullRequestError>;
@@ -939,6 +956,12 @@ function withRateLimitBackoff(
         Effect.orElseSucceed(() => false),
       ),
     getViewerPermissions: interactive("getViewerPermissions", api.getViewerPermissions),
+    ...(api.withReviewCredential === undefined
+      ? {}
+      : { withReviewCredential: api.withReviewCredential }),
+    ...(api.compareCommits === undefined
+      ? {}
+      : { compareCommits: interactive("compareCommits", api.compareCommits) }),
     getDiff: wrap("getDiff", api.getDiff),
     ...(api.getDiffFilePaths === undefined
       ? {}
@@ -3012,8 +3035,10 @@ const make = Effect.gen(function* () {
     }
     const batches = (yield* Effect.all(reads, { concurrency: REPOSITORY_CONCURRENCY })).flat();
 
+    let incomplete = false;
     for (const batch of batches) {
       if (batch.nextCursor !== null) nextCursors[batch.key] = batch.nextCursor;
+      else if (batch.truncated) incomplete = true;
     }
     const entries = batches
       .flatMap((batch) => batch.entries)
@@ -3049,7 +3074,8 @@ const make = Effect.gen(function* () {
         providers,
         entries,
         errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
-        truncated: batches.some((batch) => batch.truncated) || Object.keys(nextCursors).length > 0,
+        truncated: incomplete || Object.keys(nextCursors).length > 0,
+        ...(incomplete && { [truncatedWithoutCursor]: true }),
         nextCursors,
       },
       expiresAt,
@@ -3967,64 +3993,80 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const incremental = yield* IncrementalReview.make(requireProject);
+
   const submitReview: PullRequestService["Service"]["submitReview"] = (input) =>
     requireProject(input).pipe(
-      Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
-        const review = project.api.capabilities.review;
-        const refuse = (detail: string) =>
-          Effect.fail(new PullRequestOperationError({ operation: "submitReview", detail }));
-        if (!review.verdicts.includes(input.verdict)) {
-          return refuse(`This host cannot ${VERDICT_LABELS[input.verdict]} a change request.`);
-        }
-        if (input.comments.length > 0 && !review.inlineComment) {
-          return refuse("This host cannot comment on a line of a change request.");
-        }
-        if (
-          input.verdict !== "approve" &&
-          input.body.trim().length === 0 &&
-          input.comments.length === 0
-        ) {
-          return refuse("A review needs a summary or at least one comment.");
-        }
-        return viewerPermissionsOf(
-          project,
-          input,
-          "submitReview",
-          false,
-          input.expectedHeadSha !== undefined,
-        ).pipe(
-          Effect.flatMap((viewer): Effect.Effect<void, PullRequestError> => {
-            if (!viewer.verdicts.includes(input.verdict)) {
-              return refuse(
-                `You need write access on this repository to ${
-                  VERDICT_LABELS[input.verdict]
-                } a change request.`,
-              );
-            }
-            if (input.comments.length > 0 && !viewer.comment) {
-              return refuse(
-                "You need write access on this repository to comment on a line of a change request.",
-              );
-            }
-            return pinnedHead(project, input, "submitReview", viewer.headSha).pipe(
-              Effect.flatMap((expectedHeadSha) =>
-                project.api
-                  .submitReview({
-                    cwd: project.project.workspaceRoot,
-                    repository: project.repository,
-                    host: project.host,
-                    number: input.number,
-                    verdict: input.verdict,
-                    body: input.body,
-                    comments: input.comments,
-                    ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
-                  })
-                  .pipe(Effect.mapError(toPullRequestError("submitReview"))),
-              ),
-            );
-          }),
-        );
-      }),
+      Effect.flatMap(
+        (project): Effect.Effect<PullRequestReviewSaveResult | undefined, PullRequestError> => {
+          const review = project.api.capabilities.review;
+          const refuse = (detail: string) =>
+            Effect.fail(new PullRequestOperationError({ operation: "submitReview", detail }));
+          if (!review.verdicts.includes(input.verdict)) {
+            return refuse(`This host cannot ${VERDICT_LABELS[input.verdict]} a change request.`);
+          }
+          if (input.comments.length > 0 && !review.inlineComment) {
+            return refuse("This host cannot comment on a line of a change request.");
+          }
+          if (
+            input.verdict !== "approve" &&
+            input.body.trim().length === 0 &&
+            input.comments.length === 0
+          ) {
+            return refuse("A review needs a summary or at least one comment.");
+          }
+          return viewerPermissionsOf(
+            project,
+            input,
+            "submitReview",
+            false,
+            input.expectedHeadSha !== undefined,
+          ).pipe(
+            Effect.flatMap(
+              (
+                viewer,
+              ): Effect.Effect<PullRequestReviewSaveResult | undefined, PullRequestError> => {
+                if (!viewer.verdicts.includes(input.verdict)) {
+                  return refuse(
+                    `You need write access on this repository to ${
+                      VERDICT_LABELS[input.verdict]
+                    } a change request.`,
+                  );
+                }
+                if (input.comments.length > 0 && !viewer.comment) {
+                  return refuse(
+                    "You need write access on this repository to comment on a line of a change request.",
+                  );
+                }
+                return pinnedHead(project, input, "submitReview", viewer.headSha).pipe(
+                  Effect.flatMap((expectedHeadSha) =>
+                    project.api
+                      .submitReview({
+                        cwd: project.project.workspaceRoot,
+                        repository: project.repository,
+                        host: project.host,
+                        number: input.number,
+                        verdict: input.verdict,
+                        body: input.body,
+                        comments: input.comments,
+                        ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
+                      })
+                      .pipe(
+                        Effect.mapError(toPullRequestError("submitReview")),
+                        Effect.andThen(
+                          incremental
+                            .afterReview(project, input, expectedHeadSha)
+                            .pipe(Effect.orElseSucceed(() => "unverified" as const)),
+                        ),
+                      ),
+                  ),
+                );
+              },
+            ),
+            (operation) => incremental.withReview(project, input, operation),
+          );
+        },
+      ),
     );
 
   const respondToThread: PullRequestService["Service"]["respondToThread"] = Effect.fn(
@@ -7035,6 +7077,9 @@ const make = Effect.gen(function* () {
     threadComments,
     diff: credentialCached(diff),
     diffFileContents,
+    reviewProgress: incremental.reviewProgress,
+    compare: incremental.compare,
+    markReviewed: incremental.markReviewed,
     filesViewed: credentialCached(filesViewed),
     setFilesViewed,
     changeBreakdown: credentialCached((input) =>

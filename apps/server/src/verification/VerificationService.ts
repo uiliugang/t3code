@@ -1,3 +1,6 @@
+import * as Schema from "effect/Schema";
+import * as Parallel from "./VerificationParallelTracks.ts";
+import { trackDetails } from "./parallelTrackResources.ts";
 import * as DateTime from "effect/DateTime";
 import {
   CommandId,
@@ -16,7 +19,7 @@ import {
   type VerificationListAttemptsResult,
   type VerificationReverifyInput,
   type VerificationRunActionInput,
-  type VerificationStartInput,
+  VerificationStartInput,
   type VerificationSuggestSpecInput,
   type VerificationSuggestSpecResult,
   type WorkItemError,
@@ -32,17 +35,20 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
-import * as Checks from "./VerificationChecks.ts";
+import * as RepoTracks from "./VerificationRepoTracks.ts";
+import { executionRuns, validAssignment } from "./repoTrack.ts";
+import * as Review from "./VerificationBlindReview.ts";
 import {
   VerificationCommandApprovals,
   isVerificationError,
 } from "./VerificationCommandApprovals.ts";
-import * as Executor from "./VerificationExecutor.ts";
 import * as Drafts from "./VerificationDrafts.ts";
 import * as Store from "./VerificationStore.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 import { decideVerificationAttempt } from "./decide.ts";
+import { evaluateOptimization, improvesMetric } from "./optimization.ts";
 import { computeRepoKeyHash } from "./hash.ts";
 
 type Query<T = VerificationGetRunResult> = Effect.Effect<T, VerificationError>;
@@ -83,9 +89,14 @@ const conflict = new VerificationError({
   code: "conflict",
   message: "Verification has changed. Refresh the run.",
 });
+const isStartInput = Schema.is(VerificationStartInput);
 const terminal = (run: Run) => ["passed", "failed", "cancelled"].includes(run.status);
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const attemptId = (run: Run, n: number) => VerificationAttemptId.make(run.id + "-" + n);
+const pausedWithoutCandidate = (attempt: VerificationAttempt | undefined) =>
+  attempt?.decision === "pause" &&
+  attempt.reasonCode === "candidate_incomplete" &&
+  !attempt.manifest;
 const clampMessage = (message: string | null | undefined) =>
   message && message.trim() ? message.trim().slice(0, 1000) : null;
 const make = Effect.gen(function* () {
@@ -95,8 +106,9 @@ const make = Effect.gen(function* () {
   const workspaces = yield* Materializer.VerificationWorkspaceMaterializer;
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
-  const checks = yield* Checks.make;
-  const executor = yield* Executor.make;
+  const tracks = yield* RepoTracks.make;
+  const { checks, executor } = tracks;
+  const reviewer = yield* Review.make;
   const drafts = yield* Drafts.make;
   const fibers = yield* FiberMap.make<VerificationRunId, void, never>();
   const runLocks = yield* KeyedLock.make<VerificationRunId>();
@@ -115,33 +127,52 @@ const make = Effect.gen(function* () {
     yield* items.notifyVerificationChanged();
     return run;
   });
+  const parallel = yield* Parallel.make(read, changed);
   const transition = Effect.fn("VerificationService.transition")(function* (
     run: Run,
     patch: Patch,
-    attempt?: VerificationAttempt,
+    attempt?: Store.AttemptUpdate,
   ) {
-    const update = store.transitionRun({
-      runId: run.id,
-      expectedVersion: run.version,
-      expectedStatus: run.status,
-      patch,
+    const rotateTracks =
+      run.repoTracks && patch.hostBindings === null && patch.threadId === undefined;
+    const update = Effect.gen(function* () {
+      if (rotateTracks && run.repoTracks) {
+        for (const track of run.repoTracks) {
+          const threadId = ThreadId.make(yield* random.uuidV4());
+          yield* tracks.update(run, {
+            ...track,
+            threadId,
+            launchCommandId: CommandId.make(`verification:${run.id}:${threadId}:launch`),
+          });
+        }
+      }
+      return yield* store.transitionRun({
+        runId: run.id,
+        expectedVersion: run.version,
+        expectedStatus: run.status,
+        patch,
+      });
     });
-    const next = yield* attempt
-      ? sql.withTransaction(update.pipe(Effect.tap(() => store.upsertAttempt(attempt)))).pipe(
-          Effect.mapError((cause) =>
-            isVerificationError(cause)
-              ? cause
-              : new VerificationError({
-                  code: "persistence",
-                  message: "Verification transition failed.",
-                  cause,
-                }),
-          ),
-        )
+    const next = yield* attempt || rotateTracks
+      ? sql
+          .withTransaction(
+            attempt ? update.pipe(Effect.tap(() => store.upsertAttempt(attempt))) : update,
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isVerificationError(cause)
+                ? cause
+                : new VerificationError({
+                    code: "persistence",
+                    message: "Verification transition failed.",
+                    cause,
+                  }),
+            ),
+          )
       : update;
     return yield* changed(next);
   });
-  const registerRunArtifactsCleanup = Effect.fn("VerificationService.registerRunArtifactsCleanup")(
+  const enqueueRunArtifactsCleanup = Effect.fn("VerificationService.enqueueRunArtifactsCleanup")(
     function* (
       run: Run,
       options: {
@@ -151,8 +182,7 @@ const make = Effect.gen(function* () {
       },
     ) {
       const entries: Materializer.VerificationResourceCleanupEntry[] = [];
-      const binding = run.hostBindings?.[0];
-      if (binding) {
+      if (run.hostBindings?.length) {
         const attempts = options.baselineOnly
           ? []
           : yield* store.listAttempts({ runId: run.id, limit: 20 });
@@ -166,34 +196,18 @@ const make = Effect.gen(function* () {
             keepRefs.add(snap.checkpointRef);
           }
         }
-        const refTarget = binding.identity.commonDir;
-        const addRef = (refName: string) => {
-          if (
-            refName.startsWith("refs/t3/verification/" + run.id + "/") &&
-            !keepRefs.has(refName)
-          ) {
-            entries.push({ kind: "git_ref", targetPath: refTarget, refName });
-          }
-        };
-        const repoHash = computeRepoKeyHash(binding.repoKey);
-        if (run.mode === "agent_loop") {
-          for (const snap of run.baselineManifest?.repoSnapshots ?? []) {
-            addRef(snap.checkpointRef);
-          }
-          addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-0`);
-        }
-        if (!options.baselineOnly) {
-          const maxSequence = Math.min(
-            run.frozenSpec.budget.maxAttempts,
-            Math.max(run.attemptCount + 1, ...attempts.map((a) => a.sequence)),
-          );
-          for (let seq = 1; seq <= maxSequence; seq++) {
-            addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-${seq}`);
-          }
-          for (const attempt of attempts) {
-            for (const snap of attempt.manifest?.repoSnapshots ?? []) {
-              addRef(snap.checkpointRef);
-            }
+        const maxSequence = options.baselineOnly
+          ? 0
+          : Math.min(
+              run.frozenSpec.budget.maxAttempts,
+              Math.max(run.attemptCount + 1, ...attempts.map((a) => a.sequence)),
+            );
+        for (const binding of run.hostBindings) {
+          const repoHash = computeRepoKeyHash(binding.repoKey);
+          for (let seq = run.mode === "verify_only" ? 1 : 0; seq <= maxSequence; seq++) {
+            const refName = `refs/t3/verification/${run.id}/${repoHash}/attempt-${seq}`;
+            if (!keepRefs.has(refName))
+              entries.push({ kind: "git_ref", targetPath: binding.identity.commonDir, refName });
           }
         }
       }
@@ -202,15 +216,34 @@ const make = Effect.gen(function* () {
       }
       if (entries.length === 0) return;
       yield* workspaces.registerRunCleanups(run.id, entries);
-      yield* workspaces.reclaimPendingCleanups(run.id).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Verification artifact cleanup deferred", {
-            runId: run.id,
-            code: error.code,
-          }),
-        ),
-      );
     },
+  );
+  const reclaimRunArtifacts = (run: Run) =>
+    workspaces.reclaimPendingCleanups(run.id).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Verification artifact cleanup deferred", {
+          runId: run.id,
+          code: error.code,
+        }),
+      ),
+    );
+  const registerRunArtifactsCleanup = Effect.fn("VerificationService.registerRunArtifactsCleanup")(
+    function* (run: Run, options: Parameters<typeof enqueueRunArtifactsCleanup>[1]) {
+      yield* enqueueRunArtifactsCleanup(run, options);
+      yield* reclaimRunArtifacts(run);
+    },
+  );
+  const discardUnpublishedRefs = Effect.fn("VerificationService.discardUnpublishedRefs")(
+    function* (run: Run, sequence: number) {
+      const entries = (run.hostBindings ?? []).map(({ repoKey, identity }) => ({
+        kind: "git_ref" as const,
+        targetPath: identity.commonDir,
+        refName: `refs/t3/verification/${run.id}/${computeRepoKeyHash(repoKey)}/attempt-${sequence}`,
+      }));
+      yield* workspaces.registerRunCleanups(run.id, entries);
+      yield* workspaces.reclaimPendingCleanups(run.id);
+    },
+    Effect.catch(() => Effect.logWarning("Verification ref rollback deferred")),
   );
   const cleanupSupersededRuns = Effect.fn("VerificationService.cleanupSupersededRuns")(function* (
     current: Run,
@@ -229,8 +262,12 @@ const make = Effect.gen(function* () {
   });
   const finishStop = Effect.fn("VerificationService.finishStop")(function* (run: Run) {
     if (run.status !== "stopping") return run;
-    yield* executor.interrupt(run);
-    yield* executor.cleanupUnusedThread(run);
+    if (run.parallelStrategy) run = yield* parallel.retire(run, true);
+    else {
+      yield* reviewer.interrupt(run.id);
+      yield* tracks.interrupt(run);
+      yield* tracks.cleanup(run);
+    }
     yield* workspaces.reclaimPendingCleanups(run.id).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Verification cleanup deferred during stop", {
@@ -266,7 +303,7 @@ const make = Effect.gen(function* () {
               });
             }
           }
-          return yield* store.transitionRun({
+          const stopped = yield* store.transitionRun({
             runId: run.id,
             expectedVersion: run.version,
             expectedStatus: run.status,
@@ -280,6 +317,8 @@ const make = Effect.gen(function* () {
               endedAt,
             },
           });
+          if (!stopped.parallelStrategy) yield* enqueueRunArtifactsCleanup(stopped, {});
+          return stopped;
         }),
       )
       .pipe(
@@ -295,13 +334,199 @@ const make = Effect.gen(function* () {
       );
     yield* changed(cancelled);
     if (cancelled.parentRunId) yield* PubSub.publish(updates, cancelled.parentRunId);
-    yield* registerRunArtifactsCleanup(cancelled, {}).pipe(Effect.ignore);
+    yield* reclaimRunArtifacts(cancelled);
     return cancelled;
+  });
+  const finish = Effect.fn("VerificationService.finish")(function* (
+    run: Run,
+    decided: VerificationAttempt,
+    lastAttempt?: VerificationAttempt,
+  ) {
+    if (decided.decision === "accept_for_review")
+      yield* checks.authorize(run.projectId, run.frozenSpec);
+    const finished = yield* items
+      .finishVerification({
+        workItemId: run.workItemId,
+        runId: run.id,
+        expectedRunVersion: run.version,
+        attempt: decided,
+        ...(lastAttempt ? { lastAttempt } : {}),
+        status: decided.decision === "stop" ? "failed" : "passed",
+      })
+      .pipe(Effect.mapError(itemError));
+    yield* PubSub.publish(updates, run.id);
+    if (run.parentRunId) {
+      yield* PubSub.publish(updates, run.parentRunId);
+      if (finished.status === "passed")
+        yield* workspaces.reclaimPendingCleanups(run.parentRunId).pipe(Effect.ignore);
+    }
+    if (finished.status === "failed" && !finished.baselineManifest) {
+      yield* tracks.cleanup(finished);
+    }
+    yield* registerRunArtifactsCleanup(finished, {
+      keepVerifiedRefs: finished.status === "passed",
+    }).pipe(Effect.ignore);
+    return finished;
+  });
+  const optimize = Effect.fn("VerificationService.optimize")(function* (
+    run: Run,
+    attempt: VerificationAttempt,
+  ) {
+    const { optimization, budget } = run.frozenSpec;
+    const { baselineManifest, bestMetricValue } = run;
+    if (!optimization || !baselineManifest || bestMetricValue === undefined) return yield* conflict;
+    const best = run.bestAttemptId ? yield* store.getAttempt(run.bestAttemptId) : undefined;
+    if (
+      run.bestAttemptId &&
+      (!best?.kept ||
+        !best.manifest ||
+        best.runId !== run.id ||
+        best.metricValue !== bestMetricValue ||
+        best.manifest.candidateBundleSha !== run.bestBundleSha)
+    )
+      return yield* new VerificationError({
+        code: "execution",
+        reasonCode: "candidate_incomplete",
+        message: "Best checkpoint is unavailable.",
+      });
+    yield* checks.authorize(run.projectId, run.frozenSpec);
+    const deadline = Date.parse(run.deadlineAt);
+    const { value, kept, targetReached, reasonCode } = evaluateOptimization(
+      optimization,
+      attempt,
+      bestMetricValue,
+      run.frozenSpec.checks.map((check) => check.id),
+      yield* Clock.currentTimeMillis,
+      deadline,
+      budget.attemptTimeoutMinutes,
+    );
+    if (!attempt.manifest) {
+      // Without a candidate we cannot distinguish user edits from the executor's changes.
+      if (!pausedWithoutCandidate(attempt))
+        return yield* new VerificationError({
+          code: "execution",
+          reasonCode: "candidate_incomplete",
+          message:
+            "No candidate snapshot was captured. Restore the best snapshot or baseline before resuming. Otherwise the run will fail and keep your edits.",
+        });
+      const expected = best ?? { ...attempt, manifest: baselineManifest };
+      if ((yield* executor.driftedRepositories(run, expected)).length)
+        return yield* finish(run, {
+          ...attempt,
+          decision: "stop",
+          decisionMessage:
+            "The workspace differs from the last kept tree or baseline. Edits were preserved.",
+          finishedAt: iso(yield* Clock.currentTimeMillis),
+        });
+    } else if (!kept) {
+      yield* executor.restoreBest(run, best?.manifest ?? baselineManifest, attempt.manifest);
+    }
+    const finishedAt = yield* Clock.currentTimeMillis;
+    const done = attempt.sequence >= budget.maxAttempts || finishedAt >= deadline || targetReached;
+    const decisionMessage = clampMessage(
+      attempt.manifest
+        ? `${kept ? "Keep" : "Revert"}: metric ${value ?? "unavailable"}, previous best ${bestMetricValue}. ${reasonCode ?? (kept ? "Improved." : "Insufficient improvement.")} ${attempt.decisionMessage ?? ""}`
+        : "No candidate snapshot was captured. The workspace matches the last kept tree or baseline.",
+    );
+    const decided: VerificationAttempt = {
+      ...attempt,
+      metricValue: value,
+      kept,
+      decisionMessage,
+      reasonCode,
+      phase: "decided",
+      decision: done ? (kept ? "accept_for_review" : "stop") : "rework",
+      passed: kept,
+      finishedAt: iso(finishedAt),
+    };
+    if (done) {
+      const winner = kept ? decided : best;
+      if (!winner) return yield* finish(run, { ...decided, reasonCode: "budget_exhausted" });
+      return yield* finish(
+        run,
+        { ...winner, decision: "accept_for_review" },
+        kept ? undefined : decided,
+      );
+    }
+    const consecutiveCodeFailures =
+      reasonCode &&
+      ["check_failed", "check_timed_out", "output_guard_failed", "no_changes"].includes(reasonCode)
+        ? run.consecutiveCodeFailures + 1
+        : 0;
+    const pause = consecutiveCodeFailures >= budget.maxConsecutiveFailures;
+    return yield* transition(
+      run,
+      {
+        status: pause ? "paused" : "agent_running",
+        attemptCount: attempt.sequence,
+        executorRunId: null,
+        pauseMessage: pause ? decisionMessage : null,
+        latestReasonCode: reasonCode,
+        consecutiveCodeFailures,
+        ...(kept && value !== null && attempt.manifest
+          ? {
+              bestAttemptId: attempt.id,
+              bestMetricValue: value,
+              bestBundleSha: attempt.manifest.candidateBundleSha,
+            }
+          : {}),
+      },
+      pause ? { ...decided, decision: "pause" } : decided,
+    );
   });
   const finalize = Effect.fn("VerificationService.finalize")(function* (
     run: Run,
     attempt: VerificationAttempt,
   ) {
+    if (
+      run.mode === "optimize" &&
+      run.baselineMetricValue !== undefined &&
+      (attempt.reasonCode === null ||
+        (run.status === "finalizing" && pausedWithoutCandidate(attempt)) ||
+        [
+          "budget_exhausted",
+          "check_timed_out",
+          "check_failed",
+          "output_guard_failed",
+          "no_changes",
+          "protected_path_changed",
+        ].includes(attempt.reasonCode))
+    ) {
+      const result = yield* Effect.result(optimize(run, attempt));
+      if (result._tag === "Success") return result.success;
+      const error = result.failure;
+      if (error.code === "conflict" || error.code === "persistence") return yield* error;
+      if (
+        error.reasonCode !== "approval_revoked" &&
+        error.reasonCode !== "workspace_changed" &&
+        error.reasonCode !== "candidate_incomplete"
+      )
+        return yield* transition(run, {
+          status: "paused",
+          latestReasonCode: error.reasonCode ?? "infrastructure_error",
+          pauseMessage: clampMessage(error.message),
+        });
+      attempt = { ...attempt, reasonCode: error.reasonCode, decisionMessage: error.message };
+    }
+    if (run.mode === "verify_only" && run.frozenSpec.optimization && !attempt.reasonCode) {
+      const spec = run.frozenSpec.optimization;
+      const previous = run.parentRunId
+        ? (yield* store.getRun(run.parentRunId))?.bestMetricValue
+        : undefined;
+      if (
+        !improvesMetric(spec, attempt.metricValue, run.baselineMetricValue) ||
+        previous === undefined ||
+        attempt.metricValue == null ||
+        (spec.direction === "minimize"
+          ? attempt.metricValue > previous
+          : attempt.metricValue < previous)
+      )
+        attempt = {
+          ...attempt,
+          reasonCode: "output_guard_failed",
+          decisionMessage: "The metric did not reproduce the verified improvement.",
+        };
+    }
     const nowMs = yield* Clock.currentTimeMillis;
     const { decision, reasonCode, consecutiveCodeFailures } = decideVerificationAttempt({
       mode: run.mode,
@@ -313,7 +538,11 @@ const make = Effect.gen(function* () {
       nowMs,
       deadlineMs: Date.parse(run.deadlineAt),
     });
-    const decisionMessage = clampMessage(attempt.decisionMessage);
+    const decisionMessage = clampMessage(
+      run.mode === "optimize" && reasonCode === "workspace_changed"
+        ? `${attempt.decisionMessage ?? "Workspace changed."} Automatic rollback was stopped.`
+        : attempt.decisionMessage,
+    );
     const decided: VerificationAttempt = {
       ...attempt,
       phase: "decided",
@@ -323,25 +552,17 @@ const make = Effect.gen(function* () {
       reasonCode,
       finishedAt: iso(nowMs),
     };
+    if (decision === "stop" && run.repoTracks && run.mode === "agent_loop") {
+      const interrupted = yield* Effect.result(tracks.interrupt(run));
+      if (interrupted._tag === "Failure")
+        return yield* transition(run, {
+          status: "stopping",
+          stopRequestedAt: iso(nowMs),
+          latestReasonCode: reasonCode,
+        });
+    }
     if (decision === "stop" || decision === "accept_for_review") {
-      const finished = yield* items
-        .finishVerification({
-          workItemId: run.workItemId,
-          runId: run.id,
-          expectedRunVersion: run.version,
-          attempt: decided,
-          status: decision === "stop" ? "failed" : "passed",
-        })
-        .pipe(Effect.mapError(itemError));
-      yield* PubSub.publish(updates, run.id);
-      if (run.parentRunId) yield* PubSub.publish(updates, run.parentRunId);
-      if (finished.status === "failed" && !finished.baselineManifest) {
-        yield* executor.cleanupUnusedThread(finished);
-      }
-      yield* registerRunArtifactsCleanup(finished, {
-        keepVerifiedRefs: finished.status === "passed",
-      }).pipe(Effect.ignore);
-      return finished;
+      return yield* finish(run, decided);
     }
     const advance = decision === "rework" || consecutiveCodeFailures > run.consecutiveCodeFailures;
     return yield* transition(
@@ -367,7 +588,7 @@ const make = Effect.gen(function* () {
   );
   const step = Effect.fn("VerificationService.step")(function* (
     run: Run,
-    attempt: VerificationAttempt,
+    attempt: Store.AttemptUpdate,
     recovering: boolean,
   ): Effect.fn.Return<Run, VerificationError> {
     const deadline = Math.min(
@@ -375,16 +596,73 @@ const make = Effect.gen(function* () {
       Date.parse(attempt.startedAt) + run.frozenSpec.budget.attemptTimeoutMinutes * 60000,
     );
     const remaining = deadline - (yield* Clock.currentTimeMillis);
-    if (run.status === "checking" && recovering)
+    if (run.status === "checking" && recovering) {
+      yield* discardUnpublishedRefs(run, attempt.sequence);
       return yield* finalize(run, { ...attempt, reasonCode: "crash_during_check" });
+    }
+    const review = run.frozenSpec.blindReview;
+    if (run.status === "reviewing") {
+      if (
+        !review?.enabled ||
+        attempt.phase !== "reviewing" ||
+        attempt.reasonCode ||
+        !Review.checksPassed(run, attempt) ||
+        !attempt.reviewThreadId
+      ) {
+        return yield* finalize(run, { ...attempt, reasonCode: "review_unavailable" });
+      }
+      const authorize = checks.authorize(run.projectId, run.frozenSpec);
+      const blindReview = yield* Review.resolveReview(
+        attempt.reviewThreadId,
+        attempt.blindReview,
+        recovering,
+        Math.min(remaining, review.timeoutSeconds * 1000),
+        Effect.gen(function* () {
+          yield* authorize;
+          const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
+          return yield* reviewer.execute(run, attempt, item, authorize);
+        }),
+      );
+      yield* authorize;
+      return yield* transition(
+        run,
+        { status: "finalizing" },
+        {
+          ...attempt,
+          blindReview,
+          reasonCode: blindReview.verdict === "fail" ? "review_rejected" : null,
+        },
+      );
+    }
     if (run.status === "finalizing") {
+      if (review?.enabled && !attempt.reasonCode) {
+        if (
+          attempt.blindReview?.verdict !== "pass" ||
+          !attempt.reviewThreadId ||
+          attempt.blindReview.reviewThreadId !== attempt.reviewThreadId ||
+          !Review.checksPassed(run, attempt)
+        )
+          return yield* finalize(run, { ...attempt, reasonCode: "review_unavailable" });
+        yield* checks.authorize(run.projectId, run.frozenSpec);
+      }
       if (
         !attempt.reasonCode &&
         (!attempt.manifest || attempt.checks.length !== run.frozenSpec.checks.length)
       )
         return yield* finalize(run, { ...attempt, reasonCode: "candidate_incomplete" });
-      if (attempt.manifest && attempt.checks.length > 0 && !(yield* executor.verify(run, attempt)))
-        return yield* finalize(run, { ...attempt, reasonCode: "workspace_changed" });
+      if (
+        attempt.manifest &&
+        attempt.checks.length > 0 &&
+        (run.mode !== "optimize" || !attempt.reasonCode)
+      ) {
+        const drifted = yield* executor.driftedRepositories(run, attempt);
+        if (drifted.length)
+          return yield* finalize(run, {
+            ...attempt,
+            reasonCode: "workspace_changed",
+            decisionMessage: `Workspace changed (${drifted.join(", ").slice(0, 500)}).`,
+          });
+      }
       return yield* finalize(run, attempt);
     }
     if (remaining <= 0) {
@@ -394,7 +672,7 @@ const make = Effect.gen(function* () {
           : run.status === "queued" || run.status === "preparing"
             ? ("environment_blocked" as const)
             : ("check_timed_out" as const);
-      const interrupted = yield* Effect.result(executor.interrupt(run));
+      const interrupted = yield* Effect.result(tracks.interrupt(run));
       if (interrupted._tag === "Failure") {
         return yield* stopOnUnsettledInterrupt(run, timeoutReason);
       }
@@ -411,10 +689,62 @@ const make = Effect.gen(function* () {
             { status: "checkpoint_wait" },
             { ...attempt, phase: "capturing" },
           );
+        if (run.mode === "optimize" && run.baselineManifest) {
+          const measured = yield* Effect.result(
+            checks
+              .execute(
+                run,
+                { ...attempt, manifest: run.baselineManifest },
+                deadline,
+                undefined,
+                true,
+              )
+              .pipe(Effect.timeout(remaining)),
+          );
+          if (
+            measured._tag === "Failure" &&
+            measured.failure._tag === "VerificationError" &&
+            measured.failure.reasonCode === "approval_revoked"
+          )
+            return yield* measured.failure;
+          if (
+            measured._tag === "Failure" ||
+            measured.success.reasonCode ||
+            measured.success.metricValue == null
+          )
+            return yield* transition(run, {
+              status: "paused",
+              latestReasonCode: "environment_blocked",
+              pauseMessage: "Baseline metric unavailable.",
+            });
+          if (
+            (yield* executor.driftedRepositories(run, {
+              ...attempt,
+              manifest: run.baselineManifest,
+            })).length
+          )
+            return yield* transition(run, {
+              status: "paused",
+              latestReasonCode: "workspace_changed",
+              pauseMessage: "Workspace changed while measuring the baseline.",
+            });
+          const baselineMetricValue = measured.success.metricValue;
+          return yield* transition(run, {
+            status: "agent_running",
+            baselineMetricValue,
+            bestMetricValue: baselineMetricValue,
+            latestReasonCode: null,
+          });
+        }
         if (recovering && !run.baselineManifest) {
+          if (run.repoTracks) {
+            yield* tracks.interrupt(run);
+            yield* tracks.cleanup(run);
+          }
           if (run.hostBindings) {
             yield* registerRunArtifactsCleanup(run, { baselineOnly: true }).pipe(Effect.ignore);
           }
+          if (run.repoTracks) return yield* transition(run, { hostBindings: null }, attempt);
           const nextThreadId = ThreadId.make(yield* random.uuidV4());
           const rotated = yield* transition(
             run,
@@ -425,16 +755,16 @@ const make = Effect.gen(function* () {
             },
             { ...attempt, threadId: nextThreadId },
           );
-          yield* executor.cleanupUnusedThread(run);
+          yield* tracks.cleanup(run);
           return rotated;
         }
         if (!run.hostBindings) {
           const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
           const prepared = yield* Effect.result(
-            executor.prepareWorkspace(run, item).pipe(Effect.timeout(remaining)),
+            tracks.prepare(run, item).pipe(Effect.timeout(remaining)),
           );
           if (prepared._tag === "Failure") {
-            const interrupted = yield* Effect.result(executor.interrupt(run));
+            const interrupted = yield* Effect.result(tracks.interrupt(run));
             if (interrupted._tag === "Failure") {
               return yield* stopOnUnsettledInterrupt(run, "environment_blocked");
             }
@@ -452,10 +782,13 @@ const make = Effect.gen(function* () {
         // Drain any deferred recovery cleanups before publishing the replacement baseline ref.
         yield* workspaces.reclaimPendingCleanups(run.id);
         const baseline = yield* Effect.result(
-          executor.captureBaseline(run).pipe(Effect.timeout(remaining)),
+          executor.captureBaseline(run).pipe(
+            Effect.timeout(remaining),
+            Effect.onError(() => discardUnpublishedRefs(run, 0)),
+          ),
         );
         if (baseline._tag === "Failure") {
-          const interrupted = yield* Effect.result(executor.interrupt(run));
+          const interrupted = yield* Effect.result(tracks.interrupt(run));
           if (interrupted._tag === "Failure") {
             return yield* stopOnUnsettledInterrupt(run, "environment_blocked");
           }
@@ -468,9 +801,58 @@ const make = Effect.gen(function* () {
           }
           return yield* baseline.failure;
         }
-        return yield* transition(run, { ...baseline.success, status: "agent_running" });
+        return yield* transition(run, {
+          ...baseline.success,
+          status: run.mode === "optimize" ? "preparing" : "agent_running",
+        });
       }
       case "agent_running": {
+        if (run.repoTracks) {
+          if (recovering && run.repoTracks.some((t) => t.status === "checking")) {
+            yield* tracks.interrupt(run);
+            return yield* finalize(run, { ...attempt, reasonCode: "crash_during_check" });
+          }
+          yield* workspaces.reclaimPendingCleanups(run.id);
+          const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
+          const previous = run.attemptCount
+            ? yield* store.getAttempt(attemptId(run, run.attemptCount))
+            : undefined;
+          const assembled = yield* tracks.assemble(run, item, attempt, previous, deadline).pipe(
+            Effect.timeout(remaining),
+            Effect.catchTags({
+              TimeoutError: () =>
+                Effect.fail(
+                  new VerificationError({
+                    code: "execution",
+                    reasonCode: "check_timed_out",
+                    message: "Repository verification timed out.",
+                  }),
+                ),
+            }),
+          );
+          if (!assembled.manifest && assembled.reasonCode) {
+            return yield* transition(
+              run,
+              {
+                status: "paused",
+                latestReasonCode: assembled.reasonCode,
+                pauseMessage: clampMessage(assembled.decisionMessage),
+              },
+              {
+                ...assembled,
+                phase: "decided",
+                decision: "pause",
+                passed: false,
+                finishedAt: iso(yield* Clock.currentTimeMillis),
+              },
+            );
+          }
+          return yield* transition(
+            run,
+            { status: assembled.reasonCode ? "finalizing" : "checking" },
+            { ...assembled, phase: "checking" },
+          );
+        }
         if (!run.executorRunId) {
           yield* checks.authorize(run.projectId, run.frozenSpec);
           const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
@@ -486,7 +868,7 @@ const make = Effect.gen(function* () {
             (yield* Clock.currentTimeMillis) >= Date.parse(run.deadlineAt)
               ? ("budget_exhausted" as const)
               : ("check_timed_out" as const);
-          const interrupted = yield* Effect.result(executor.interrupt(run));
+          const interrupted = yield* Effect.result(tracks.interrupt(run));
           if (interrupted._tag === "Failure") {
             return yield* stopOnUnsettledInterrupt(run, timeoutReason);
           }
@@ -499,14 +881,19 @@ const make = Effect.gen(function* () {
         );
       }
       case "checkpoint_wait": {
+        yield* workspaces.reclaimPendingCleanups(run.id);
         const captured = yield* executor.capture(run, attempt).pipe(
           Effect.timeout(remaining),
+          Effect.onError(() =>
+            attempt.manifest ? Effect.void : discardUnpublishedRefs(run, attempt.sequence),
+          ),
           Effect.catchTags({
             TimeoutError: () =>
               Effect.fail(
                 new VerificationError({
                   code: "execution",
-                  reasonCode: "checkpoint_unavailable",
+                  reasonCode:
+                    run.mode === "optimize" ? "check_timed_out" : "checkpoint_unavailable",
                   message: "Checkpoint timed out.",
                 }),
               ),
@@ -519,7 +906,20 @@ const make = Effect.gen(function* () {
         );
       }
       case "checking": {
-        const result = yield* checks.execute(run, attempt, deadline);
+        const result = yield* run.mode === "optimize"
+          ? checks.execute(run, attempt, deadline).pipe(
+              Effect.timeout(remaining),
+              Effect.catchTags({
+                TimeoutError: () =>
+                  Effect.succeed({ ...attempt, reasonCode: "check_timed_out" as const }),
+              }),
+            )
+          : tracks.checkAssembly(run, attempt, deadline);
+        if (review?.enabled && !result.reasonCode && Review.checksPassed(run, result)) {
+          if ((yield* executor.driftedRepositories(run, result)).length)
+            return yield* finalize(run, { ...result, reasonCode: "workspace_changed" });
+          return yield* transition(run, { status: "reviewing" }, yield* reviewer.prepare(result));
+        }
         return yield* transition(run, { status: "finalizing" }, result);
       }
       default:
@@ -531,8 +931,12 @@ const make = Effect.gen(function* () {
     recovering: boolean,
   ) {
     let run = yield* read(id);
+    if (run.parallelStrategy) return yield* parallel.drive(run, recovering);
     while (!terminal(run) && run.status !== "stopping") {
-      if (run.status === "paused") return yield* Effect.never;
+      if (run.status === "paused") {
+        if (recovering && run.repoTracks) yield* tracks.interrupt(run).pipe(Effect.ignore);
+        return yield* Effect.never;
+      }
       const sequence = run.attemptCount + 1;
       const key = attemptId(run, sequence);
       const attempt: VerificationAttempt = (yield* store.getAttempt(key)) ?? {
@@ -557,13 +961,22 @@ const make = Effect.gen(function* () {
       run = yield* step(current, attempt, recovering).pipe(
         Effect.catchIf(
           (error) => error.code !== "conflict" && error.code !== "persistence",
-          (error) => {
-            return finalize(current, {
-              ...attempt,
-              reasonCode: error.reasonCode ?? "infrastructure_error",
-              decisionMessage: error.message,
-            });
-          },
+          (error) =>
+            Effect.gen(function* () {
+              if (current.repoTracks) {
+                const interrupted = yield* Effect.result(tracks.interrupt(current));
+                if (interrupted._tag === "Failure")
+                  return yield* stopOnUnsettledInterrupt(
+                    current,
+                    error.reasonCode ?? "infrastructure_error",
+                  );
+              }
+              return yield* finalize(current, {
+                ...attempt,
+                reasonCode: error.reasonCode ?? "infrastructure_error",
+                decisionMessage: error.message,
+              });
+            }),
         ),
       );
       recovering = false;
@@ -613,20 +1026,34 @@ const make = Effect.gen(function* () {
     yield* FiberMap.run(fibers, id, worker, { onlyIfMissing: true });
   });
   const begin = Effect.fn("VerificationService.begin")(function* (
-    input: Omit<VerificationStartInput, "participant"> &
-      Partial<Pick<VerificationStartInput, "participant">>,
+    input: VerificationStartInput,
     parent?: Run,
   ) {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        if (!parent && !validAssignment(input))
+          return yield* new VerificationError({
+            code: "invalid_request",
+            message: "Choose one agent or assign exactly one agent to each writable repository.",
+          });
         const item = yield* restore(items.get(input.workItemId).pipe(Effect.mapError(itemError)));
+        if (item.specRevision !== input.specRevision || parent?.staleReason === "spec_changed")
+          return yield* conflict;
+        const sources = yield* restore(executor.admit(item.projectId, input.spec));
         if (
-          item.delivery !== undefined ||
-          item.specRevision !== input.specRevision ||
-          parent?.staleReason === "spec_changed"
+          parent &&
+          (sources.length !== parent.hostBindings?.length ||
+            sources.some(
+              ({ target, identity }) =>
+                !parent.hostBindings?.some(
+                  (binding) =>
+                    binding.repoKey === target.repoKey &&
+                    binding.identity.commonDir === identity.commonDir &&
+                    binding.identity.commonDirIdentity === identity.commonDirIdentity,
+                ),
+            ))
         )
           return yield* conflict;
-        yield* restore(executor.admit(item.projectId, input.spec));
         yield* restore(checks.authorize(item.projectId, input.spec));
         const id = VerificationRunId.make(yield* random.uuidV4());
         const run = yield* items
@@ -644,17 +1071,37 @@ const make = Effect.gen(function* () {
               ? {
                   mode: "verify_only" as const,
                   parentRunId: parent.id,
+                  ...(parent.repoTracks ? { repoTracks: parent.repoTracks } : {}),
                   threadId: parent.threadId,
                   hostBindings: parent.hostBindings,
                   baselineManifest: parent.baselineManifest,
+                  ...(parent.baselineMetricValue !== undefined
+                    ? { baselineMetricValue: parent.baselineMetricValue }
+                    : {}),
                 }
-              : {
-                  mode: "agent_loop" as const,
-                  participant: input.participant ?? null,
-                  threadId: ThreadId.make(yield* random.uuidV4()),
-                  launchCommandId: CommandId.make("verification:" + id + ":launch"),
-                  initialMessageId: MessageId.make("verification:" + id + ":1"),
-                }),
+              : input.repoParticipants
+                ? {
+                    mode: "agent_loop" as const,
+                    repoTracks: yield* tracks.create(id, input.repoParticipants),
+                  }
+                : {
+                    mode: input.spec.optimization ? ("optimize" as const) : ("agent_loop" as const),
+                    ...(input.tracks
+                      ? {
+                          tracks: {
+                            ...input.tracks,
+                            threadIds: yield* Effect.forEach(input.tracks.participants, () =>
+                              random.uuidV4().pipe(Effect.map((id) => ThreadId.make(id))),
+                            ),
+                          },
+                        }
+                      : {
+                          participant: input.participant ?? null,
+                          threadId: ThreadId.make(yield* random.uuidV4()),
+                          launchCommandId: CommandId.make("verification:" + id + ":launch"),
+                          initialMessageId: MessageId.make("verification:" + id + ":1"),
+                        }),
+                  }),
           })
           .pipe(Effect.mapError(itemError));
         const isReplay = run.id !== id;
@@ -704,23 +1151,71 @@ const make = Effect.gen(function* () {
   });
   const getRun = Effect.fn("VerificationService.getRun")(function* ({
     runId,
+    checkAcceptedTrees,
   }: VerificationGetRunInput) {
     const run = yield* read(runId);
     if (run.status === "stopping") yield* schedule(run);
+    if (checkAcceptedTrees) {
+      const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
+      const evidence = item.submission?.verificationEvidence;
+      if (
+        !run.repoTracks ||
+        run.status !== "passed" ||
+        run.staleReason ||
+        !run.verifiedAttemptId ||
+        !evidence ||
+        evidence.runId !== run.id ||
+        evidence.attemptId !== run.verifiedAttemptId ||
+        !evidence.acceptedBundleSha ||
+        evidence.acceptedBundleSha !== run.verifiedBundleSha ||
+        item.status !== "done"
+      )
+        return yield* conflict;
+      const attempt = yield* store.getAttempt(run.verifiedAttemptId);
+      if (!attempt?.manifest || attempt.manifest.candidateBundleSha !== evidence.acceptedBundleSha)
+        return yield* conflict;
+      return { run, driftedRepoKeys: yield* executor.checkAcceptedTrees(run, attempt) };
+    }
+    if (run.parallelStrategy)
+      return { run: { ...run, tracks: trackDetails(yield* store.listTracks(runId)) } };
     return { run };
   });
   return VerificationService.of({
-    start: Effect.fn("VerificationService.start")((input) => begin(input)),
-    reverify: Effect.fn("VerificationService.reverify")(function* ({ parentRunId, commandId }) {
-      const parent = yield* read(parentRunId);
+    start: Effect.fn("VerificationService.start")((input) =>
+      isStartInput(input)
+        ? begin(input)
+        : Effect.fail(
+            new VerificationError({
+              code: "invalid_request",
+              message:
+                "Choose one participant for blind review, or two to four tracks without blind review within the attempt budget.",
+            }),
+          ),
+    ),
+    reverify: Effect.fn("VerificationService.reverify")(function* ({
+      parentRunId,
+      commandId,
+      trackId,
+    }) {
+      let parent = yield* read(parentRunId);
+      if (parent.parallelStrategy === "all_complete") {
+        const track = (yield* store.listTracks(parentRunId)).find(
+          (t) => t.trackId === trackId && t.status === "passed",
+        );
+        if (!track?.hostBindings) return yield* conflict;
+        parent = { ...parent, hostBindings: track.hostBindings, threadId: track.threadId };
+      } else if (trackId) return yield* conflict;
       if (
         parent.status !== "passed" ||
         !parent.baselineManifest ||
         !parent.hostBindings ||
-        !parent.threadId
+        (!parent.threadId && !parent.repoTracks)
       )
         return yield* conflict;
-      yield* executor.assertThreadIdle(parent.threadId);
+      for (const owner of executionRuns(parent)) {
+        if (!owner.threadId) return yield* conflict;
+        yield* executor.assertThreadIdle(owner.threadId);
+      }
       return yield* begin(
         {
           commandId,
@@ -737,13 +1232,30 @@ const make = Effect.gen(function* () {
         Effect.uninterruptible(
           Effect.gen(function* () {
             const run = yield* actionRun(input, "pause");
-            if (run.status === "paused") return yield* conflict;
+            if (
+              run.status === "paused" ||
+              (run.parallelStrategy && (!run.baselineManifest || run.status === "finalizing"))
+            )
+              return yield* conflict;
+            if (run.status === "reviewing") {
+              // Removing the worker waits for the scoped request and checkout to close.
+              yield* FiberMap.remove(fibers, run.id);
+              yield* reviewer.interrupt(run.id);
+              const paused = yield* transition(run, {
+                status: "paused",
+                pauseMessage: "Paused by user.",
+              }).pipe(Effect.onError(() => schedule(run, true)));
+              yield* schedule(paused);
+              return { run: paused };
+            }
             const paused = yield* transition(run, {
               status: "paused",
               pauseMessage: "Paused by user.",
             });
             yield* FiberMap.remove(fibers, run.id);
-            yield* executor.interrupt(paused).pipe(
+            yield* (
+              paused.parallelStrategy ? parallel.interrupt(paused) : tracks.interrupt(paused)
+            ).pipe(
               Effect.catch((error) =>
                 Effect.logWarning("Verification interrupt failed during pause", {
                   runId: paused.id,
@@ -766,32 +1278,53 @@ const make = Effect.gen(function* () {
             if (run.status !== "paused" || run.staleReason) return yield* conflict;
             yield* restore(checks.authorize(run.projectId, run.frozenSpec));
             yield* restore(executor.admit(run.projectId, run.frozenSpec));
-            yield* restore(executor.interrupt(run));
+            if (run.parallelStrategy) {
+              yield* restore(parallel.interrupt(run));
+              const next = yield* transition(run, { status: "agent_running", pauseMessage: null });
+              yield* FiberMap.remove(fibers, run.id);
+              yield* schedule(next);
+              return { run: next };
+            }
+            yield* restore(tracks.interrupt(run));
             const previous = yield* store.getAttempt(attemptId(run, run.attemptCount + 1));
+            if (
+              run.mode === "optimize" &&
+              run.baselineMetricValue !== undefined &&
+              pausedWithoutCandidate(previous)
+            ) {
+              const next = yield* transition(run, { status: "finalizing", pauseMessage: null });
+              yield* FiberMap.remove(fibers, run.id);
+              yield* schedule(next);
+              return { run: next };
+            }
             const reworkProtectedPath =
               run.mode === "agent_loop" &&
               run.baselineManifest !== null &&
               previous?.reasonCode === "protected_path_changed" &&
               previous.manifest !== null &&
               previous.sequence < run.frozenSpec.budget.maxAttempts &&
-              (yield* restore(executor.verify(run, previous)));
+              (yield* restore(executor.driftedRepositories(run, previous))).length === 0;
             const nextStatus = reworkProtectedPath
               ? "agent_running"
-              : !run.baselineManifest
+              : !run.baselineManifest ||
+                  (run.mode === "optimize" && run.baselineMetricValue === undefined)
                 ? "preparing"
-                : run.mode === "verify_only" || previous?.manifest
+                : run.mode === "verify_only" || (!run.repoTracks && previous?.manifest)
                   ? "checkpoint_wait"
                   : "agent_running";
-            const rotatedPreparing = nextStatus === "preparing" && run.mode === "agent_loop";
+            const rotatedPreparing =
+              nextStatus === "preparing" && run.mode !== "verify_only" && !run.baselineManifest;
             if (rotatedPreparing && run.hostBindings) {
               yield* registerRunArtifactsCleanup(run, { baselineOnly: true }).pipe(Effect.ignore);
             }
-            const nextThreadId = rotatedPreparing
-              ? ThreadId.make(yield* random.uuidV4())
-              : undefined;
-            const nextLaunchCommandId = rotatedPreparing
-              ? CommandId.make(`verification:${run.id}:launch:${run.version + 1}`)
-              : undefined;
+            const nextThreadId =
+              rotatedPreparing && !run.repoTracks
+                ? ThreadId.make(yield* random.uuidV4())
+                : undefined;
+            const nextLaunchCommandId =
+              rotatedPreparing && !run.repoTracks
+                ? CommandId.make(`verification:${run.id}:launch:${run.version + 1}`)
+                : undefined;
             const next = yield* transition(
               run,
               {
@@ -813,6 +1346,10 @@ const make = Effect.gen(function* () {
                     ...(nextStatus === "agent_running" ? { executorRunId: null } : {}),
                     startedAt: iso(yield* Clock.currentTimeMillis),
                     manifest: null,
+                    blindReview: null,
+                    reviewThreadId: null,
+                    reviewCommandId: null,
+                    reviewMessageId: null,
                     changedPaths: [],
                     violatedPaths: [],
                     reasonCode: null,
@@ -824,7 +1361,7 @@ const make = Effect.gen(function* () {
                   }
                 : undefined,
             );
-            if (rotatedPreparing) yield* executor.cleanupUnusedThread(run);
+            if (rotatedPreparing) yield* tracks.cleanup(run);
             yield* FiberMap.remove(fibers, run.id);
             yield* schedule(next);
             return { run: next };
@@ -865,9 +1402,26 @@ const make = Effect.gen(function* () {
       const inspected = yield* executor.inspectProject(projectId).pipe(Effect.result);
       if (Result.isFailure(inspected))
         return { eligible: false, reason: inspected.failure.message, repository: null, ...saved };
-      const { repository, identity } = inspected.success;
-      const templates = yield* drafts.inspectPresets(identity.checkoutRoot, repository.repoKey);
-      return { eligible: true, reason: null, repository, ...saved, ...templates };
+      const { repositories, ineligibleRepositories, sources } = inspected.success;
+      const single = repositories.length === 1 ? repositories[0] : undefined;
+      const templates = single
+        ? yield* drafts.inspectPresets(
+            sources.get(single.repoKey)!.identity.checkoutRoot,
+            single.repoKey,
+          )
+        : {};
+      return {
+        supportsBlindReview: true,
+        eligible: repositories.length > 0,
+        supportsRepoParticipants: true,
+        reason: repositories.length > 0 ? null : (ineligibleRepositories[0]?.reason ?? null),
+        repository: single ? { repoKey: single.repoKey, repoIdentity: single.repoIdentity } : null,
+        repositories,
+        supportsOptimization: true,
+        ...(ineligibleRepositories.length ? { ineligibleRepositories } : {}),
+        ...saved,
+        ...templates,
+      };
     }),
     getRun,
     listAttempts: Effect.fn("VerificationService.listAttempts")(function* (input) {
@@ -903,4 +1457,6 @@ const make = Effect.gen(function* () {
     }),
   });
 });
-export const layer = Layer.effect(VerificationService, make);
+export const layer = Layer.effect(VerificationService, make).pipe(
+  Layer.provide(TaskFolderStore.layer),
+);

@@ -13,7 +13,7 @@ import { memo, useEffect } from "react";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { lazyPanel } from "../lib/lazyPanel";
-import type { TerminalContextSelection } from "../lib/terminalContext";
+import type { AddTerminalContext } from "~/components/terminal/commandBlocks";
 import { focusActiveDrawerTerminal, focusTerminal } from "../lib/terminalFocus";
 import { cn } from "~/lib/utils";
 import {
@@ -57,7 +57,7 @@ interface PersistentThreadTerminalDrawerProps {
   newShortcutLabel: string | undefined;
   closeShortcutLabel: string | undefined;
   keybindings: ResolvedKeybindingsConfig;
-  onAddTerminalContext: (selection: TerminalContextSelection) => void;
+  onAddTerminalContext: AddTerminalContext;
 }
 
 export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDrawer({
@@ -196,11 +196,11 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
     if (visible) focusActiveDrawerTerminal(threadRef);
   });
 
-  const handleAddTerminalContext = (selection: TerminalContextSelection) => {
+  const handleAddTerminalContext: AddTerminalContext = (selection) => {
     if (!visible) {
       return;
     }
-    onAddTerminalContext(selection);
+    return onAddTerminalContext(selection);
   };
 
   if (!project || (!terminalUiState.terminalOpen && !active) || !cwd) {
@@ -266,7 +266,7 @@ export interface PersistentThreadTerminalPanelProps {
   surface: Extract<RightPanelSurface, { kind: "terminal" }>;
   launchContext: PersistentTerminalLaunchContext | null;
   keybindings: ResolvedKeybindingsConfig;
-  onAddTerminalContext: (selection: TerminalContextSelection) => void;
+  onAddTerminalContext: AddTerminalContext;
   onSplitTerminal: () => void;
   onSplitTerminalVertical: () => void;
   onNewTerminal: () => void;

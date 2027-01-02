@@ -258,6 +258,27 @@ export const assertTargetWithinLimits = (
     ),
   );
 
+/** A wait on a linked delegated thread reports its usage only to the parent that delegated it. */
+export const linkedTaskUsageVisible = (
+  scope: Pick<McpInvocationContext.McpInvocationScope, "client" | "questionCursor">,
+  thread: Pick<OrchestrationV2ThreadShell, "delegatedFrom">,
+) => {
+  const delegatedFrom = thread.delegatedFrom;
+  const client = scope.client;
+  const peerEnvironmentId = client?.peerEnvironmentId;
+  const sender = client?.senderThread;
+  return (
+    client?.linked === true &&
+    peerEnvironmentId !== undefined &&
+    scope.questionCursor !== undefined &&
+    delegatedFrom != null &&
+    sender !== undefined &&
+    sender.environmentId === peerEnvironmentId &&
+    delegatedFrom.environmentId === peerEnvironmentId &&
+    sender.threadId === delegatedFrom.threadId
+  );
+};
+
 /** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
 export const assertSendableThread = (
   target: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "creationSource">,

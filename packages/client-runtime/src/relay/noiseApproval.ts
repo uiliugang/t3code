@@ -7,7 +7,13 @@ import {
   connectDeviceVerificationCode,
   connectNoiseProofUrl,
 } from "@t3tools/contracts";
-import { makeNoiseRpcSocket, NOISE_RPC_HIGH_WATER_MARK } from "@t3tools/shared/noiseRpcSocket";
+import {
+  makeNoiseRpcSocket,
+  NOISE_RPC_HIGH_WATER_MARK,
+  type NoiseRpcCompression,
+} from "@t3tools/shared/noiseRpcSocket";
+import { DEFAULT_SOCKET_ACK_WINDOW, parseSocketAckWindow } from "@t3tools/shared/socketFrameParts";
+import { Inflate } from "fflate";
 import * as Arr from "effect/Array";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
@@ -42,6 +48,37 @@ export { readNoisePin };
 const encodeRequest = Schema.encodeEffect(Schema.fromJsonString(ConnectNoiseRequest));
 const decodeReply = Schema.decodeEffect(Schema.fromJsonString(ConnectNoiseResult));
 const maxReplyBytes = 2048;
+const INFLATE_SLICE_BYTES = 4096;
+
+// Feed small slices into streaming Inflate so deflate bombs abort immediately without upfront allocation.
+function inflateBounded(bytes: Uint8Array, expectedSize: number): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let finished = false;
+  const inflater = new Inflate((chunk, final) => {
+    total += chunk.length;
+    if (total > expectedSize) throw new RangeError("Inflated Noise frame exceeds declared size");
+    if (chunk.length > 0) chunks.push(chunk);
+    if (final) finished = true;
+  });
+  for (let offset = 0; offset < bytes.length; offset += INFLATE_SLICE_BYTES) {
+    const end = Math.min(offset + INFLATE_SLICE_BYTES, bytes.length);
+    inflater.push(bytes.subarray(offset, end), end === bytes.length);
+  }
+  if (!finished || total !== expectedSize) throw new RangeError("Unexpected inflated length");
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(total);
+  let cursor = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return out;
+}
+
+const clientNoiseCompression: NoiseRpcCompression = {
+  decompress: inflateBounded,
+};
 
 interface HandshakeInput {
   pin: NonNullable<ReturnType<typeof readNoisePin>>;
@@ -103,7 +140,15 @@ const handshake = Effect.fn("connectNoise.handshake")(function* (
   const encoded = yield* encodeRequest({
     credential: input.credential,
     proof,
-    ...(rpc ? { mode, orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION } : {}),
+    ...(rpc
+      ? {
+          mode,
+          orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+          ...(mode === "rpc"
+            ? { wsAckWindow: DEFAULT_SOCKET_ACK_WINDOW, deflate: true as const }
+            : {}),
+        }
+      : {}),
   }).pipe(
     Effect.mapError(
       (cause) => new NoiseApprovalError({ message: "Invalid approval request", cause }),
@@ -137,9 +182,21 @@ const handshake = Effect.fn("connectNoise.handshake")(function* (
       return Effect.succeed(batch);
     }),
   };
+  const negotiatedAckWindow =
+    mode === "rpc" && result.wsAckWindow !== undefined
+      ? parseSocketAckWindow(String(result.wsAckWindow))
+      : 1;
+  const negotiatedDeflate = mode === "rpc" && result.deflate === true;
   return {
     ...result,
-    socket: makeNoiseRpcSocket(rpcReader, writer, peer, mode === "media" ? "server" : "client"),
+    wsAckWindow: negotiatedAckWindow,
+    socket: makeNoiseRpcSocket(
+      rpcReader,
+      writer,
+      peer,
+      mode === "media" ? "server" : "client",
+      negotiatedDeflate ? clientNoiseCompression : undefined,
+    ),
   };
 }, Effect.timeout("15 seconds"));
 

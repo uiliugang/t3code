@@ -1,3 +1,4 @@
+import { BookmarkEntry } from "./chat/MessageBookmarks";
 import { useUiTranslation } from "../hooks/useUiTranslation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part, type M } from "gt-react";
@@ -4507,6 +4508,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           onChangeEnvironmentFilter={changeEnvironmentFilter}
         />
         <div className="-ms-1 flex min-h-0 min-w-0 flex-1 flex-col [[data-slot=sidebar-wrapper]:not([data-sidebar-drag-state=expanded])_[data-collapsible=icon]_&]:hidden [[data-sidebar-drag-state=collapsed]_&]:hidden">
+          <BookmarkEntry
+            threadId={routeThreadRef?.threadId}
+            environmentId={
+              routeThreadRef?.environmentId ??
+              routeDraftThread?.environmentId ??
+              footerPreferredEnvironmentId ??
+              primaryEnvironmentId
+            }
+          />
           <SidebarContent
             ref={sidebarContentRef}
             className={cn(

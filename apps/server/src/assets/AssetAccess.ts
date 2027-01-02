@@ -1,3 +1,4 @@
+import * as IncidentLog from "../diagnostics/IncidentLog.ts";
 import type {
   AssetResource,
   WorkspaceFileResource,
@@ -1204,7 +1205,9 @@ const verifyAssetClaims = Effect.fn("AssetAccess.verifyClaims")(function* (
     )
     .pipe(
       Effect.tapError((cause) =>
-        Effect.logError("Failed to load the asset signing key.", { cause }),
+        Effect.logError("Failed to load the asset signing key.", { cause }).pipe(
+          Effect.andThen(IncidentLog.record("AssetAccess.signingKey")),
+        ),
       ),
       Effect.orElseSucceed(() => false),
     );

@@ -1,3 +1,5 @@
+import * as NodeUtil from "node:util";
+import * as NodeZlib from "node:zlib";
 import {
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
@@ -32,7 +34,8 @@ import {
   ConnectNoiseResult,
 } from "@t3tools/contracts";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
-import { makeNoiseRpcSocket } from "@t3tools/shared/noiseRpcSocket";
+import { makeNoiseRpcSocket, type NoiseRpcCompression } from "@t3tools/shared/noiseRpcSocket";
+import { parseSocketAckWindow } from "@t3tools/shared/socketFrameParts";
 import { verifyDpopProof } from "@t3tools/shared/dpop";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -107,6 +110,12 @@ const decodeGuest = Schema.decodeOption(Schema.fromJsonString(NoiseGuestRequest)
 const init = Effect.promise(initializeConnectNoise);
 const encodeReply = Schema.encodeEffect(Schema.fromJsonString(ConnectNoiseResult));
 const decode = Schema.decodeOption(Schema.fromJsonString(ConnectNoiseRequest));
+const deflateRaw = NodeUtil.promisify(NodeZlib.deflateRaw);
+// Server->client only, opted in per allowlisted RPC response; client frames stay uncompressed.
+const serverNoiseCompression: NoiseRpcCompression = {
+  compress: (bytes) => deflateRaw(bytes, { level: 1 }),
+  requireOptIn: true,
+};
 const noisePinLink = noiseHostIdentity.pipe(
   Effect.map((identity) => `t3noise://pair#${new URLSearchParams(identity)}`),
 );
@@ -122,7 +131,13 @@ const authenticate = Effect.fn("connectNoise.authenticate")(function* (
   environment: string,
   nonce: string,
 ): Effect.fn.Return<
-  { reply: ConnectNoiseResult; session?: EnvironmentAuth.AuthenticatedSession; media?: boolean },
+  {
+    reply: ConnectNoiseResult;
+    session?: EnvironmentAuth.AuthenticatedSession;
+    media?: boolean;
+    wsAckWindow?: number;
+    deflate?: boolean;
+  },
   BootstrapCredentialInternalError | EnvironmentAuth.ServerAuthInternalError,
   PairingGrantStore | EnvironmentAuth.EnvironmentAuth | Scope.Scope
 > {
@@ -152,6 +167,12 @@ const authenticate = Effect.fn("connectNoise.authenticate")(function* (
     const session = yield* auth.openNoiseSession(credential, verified.thumbprint);
     if (session === "rejected") return rejected;
     if (session === "pending") return pending;
+    const media = mode === "media";
+    const wsAckWindow =
+      !media && request.value.wsAckWindow !== undefined
+        ? parseSocketAckWindow(String(request.value.wsAckWindow))
+        : 1;
+    const deflate = !media && request.value.deflate === true;
     return {
       reply: {
         status: "connected",
@@ -160,9 +181,13 @@ const authenticate = Effect.fn("connectNoise.authenticate")(function* (
         expiresAt: session.expiresAt,
         auth: yield* auth.getDescriptor(),
         orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+        ...(wsAckWindow > 1 ? { wsAckWindow } : {}),
+        ...(deflate ? { deflate: true as const } : {}),
       },
       session,
-      media: mode === "media",
+      media,
+      wsAckWindow,
+      deflate,
     };
   }
   const grant = yield* (yield* PairingGrantStore).exchangeNoise(credential, verified.thumbprint);
@@ -179,6 +204,7 @@ export const routeLayer = <R, R2 = never>(
     session: EnvironmentAuth.AuthenticatedSession,
     socket: Socket.Socket,
     media: boolean,
+    wsAckWindow: number,
   ) => Effect.Effect<HttpServerResponse.HttpServerResponse, never, R>,
   serveGuest?: (
     request: HttpServerRequest.HttpServerRequest,
@@ -325,7 +351,7 @@ export const routeLayer = <R, R2 = never>(
                 socket: makeNoiseRpcSocket(reader, writer, peer),
               };
             }
-            const { reply, session, media } = yield* authenticate(
+            const { reply, session, media, wsAckWindow, deflate } = yield* authenticate(
               payload,
               environment,
               Base64Url.encode(nonce),
@@ -335,7 +361,14 @@ export const routeLayer = <R, R2 = never>(
             return {
               session,
               media: media === true,
-              socket: makeNoiseRpcSocket(reader, writer, peer),
+              wsAckWindow: wsAckWindow ?? 1,
+              socket: makeNoiseRpcSocket(
+                reader,
+                writer,
+                peer,
+                "server",
+                deflate ? serverNoiseCompression : undefined,
+              ),
             };
           }).pipe(
             Effect.timeout("15 seconds"),
@@ -355,6 +388,7 @@ export const routeLayer = <R, R2 = never>(
             result.value.session,
             result.value.socket,
             result.value.media,
+            result.value.wsAckWindow,
           );
         }).pipe(Effect.scoped),
       );

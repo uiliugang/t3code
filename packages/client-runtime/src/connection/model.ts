@@ -225,6 +225,8 @@ export interface PreparedConnection {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly httpBaseUrl: string;
+  /** Public direct origin used only for credential-free liveness checks on direct Noise links. */
+  readonly probeHttpBaseUrl?: string;
   readonly socketUrl: string;
   readonly socketHeaders?: Readonly<Record<string, string>>;
   readonly httpAuthorization: PreparedHttpAuthorization | null;

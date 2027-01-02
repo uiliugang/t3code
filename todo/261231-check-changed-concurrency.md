@@ -1,12 +1,12 @@
 # 多个 Agent 并行开发时减少 check:changed 排队
 
-**目标是让只改需求文档的 Agent 在其他工作区跑测试时也能完成检查，并让需要排队的任务按顺序执行、看得见进度、能安全退出。** 优先修复文档分类和本地检查的加锁时机。只修其中一处，文档提交仍可能长时间等待。
+[P0 #881](https://github.com/uiliugang/t3code/pull/881) 和 [P1 #907](https://github.com/uiliugang/t3code/pull/907) 已合并。纯文档检查可在申请仓库锁前完成，需要互斥的检查按登记顺序排队。P2 已完成小样本评估，保留现有并发上限。
 
 ## 1. 问题与证据
 
-[PR #875](https://github.com/uiliugang/t3code/pull/875) 只新增了 `todo/261231-upstream-features.md`。当时同一仓库的五个工作区都在运行 `check:changed`，其中一个持锁执行服务端测试，另外四个等待。本次文档检查进程已运行约 14 分钟，仍未进入检查步骤。这个时长来自进程快照，只能说明当时仍在等待，无法据此计算最终耗时。
+[PR #875](https://github.com/uiliugang/t3code/pull/875) 只在 `todo/` 下新增了一份需求文档。当时同一仓库的五个工作区都在运行 `check:changed`，其中一个持锁执行服务端测试，另外四个等待。本次文档检查进程已运行约 14 分钟，仍未进入检查步骤。这个时长来自进程快照，只能说明当时仍在等待，无法据此计算最终耗时。
 
-以 fork 提交 `9b85dd7d5f3` 为核对基线。后续开发时先检查目标分支上的以下行为。
+下表记录修复前的行为，核对基线为 fork 提交 `9b85dd7d5f3`。
 
 | 已确认的行为                                     | 影响与依据                                                                                                                                                                                 |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -20,7 +20,7 @@
 在仓库根执行以下只读命令即可观察选包结果，无需启动全仓测试。
 
 ```sh
-node -e 'const {decide,readWorkspace}=require("./.github/scripts/ci-changes.cjs"); const w=readWorkspace(); for(const f of ["todo/261231-upstream-features.md","README.md","docs/user/t3-connect-troubleshooting.md"]) console.log(f,decide([f],w,false).affected.length,w.length)'
+node -e 'const {decide,readWorkspace}=require("./.github/scripts/ci-changes.cjs"); const w=readWorkspace(); for(const f of ["todo/README.md","README.md","docs/user/t3-connect-troubleshooting.md"]) console.log(f,decide([f],w,false).affected.length,w.length)'
 ```
 
 基线工作区依次选中 32/32、0/32 和 3/32 个包。验收时应比较受影响的包及作业集合，包总数会随工作区变化。第三个文件有服务端测试读取其标题，必须保留这类依赖。选包结果只能说明计划范围，不能当作全部测试实际运行的记录。
@@ -44,6 +44,19 @@ node -e 'const {decide,readWorkspace}=require("./.github/scripts/ci-changes.cjs"
 ### P2 根据实测结果再决定是否拆分重型检查
 
 先保留代码检查的现有并发上限和浏览器专用锁。P0、P1 完成后，如果多个代码任务仍持续排队，再用相同负载比较等待时间、峰值内存和失败情况，评估哪些步骤可安全并行。首版不提高重型任务并发数，不改变浏览器锁的 `T3_BROWSER_TEST_CONCURRENCY` 语义。
+
+#### P2 评估结果（2027 年 1 月 1 日）
+
+在 macOS 上使用提交 `68b6b9c6e38` 的 `makeCheckLock` 和独立临时 SQLite 库。每批同时启动两个相同任务，依次执行整段加锁、格式检查移到锁外、格式检查移到锁外、整段加锁。两种策略均对 `apps/server/src/verification` 执行 `vp fmt --check`，后续步骤保持串行。每约 180 毫秒采样两个任务及子进程的 RSS 总和，取两批最大值。
+
+| 后续步骤                               | 加锁范围   | 每批排队者等待（秒） | 每批总耗时（秒） | 峰值 RSS（MiB） | 失败任务 |
+| -------------------------------------- | ---------- | -------------------- | ---------------- | --------------- | -------- |
+| 原生 Windows 退役检查                  | 整段       | 2.0、4.1             | 3.3、9.0         | 480.4           | 0/4      |
+| 原生 Windows 退役检查                  | 仅后续步骤 | 1.1、4.0             | 2.3、8.0         | 641.8           | 0/4      |
+| `check-changed-lock.test.ts` 单 worker | 整段       | 5.1、5.1             | 10.2、9.4        | 844.5           | 0/4      |
+| `check-changed-lock.test.ts` 单 worker | 仅后续步骤 | 4.0、4.0             | 8.1、8.6         | 844.7           | 0/4      |
+
+格式检查提前后，每批节省约 1 至 2 秒，静态检查组的峰值 RSS 增加约 161 MiB。样本受同机负载影响，RSS 包含共享页，也未覆盖大规模类型检查或浏览器并发。暂不拆分代码检查，保留仓库锁与浏览器锁现有语义。若要提高重型步骤并发数，先用实际排队的任务组合复测。
 
 ## 3. 可并行分工
 
