@@ -1,6 +1,7 @@
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import {
   buildInstructionSections,
+  type AgentInstructionBlock,
   type InstructionDeliveryMode,
   type InstructionRole,
   type InstructionSectionKey,
@@ -16,6 +17,7 @@ export interface T3CodeToolAvailability {
   readonly role?: InstructionRole | undefined;
   readonly delivery?: InstructionDeliveryMode | undefined;
   readonly inlineVisuals?: boolean | undefined;
+  readonly agentInstructions?: AgentInstructionBlock | null | undefined;
 }
 
 const normalizeAvailability = (
@@ -38,6 +40,52 @@ const joinSections = (
     .filter((value): value is string => value !== undefined && value.length > 0)
     .join("\n\n");
 
+function splitUtf8Chunks(value: string, maxBytes: number): ReadonlyArray<string> {
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) {
+    return [value];
+  }
+  const chunks: Array<string> = [];
+  let start = 0;
+  let currentBytes = 0;
+  let i = 0;
+  while (i < value.length) {
+    const codePoint = value.codePointAt(i)!;
+    const charLen = codePoint > 0xffff ? 2 : 1;
+    const charBytes = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+    if (currentBytes + charBytes > maxBytes && i > start) {
+      chunks.push(value.slice(start, i));
+      start = i;
+      currentBytes = 0;
+    }
+    currentBytes += charBytes;
+    i += charLen;
+  }
+  if (start < value.length) {
+    chunks.push(value.slice(start));
+  }
+  return chunks;
+}
+
+function buildAgentInstructionEntries(
+  agentSection: string | undefined,
+): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+  if (!agentSection) return {};
+  const chunks = splitUtf8Chunks(agentSection, CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES);
+  if (chunks.length === 1) {
+    return { t3_agent_instructions: { kind: "application" as const, value: chunks[0]! } };
+  }
+  const padWidth = Math.max(2, String(chunks.length).length);
+  const entries: Record<string, V2TurnStartParams__AdditionalContextEntry> = {};
+  for (let index = 0; index < chunks.length; index += 1) {
+    const suffix = String(index + 1).padStart(padWidth, "0");
+    entries[`t3_agent_instructions_${suffix}`] = {
+      kind: "application" as const,
+      value: chunks[index]!,
+    };
+  }
+  return entries;
+}
+
 /**
  * Keep this outside collaboration mode; model-catalog mode text overrides client developer_instructions.
  * Keys sort deterministically in Codex's emission order:
@@ -59,6 +107,9 @@ export function buildCodexAdditionalContext(
     delivery: availability.delivery ?? "ordinary",
     pullRequestLinking: true,
     themeRouting: true,
+    ...(availability.agentInstructions === undefined
+      ? {}
+      : { agentInstructions: availability.agentInstructions }),
     runtime: { harness: "Codex", ...runtime },
   });
   const byKey = new Map(sections.map((section) => [section.key, section.content]));
@@ -67,6 +118,7 @@ export function buildCodexAdditionalContext(
   const delegation = byKey.get("delegation");
   const capabilities = joinSections(byKey, ["inline_visuals", "delivery", "pull_request_linking"]);
   const tools = joinSections(byKey, ["browser", "device"]);
+  const agentSection = byKey.get("agent_instructions");
   const runtimeSection = byKey.get("runtime");
 
   return {
@@ -78,6 +130,7 @@ export function buildCodexAdditionalContext(
       ? { t3_code_orchestration_03: { kind: "application" as const, value: capabilities } }
       : {}),
     ...(tools ? { t3_code_orchestration_04: { kind: "application" as const, value: tools } } : {}),
+    ...buildAgentInstructionEntries(agentSection),
     ...(runtimeSection
       ? { t3_code_runtime: { kind: "application" as const, value: runtimeSection } }
       : {}),

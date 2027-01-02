@@ -87,6 +87,8 @@ const clientLaunchHarness = (input: {
   readonly hostedAppUrl?: string;
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
   readonly refusedByCeiling?: true;
+  /** The orchestrator refuses launch because required agent tools are missing. */
+  readonly refusedByMissingTools?: true;
   /** A thread making the call, instead of a client. */
   readonly callerThread?: OrchestrationV2ThreadShell;
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
@@ -233,6 +235,20 @@ const clientLaunchHarness = (input: {
         checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
         launch: (launch) => {
           input.launched.push(launch);
+          if (input.refusedByMissingTools) {
+            return Effect.fail(
+              new ThreadLaunch.ThreadLaunchError({
+                operation: "create-thread",
+                commandId: launch.commandId,
+                projectId: launch.projectId,
+                cause: new ThreadLaunch.ThreadLaunchMissingRequiredToolsError({
+                  agentName: "Code Reviewer",
+                  missingMcp: ["github"],
+                  missingSkills: ["review-skill"],
+                }),
+              }),
+            );
+          }
           if (input.refusedByCeiling) {
             return Effect.fail(
               new ThreadLaunch.ThreadLaunchError({
@@ -2268,4 +2284,30 @@ it.effect(
         );
       }),
     ),
+);
+
+it.effect("maps ThreadLaunchMissingRequiredToolsError to deterministic provider_unavailable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { projectId, modelSelection, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        refusedByMissingTools: true,
+        launched: [],
+      });
+
+      const res = yield* call("t3_thread_launch", {
+        projectId,
+        title: "Missing tools launch",
+        modelSelection,
+        message: "Run agent",
+      });
+      expect(res.at(-1)?.result).toMatchObject({
+        code: "provider_unavailable",
+        message: expect.stringContaining("github"),
+      });
+      expect(res.at(-1)?.result).toMatchObject({
+        message: expect.stringContaining("review-skill"),
+      });
+    }),
+  ),
 );

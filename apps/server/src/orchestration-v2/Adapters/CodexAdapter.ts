@@ -1078,6 +1078,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly nativeSubagents?: boolean;
     readonly role?: InstructionRole;
     readonly delivery?: InstructionDeliveryMode;
+    readonly agentInstructions?: McpProviderSession.McpProviderSessionConfig["agentInstructions"];
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
@@ -1120,6 +1121,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               nativeSubagents: input.nativeSubagents ?? input.subscriptionSharing !== true,
               ...(input.role === undefined ? {} : { role: input.role }),
               ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+              ...(input.agentInstructions === undefined
+                ? {}
+                : { agentInstructions: input.agentInstructions }),
             },
           )
         : undefined;
@@ -2815,9 +2819,11 @@ const codexAppliedToolsKey = (
     | {
         readonly providerSessionId?: string | undefined;
         readonly tools?: { readonly fingerprint?: string | undefined } | undefined;
+        readonly agentInstructions?: { readonly revision?: string | undefined } | undefined;
       }
     | undefined,
-): string => `${mcpSession?.providerSessionId ?? ""}\0${mcpSession?.tools?.fingerprint ?? ""}`;
+): string =>
+  `${mcpSession?.providerSessionId ?? ""}\0${mcpSession?.tools?.fingerprint ?? ""}\0${mcpSession?.agentInstructions?.revision ?? ""}`;
 
 export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   adapterOptions: CodexAdapterOptions,
@@ -10387,6 +10393,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 codexConnectionMode(adapterOptions.settings) !== "chatgpt",
               role: resolveInstructionRole(turnInput.appThread, mcpSession),
               delivery: resolveInstructionDeliveryMode(turnInput.appThread),
+              ...(mcpSession?.agentInstructions === undefined
+                ? {}
+                : { agentInstructions: mcpSession.agentInstructions }),
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });

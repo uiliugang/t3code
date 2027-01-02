@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  AgentId,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -53,11 +54,16 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { evaluateManagedSkillsForSession } from "../skills/EffectiveSkillResolver.ts";
+import * as SkillManager from "../skills/SkillManager.ts";
 import * as TagService from "../tags/TagService.ts";
 import * as TagStore from "../tags/TagStore.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
@@ -2019,6 +2025,577 @@ it.effect(
         });
         yield* service.runNow({ id: plainFolderTaskId });
         assert.deepEqual(launchedNonGitScratchTags, [undefined]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "preserves or clears agentRef on upsert and locks cross-machine agent pools to the local candidate",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const localEnvId = EnvironmentId.make("env-local");
+      const remoteEnvId = EnvironmentId.make("env-remote");
+      const agentId = AgentId.make("agent-cross-machine");
+      const codex = ProviderInstanceId.make("codex");
+      const launchedSelections: Array<{ readonly instanceId: string; readonly model: string }> = [];
+
+      const baseLayer = makeScheduledTaskServiceLayer({
+        sql,
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
+          launch: (input) =>
+            Effect.sync(() => {
+              launchedSelections.push({
+                instanceId: input.modelSelection.instanceId,
+                model: input.modelSelection.model,
+              });
+              return makeStubLaunchResult(ThreadId.make("thread:agent-local"), input);
+            }),
+        }),
+      });
+      const envLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(localEnvId),
+        getDescriptor: Effect.succeed({
+          environmentId: localEnvId,
+          label: "Local",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.0",
+          capabilities: {},
+        }),
+      } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+      const providersLayer = Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed([
+          {
+            instanceId: codex,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            models: [{ slug: "local-agent-model" }],
+            skills: [],
+          },
+        ]),
+        streamChanges: Stream.empty,
+      } as unknown as ProviderRegistry.ProviderRegistry["Service"]);
+      const peerCatalogLayer = Layer.succeed(PeerModelCatalogService.PeerModelCatalogService, {
+        listPeerCatalogs: () =>
+          Effect.succeed({
+            environments: [
+              {
+                environmentId: remoteEnvId,
+                label: "Remote",
+                access: "full-access",
+                status: "reachable",
+                providers: [
+                  {
+                    providerInstanceId: codex,
+                    driverKind: ProviderDriverKind.make("codex"),
+                    displayName: "Codex",
+                    models: [
+                      { slug: "remote-agent-model", name: "Remote", quotaStatus: "available" },
+                    ],
+                    canRunChildTask: true,
+                    quotaStatus: "available",
+                    unavailableReasons: [],
+                  },
+                ],
+                availableSkills: [],
+                availableMcpServers: [],
+                fetchedAt: "2027-01-02T00:00:00.000Z",
+              },
+            ],
+          }),
+      } as unknown as PeerModelCatalogService.PeerModelCatalogService["Service"]);
+
+      const settingsLayer = ServerSettings.layerTest();
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provideMerge(baseLayer),
+        Layer.provideMerge(settingsLayer),
+        Layer.provideMerge(envLayer),
+        Layer.provideMerge(providersLayer),
+        Layer.provideMerge(peerCatalogLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          agents: {
+            [agentId]: {
+              id: agentId,
+              name: "Pool Agent",
+              model: { kind: "virtual", virtualModelId: "pool-cross" },
+            },
+          },
+          virtualModels: {
+            "pool-cross": {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: remoteEnvId, instanceId: codex, model: "remote-agent-model" },
+                { environmentId: localEnvId, instanceId: codex, model: "local-agent-model" },
+              ],
+            },
+          },
+        });
+
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const taskId = ScheduledTaskId.make("task:agent-ref-lifecycle");
+        const baseInput: ScheduledTaskUpsertInput = {
+          id: taskId,
+          title: "Agent scheduled task",
+          prompt: "Run checks",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: ProjectId.make("project:agent-cross"),
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+          modelSelection: { instanceId: codex, model: "fallback-model" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        };
+        const ref = { ownerEnvironmentId: localEnvId, agentId };
+
+        const created = yield* service.upsert({ ...baseInput, agentRef: ref });
+        assert.deepEqual(created.task.agentRef, ref);
+
+        // Omitted agentRef keeps the existing binding.
+        const kept = yield* service.upsert(baseInput);
+        assert.deepEqual(kept.task.agentRef, ref);
+
+        // Cross-machine pool [remote, local] must select local candidate instead of picking remote and discarding it.
+        const runRes = yield* service.runNow({ id: taskId });
+        assert.isNull(runRes.task.lastRunError);
+        assert.deepEqual(launchedSelections, [{ instanceId: codex, model: "local-agent-model" }]);
+
+        // Explicit null clears agentRef both in response and in SQLite.
+        const cleared = yield* service.upsert({ ...baseInput, agentRef: null });
+        assert.isUndefined(cleared.task.agentRef);
+        const listed = yield* service.list();
+        const reloaded = listed.tasks.find((entry) => entry.id === taskId);
+        assert.isDefined(reloaded);
+        assert.isUndefined(reloaded?.agentRef);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "fails explicitly instead of falling back to task.modelSelection when an agent has no eligible local target",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const localEnvId = EnvironmentId.make("env-local");
+      const remoteEnvId = EnvironmentId.make("env-remote");
+      const emptyPoolAgentId = AgentId.make("agent-empty-pool");
+      const remoteOnlyAgentId = AgentId.make("agent-remote-only");
+      const missingAgentId = AgentId.make("agent-missing");
+      const codex = ProviderInstanceId.make("codex");
+      const launchedSelections: Array<{ readonly instanceId: string; readonly model: string }> = [];
+
+      const baseLayer = makeScheduledTaskServiceLayer({
+        sql,
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
+          launch: (input) =>
+            Effect.sync(() => {
+              launchedSelections.push({
+                instanceId: input.modelSelection.instanceId,
+                model: input.modelSelection.model,
+              });
+              return makeStubLaunchResult(ThreadId.make("thread:agent-should-not-launch"), input);
+            }),
+        }),
+      });
+      const envLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(localEnvId),
+        getDescriptor: Effect.succeed({
+          environmentId: localEnvId,
+          label: "Local",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.0",
+          capabilities: {},
+        }),
+      } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+      const providersLayer = Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed([
+          {
+            instanceId: codex,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            models: [{ slug: "local-agent-model" }],
+            skills: [],
+          },
+        ]),
+        streamChanges: Stream.empty,
+      } as unknown as ProviderRegistry.ProviderRegistry["Service"]);
+      const peerCatalogLayer = Layer.succeed(PeerModelCatalogService.PeerModelCatalogService, {
+        listPeerCatalogs: () =>
+          Effect.succeed({
+            environments: [
+              {
+                environmentId: remoteEnvId,
+                label: "Remote",
+                access: "full-access",
+                status: "reachable",
+                providers: [
+                  {
+                    providerInstanceId: codex,
+                    driverKind: ProviderDriverKind.make("codex"),
+                    displayName: "Codex",
+                    models: [
+                      { slug: "remote-agent-model", name: "Remote", quotaStatus: "available" },
+                    ],
+                    canRunChildTask: true,
+                    quotaStatus: "available",
+                    unavailableReasons: [],
+                  },
+                ],
+                availableSkills: [],
+                availableMcpServers: [],
+                fetchedAt: "2027-01-02T00:00:00.000Z",
+              },
+            ],
+          }),
+      } as unknown as PeerModelCatalogService.PeerModelCatalogService["Service"]);
+
+      const settingsLayer = ServerSettings.layerTest();
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provideMerge(baseLayer),
+        Layer.provideMerge(settingsLayer),
+        Layer.provideMerge(envLayer),
+        Layer.provideMerge(providersLayer),
+        Layer.provideMerge(peerCatalogLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          agents: {
+            [emptyPoolAgentId]: {
+              id: emptyPoolAgentId,
+              name: "Empty Pool Agent",
+              model: { kind: "virtual", virtualModelId: "pool-empty" },
+            },
+            [remoteOnlyAgentId]: {
+              id: remoteOnlyAgentId,
+              name: "Remote Only Agent",
+              model: { kind: "virtual", virtualModelId: "pool-remote-only" },
+            },
+          },
+          virtualModels: {
+            "pool-empty": {
+              binding: null,
+              strategy: "failover",
+              targets: [],
+            },
+            "pool-remote-only": {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: remoteEnvId, instanceId: codex, model: "remote-agent-model" },
+              ],
+            },
+          },
+        });
+
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        for (const [suffix, agentId] of [
+          ["empty", emptyPoolAgentId],
+          ["remote-only", remoteOnlyAgentId],
+          ["missing", missingAgentId],
+        ] as const) {
+          const taskId = ScheduledTaskId.make(`task:agent-fail-${suffix}`);
+          yield* service.upsert({
+            id: taskId,
+            title: `Fail ${suffix}`,
+            prompt: "Run checks",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId: ProjectId.make("project:agent-fail"),
+            threadMode: "new_thread",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: codex, model: "fallback-model" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            agentRef: { ownerEnvironmentId: localEnvId, agentId },
+          });
+          const runResult = yield* service.runNow({ id: taskId });
+          assert.equal(runResult.task.lastRunStatus, "failed");
+          assert.isString(runResult.task.lastRunError);
+          assert.isAbove(runResult.task.lastRunError!.length, 0);
+        }
+        assert.deepEqual(launchedSelections, []);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "routes scheduled task agents using model-level quota and active scratch tag-scoped skills",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const localEnvId = EnvironmentId.make("env-local");
+      const scratchProjectId = ProjectId.make("project:scratch-agent");
+      const backendTagId = TagId.make("tag-backend");
+      const agentId = AgentId.make("agent-quota-and-tag");
+      const codex = ProviderInstanceId.make("codex");
+      const launchedSelections: Array<{ readonly instanceId: string; readonly model: string }> = [];
+
+      const baseLayer = makeScheduledTaskServiceLayer({
+        sql,
+        decorateManagedFolders: (real) => ({
+          ...real,
+          isScratchProject: (id) => Effect.succeed(id === scratchProjectId),
+        }),
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
+          launch: (input) =>
+            Effect.sync(() => {
+              launchedSelections.push({
+                instanceId: input.modelSelection.instanceId,
+                model: input.modelSelection.model,
+              });
+              return makeStubLaunchResult(ThreadId.make("thread:agent-quota-tag"), input);
+            }),
+        }),
+      });
+      const envLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(localEnvId),
+        getDescriptor: Effect.succeed({
+          environmentId: localEnvId,
+          label: "Local",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.0",
+          capabilities: {},
+        }),
+      } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+      const providersLayer = Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed([
+          {
+            instanceId: codex,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            models: [{ slug: "model-exhausted" }, { slug: "model-healthy" }],
+            usageLimits: {
+              checkedAt: "2027-01-02T00:00:00.000Z",
+              windows: [
+                {
+                  id: "w-ex",
+                  label: "model-exhausted",
+                  modelIds: ["model-exhausted"],
+                  usedPercent: 100,
+                  resetsAt: "2099-01-02T05:00:00.000Z",
+                },
+                {
+                  id: "w-ok",
+                  label: "model-healthy",
+                  modelIds: ["model-healthy"],
+                  usedPercent: 15,
+                  resetsAt: "2099-01-02T05:00:00.000Z",
+                },
+              ],
+            },
+            skills: [],
+          },
+        ]),
+        streamChanges: Stream.empty,
+      } as unknown as ProviderRegistry.ProviderRegistry["Service"]);
+      const usageLayer = Layer.succeed(
+        UsageLimitSources.UsageLimitSources,
+        UsageLimitSources.UsageLimitSources.of({
+          current: Effect.succeed([]),
+          streamChanges: Stream.empty,
+          refresh: Effect.void,
+          refreshSource: () => Effect.void,
+          consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
+        }),
+      );
+
+      const nowIso = IsoDateTime.make("2027-01-02T00:00:00.000Z");
+      const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: localEnvId };
+      const skillManagerLayer = Layer.succeed(SkillManager.SkillManager, {
+        listSyncedState: Effect.succeed({
+          environmentId: localEnvId,
+          definitions: [
+            {
+              id: SkillId.make("skill-tagged-ops"),
+              createdAt: nowIso,
+              createdByEnvironmentId: localEnvId,
+              meta: {
+                value: {
+                  name: "tagged-ops",
+                  description: "Tag-scoped ops skill",
+                  source: {
+                    kind: "local" as const,
+                    sourceId: "local",
+                    locator: "/tmp/tagged-ops",
+                    requestedSkill: "tagged-ops",
+                  },
+                  policy: "manual" as const,
+                },
+                clock,
+              },
+              desiredRelease: {
+                value: {
+                  digest: "d1",
+                  changeKind: "manual" as const,
+                  updatedByEnvironmentId: localEnvId,
+                },
+                clock,
+              },
+              propagation: {
+                value: { mode: "local-only" as const, originEnvironmentId: localEnvId },
+                clock,
+              },
+              scope: {
+                value: {
+                  environments: { mode: "all" as const },
+                  tags: { mode: "selected" as const, ids: [backendTagId] },
+                },
+                clock,
+              },
+              deleted: { value: null, clock },
+            },
+          ],
+          installations: [
+            {
+              skillId: SkillId.make("skill-tagged-ops"),
+              environmentId: localEnvId,
+              installedDigest: "d1",
+              actualDigest: "d1",
+              availableUpstreamDigest: null,
+              status: "installed" as const,
+              failureReason: null,
+              failureDetail: null,
+              localVersions: ["d1"],
+              cliExports: [],
+              lastSyncedAt: nowIso,
+            },
+          ],
+          releases: [
+            {
+              skillId: SkillId.make("skill-tagged-ops"),
+              digest: "d1",
+              createdAt: nowIso,
+              declaredName: "tagged-ops",
+              description: "Tag-scoped ops skill",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation: false,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              fileCount: 1,
+              totalBytes: 10,
+            },
+          ],
+        }),
+      } as unknown as SkillManager.SkillManager["Service"]);
+
+      const tagServiceLayer = Layer.succeed(TagService.TagService, {
+        snapshot: Effect.succeed({
+          tags: [
+            {
+              id: backendTagId,
+              name: TagName.make("backend"),
+              normalizedName: "backend",
+              color: "blue",
+              sortOrder: 0,
+              pinnedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              updatedByEnvironmentId: localEnvId,
+              deletedAt: null,
+              mergedIntoTagId: null,
+            },
+          ],
+          repositoryTags: [],
+        }),
+      } as unknown as TagService.TagService["Service"]);
+
+      const settingsLayer = ServerSettings.layerTest();
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provideMerge(baseLayer),
+        Layer.provideMerge(settingsLayer),
+        Layer.provideMerge(envLayer),
+        Layer.provideMerge(providersLayer),
+        Layer.provideMerge(usageLayer),
+        Layer.provideMerge(skillManagerLayer),
+        Layer.provideMerge(tagServiceLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          agents: {
+            [agentId]: {
+              id: agentId,
+              name: "Quota & Tag Agent",
+              model: { kind: "virtual", virtualModelId: "pool-quota-tag" },
+              skills: { mode: "allowlist", include: ["tagged-ops"], required: ["tagged-ops"] },
+            },
+          },
+          virtualModels: {
+            "pool-quota-tag": {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: localEnvId, instanceId: codex, model: "model-exhausted" },
+                { environmentId: localEnvId, instanceId: codex, model: "model-healthy" },
+              ],
+            },
+          },
+        });
+
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const taggedTaskId = ScheduledTaskId.make("task:agent-tagged-ok");
+        yield* service.upsert({
+          id: taggedTaskId,
+          title: "Tagged Scratch Task",
+          prompt: "Run tagged ops",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: scratchProjectId,
+          tagIds: [backendTagId],
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: codex, model: "fallback-model" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          agentRef: { ownerEnvironmentId: localEnvId, agentId },
+        });
+        const okResult = yield* service.runNow({ id: taggedTaskId });
+        assert.isNull(okResult.task.lastRunError);
+        assert.equal(okResult.task.lastRunStatus, "succeeded");
+        assert.deepEqual(launchedSelections, [{ instanceId: codex, model: "model-healthy" }]);
+
+        const untaggedTaskId = ScheduledTaskId.make("task:agent-untagged-fail");
+        yield* service.upsert({
+          id: untaggedTaskId,
+          title: "Untagged Scratch Task",
+          prompt: "Run without tag",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: scratchProjectId,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: codex, model: "fallback-model" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          agentRef: { ownerEnvironmentId: localEnvId, agentId },
+        });
+        const failResult = yield* service.runNow({ id: untaggedTaskId });
+        assert.equal(failResult.task.lastRunStatus, "failed");
+        assert.include(failResult.task.lastRunError ?? "", "missing_required_skills");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

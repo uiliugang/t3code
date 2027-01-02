@@ -145,6 +145,8 @@ export function applyDraftPreset(
     ...(session.worktreeRepositories ? { worktreeRepositories: session.worktreeRepositories } : {}),
     ...(session.botSupervision !== undefined ? { botSupervision: session.botSupervision } : {}),
     ...(session.initialScratchTagIds ? { initialScratchTagIds: session.initialScratchTagIds } : {}),
+    agentRef: session.agentRef ?? null,
+    agentModelOverride: session.agentModelOverride ?? null,
   };
   const content = presetDraftContent(
     draft?.prompt ?? "",
@@ -184,6 +186,8 @@ export function applyDraftPreset(
     startFromOrigin: preset.workspace === "worktree" && preset.startFromOrigin,
     worktreePath: null,
     checkoutPullRequest: null,
+    agentRef: preset.agent ?? null,
+    agentModelOverride: null,
     ...(targetProjectIds && targetProjectIds.length >= 2
       ? { selectedProjectIds: targetProjectIds, groupTitle: session.groupTitle ?? null }
       : {}),
@@ -258,6 +262,10 @@ export function restoreDraftPresets() {
               : {}),
             ...(before.initialScratchTagIds
               ? { initialScratchTagIds: before.initialScratchTagIds }
+              : {}),
+            ...(before.agentRef !== undefined ? { agentRef: before.agentRef } : {}),
+            ...(before.agentModelOverride !== undefined
+              ? { agentModelOverride: before.agentModelOverride }
               : {}),
           }
         : {}),

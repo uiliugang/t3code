@@ -191,6 +191,74 @@ describe("Codex browser and device context", () => {
     NodeAssert.ok(!allJoined(neither).includes("preview_"));
     NodeAssert.ok(!allJoined(neither).includes("## T3 Code devices"));
   });
+  it("includes <t3_agent_instructions> only when agentInstructions text is non-empty", () => {
+    const withAgent = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      {
+        browser: false,
+        device: false,
+        agentInstructions: {
+          name: "Reviewer",
+          revision: "rev-1",
+          text: "Focus on correctness and edge cases.",
+        },
+      },
+    );
+    NodeAssert.ok(
+      withAgent.t3_agent_instructions?.value.includes('<t3_agent_instructions name="Reviewer">'),
+    );
+    NodeAssert.ok(
+      withAgent.t3_agent_instructions?.value.includes("Focus on correctness and edge cases."),
+    );
+
+    const withoutAgent = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      { browser: false, device: false },
+    );
+    NodeAssert.equal(withoutAgent.t3_agent_instructions, undefined);
+  });
+
+  it("chunks multi-byte agent instructions over 4,000 UTF-8 bytes without splitting code points", () => {
+    const longText = "请优先检查边界条件与并发竞态🦊。\n".repeat(260);
+    const context = buildCodexAdditionalContext(
+      { model: "gpt-6.1-sol" },
+      {
+        browser: false,
+        device: false,
+        agentInstructions: {
+          name: "中文审查官",
+          revision: "rev-long",
+          text: longText,
+        },
+      },
+    );
+
+    NodeAssert.equal(context.t3_agent_instructions, undefined);
+    const chunkKeys = Object.keys(context).filter((key) =>
+      key.startsWith("t3_agent_instructions_"),
+    );
+    NodeAssert.ok(chunkKeys.length >= 3);
+    NodeAssert.deepEqual(chunkKeys, [...chunkKeys].toSorted());
+
+    const reconstructed = chunkKeys.map((key) => context[key]!.value).join("");
+    for (const key of chunkKeys) {
+      const value = context[key]!.value;
+      const bytes = Buffer.byteLength(value, "utf8");
+      NodeAssert.ok(
+        bytes <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+        `${key}: ${bytes} bytes exceeds ${CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES}`,
+      );
+      // No lone UTF-16 surrogates from splitting a surrogate pair.
+      NodeAssert.doesNotMatch(
+        value,
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+      );
+    }
+
+    NodeAssert.ok(reconstructed.includes('<t3_agent_instructions name="中文审查官">'));
+    NodeAssert.ok(reconstructed.includes(longText.trim()));
+    NodeAssert.ok(reconstructed.endsWith("</t3_agent_instructions>"));
+  });
 });
 
 function runtimeInstructions(runtime: Parameters<typeof buildCodexAdditionalContext>[0]) {

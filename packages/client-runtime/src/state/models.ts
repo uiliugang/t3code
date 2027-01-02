@@ -291,6 +291,7 @@ export interface EnvironmentThreadShell {
   readonly opens?: import("@t3tools/contracts").OrchestrationV2ThreadOpens | null;
   readonly titleRegeneration?: { readonly requestId: string; readonly startedAt: string } | null;
   readonly scratchTags?: OrchestrationV2ThreadShell["scratchTags"];
+  readonly agent?: OrchestrationV2ThreadShell["agent"];
   readonly deletedAt: string | null;
   readonly source: OrchestrationV2ThreadShell;
 }
@@ -493,6 +494,7 @@ export function presentThreadShell(
             startedAt: iso(thread.titleRegeneration.startedAt),
           },
     ...(thread.scratchTags === undefined ? {} : { scratchTags: thread.scratchTags }),
+    ...(thread.agent === undefined ? {} : { agent: thread.agent }),
     deletedAt: nullableIso(thread.deletedAt),
     source: thread,
   };

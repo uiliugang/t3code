@@ -73,11 +73,12 @@ export const loadVirtualGeneratorCatalog = Effect.fn(
   list: (id: ProviderInstanceId) => Effect.Effect<ListTextGeneratorModelsResult, E>,
 ) {
   const ids = new Set<ProviderInstanceId>();
-  for (const [id, { binding, fallbackBinding }] of Object.entries(models ?? {})) {
+  for (const [id, { binding, fallbackBinding, targets }] of Object.entries(models ?? {})) {
     if (target.virtualModels?.[id]?.binding != null) continue;
     for (const candidate of [
       binding && typeof binding !== "string" ? binding : null,
       fallbackBinding ?? null,
+      ...(targets ?? []).filter((entry) => entry.environmentId === undefined),
     ]) {
       if (!candidate) continue;
       const generator = target.textGenerators[candidate.instanceId];
@@ -97,6 +98,13 @@ export const loadVirtualGeneratorCatalog = Effect.fn(
     ),
   );
 });
+
+function isVirtualModelConfigured(entry: VirtualModel | undefined): boolean {
+  return (
+    entry !== undefined &&
+    (entry.binding != null || (entry.targets !== undefined && entry.targets.length > 0))
+  );
+}
 
 export function importVirtualBindings(
   models: ServerSettings["virtualModels"] | undefined,
@@ -126,18 +134,27 @@ export function importVirtualBindings(
     );
   };
   for (const [id, entry] of Object.entries(models ?? {})) {
-    if (target.virtualModels?.[id]?.binding != null) continue;
+    if (isVirtualModelConfigured(target.virtualModels?.[id])) continue;
     const binding = entry.binding;
     const available = !binding || typeof binding === "string" || isBindingAvailable(binding);
     const fallbackAvailable =
       entry.fallbackBinding !== undefined && isBindingAvailable(entry.fallbackBinding);
-    const { fallbackBinding: _ignoredFallback, ...entryWithoutFallback } = entry;
+    const {
+      fallbackBinding: _ignoredFallback,
+      targets: rawTargets,
+      ...entryWithoutFallback
+    } = entry;
+    const filteredTargets = rawTargets?.filter(
+      (candidate) => candidate.environmentId === undefined && isBindingAvailable(candidate),
+    );
+    const hasEmptyFilteredPool = filteredTargets !== undefined && filteredTargets.length === 0;
     const imported: VirtualModel = {
       ...entryWithoutFallback,
-      binding: available ? entry.binding : null,
-      ...(fallbackAvailable && entry.fallbackBinding
+      binding: hasEmptyFilteredPool ? null : available ? entry.binding : null,
+      ...(fallbackAvailable && entry.fallbackBinding && !hasEmptyFilteredPool
         ? { fallbackBinding: entry.fallbackBinding }
         : {}),
+      ...(filteredTargets !== undefined ? { targets: filteredTargets } : {}),
     };
     additions.push([id, imported]);
   }
@@ -446,7 +463,7 @@ function mergeSettingsEntries<Value>(
 function mergeVirtualModels(current: ServerSettings, patch: ServerSettingsPatch) {
   const entries = new Map(Object.entries(current.virtualModels ?? {}));
   for (const [id, imported] of Object.entries(patch.importVirtualModels ?? {})) {
-    if (entries.get(id)?.binding == null) entries.set(id, imported);
+    if (!isVirtualModelConfigured(entries.get(id))) entries.set(id, imported);
   }
   for (const [id, change] of Object.entries(patch.virtualModels ?? {})) {
     if (change === null) entries.delete(id);
@@ -664,6 +681,7 @@ export function applyServerSettingsPatch(
     textGenerators: textGeneratorsPatch,
     virtualModels,
     importVirtualModels,
+    agents: agentsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
@@ -982,6 +1000,9 @@ export function applyServerSettingsPatch(
     ...(virtualModels === undefined && importVirtualModels === undefined
       ? {}
       : { virtualModels: mergeVirtualModels(current, patch) }),
+    ...(agentsPatch === undefined
+      ? {}
+      : { agents: mergeSettingsEntries(current.agents, agentsPatch) }),
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }
       : {}),

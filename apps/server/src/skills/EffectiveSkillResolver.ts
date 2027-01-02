@@ -1,7 +1,10 @@
 import {
+  canonicalJsonDigest,
+  type EffectiveSkill,
   type EnvironmentId,
   type OrchestrationV2AppThread,
   type Project,
+  type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
   type RepositoryIdentity,
@@ -15,6 +18,7 @@ import {
   type SkillSyncedState,
   type TagId,
   type TagRegistrySnapshot,
+  type ToolScope,
 } from "@t3tools/contracts";
 import type { ProviderSyncedUserSkillsSnapshot } from "@t3tools/provider-core/server/driver";
 import type { McpProviderManagedSkillsPlan } from "@t3tools/provider-core/server/mcpSession";
@@ -30,7 +34,10 @@ import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 
-import { managedSkillsWarmFingerprint } from "../mcp/resolveAgentTools.ts";
+import {
+  managedSkillsWarmFingerprint,
+  normalizeToolScopeForKey,
+} from "../mcp/resolveAgentTools.ts";
 import type * as SkillProjectionRegistry from "./SkillProjectionRegistry.ts";
 
 const compareStrings = (left: string, right: string): number =>
@@ -298,6 +305,118 @@ function extractProviderSnapshotSkills(input: {
   return { projectSkills, providerNativeSkills };
 }
 
+function skillMatchesAgentScope(skill: EffectiveSkill, scope: ToolScope): boolean {
+  const candidates = [
+    skill.skillId,
+    skill.declaredName,
+    skill.invocationName,
+    ...skill.aliases,
+  ].map((name) => name.trim().toLowerCase());
+  if (scope.mode === "inherit") {
+    const excluded = new Set((scope.exclude ?? []).map((name) => name.trim().toLowerCase()));
+    return !candidates.some((name) => excluded.has(name));
+  }
+  const included = new Set(scope.include.map((name) => name.trim().toLowerCase()));
+  return candidates.some((name) => included.has(name));
+}
+
+function projectEnvDisabledReason(
+  skill: EffectiveSkill,
+  settings: ServerSettings,
+  projectId: ProjectId | undefined,
+): "disabled-by-project" | "disabled-by-environment" | undefined {
+  const projectOverrides =
+    projectId === undefined ? undefined : settings.projectSettingsOverrides[projectId];
+  const projectDisabledManaged = projectOverrides?.disabledManagedSkillIds;
+  const projectDisabledSkills = projectOverrides?.disabledSkills;
+  const declaredKey = skill.declaredName.toLowerCase();
+  const invocationKey = skill.invocationName.toLowerCase();
+
+  const lookupProjectSkill = (): boolean | undefined => {
+    if (projectDisabledSkills === undefined) return undefined;
+    let byDeclared: boolean | undefined;
+    let byInvocation: boolean | undefined;
+    for (const [name, disabled] of Object.entries(projectDisabledSkills)) {
+      if (typeof disabled !== "boolean") continue;
+      const lowered = name.toLowerCase();
+      if (lowered === declaredKey) byDeclared = disabled;
+      else if (lowered === invocationKey) byInvocation = disabled;
+    }
+    return byDeclared ?? byInvocation;
+  };
+
+  if (skill.origin === "managed") {
+    const projectById = projectDisabledManaged?.[skill.skillId];
+    if (typeof projectById === "boolean") {
+      return projectById ? "disabled-by-project" : undefined;
+    }
+  }
+
+  const projectByName = lookupProjectSkill();
+  if (projectByName !== undefined) {
+    return projectByName ? "disabled-by-project" : undefined;
+  }
+
+  if (skill.origin === "managed" && settings.disabledManagedSkillIds.includes(skill.skillId)) {
+    return "disabled-by-environment";
+  }
+
+  const envDisabledLower = new Set(settings.disabledSkills.map((name) => name.toLowerCase()));
+  if (envDisabledLower.has(declaredKey) || envDisabledLower.has(invocationKey)) {
+    return "disabled-by-environment";
+  }
+  return undefined;
+}
+
+export function applyAgentSkillsScopeToEffective(
+  effective: ReturnType<typeof resolveEffectiveSkills>,
+  scope: ToolScope | undefined,
+  settings: ServerSettings,
+  projectId: ProjectId | undefined,
+): ReturnType<typeof resolveEffectiveSkills> {
+  if (scope === undefined) return effective;
+  const skills = effective.skills.map((skill) => {
+    if (!skill.enabled) return skill;
+    const lockedReason = projectEnvDisabledReason(skill, settings, projectId);
+    if (lockedReason !== undefined) {
+      return {
+        ...skill,
+        enabled: false,
+        disabledReason: lockedReason,
+      };
+    }
+    if (skillMatchesAgentScope(skill, scope)) return skill;
+    return {
+      ...skill,
+      enabled: false,
+      disabledReason: "disabled-by-thread" as const,
+    };
+  });
+  const enabledManaged = skills.filter((skill) => skill.origin === "managed" && skill.enabled);
+  const scopeKey = canonicalJsonDigest(normalizeToolScopeForKey(scope));
+  const setFingerprint = JSON.stringify({
+    base: effective.setFingerprint,
+    agentScope: scopeKey,
+    enabledManaged: enabledManaged
+      .map((skill) => `${skill.skillId}:${skill.invocationName}:${skill.deliveryMode}`)
+      .sort(compareStrings),
+  });
+  const contentFingerprint = JSON.stringify({
+    base: effective.contentFingerprint,
+    agentScope: scopeKey,
+    enabledManaged: enabledManaged
+      .map((skill) => `${skill.skillId}:${skill.digest ?? ""}:${skill.deliveryMode}`)
+      .sort(compareStrings),
+  });
+  return {
+    ...effective,
+    skills,
+    enabledManaged,
+    setFingerprint,
+    contentFingerprint,
+  };
+}
+
 export const evaluateManagedSkillsForSession = Effect.fn(
   "EffectiveSkillResolver.evaluateManagedSkillsForSession",
 )(function* (input: EvaluateManagedSkillsInput): Effect.fn.Return<EvaluatedManagedSkills> {
@@ -374,26 +493,31 @@ export const evaluateManagedSkillsForSession = Effect.fn(
   );
 
   const tagsById = new Map(input.tagSnapshot.tags.map((tag) => [tag.id, tag]));
-  const effective = resolveEffectiveSkills({
-    currentEnvironmentId: input.environmentId,
-    peerTrusted: true,
-    bridgeOptedIn: input.settings.skillSyncBridgeOptIn === true,
-    provider: input.providerKind,
-    definitions: input.syncedState.definitions,
-    installationsBySkillId,
-    localPackages,
-    tagsById,
-    activeTagIds: resolvedTags.activeTagIds,
-    projectSkills,
-    providerNativeSkills,
-    environmentDisabledManagedSkillIds: input.settings.disabledManagedSkillIds,
-    projectDisabledManagedSkillIds:
-      input.settings.projectSettingsOverrides[input.thread.projectId]?.disabledManagedSkillIds,
-    environmentDisabledSkills: input.settings.disabledSkills,
-    projectDisabledSkills:
-      input.settings.projectSettingsOverrides[input.thread.projectId]?.disabledSkills,
-    threadToolOverrides: input.thread.toolOverrides,
-  });
+  const effective = applyAgentSkillsScopeToEffective(
+    resolveEffectiveSkills({
+      currentEnvironmentId: input.environmentId,
+      peerTrusted: true,
+      bridgeOptedIn: input.settings.skillSyncBridgeOptIn === true,
+      provider: input.providerKind,
+      definitions: input.syncedState.definitions,
+      installationsBySkillId,
+      localPackages,
+      tagsById,
+      activeTagIds: resolvedTags.activeTagIds,
+      projectSkills,
+      providerNativeSkills,
+      environmentDisabledManagedSkillIds: input.settings.disabledManagedSkillIds,
+      projectDisabledManagedSkillIds:
+        input.settings.projectSettingsOverrides[input.thread.projectId]?.disabledManagedSkillIds,
+      environmentDisabledSkills: input.settings.disabledSkills,
+      projectDisabledSkills:
+        input.settings.projectSettingsOverrides[input.thread.projectId]?.disabledSkills,
+      threadToolOverrides: input.thread.toolOverrides,
+    }),
+    input.thread.agent?.skills,
+    input.settings,
+    input.thread.projectId,
+  );
 
   const providerKind = normalizeEffectiveSkillProviderKind(input.providerKind);
   const nativeProjectionEntries = effective.enabledManaged.flatMap((skill) =>

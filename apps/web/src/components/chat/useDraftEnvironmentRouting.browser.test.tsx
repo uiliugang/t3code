@@ -15,6 +15,7 @@ import {
 import { createModelSelection } from "@t3tools/shared/model";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import {
+  AgentId,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
@@ -26,9 +27,16 @@ import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { expect, it, vi } from "vite-plus/test";
 
 import { makeServerConfig } from "../../../test/fakeEnvironment";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
+import {
+  buildDirectProviderQuotaState,
+  useDraftAgentRoute,
+  useQuotaNowMs,
+} from "./useDraftAgentRoute";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
+import { resolveAgentRoute } from "@t3tools/shared/agentRouting";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
 
@@ -49,6 +57,8 @@ const resources = vi.hoisted(() => ({
   refreshSelection: vi.fn<(ids: readonly EnvironmentId[]) => Promise<EnvironmentId | null>>(),
   openScratchProject: vi.fn<(environmentId: EnvironmentId) => Promise<EnvironmentProject | null>>(),
   links: new Map<EnvironmentId, ReadonlyMap<EnvironmentId, string>>(),
+  agentTestEnvironments: null as EnvironmentPresentation[] | null,
+  agentTestProvidersByEnv: null as Map<EnvironmentId, readonly ServerProvider[]> | null,
 }));
 // The machines each environment links to, as the composer's send guard reads them.
 vi.mock(import("../../state/peerLinks"), async (original) => ({
@@ -97,11 +107,28 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../hooks/useScratchProject", () => ({
   useScratchProject: () => ({ openScratchProject: resources.openScratchProject }),
 }));
-vi.mock(import("../../state/environments"), async (original) => ({
-  ...(await original()),
-  readEnvironment: (environmentId: EnvironmentId) =>
-    resources.environments.get(environmentId) ?? null,
-}));
+vi.mock(import("../../state/environments"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    readEnvironment: (environmentId: EnvironmentId) =>
+      resources.environments.get(environmentId) ?? null,
+    useEnvironments: () => {
+      const real = actual.useEnvironments();
+      if (resources.agentTestEnvironments === null) return real;
+      const environments = resources.agentTestEnvironments;
+      return {
+        isReady: true,
+        environments,
+        presentationById: new Map(environments.map((env) => [env.environmentId, env])),
+      };
+    },
+    useEnvironmentProviders: () => {
+      const real = actual.useEnvironmentProviders();
+      return resources.agentTestProvidersByEnv ?? real;
+    },
+  };
+});
 
 vi.mock(import("../../state/vcs"), async (original) => {
   const { vcsEnvironment } = await original();
@@ -184,6 +211,8 @@ function setup() {
   resources.projects = [];
   resources.projectListeners.clear();
   resources.links.clear();
+  resources.agentTestEnvironments = null;
+  resources.agentTestProvidersByEnv = null;
   const a = EnvironmentId.make("machine-a");
   const b = EnvironmentId.make("machine-b");
   const draftId = DraftId.make("fresh-routing-draft");
@@ -923,4 +952,617 @@ it("switches a multi-repo draft to a machine that composes an ad-hoc tagrepo gro
       envMode: "worktree",
     });
   expect(store.getDraftSession(draftId)?.selectedProjectIds).toBeUndefined();
+});
+
+it("retargets a scratch draft to an agent's connected machine even when load balancing is disabled", async () => {
+  const { input, a, b, draftId, store } = setup();
+  const remoteScratch = {
+    environmentId: b,
+    id: ProjectId.make("scratch-b"),
+    title: "No project",
+    workspaceRoot: "/tmp/scratch-b",
+    defaultModelSelection: null,
+    isScratch: true as const,
+    repositoryIdentity: null,
+    scripts: [],
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  };
+  resources.openScratchProject.mockReset().mockResolvedValue(remoteScratch);
+  const routingInput: Parameters<typeof useDraftEnvironmentRouting>[0] = {
+    ...input,
+    automaticEnvironment: false,
+    agentRoutingAllowed: true,
+    agentTargetEnvironmentId: b,
+    activeProjectIsScratch: true,
+    logicalProjectEnvironments: [
+      {
+        environmentId: a,
+        projectId: ProjectId.make("scratch-a"),
+        label: a,
+        isPrimary: true,
+        machine: "desktop",
+      },
+    ],
+    draftThread: store.getDraftSession(draftId),
+  };
+
+  await using _screen = await render(<Harness input={routingInput} />);
+  await expect.poll(() => resources.openScratchProject).toHaveBeenCalledWith(b, expect.any(String));
+  await expect
+    .poll(() => store.getDraftSession(draftId))
+    .toMatchObject({
+      environmentId: b,
+      projectId: remoteScratch.id,
+      environmentSelection: "auto",
+      loadBalancedEnvironmentId: b,
+    });
+});
+
+it("re-evaluates exhausted agent model quota once resetsAt passes without a new provider push", async () => {
+  using _timers = fakeTimers();
+  const startMs = Date.parse("2027-01-02T10:00:00.000Z");
+  vi.setSystemTime(startMs);
+  const envId = EnvironmentId.make("env-quota-clock");
+  const instanceId = ProviderInstanceId.make("codex");
+  const provider = {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    availability: "available",
+    models: [
+      { slug: "model-primary", name: "Primary", isCustom: false, capabilities: {} },
+      { slug: "model-secondary", name: "Secondary", isCustom: false, capabilities: {} },
+    ],
+    usageLimits: {
+      checkedAt: "2027-01-02T10:00:00.000Z",
+      windows: [
+        {
+          id: "w-primary",
+          label: "model-primary",
+          modelIds: ["model-primary"],
+          usedPercent: 100,
+          resetsAt: "2027-01-02T10:05:00.000Z",
+        },
+      ],
+    },
+    skills: [],
+  } as unknown as ServerProvider;
+
+  function QuotaHarness() {
+    const nowMs = useQuotaNowMs({
+      providers: [provider],
+      usageLimitSources: [],
+      fallbackNowMs: startMs,
+    });
+    const quota = buildDirectProviderQuotaState({
+      provider,
+      usageLimitSources: [],
+      nowMs,
+    });
+    const route = resolveAgentRoute({
+      candidates: [
+        { environmentId: envId, instanceId, model: "model-primary", weight: 1 },
+        { environmentId: envId, instanceId, model: "model-secondary", weight: 1 },
+      ],
+      strategy: "failover",
+      environmentSelection: "manual",
+      lockedEnvironmentId: envId,
+      workspaceMode: "local",
+      currentEnvironmentId: envId,
+      environments: {
+        [envId]: {
+          online: true,
+          providers: {
+            [instanceId]: {
+              ready: true,
+              models: ["model-primary", "model-secondary"],
+              quotaStatus: quota.quotaStatus,
+              ...(quota.modelQuotaStatuses ? { modelQuotaStatuses: quota.modelQuotaStatuses } : {}),
+            },
+          },
+        },
+      },
+      nowMs,
+    });
+    return <div data-testid="selected-model">{route.selected?.model ?? "none"}</div>;
+  }
+
+  await using screen = await render(<QuotaHarness />);
+  expect(screen.getByTestId("selected-model").element().textContent).toBe("model-secondary");
+
+  await act(async () => {
+    vi.advanceTimersByTime(6 * 60_000);
+  });
+  expect(screen.getByTestId("selected-model").element().textContent).toBe("model-primary");
+});
+
+it("stabilizes cross-machine agent failover without oscillating when skills are missing and re-evaluates once skills appear", async () => {
+  const { input, a, b, draftId, store } = setup();
+  const codex = ProviderInstanceId.make("codex");
+  const agentId = AgentId.make("agent-skill-stable");
+  const scratchRootA = "/tmp/scratch-a";
+  const scratchRootB = "/tmp/scratch-b";
+  const scratchA: EnvironmentProject = {
+    environmentId: a,
+    id: ProjectId.make("scratch-a"),
+    title: "No project",
+    workspaceRoot: scratchRootA,
+    defaultModelSelection: null,
+    isScratch: true,
+    repositoryIdentity: null,
+    scripts: [],
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  };
+  const scratchB: EnvironmentProject = {
+    environmentId: b,
+    id: ProjectId.make("scratch-b"),
+    title: "No project",
+    workspaceRoot: scratchRootB,
+    defaultModelSelection: null,
+    isScratch: true,
+    repositoryIdentity: null,
+    scripts: [],
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  };
+  const makeProvider = (
+    globalSkills: readonly string[],
+    workspaceSkills?: { readonly cwd: string; readonly skills: readonly string[] },
+  ): ServerProvider => ({
+    instanceId: codex,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    availability: "available",
+    version: null,
+    checkedAt: "2027-01-02T00:00:00.000Z",
+    models: [
+      {
+        slug: "gpt-6.3-astra",
+        name: "GPT-6.3 Astra",
+        isCustom: false,
+        capabilities: { optionDescriptors: [] },
+      },
+    ],
+    slashCommands: [],
+    skills: globalSkills.map((name) => ({ name, path: `/global/${name}`, enabled: true })),
+    ...(workspaceSkills
+      ? {
+          workspaceSnapshots: [
+            {
+              cwd: workspaceSkills.cwd,
+              checkedAt: "2027-01-02T00:00:00.000Z",
+              models: [
+                {
+                  slug: "gpt-6.3-astra",
+                  name: "GPT-6.3 Astra",
+                  isCustom: false,
+                  capabilities: { optionDescriptors: [] },
+                },
+              ],
+              slashCommands: [],
+              skills: workspaceSkills.skills.map((name) => ({
+                name,
+                path: `/ws/${name}`,
+                enabled: true,
+              })),
+            },
+          ],
+        }
+      : {}),
+  });
+
+  const makeEnvPresentation = (
+    id: EnvironmentId,
+    scratchRoot: string,
+    provider: ServerProvider,
+  ): EnvironmentPresentation => {
+    const baseCfg = makeServerConfig([provider]);
+    return {
+      environmentId: id,
+      label: id,
+      displayUrl: null,
+      relayManaged: false,
+      pinned: false,
+      entry: {
+        target: new PrimaryConnectionTarget({
+          environmentId: id,
+          label: id,
+          httpBaseUrl: "http://127.0.0.1:3773",
+          wsBaseUrl: "ws://127.0.0.1:3773",
+        }),
+        profile: Option.none(),
+        enabled: true,
+      },
+      connection: { phase: "connected", error: null, traceId: null },
+      refusedRouteIds: [],
+      serverConfig: {
+        ...baseCfg,
+        scratchWorkspaceRoot: scratchRoot,
+        settings: {
+          ...baseCfg.settings,
+          agents:
+            id === a
+              ? {
+                  [agentId]: {
+                    id: agentId,
+                    name: "Skill Failover Agent",
+                    model: { kind: "virtual", virtualModelId: "skill-pool" },
+                    skills: { mode: "allowlist", include: ["special-s"], required: ["special-s"] },
+                  },
+                }
+              : {},
+          virtualModels:
+            id === a
+              ? {
+                  "skill-pool": {
+                    binding: null,
+                    strategy: "failover",
+                    targets: [
+                      { environmentId: a, instanceId: codex, model: "gpt-6.3-astra" },
+                      { environmentId: b, instanceId: codex, model: "gpt-6.3-astra" },
+                    ],
+                  },
+                }
+              : {},
+        },
+      },
+      isLocal: id === a,
+      isPrimary: id === a,
+      online: true,
+    } as unknown as EnvironmentPresentation;
+  };
+
+  function AgentRoutingHarness(props: { readonly tick: number }) {
+    const draftThread = useComposerDraftStore((s) => s.getDraftSession(draftId));
+    const currentEnvId = draftThread?.environmentId ?? a;
+    const activeProject = currentEnvId === b ? scratchB : scratchA;
+    const agentRoute = useDraftAgentRoute({
+      environmentId: currentEnvId,
+      draftId,
+      draftThread,
+      activeProject,
+      activeProjectIsScratch: true,
+      composerHasAttachments: false,
+      crossMachineRoutingAllowed: true,
+    });
+    const logicalEnvs = [
+      {
+        environmentId: a,
+        projectId: scratchA.id,
+        label: a,
+        isPrimary: true,
+        machine: "desktop" as const,
+      },
+      {
+        environmentId: b,
+        projectId: scratchB.id,
+        label: b,
+        isPrimary: false,
+        machine: "desktop" as const,
+      },
+    ];
+    useDraftEnvironmentRouting({
+      ...input,
+      activeProjectKey: `${currentEnvId}:${activeProject.workspaceRoot}`,
+      activeProjectIsScratch: true,
+      automaticEnvironment: false,
+      agentRoutingAllowed: true,
+      agentTargetEnvironmentId: agentRoute.resolvedEnvironmentId,
+      composerHasAttachments: false,
+      draftId,
+      draftThread,
+      envLocked: false,
+      environmentById: resources.environments,
+      logicalProjectEnvironments: logicalEnvs,
+      providersByEnvironment: resources.agentTestProvidersByEnv ?? new Map(),
+      activeProviderInstanceId: codex,
+      selectedProvider: ProviderDriverKind.make("codex"),
+    });
+    return (
+      <div
+        data-testid="agent-routing-state"
+        data-tick={props.tick}
+        data-env={currentEnvId}
+        data-resolved={agentRoute.resolvedEnvironmentId ?? "none"}
+        data-blocked={agentRoute.blockedText ? "yes" : "no"}
+      />
+    );
+  }
+
+  try {
+    // Case 1: Only B has required skill (via B's workspace snapshot, not global provider.skills).
+    // Must switch A -> B once and stay stably on B without bouncing back to A.
+    const providerANoSkill = makeProvider([]);
+    const providerBWorkspaceSkill = makeProvider([], { cwd: scratchRootB, skills: ["special-s"] });
+    const envA1 = makeEnvPresentation(a, scratchRootA, providerANoSkill);
+    const envB1 = makeEnvPresentation(b, scratchRootB, providerBWorkspaceSkill);
+    resources.projects = [scratchA, scratchB];
+    resources.environments = new Map([
+      [a, envA1],
+      [b, envB1],
+    ]);
+    resources.agentTestEnvironments = [envA1, envB1];
+    resources.agentTestProvidersByEnv = new Map([
+      [a, [providerANoSkill]],
+      [b, [providerBWorkspaceSkill]],
+    ]);
+
+    store.clearDraftThread(draftId);
+    store.setProjectDraftThreadId(scopeProjectRef(a, scratchA.id), draftId, {
+      environmentSelection: "auto",
+      loadBalancedEnvironmentId: a,
+    });
+    store.setDraftAgentRef(scopeThreadRef(a, store.getDraftSession(draftId)!.threadId), {
+      ownerEnvironmentId: a,
+      agentId,
+    });
+
+    const observedEnvs: EnvironmentId[] = [];
+    const unsubscribe = useComposerDraftStore.subscribe((state) => {
+      const env = state.getDraftSession(draftId)?.environmentId;
+      if (env && observedEnvs.at(-1) !== env) observedEnvs.push(env);
+    });
+
+    {
+      await using screen1 = await render(<AgentRoutingHarness tick={1} />);
+      await expect
+        .poll(() => screen1.getByTestId("agent-routing-state").element().getAttribute("data-env"))
+        .toBe(b);
+      await screen1.rerender(<AgentRoutingHarness tick={2} />);
+      expect(screen1.getByTestId("agent-routing-state").element().getAttribute("data-env")).toBe(b);
+      expect(
+        screen1.getByTestId("agent-routing-state").element().getAttribute("data-resolved"),
+      ).toBe(b);
+      expect(
+        screen1.getByTestId("agent-routing-state").element().getAttribute("data-blocked"),
+      ).toBe("no");
+      expect(observedEnvs).toEqual([b]);
+
+      // Case 3: While stably on B, A gains the required skill -> A's cached observation invalidates
+      // and failover returns to higher-priority A and stays stably on A.
+      const providerAWithSkill = makeProvider(["special-s"]);
+      const envAWithSkill = makeEnvPresentation(a, scratchRootA, providerAWithSkill);
+      resources.environments = new Map([
+        [a, envAWithSkill],
+        [b, envB1],
+      ]);
+      resources.agentTestEnvironments = [envAWithSkill, envB1];
+      resources.agentTestProvidersByEnv = new Map([
+        [a, [providerAWithSkill]],
+        [b, [providerBWorkspaceSkill]],
+      ]);
+      await screen1.rerender(<AgentRoutingHarness tick={3} />);
+      await expect
+        .poll(() => screen1.getByTestId("agent-routing-state").element().getAttribute("data-env"))
+        .toBe(a);
+      await screen1.rerender(<AgentRoutingHarness tick={4} />);
+      expect(screen1.getByTestId("agent-routing-state").element().getAttribute("data-env")).toBe(a);
+      expect(observedEnvs).toEqual([b, a]);
+    }
+    unsubscribe();
+
+    // Case 2: Neither A nor B has the required skill -> switches A -> B once, blocks, and stops.
+    const providerBNoSkill = makeProvider([]);
+    const envA2 = makeEnvPresentation(a, scratchRootA, providerANoSkill);
+    const envB2 = makeEnvPresentation(b, scratchRootB, providerBNoSkill);
+    resources.environments = new Map([
+      [a, envA2],
+      [b, envB2],
+    ]);
+    resources.agentTestEnvironments = [envA2, envB2];
+    resources.agentTestProvidersByEnv = new Map([
+      [a, [providerANoSkill]],
+      [b, [providerBNoSkill]],
+    ]);
+    store.clearDraftThread(draftId);
+    store.setProjectDraftThreadId(scopeProjectRef(a, scratchA.id), draftId, {
+      environmentSelection: "auto",
+      loadBalancedEnvironmentId: a,
+    });
+    store.setDraftAgentRef(scopeThreadRef(a, store.getDraftSession(draftId)!.threadId), {
+      ownerEnvironmentId: a,
+      agentId,
+    });
+
+    const observedEnvs2: EnvironmentId[] = [];
+    const unsubscribe2 = useComposerDraftStore.subscribe((state) => {
+      const env = state.getDraftSession(draftId)?.environmentId;
+      if (env && observedEnvs2.at(-1) !== env) observedEnvs2.push(env);
+    });
+
+    {
+      await using screen2 = await render(<AgentRoutingHarness tick={10} />);
+      await expect
+        .poll(() =>
+          screen2.getByTestId("agent-routing-state").element().getAttribute("data-blocked"),
+        )
+        .toBe("yes");
+      await screen2.rerender(<AgentRoutingHarness tick={11} />);
+      expect(screen2.getByTestId("agent-routing-state").element().getAttribute("data-env")).toBe(b);
+      expect(
+        screen2.getByTestId("agent-routing-state").element().getAttribute("data-resolved"),
+      ).toBe("none");
+      expect(
+        screen2.getByTestId("agent-routing-state").element().getAttribute("data-blocked"),
+      ).toBe("yes");
+      expect(observedEnvs2).toEqual([b]);
+    }
+    unsubscribe2();
+
+    // Case 4 (3-machine repository group): A opens /mono/foo, B opens /mono/bar, C opens both
+    // /mono/foo and /mono/bar. Switching A -> B changes C's matched project (Cfoo -> Cbar), which
+    // must NOT wipe A's observed missing-skill cache or trigger A <-> B oscillation.
+    const c = EnvironmentId.make("machine-c");
+    const repoIdentity = (rootPath: string) => ({
+      canonicalKey: "github.com/acme/mono",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/acme/mono.git",
+      },
+      rootPath,
+    });
+    const projAFoo: EnvironmentProject = {
+      environmentId: a,
+      id: ProjectId.make("proj-a-foo"),
+      title: "mono/foo",
+      workspaceRoot: "/a/mono/foo",
+      defaultModelSelection: null,
+      repositoryIdentity: repoIdentity("/a/mono"),
+      scripts: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    };
+    const projBBar: EnvironmentProject = {
+      environmentId: b,
+      id: ProjectId.make("proj-b-bar"),
+      title: "mono/bar",
+      workspaceRoot: "/b/mono/bar",
+      defaultModelSelection: null,
+      repositoryIdentity: repoIdentity("/b/mono"),
+      scripts: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    };
+    const projCFoo: EnvironmentProject = {
+      environmentId: c,
+      id: ProjectId.make("proj-c-foo"),
+      title: "mono/foo",
+      workspaceRoot: "/c/mono/foo",
+      defaultModelSelection: null,
+      repositoryIdentity: repoIdentity("/c/mono"),
+      scripts: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    };
+    const projCBar: EnvironmentProject = {
+      environmentId: c,
+      id: ProjectId.make("proj-c-bar"),
+      title: "mono/bar",
+      workspaceRoot: "/c/mono/bar",
+      defaultModelSelection: null,
+      repositoryIdentity: repoIdentity("/c/mono"),
+      scripts: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    };
+    const providerBBarSkill = makeProvider([], { cwd: "/b/mono/bar", skills: ["special-s"] });
+    const providerCNoSkill = makeProvider([]);
+    const envA3 = makeEnvPresentation(a, scratchRootA, providerANoSkill);
+    const envB3 = makeEnvPresentation(b, scratchRootB, providerBBarSkill);
+    const envC3 = makeEnvPresentation(c, "/tmp/scratch-c", providerCNoSkill);
+    resources.projects = [projAFoo, projBBar, projCFoo, projCBar];
+    resources.environments = new Map([
+      [a, envA3],
+      [b, envB3],
+      [c, envC3],
+    ]);
+    resources.agentTestEnvironments = [envA3, envB3, envC3];
+    resources.agentTestProvidersByEnv = new Map([
+      [a, [providerANoSkill]],
+      [b, [providerBBarSkill]],
+      [c, [providerCNoSkill]],
+    ]);
+    store.clearDraftThread(draftId);
+    store.setProjectDraftThreadId(scopeProjectRef(a, projAFoo.id), draftId, {
+      environmentSelection: "auto",
+      loadBalancedEnvironmentId: a,
+      envMode: "worktree",
+      startFromOrigin: true,
+    });
+    store.setDraftAgentRef(scopeThreadRef(a, store.getDraftSession(draftId)!.threadId), {
+      ownerEnvironmentId: a,
+      agentId,
+    });
+
+    const observedCMatches: ProjectId[] = [];
+    function ThreeMachineRepoHarness(props: { readonly tick: number }) {
+      const draftThread = useComposerDraftStore((s) => s.getDraftSession(draftId));
+      const currentEnvId = draftThread?.environmentId ?? a;
+      const activeProject = currentEnvId === b ? projBBar : projAFoo;
+      const logicalEnvs = useLogicalProjectEnvironments(
+        activeProject,
+        false,
+        true,
+        draftThread?.selectedProjectIds,
+      );
+      const matchedCProjectId = logicalEnvs.find((entry) => entry.environmentId === c)?.projectId;
+      if (matchedCProjectId && observedCMatches.at(-1) !== matchedCProjectId) {
+        observedCMatches.push(matchedCProjectId);
+      }
+      const agentRoute = useDraftAgentRoute({
+        environmentId: currentEnvId,
+        draftId,
+        draftThread,
+        activeProject,
+        activeProjectIsScratch: false,
+        composerHasAttachments: false,
+        crossMachineRoutingAllowed: true,
+      });
+      useDraftEnvironmentRouting({
+        ...input,
+        activeProjectKey: `${currentEnvId}:${activeProject.workspaceRoot}`,
+        activeProjectIsScratch: false,
+        automaticEnvironment: false,
+        agentRoutingAllowed: true,
+        agentTargetEnvironmentId: agentRoute.resolvedEnvironmentId,
+        composerHasAttachments: false,
+        draftId,
+        draftThread,
+        envLocked: false,
+        environmentById: resources.environments,
+        logicalProjectEnvironments: logicalEnvs,
+        providersByEnvironment: resources.agentTestProvidersByEnv ?? new Map(),
+        activeProviderInstanceId: codex,
+        selectedProvider: ProviderDriverKind.make("codex"),
+      });
+      return (
+        <div
+          data-testid="three-machine-state"
+          data-tick={props.tick}
+          data-env={currentEnvId}
+          data-c-matched={matchedCProjectId ?? "none"}
+          data-resolved={agentRoute.resolvedEnvironmentId ?? "none"}
+          data-blocked={agentRoute.blockedText ? "yes" : "no"}
+        />
+      );
+    }
+
+    const observedEnvs3: EnvironmentId[] = [];
+    const unsubscribe3 = useComposerDraftStore.subscribe((state) => {
+      const env = state.getDraftSession(draftId)?.environmentId;
+      if (env && observedEnvs3.at(-1) !== env) observedEnvs3.push(env);
+    });
+    {
+      await using screen3 = await render(<ThreeMachineRepoHarness tick={20} />);
+      await expect
+        .poll(() => screen3.getByTestId("three-machine-state").element().getAttribute("data-env"))
+        .toBe(b);
+      await screen3.rerender(<ThreeMachineRepoHarness tick={21} />);
+      expect(screen3.getByTestId("three-machine-state").element().getAttribute("data-env")).toBe(b);
+      expect(
+        screen3.getByTestId("three-machine-state").element().getAttribute("data-c-matched"),
+      ).toBe(projCBar.id);
+      expect(
+        screen3.getByTestId("three-machine-state").element().getAttribute("data-resolved"),
+      ).toBe(b);
+      expect(
+        screen3.getByTestId("three-machine-state").element().getAttribute("data-blocked"),
+      ).toBe("no");
+      expect(observedCMatches).toEqual([projCFoo.id, projCBar.id]);
+      expect(observedEnvs3).toEqual([b]);
+    }
+    unsubscribe3();
+  } finally {
+    resources.agentTestEnvironments = null;
+    resources.agentTestProvidersByEnv = null;
+  }
 });

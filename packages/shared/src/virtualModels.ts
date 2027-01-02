@@ -1,8 +1,10 @@
 import {
   DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+  type EnvironmentId,
   ProviderInstanceId,
   type ModelSelection as PhysicalModelSelection,
   type ProjectId,
+  type ProviderOptionSelections,
   resolveProjectProviderInstanceEnabled,
   resolveTextGenerationSelectionEnabled,
   type SettingsModelSelection as ModelSelection,
@@ -94,9 +96,12 @@ export function projectVirtualModels(settings: ProjectSettingsOverrides, source:
 }
 
 export function bindingProviders(models: ServerSettings["virtualModels"]) {
-  return Object.values(models ?? {}).flatMap(({ binding, fallbackBinding }) => [
+  return Object.values(models ?? {}).flatMap(({ binding, fallbackBinding, targets }) => [
     ...(binding && typeof binding !== "string" ? [binding.instanceId] : []),
     ...(fallbackBinding ? [fallbackBinding.instanceId] : []),
+    ...(targets ?? []).flatMap((target) =>
+      target.environmentId === undefined ? [target.instanceId] : [],
+    ),
   ]);
 }
 
@@ -123,9 +128,69 @@ export interface ResolvedVirtualModelTarget {
   readonly errorCooldownSeconds: number;
 }
 
+export interface ResolvedModelTarget {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+  readonly model: string;
+  readonly options?: ProviderOptionSelections;
+  readonly weight: number;
+}
+
+export function virtualModelTargets(
+  entry: VirtualModel,
+  ownerEnvironmentId: EnvironmentId,
+): ReadonlyArray<ResolvedModelTarget> {
+  if (entry.targets !== undefined) {
+    return entry.targets.map((target) => ({
+      environmentId: target.environmentId ?? ownerEnvironmentId,
+      instanceId: target.instanceId,
+      model: target.model,
+      ...(target.options !== undefined ? { options: target.options } : {}),
+      weight: target.weight ?? 1,
+    }));
+  }
+  const targets: Array<ResolvedModelTarget> = [];
+  if (entry.binding && typeof entry.binding !== "string") {
+    targets.push({
+      environmentId: ownerEnvironmentId,
+      instanceId: entry.binding.instanceId,
+      model: entry.binding.model,
+      ...(entry.binding.options !== undefined ? { options: entry.binding.options } : {}),
+      weight: 1,
+    });
+  }
+  if (entry.fallbackBinding) {
+    targets.push({
+      environmentId: ownerEnvironmentId,
+      instanceId: entry.fallbackBinding.instanceId,
+      model: entry.fallbackBinding.model,
+      ...(entry.fallbackBinding.options !== undefined
+        ? { options: entry.fallbackBinding.options }
+        : {}),
+      weight: 1,
+    });
+  }
+  return targets;
+}
+
+function hasOnlyRemoteTargets(
+  entry: VirtualModel | undefined,
+  currentEnvironmentId?: EnvironmentId,
+): boolean {
+  const targets = entry?.targets;
+  if (targets === undefined) return false;
+  if (targets.length === 0) return true;
+  return targets.every(
+    (target) =>
+      target.environmentId !== undefined &&
+      (currentEnvironmentId === undefined || target.environmentId !== currentEnvironmentId),
+  );
+}
+
 export function resolveVirtualModelTarget(
   settings: ServerSettings,
   selection: ModelSelection,
+  currentEnvironmentId?: EnvironmentId,
 ): ResolvedVirtualModelTarget {
   if (!selection.virtualModelId) {
     return {
@@ -150,7 +215,7 @@ export function resolveVirtualModelTarget(
     seen.add(id);
     const entry = settings.virtualModels?.[id];
     const binding = entry?.binding;
-    if (!binding) {
+    if (!binding || hasOnlyRemoteTargets(entry, currentEnvironmentId)) {
       return {
         selection: current,
         virtualModelId: id,
@@ -182,14 +247,17 @@ export function resolveVirtualModelTarget(
 export function resolveVirtualModel(
   settings: ServerSettings,
   selection: ModelSelection,
+  currentEnvironmentId?: EnvironmentId,
 ): ModelSelection;
 export function resolveVirtualModel(
   settings: ServerSettings,
   selection: ModelSelection | null,
+  currentEnvironmentId?: EnvironmentId,
 ): ModelSelection | null;
 export function resolveVirtualModel(
   settings: ServerSettings,
   selection: ModelSelection | null,
+  currentEnvironmentId?: EnvironmentId,
 ): ModelSelection | null {
   if (!selection?.virtualModelId) return selection;
   let current = selection;
@@ -198,8 +266,9 @@ export function resolveVirtualModel(
     const id = current.virtualModelId;
     if (seen.has(id)) return current;
     seen.add(id);
-    const binding = settings.virtualModels?.[id]?.binding;
-    if (!binding) return current;
+    const entry = settings.virtualModels?.[id];
+    const binding = entry?.binding;
+    if (!binding || hasOnlyRemoteTargets(entry, currentEnvironmentId)) return current;
     if (typeof binding === "string")
       current = settings[binding] ?? settings.textGenerationModelSelection;
     else current = binding;

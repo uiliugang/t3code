@@ -58,6 +58,7 @@ import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ScratchThreadTagAssignment, ScratchThreadTagSource, TagId } from "./tags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
+import { AgentSnapshot } from "./agent.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import {
   OrchestrationSearchThreadsInput,
@@ -763,6 +764,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   inheritedTagIds: Schema.optional(Schema.Array(TagId)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Immutable agent definition snapshot captured when the thread was launched. */
+  agent: Schema.optional(AgentSnapshot),
   /** When the last result before the latest quiet scheduled runs came in. Read only while `latestRunQuiet`. */
   lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
@@ -3043,6 +3046,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   scratchTags: Schema.optional(Schema.NullOr(ScratchThreadTagAssignment)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Immutable agent definition snapshot captured when the thread was launched. */
+  agent: Schema.optional(AgentSnapshot),
   /** The result a quiet latest run leaves unread. Absent from older servers. */
   lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3153,6 +3158,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   tags: OrchestrationV2ThreadShell.fields.tags,
   scratchTags: OrchestrationV2ThreadShell.fields.scratchTags,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  agent: OrchestrationV2ThreadShell.fields.agent,
   lastResultAt: OrchestrationV2ThreadShell.fields.lastResultAt,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
@@ -3844,6 +3850,7 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    agent: Schema.optional(AgentSnapshot),
     /** Only the server sets this, for repo-less scheduled tasks carrying explicit tags. */
     scratchTags: Schema.optional(ScratchThreadTagAssignment),
     /** Only the server sets this; a client's thread.create never carries one. */
@@ -4034,6 +4041,7 @@ export const OrchestrationV2Command = Schema.Union([
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
+    agent: Schema.optional(AgentSnapshot),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),
@@ -4412,6 +4420,7 @@ export const OrchestrationV2Command = Schema.Union([
     inheritedTagIds: Schema.optional(Schema.Array(TagId)),
     task: TrimmedNonEmptyString,
     delegationProfileName: Schema.optional(TrimmedNonEmptyString),
+    agent: Schema.optional(AgentSnapshot),
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
@@ -4906,6 +4915,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  agent: Schema.optional(AgentSnapshot),
   workspaceStrategy: Schema.Union([
     ...ExistingWorkspaceLaunchStrategies,
     WorktreeLaunchStrategy.mapFields((fields) => ({

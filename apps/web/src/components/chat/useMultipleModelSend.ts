@@ -2,6 +2,7 @@ import { msg, useMessages } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
+  type AgentSnapshot,
   type EnvironmentId,
   CommandId,
   type ModelComparison,
@@ -137,6 +138,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     buildOutgoingMessageContext,
     isCurrentSend,
     draftChangedDuringPreparation,
+    draftAgentSnapshot,
   }: {
     readonly composerSessionId: import("@t3tools/contracts").AuthSessionId | undefined;
     readonly threadId: ThreadId;
@@ -155,6 +157,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     /** False once a newer send from this composer started. */
     readonly isCurrentSend: () => boolean;
     readonly draftChangedDuringPreparation: () => boolean;
+    readonly draftAgentSnapshot?: AgentSnapshot | null | undefined;
   }) => {
     const { attachments: attachmentsSnapshot } = sendSnapshot;
     const failedSelections: ModelSelection[] = [];
@@ -367,6 +370,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                       branch,
                       worktreePath: null,
                       createdAt: createdAt,
+                      ...(draftAgentSnapshot ? { agent: draftAgentSnapshot } : {}),
                     },
                     prepareWorktree: {
                       projectCwd: project.workspaceRoot,

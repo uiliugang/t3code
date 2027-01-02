@@ -199,6 +199,7 @@ const applicationServerSettingsTransferPolicy = {
   textGenerators: "local",
   virtualModels: "portable",
   importVirtualModels: "local",
+  agents: "local",
   secretProviders: "local",
   mcpServers: "local",
   setProjectMcpServer: "local",

@@ -128,6 +128,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   tags: "keep",
   scratchTags: "keep",
   toolOverrides: "keep",
+  agent: "keep",
   lastResultAt: "null",
   lastVisitedAt: "null",
   opens: "null",

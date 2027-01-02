@@ -154,6 +154,7 @@ describe("V2 preview upgrade", () => {
           [245, "SubagentThreadIndex"],
           [246, "RunInstanceExecutionOrder"],
           [247, "FewerTurnItemIndexes"],
+          [248, "ScheduledTaskAgentRef"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -279,6 +280,7 @@ describe("V2 preview upgrade", () => {
             { name: "SubagentThreadIndex" },
             { name: "RunInstanceExecutionOrder" },
             { name: "FewerTurnItemIndexes" },
+            { name: "ScheduledTaskAgentRef" },
           ],
         );
         assert.deepStrictEqual(
@@ -420,6 +422,7 @@ describe("V2 preview upgrade", () => {
                 [245, "SubagentThreadIndex"],
                 [246, "RunInstanceExecutionOrder"],
                 [247, "FewerTurnItemIndexes"],
+                [248, "ScheduledTaskAgentRef"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -529,6 +532,7 @@ describe("V2 preview upgrade", () => {
                 [245, "SubagentThreadIndex"],
                 [246, "RunInstanceExecutionOrder"],
                 [247, "FewerTurnItemIndexes"],
+                [248, "ScheduledTaskAgentRef"],
               ],
         );
         assert.deepStrictEqual(
@@ -642,6 +646,7 @@ describe("V2 preview upgrade", () => {
             { name: "SubagentThreadIndex" },
             { name: "RunInstanceExecutionOrder" },
             { name: "FewerTurnItemIndexes" },
+            { name: "ScheduledTaskAgentRef" },
           ],
         );
         assert.deepStrictEqual(
@@ -856,6 +861,7 @@ describe("V2 preview upgrade", () => {
         [245, "SubagentThreadIndex"],
         [246, "RunInstanceExecutionOrder"],
         [247, "FewerTurnItemIndexes"],
+        [248, "ScheduledTaskAgentRef"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1131,6 +1137,7 @@ describe("V2 preview upgrade", () => {
         [245, "SubagentThreadIndex"],
         [246, "RunInstanceExecutionOrder"],
         [247, "FewerTurnItemIndexes"],
+        [248, "ScheduledTaskAgentRef"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

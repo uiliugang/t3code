@@ -1,4 +1,5 @@
 import {
+  AgentRef,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
@@ -47,6 +48,7 @@ export const DevelopmentPreset = Schema.Struct({
   startFromOrigin: Schema.Boolean,
   skills: Schema.Array(Schema.String),
   prompt: Schema.String,
+  agent: Schema.optionalKey(AgentRef),
 });
 export type DevelopmentPreset = typeof DevelopmentPreset.Type;
 export const DevelopmentPresets = Schema.Array(DevelopmentPreset);
@@ -255,6 +257,7 @@ export function capturePreset(input: {
   newWorktreeBase: string | null;
   newWorktreeBranches?: Readonly<Record<string, string>> | undefined;
   startFromOrigin: boolean;
+  agent?: AgentRef | undefined;
 }): DevelopmentPreset {
   const effort = presetEffort(input.model);
   const branches =
@@ -289,6 +292,7 @@ export function capturePreset(input: {
       input.startFromOrigin,
     skills: [],
     prompt: "",
+    ...(input.agent ? { agent: input.agent } : {}),
   };
 }
 

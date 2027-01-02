@@ -115,3 +115,23 @@ it("does not open the current thread's menu when the parent is right-clicked", a
     .click({ button: "right" });
   expect(openMenu).toHaveBeenLastCalledWith("thread");
 });
+
+it("shows the frozen agent name badge when provided and hides it while renaming", async () => {
+  await using screen = await render(
+    <ChatHeader
+      activeThreadEnvironmentId={EnvironmentId.make("environment")}
+      activeThreadId={ThreadId.make("thread")}
+      activeThreadTitle="Agent thread"
+      activeThreadAgentName="Reviewer"
+      isServerThread
+      activeProject={null}
+      parentThreadLink={null}
+      onOpenThread={() => {}}
+      onNewThreadInProject={() => {}}
+    />,
+  );
+  await expect.element(screen.getByText("Reviewer", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "Thread actions for Agent thread" }).dblClick();
+  await expect.element(screen.getByRole("textbox", { name: "Thread title" })).toBeVisible();
+  await expect.element(screen.getByText("Reviewer", { exact: true })).not.toBeInTheDocument();
+});

@@ -1,4 +1,5 @@
 import {
+  AgentSnapshot,
   CommandId,
   type EnvironmentId,
   GitRefName,
@@ -78,6 +79,8 @@ import {
   refuseAgentModePick,
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
+
+const decodeAgentSnapshot = Schema.decodeUnknownEffect(AgentSnapshot);
 import * as LaunchNotices from "../../LaunchNotices.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -109,6 +112,7 @@ import { watchBotLaunchedThreadInSettings } from "../../../assistant/botSupervis
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isMissingRequiredToolsError = Schema.is(ThreadLaunch.ThreadLaunchMissingRequiredToolsError);
 const isMissingFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
 const isNotFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
 
@@ -1414,6 +1418,21 @@ const launchesThread = McpToolAccess.startsThreads(
             }
           }
         }
+        const decodedAgent =
+          input.agent === undefined
+            ? undefined
+            : yield* decodeAgentSnapshot(input.agent).pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("Invalid agent snapshot in t3_thread_launch", { cause }),
+                ),
+                Effect.mapError(
+                  () =>
+                    new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: "Invalid agent snapshot.",
+                    }),
+                ),
+              );
         const launchedFrom = McpInvocationContext.callerThread(scope);
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
@@ -1446,6 +1465,7 @@ const launchesThread = McpToolAccess.startsThreads(
               }),
           createdBy: "agent",
           creationSource: "mcp",
+          ...(decodedAgent === undefined ? {} : { agent: decodedAgent }),
           ...(linkOrigin === undefined ? {} : { linkOrigin }),
           // Kept only alongside linkOrigin: thread.create drops it otherwise.
           ...(input.delegatedFrom === undefined
@@ -1481,6 +1501,12 @@ const launchesThread = McpToolAccess.startsThreads(
             if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
               return new OrchestratorMcpFailure({
                 code: "invalid_request",
+                message: error.cause.message,
+              });
+            }
+            if (error._tag === "ThreadLaunchError" && isMissingRequiredToolsError(error.cause)) {
+              return new OrchestratorMcpFailure({
+                code: "provider_unavailable",
                 message: error.cause.message,
               });
             }

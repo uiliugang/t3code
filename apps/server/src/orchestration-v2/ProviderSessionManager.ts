@@ -3,6 +3,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { routineSpan } from "@t3tools/shared/observability";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  canonicalJsonDigest,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -96,7 +97,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveOptionalSelfInvocation } from "../meituan/meituanSsoMcpRegistration.ts";
 import * as CommandRelay from "../mcp/CommandRelay.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
-import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import {
+  agentTools,
+  agentToolsContextFromSnapshot,
+  collectAvailableSkillNames,
+  normalizeToolScopeForKey,
+  resolveAgentTools,
+} from "../mcp/resolveAgentTools.ts";
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -829,6 +836,29 @@ export const layerWithOptions = (
         );
       });
       const skillsDependencyRevision = yield* Ref.make(0);
+      const agentInstructionsFromThread = (
+        thread: OrchestrationV2AppThread | undefined,
+      ): McpProviderSessionConfig["agentInstructions"] => {
+        const text = thread?.agent?.instructions?.trim();
+        if (!thread?.agent || !text) return undefined;
+        return {
+          name: thread.agent.name,
+          revision: thread.agent.revision,
+          text,
+        };
+      };
+      const availableSkillNamesForThread = Effect.fnUntraced(function* (
+        thread: OrchestrationV2AppThread,
+      ) {
+        if (thread.agent?.skills === undefined || Option.isNone(providerRegistry)) {
+          return undefined;
+        }
+        const providers = yield* providerRegistry.value.getProviders.pipe(
+          Effect.orElseSucceed(() => []),
+        );
+        const cwd = thread.worktreePath ?? thread.projectWorkspaceRoot ?? undefined;
+        return collectAvailableSkillNames(providers, cwd);
+      });
       const readProviderSyncedUserSkills = (
         providerInstanceId: ProviderInstanceId,
       ): Effect.Effect<ProviderSyncedUserSkillsSnapshot | undefined> =>
@@ -862,6 +892,8 @@ export const layerWithOptions = (
         providerSyncedSkills?: ProviderSyncedUserSkillsSnapshot,
       ): string => {
         const projectOverrides = settings.projectSettingsOverrides[thread.projectId];
+        const agent = thread.agent;
+        const trimmedInstructions = agent?.instructions?.trim();
         return JSON.stringify({
           projectId: thread.projectId,
           worktreePath: thread.worktreePath,
@@ -881,6 +913,18 @@ export const layerWithOptions = (
           threadManagedOverrides: Object.entries(
             thread.toolOverrides?.managedSkillIds ?? {},
           ).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+          ...(agent === undefined
+            ? {}
+            : {
+                agent: {
+                  revision: agent.revision,
+                  ...(trimmedInstructions
+                    ? { instructionsDigest: canonicalJsonDigest(trimmedInstructions) }
+                    : {}),
+                  skills: normalizeToolScopeForKey(agent.skills),
+                  mcp: normalizeToolScopeForKey(agent.mcp),
+                },
+              }),
           bindings: thread.workspace?.bindings.map((binding) => binding.sourcePathAtBind),
           roots: thread.workspaceConfiguration?.roots.map((root) => root.sourcePath),
           providerSyncedSkills:
@@ -1162,6 +1206,8 @@ export const layerWithOptions = (
                     });
               const managedSkills =
                 skillLease._tag === "leased" ? skillLease.lease.plan : skillLease.plan;
+              const agentContext = agentToolsContextFromSnapshot(thread?.agent);
+              const agentInstructions = agentInstructionsFromThread(thread);
               return {
                 mcpProject: undefined,
                 skillsInputKey:
@@ -1169,18 +1215,22 @@ export const layerWithOptions = (
                     ? undefined
                     : managedSkillsInputKey(DEFAULT_SERVER_SETTINGS, thread, providerSyncedSkills),
                 skillLease,
+                agentInstructions,
+                agentContext,
                 browser: true,
                 device: false,
                 tools:
-                  managedSkills === undefined
+                  managedSkills === undefined && agentContext === undefined
                     ? EMPTY_MCP_PROVIDER_SESSION_TOOLS
-                    : agentTools([], [], [], managedSkills),
+                    : agentTools([], [], [], managedSkills, agentContext),
               };
             }
             return {
               mcpProject: undefined,
               skillsInputKey: undefined,
               skillLease: { _tag: "unchanged", plan: undefined } as ResolvedThreadManagedSkills,
+              agentInstructions: undefined,
+              agentContext: undefined,
               browser: true,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -1192,8 +1242,13 @@ export const layerWithOptions = (
             const settings = yield* serverSettings.value.getSettings;
             settingsRead = settings;
             const thread = yield* projectionStore.getThread(threadId);
+            const agentContext = agentToolsContextFromSnapshot(thread.agent);
+            const agentInstructions = agentInstructionsFromThread(thread);
+            const availableSkillNames = yield* availableSkillNamesForThread(thread);
             const baseTools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
               selfInvocation,
+              ...(thread.agent === undefined ? {} : { agentSnapshot: thread.agent }),
+              ...(availableSkillNames === undefined ? {} : { availableSkillNames }),
             });
             const providerSyncedSkills =
               providerInstanceId === undefined || Option.isNone(skillManager)
@@ -1218,6 +1273,8 @@ export const layerWithOptions = (
               mcpProject: mcpProjectFor(settings, thread),
               skillsInputKey: managedSkillsInputKey(settings, thread, providerSyncedSkills),
               skillLease,
+              agentInstructions,
+              agentContext,
               tools:
                 managedSkills === undefined
                   ? baseTools
@@ -1226,6 +1283,7 @@ export const layerWithOptions = (
                       baseTools.disabledSkills,
                       baseTools.disabledAgentMcpServers,
                       managedSkills,
+                      agentContext,
                     ),
             };
             const entries = Object.values(settings.projectSettingsOverrides);
@@ -1291,6 +1349,8 @@ export const layerWithOptions = (
                   device: false,
                   mcpProject: undefined,
                   skillsInputKey: undefined,
+                  agentInstructions: undefined,
+                  agentContext: undefined,
                   skillLease: {
                     _tag: "unchanged",
                     plan: lastTools?.managedSkills,
@@ -1614,24 +1674,37 @@ export const layerWithOptions = (
                 ? DEFAULT_SERVER_SETTINGS
                 : undefined;
             if (settings === undefined) return session;
+            const agentContext = agentToolsContextFromSnapshot(thread.agent);
+            const agentInstructions = agentInstructionsFromThread(thread);
+            const availableSkillNames = yield* availableSkillNamesForThread(thread);
             const baseConfigured = Option.isSome(serverSettings)
               ? resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
                   selfInvocation,
+                  ...(thread.agent === undefined ? {} : { agentSnapshot: thread.agent }),
+                  ...(availableSkillNames === undefined ? {} : { availableSkillNames }),
                 })
-              : EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+              : agentContext === undefined
+                ? EMPTY_MCP_PROVIDER_SESSION_TOOLS
+                : agentTools([], [], [], undefined, agentContext);
             const providerSyncedSkills = Option.isSome(skillManager)
               ? yield* readProviderSyncedUserSkills(providerInstanceId)
               : undefined;
             const currentSkillsInputKey = Option.isSome(skillManager)
               ? managedSkillsInputKey(settings, thread, providerSyncedSkills)
               : undefined;
+            const agentInstructionsChanged =
+              (session.agentInstructions?.revision ?? undefined) !==
+              (agentInstructions?.revision ?? undefined);
             const gatewayCanRefresh = Option.isSome(mcpGateway) && mcpGatewayEnabled;
-            const gatewayChanged = gatewayCanRefresh && baseConfigured.fingerprint !== fingerprint;
+            const gatewayChanged =
+              (gatewayCanRefresh && baseConfigured.fingerprint !== fingerprint) ||
+              agentInstructionsChanged;
             const skillsMaybeChanged =
               Option.isSome(skillManager) &&
               (currentSkillsRevision !== skillsRevision ||
                 baseConfigured.fingerprint !== fingerprint ||
-                currentSkillsInputKey !== skillsInputKey);
+                currentSkillsInputKey !== skillsInputKey ||
+                agentInstructionsChanged);
             // Compare before shell expansion, skill evaluation, and OAuth routing so unchanged turns skip all three.
             if (!gatewayChanged && !skillsMaybeChanged) return session;
             let pendingSkillLease: ResolvedThreadManagedSkills | undefined;
@@ -1661,6 +1734,7 @@ export const layerWithOptions = (
                       baseConfigured.disabledSkills,
                       baseConfigured.disabledAgentMcpServers,
                       managedSkills,
+                      agentContext,
                     );
               const nextHooks = gatewayHooks(
                 threadId,
@@ -1698,7 +1772,12 @@ export const layerWithOptions = (
                           return { ...rest, fingerprint: configured.fingerprint };
                         })()
                       : { ...baseTools, managedSkills, fingerprint: configured.fingerprint };
-                  const updated = { ...session, ...nextHooks, tools: nextTools };
+                  const updated = {
+                    ...session,
+                    ...nextHooks,
+                    agentInstructions,
+                    tools: nextTools,
+                  };
                   yield* mcpSessions.set(updated);
                   yield* Effect.uninterruptible(
                     commitThreadSkillLease(threadId, resolvedManaged, {
@@ -1714,7 +1793,7 @@ export const layerWithOptions = (
                   yield* recordPreparedSkillsState(threadId, resolvedManaged.preparedSkills);
                   return updated;
                 }
-                const updated = { ...session, ...nextHooks };
+                const updated = { ...session, ...nextHooks, agentInstructions };
                 yield* mcpSessions.set(updated);
                 yield* Effect.uninterruptible(
                   resolvedManaged._tag === "leased" && !threadSkillLeases.has(threadId)
@@ -1748,6 +1827,7 @@ export const layerWithOptions = (
                   ? { mcpProject: mcpProjectFor(settings, thread) }
                   : {}),
                 ...nextHooks,
+                agentInstructions,
                 tools: routedTools,
               };
               yield* mcpSessions.set(updated);
@@ -1832,6 +1912,8 @@ export const layerWithOptions = (
                 mcpProject,
                 skillsInputKey,
                 skillLease,
+                agentInstructions,
+                agentContext,
                 browser: browserToolsAvailable,
                 device: deviceToolsAvailable,
                 tools: configured,
@@ -1841,6 +1923,8 @@ export const layerWithOptions = (
                 configured.servers,
                 configured.disabledSkills,
                 configured.disabledAgentMcpServers,
+                undefined,
+                agentContext,
               ).fingerprint;
               const tools = yield* withEnvironmentReferences(threadId, configured);
               const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
@@ -1898,6 +1982,7 @@ export const layerWithOptions = (
                     yield* mcpSessions.set({
                       ...existing,
                       mcpProject,
+                      agentInstructions,
                       ...gatewayHooks(
                         threadId,
                         providerInstanceId,
@@ -1959,6 +2044,7 @@ export const layerWithOptions = (
                   ...credential.config,
                   subagent,
                   mcpProject,
+                  ...(agentInstructions === undefined ? {} : { agentInstructions }),
                   ...gatewayHooks(
                     threadId,
                     providerInstanceId,

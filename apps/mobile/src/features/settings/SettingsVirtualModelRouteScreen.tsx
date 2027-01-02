@@ -44,7 +44,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { formatEnvironmentQueryError } from "../../state/query";
-import { useMessages } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 
 type Params = { environmentId: EnvironmentId; id: string; create: boolean };
 type Physical = Exclude<VirtualModel["binding"], string | null>;
@@ -90,6 +90,7 @@ function BindingEditor({
   settings,
 }: Params & { config: ServerConfig; settings: ServerSettings }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -99,6 +100,9 @@ function BindingEditor({
   });
   const existing = settings.virtualModels?.[id];
   const [initial] = useState(existing);
+  const poolTargets = initial?.targets;
+  const isPool = poolTargets !== undefined && poolTargets.length > 0;
+  const poolStrategyLabel = initial?.strategy === "balanced" ? gt`Balanced` : gt`Failover`;
   const [initialName] = useState(existing?.name ?? (create ? "" : virtualModelName(id, t)));
   const [name, setName] = useState(initialName);
   const [selected, setSelected] = useState<Physical | null>(
@@ -124,7 +128,7 @@ function BindingEditor({
   const saved = useRef(false);
   const [saveError, setSaveError] = useState("");
   const { agent, review } = virtualModelUsage(settings, id);
-  const supportsFallback = !agent && !(inherit && parent);
+  const supportsFallback = !isPool && !agent && !(inherit && parent);
   const parsedCooldown = /^\d+$/.test(cooldownText.trim())
     ? Number.parseInt(cooldownText.trim(), 10)
     : null;
@@ -177,13 +181,16 @@ function BindingEditor({
     },
     m,
   );
-  const invalid = bindingEditError(settings, id, name, binding, t, fallbackConfig);
-  const dirty =
-    name !== initialName ||
-    !virtualModelBindingEquals(binding, initial?.binding ?? null) ||
-    (supportsFallback &&
-      (!physicalModelSelectionEquals(fallbackSelected, initial?.fallbackBinding ?? null) ||
-        parsedCooldown !== initialCooldown));
+  const invalid = isPool
+    ? bindingEditError(settings, id, name, null, t)
+    : bindingEditError(settings, id, name, binding, t, fallbackConfig);
+  const dirty = isPool
+    ? name !== initialName
+    : name !== initialName ||
+      !virtualModelBindingEquals(binding, initial?.binding ?? null) ||
+      (supportsFallback &&
+        (!physicalModelSelectionEquals(fallbackSelected, initial?.fallbackBinding ?? null) ||
+          parsedCooldown !== initialCooldown));
   const prevent = picking !== null || dirty || saving;
   usePreventRemove(prevent, ({ data }) => {
     if (saved.current) {
@@ -348,6 +355,19 @@ function BindingEditor({
       </SettingsScreen>
     );
   }
+  const seenPoolTargetKeys = new Map<string, number>();
+  const poolTargetRows = (poolTargets ?? []).map((target) => {
+    const baseKey = JSON.stringify([
+      target.environmentId ?? "local",
+      target.instanceId,
+      target.model,
+      target.weight ?? 1,
+      target.options ?? null,
+    ]);
+    const occurrence = (seenPoolTargetKeys.get(baseKey) ?? 0) + 1;
+    seenPoolTargetKeys.set(baseKey, occurrence);
+    return { key: occurrence === 1 ? baseKey : `${baseKey}#${occurrence}`, target };
+  });
   return (
     <SettingsScreen title={t(create ? "Add virtual model" : "Edit binding")} guardBack={prevent}>
       <ScrollView
@@ -364,7 +384,7 @@ function BindingEditor({
             accessibilityLabel={t("Virtual model name")}
           />
         </View>
-        {parent ? (
+        {!isPool && parent ? (
           <View className="gap-2">
             <Text>{t("Binding mode")}</Text>
             <SegmentedControl
@@ -377,10 +397,24 @@ function BindingEditor({
             />
           </View>
         ) : null}
-        {existing?.binding === null ? (
+        {!isPool && existing?.binding === null ? (
           <Text className="text-sm text-foreground-muted">{t("Not bound")}</Text>
         ) : null}
-        {inherit && parent ? (
+        {isPool && poolTargets ? (
+          <SettingsSection title={gt`Model pool (${{ strategy: poolStrategyLabel }})`}>
+            {poolTargetRows.map(({ key, target }) => (
+              <View key={key} className="gap-0.5 px-4 py-3">
+                <Text>{target.model}</Text>
+                <Text className="text-sm text-foreground-muted">
+                  {target.environmentId
+                    ? `${target.environmentId} · ${target.instanceId}`
+                    : target.instanceId}
+                </Text>
+              </View>
+            ))}
+          </SettingsSection>
+        ) : null}
+        {isPool ? null : inherit && parent ? (
           <Text>{settingModelLabel(settings, parent, providers, t, true)}</Text>
         ) : (
           <View className="gap-2">
@@ -398,7 +432,7 @@ function BindingEditor({
             />
           </View>
         )}
-        {!inherit && descriptors.length > 0 ? (
+        {!isPool && !inherit && descriptors.length > 0 ? (
           <SettingsSection title={t("Model parameters")}>
             {descriptors.map((d) =>
               d.type === "boolean" ? (
@@ -532,10 +566,27 @@ function BindingEditor({
           label={t(create ? "Add" : "Save binding")}
           tone="primary"
           loading={saving}
-          disabled={!!invalid || (existing?.binding != null && !binding)}
-          onPress={() =>
-            void persist(virtualModelEdit(initial, id, name, binding, t, fallbackConfig))
-          }
+          disabled={!!invalid || (!isPool && existing?.binding != null && !binding)}
+          onPress={() => {
+            if (isPool && initial?.targets) {
+              const save: VirtualModel = {
+                name: name.trim(),
+                binding: initial.binding,
+                ...(initial.strategy ? { strategy: initial.strategy } : {}),
+                targets: initial.targets,
+                ...(initial.fallbackBinding !== undefined
+                  ? { fallbackBinding: initial.fallbackBinding }
+                  : {}),
+                ...(initial.errorCooldownSeconds !== undefined
+                  ? { errorCooldownSeconds: initial.errorCooldownSeconds }
+                  : {}),
+              };
+              void persist({ expected: initial, save });
+              return;
+            }
+            const edit = virtualModelEdit(initial, id, name, binding, t, fallbackConfig);
+            void persist(edit);
+          }}
         />
       </View>
     </SettingsScreen>

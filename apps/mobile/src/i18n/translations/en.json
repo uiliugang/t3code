@@ -4080,6 +4080,7 @@
     ]
   ],
   "4b615738deb70c94": "Update all",
+  "f85bc12c7764c069": ["Pool (", ["strategy"], ", ", ["count"], "): ", ["preview"]],
   "4b73cf8375bcd7ea": "Subagent & background history",
   "4b79928cebde1360": "Reconnect to this environment and open the video again.",
   "4b7ec3629e1655fc": ["Connect WeChat to chat with ", ["name"], " and receive updates remotely."],
@@ -7891,6 +7892,9 @@
   "8e52844c1ee827e5": [["host"], " connection failed unexpectedly."],
   "8e87a705b94895b2": "Running",
   "8e922e5211799412": ["Actions for ", ["title"]],
+  "61918b75e76d6335": "Balanced",
+  "2fb40f7354a5b6ba": "Failover",
+  "5e2308e9939424c6": ["Model pool (", ["strategy"], ")"],
   "8ea10b641148d528": ["This signs this client out of ", ["environments"], "."],
   "8ec1488d8a12fa68": [
     "Couldn't search messages for \"",

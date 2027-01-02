@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 
+import { AgentRef } from "./agent.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
@@ -215,6 +216,9 @@ export const clampedPositiveInt = (maximum: number) =>
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   profile: Schema.optional(TrimmedNonEmptyString).annotate({
     description: "Agent profile id, slug, or name; explicit target overrides.",
+  }),
+  agentRef: Schema.optional(AgentRef).annotate({
+    description: "Server agent ref.",
   }),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.

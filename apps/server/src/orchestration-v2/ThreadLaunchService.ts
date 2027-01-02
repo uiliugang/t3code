@@ -11,6 +11,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   GitCommandError,
   WORKTREE_SETUP_STAGE_ORDER,
+  type AgentSnapshot,
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -71,8 +72,16 @@ import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SkillManager from "../skills/SkillManager.ts";
+import { resolveThreadEffectiveTags } from "../skills/EffectiveSkillResolver.ts";
+import * as TagService from "../tags/TagService.ts";
+import { collectLocalAgentCapabilities } from "../agent/resolveAgentExecution.ts";
+import { evaluateAgentToolScope } from "../mcp/resolveAgentTools.ts";
+import { resolveOptionalSelfInvocation } from "../meituan/meituanSsoMcpRegistration.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
@@ -161,6 +170,7 @@ export interface ThreadLaunchInput {
   readonly interactionMode: ProviderInteractionMode;
   readonly scratchTags?: ScratchThreadTagAssignment;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly agent?: AgentSnapshot;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   /** A thread whose agents may not write the workspace, such as an issue-creation side chat. */
   readonly readOnlyWorkspace?: boolean | undefined;
@@ -320,6 +330,24 @@ export class ThreadLaunchRepositoryUnusableError extends Schema.TaggedError<Thre
   }
 }
 
+export class ThreadLaunchMissingRequiredToolsError extends Schema.TaggedError<ThreadLaunchMissingRequiredToolsError>()(
+  "ThreadLaunchMissingRequiredToolsError",
+  {
+    agentName: Schema.String,
+    missingMcp: Schema.Array(Schema.String),
+    missingSkills: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    const parts: Array<string> = [];
+    if (this.missingMcp.length > 0) parts.push(`MCP servers: ${this.missingMcp.join(", ")}`);
+    if (this.missingSkills.length > 0) parts.push(`skills: ${this.missingSkills.join(", ")}`);
+    return `Agent "${this.agentName}" is missing required tools on this environment (${parts.join("; ")}).`;
+  }
+}
+
+const isThreadLaunchMissingRequiredToolsError = Schema.is(ThreadLaunchMissingRequiredToolsError);
+
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
@@ -413,6 +441,7 @@ function errorDetail(value: unknown): string {
 export function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
     const cause = error.cause;
+    if (isThreadLaunchMissingRequiredToolsError(cause)) return cause.message;
     const gitError = isWorkspacePreparationError(cause) ? cause.cause : cause;
     if (error.operation === "release-run") {
       return `Failed to start run: ${errorDetail(cause)}`;
@@ -444,6 +473,12 @@ const make = Effect.gen(function* () {
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const skillManager = yield* Effect.serviceOption(SkillManager.SkillManager);
+  const tagService = yield* Effect.serviceOption(TagService.TagService);
+  const repositoryIdentityResolver = yield* Effect.serviceOption(
+    RepositoryIdentityResolver.RepositoryIdentityResolver,
+  );
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -2237,6 +2272,88 @@ const make = Effect.gen(function* () {
       }
 
       const launchReceipt = yield* readReceipt(input, input.commandId);
+      if (
+        Option.isNone(launchReceipt) &&
+        input.agent !== undefined &&
+        ((input.agent.mcp?.required?.length ?? 0) > 0 ||
+          (input.agent.skills?.required?.length ?? 0) > 0)
+      ) {
+        const currentSettings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(mapError(input, "resolve-project")),
+        );
+        const providers = yield* providerRegistry.getProviders.pipe(Effect.orElseSucceed(() => []));
+        const syncedState = Option.isSome(skillManager)
+          ? yield* skillManager.value.listSyncedState.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        const localEnvId = Option.isSome(serverEnvironment)
+          ? yield* serverEnvironment.value.getEnvironmentId.pipe(
+              Effect.orElseSucceed(() => syncedState?.environmentId),
+            )
+          : syncedState?.environmentId;
+        const tagSnapshot = Option.isSome(tagService)
+          ? yield* tagService.value.snapshot.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        const activeTagIds =
+          tagSnapshot !== undefined && localEnvId !== undefined
+            ? (yield* resolveThreadEffectiveTags({
+                thread: {
+                  projectId: input.projectId,
+                  workspace: undefined,
+                  workspaceConfiguration: undefined,
+                  scratchTags: input.scratchTags,
+                  inheritedTagIds: undefined,
+                },
+                environmentId: localEnvId,
+                tagSnapshot,
+                project,
+                isScratch: yield* managedFolders
+                  .isScratchProject(input.projectId)
+                  .pipe(Effect.orElseSucceed(() => false)),
+                resolveRepositoryIdentity: Option.isSome(repositoryIdentityResolver)
+                  ? (workspaceRoot) => repositoryIdentityResolver.value.resolve(workspaceRoot)
+                  : undefined,
+              })).activeTagIds
+            : undefined;
+        const selfInvocation = yield* resolveOptionalSelfInvocation;
+        const localCapabilities = collectLocalAgentCapabilities({
+          ...(localEnvId === undefined ? {} : { localEnvironmentId: localEnvId }),
+          settings: currentSettings,
+          projectId: input.projectId,
+          providers,
+          targetProviderInstanceId: input.modelSelection.instanceId,
+          cwd: project.workspaceRoot,
+          ...(syncedState === undefined ? {} : { syncedState }),
+          ...(tagSnapshot === undefined ? {} : { tagSnapshot }),
+          ...(activeTagIds === undefined ? {} : { activeTagIds }),
+          ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+          ...(selfInvocation === undefined ? {} : { selfInvocation }),
+        });
+        const evaluation = evaluateAgentToolScope(
+          currentSettings,
+          input.projectId,
+          input.toolOverrides,
+          {
+            agentSnapshot: input.agent,
+            availableSkillNames: localCapabilities.availableSkills,
+            ...(selfInvocation === undefined ? {} : { selfInvocation }),
+          },
+        );
+        if (
+          evaluation.missingRequired.mcp.length > 0 ||
+          evaluation.missingRequired.skills.length > 0
+        ) {
+          return yield* new ThreadLaunchError({
+            operation: "create-thread",
+            commandId: input.commandId,
+            projectId: input.projectId,
+            cause: new ThreadLaunchMissingRequiredToolsError({
+              agentName: input.agent.name,
+              missingMcp: [...evaluation.missingRequired.mcp],
+              missingSkills: [...evaluation.missingRequired.skills],
+            }),
+          });
+        }
+      }
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,
         commandId: input.commandId,
@@ -2375,6 +2492,7 @@ const make = Effect.gen(function* () {
                 ...(input.toolOverrides === undefined
                   ? {}
                   : { toolOverrides: input.toolOverrides }),
+                ...(input.agent === undefined ? {} : { agent: input.agent }),
                 ...(input.readOnlyWorkspace === true ? { readOnlyWorkspace: true } : {}),
                 ...(input.importedNativeThread === undefined
                   ? {}

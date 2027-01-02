@@ -28,6 +28,7 @@ import {
   runMigrations,
 } from "./Migrations.ts";
 import CoordinationBoards from "./Migrations/244_CoordinationBoards.ts";
+import ScheduledTaskAgentRef from "./Migrations/248_ScheduledTaskAgentRef.ts";
 import personalPrompts from "./Migrations/232_PersonalPrompts.ts";
 import modelComparisons from "./Migrations/233_ModelComparisons.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -898,6 +899,7 @@ describe("runMigrations", () => {
         [245, "SubagentThreadIndex"],
         [246, "RunInstanceExecutionOrder"],
         [247, "FewerTurnItemIndexes"],
+        [248, "ScheduledTaskAgentRef"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
       assert.deepStrictEqual(yield* sql`SELECT revision FROM personal_prompt_favorites`, []);
@@ -1160,7 +1162,7 @@ it.effect(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ toMigrationInclusive: 244 });
-      const applied = yield* runMigrations();
+      const applied = yield* runMigrations({ toMigrationInclusive: 247 });
       assert.deepStrictEqual(applied, [
         [245, "SubagentThreadIndex"],
         [246, "RunInstanceExecutionOrder"],
@@ -1204,6 +1206,57 @@ it.effect(
       for (const trigger of triggers) {
         assert.include(trigger.sql, "inline_work_output >= 0");
       }
+
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 247 }), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect.each([244, 245])(
+  "preserves scheduled_tasks.agent_ref_json when upgrading from preview migration %s_ScheduledTaskAgentRef",
+  (previewId) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: previewId - 1 });
+      yield* ScheduledTaskAgentRef;
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${previewId}, 'ScheduledTaskAgentRef')`;
+      const storedRef = JSON.stringify({
+        ownerEnvironmentId: "env-local",
+        agentId: "agent-preview",
+      });
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, next_run_at,
+          last_run_at, last_run_status, last_run_error, run_count, agent_ref_json
+        ) VALUES (
+          'task-preview-agent', 'Preview Agent Task', 'Run check', 1,
+          '{"type":"interval","everyMs":60000}', 'project:preview', NULL, '{"type":"root"}',
+          '{"instanceId":"codex","model":"gpt-5"}', 'full-access', 'default',
+          'user', 'web', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+          NULL, NULL, 'never', NULL, 0, ${storedRef}
+        )
+      `;
+
+      yield* sql`PRAGMA query_only = ON`;
+      assert.strictEqual((yield* checkMigrations()).latest, previewId);
+      yield* sql`PRAGMA query_only = OFF`;
+
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([step]) => step >= previewId),
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      const rows = yield* sql<{ readonly task_id: string; readonly agent_ref_json: string | null }>`
+        SELECT task_id, agent_ref_json FROM scheduled_tasks WHERE task_id = 'task-preview-agent'
+      `;
+      assert.deepStrictEqual(rows, [{ task_id: "task-preview-agent", agent_ref_json: storedRef }]);
+      const subagentIdx = yield* sql<{ name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'index' AND name = 'orchestration_v2_projection_subagents_id_thread_idx'
+      `;
+      assert.strictEqual(subagentIdx.length, 1);
 
       yield* sql`PRAGMA query_only = ON`;
       assert.deepStrictEqual(yield* runMigrations(), []);

@@ -942,3 +942,14 @@ it("preserves saved remote options when editing a remote-bound profile without c
     },
   });
 });
+
+it("translates personal agent add button and display name label in Chinese", async () => {
+  setup();
+  await using screen = await render(<Editor />, { locale: "zh" });
+  const addButton = screen.getByRole("button", { name: "添加智能体", exact: true });
+  await expect.element(addButton).toBeVisible();
+  await addButton.click();
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog.getByRole("heading", { name: "添加智能体" })).toBeVisible();
+  await expect.element(dialog.getByRole("textbox", { name: "名称", exact: true })).toBeVisible();
+});

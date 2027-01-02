@@ -452,6 +452,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import type { DraftAgentRouteState } from "./useDraftAgentRoute";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -725,6 +726,7 @@ export interface ChatComposerProps {
   setThreadError: (threadId: ThreadId | null, error: string | null) => void;
   onExpandImage: (preview: ExpandedImagePreview) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;
+  draftAgentRoute?: DraftAgentRouteState | null | undefined;
 }
 
 const buildComposerSkillSessionKey = (
@@ -927,6 +929,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setThreadError,
     onExpandImage,
     onFileOpen,
+    draftAgentRoute,
     editingQueuedAttachments,
     removedEditingQueuedAttachments,
     onRemoveEditingQueuedAttachment,
@@ -3666,6 +3669,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         modelPickerOpen={modelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
+        draftAgentRoute={draftAgentRoute}
       />
     </RuntimeModeLimitsTargetContext>
   );

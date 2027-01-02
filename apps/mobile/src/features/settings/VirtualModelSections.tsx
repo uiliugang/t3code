@@ -20,7 +20,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "./components/SettingsSection";
 import type { SettingsTarget } from "./settings-environment-filter";
 import type { ServerProvider } from "@t3tools/contracts";
-import { useMessages } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 
 export function VirtualModelSections({
   environment,
@@ -32,6 +32,7 @@ export function VirtualModelSections({
   providers: readonly ServerProvider[];
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
   const { environmentId, serverConfig } = environment;
@@ -67,7 +68,16 @@ export function VirtualModelSections({
       >
         {Object.entries(settings.virtualModels).map(([id, entry]) => {
           const name = entry.name ?? virtualModelName(id, t);
-          const description = virtualModelDescription(settings, id, providers, t);
+          const strategy = entry.strategy === "balanced" ? gt`Balanced` : gt`Failover`;
+          const preview =
+            entry.targets
+              ?.slice(0, 3)
+              .map((target) => target.model)
+              .join(" · ") ?? "";
+          const description =
+            entry.targets && entry.targets.length > 0
+              ? gt`Pool (${{ strategy }}, ${{ count: entry.targets.length }}): ${{ preview }}`
+              : virtualModelDescription(settings, id, providers, t);
           return (
             <View key={id} className="flex-row items-center">
               <View className="min-w-0 flex-1">

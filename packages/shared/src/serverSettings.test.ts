@@ -1,5 +1,6 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -1133,6 +1134,56 @@ describe("virtual model role selections", () => {
     });
     expect(cleared.disabledManagedSkillIds).toEqual([]);
     expect(cleared.skillSyncBridgeOptIn).toBe(false);
+  });
+
+  it("imports remote-only virtual model pools as empty pools without re-enabling stale bindings", () => {
+    const codex = ProviderInstanceId.make("codex");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const result = importVirtualBindings(
+      {
+        "remote-pool": {
+          binding: { instanceId: codex, model: "gpt-6.3-astra" },
+          fallbackBinding: { instanceId: codex, model: "gpt-6-luna" },
+          strategy: "balanced",
+          targets: [{ environmentId: remoteEnv, instanceId: codex, model: "gpt-6.3-astra" }],
+        },
+      },
+      DEFAULT_SERVER_SETTINGS,
+      () => true,
+    );
+    expect(result.importVirtualModels?.["remote-pool"]).toEqual({
+      binding: null,
+      strategy: "balanced",
+      targets: [],
+    });
+  });
+
+  it("preserves an existing remote-only virtual model pool when re-importing settings", () => {
+    const codex = ProviderInstanceId.make("codex");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const remotePool = {
+      binding: null,
+      strategy: "balanced" as const,
+      targets: [{ environmentId: remoteEnv, instanceId: codex, model: "gpt-6.3-astra" }],
+    };
+    const target: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      virtualModels: {
+        "remote-pool": remotePool,
+      },
+    };
+    expect(importVirtualBindings(target.virtualModels, target, () => true)).toEqual({});
+
+    const patched = applyServerSettingsPatch(target, {
+      importVirtualModels: {
+        "remote-pool": {
+          binding: null,
+          strategy: "balanced",
+          targets: [],
+        },
+      },
+    });
+    expect(patched.virtualModels?.["remote-pool"]).toEqual(remotePool);
   });
 });
 

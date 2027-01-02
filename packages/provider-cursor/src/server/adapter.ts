@@ -1169,6 +1169,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly browser: boolean;
           readonly backgroundWait: boolean;
           readonly managedSkillsIndex: string | null;
+          readonly agentInstructionsRevision: string | null;
           readonly runtime: string | undefined;
         } | null>(null);
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
@@ -2785,6 +2786,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   browser: false,
                   backgroundWait: false,
                   managedSkillsIndex: null,
+                  agentInstructionsRevision: null,
                   runtime: undefined,
                 });
                 yield* Ref.update(interruptedPrompt, (current) =>
@@ -3204,6 +3206,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             readonly browser: boolean;
             readonly backgroundWait: boolean;
             readonly managedSkillsIndex: string | null;
+            readonly agentInstructionsRevision: string | null;
             readonly runtime: string | undefined;
           },
           interrupted: string | undefined,
@@ -3256,6 +3259,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             providerInstructionsDelivered: delivered.backgroundWait,
             managedSkillsIndex,
             deliveredManagedSkillsIndex: delivered.managedSkillsIndex,
+            agentInstructions: mcpSession?.agentInstructions,
+            deliveredAgentInstructionsRevision: delivered.agentInstructionsRevision,
           });
           const userText =
             interrupted === undefined
@@ -3357,6 +3362,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     browser: false,
                     backgroundWait: false,
                     managedSkillsIndex: null,
+                    agentInstructionsRevision: null,
                     runtime: undefined,
                   };
             const interrupted = yield* Ref.get(interruptedPrompt);
@@ -3533,6 +3539,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 managedSkillsIndex: compacted
                   ? null
                   : (managedSkillsIndex ?? delivered.managedSkillsIndex),
+                agentInstructionsRevision: compacted
+                  ? null
+                  : (mcpSession?.agentInstructions?.revision ?? null),
                 runtime: compacted ? undefined : delivered.runtime,
               });
             }
@@ -4115,6 +4124,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     browser: false,
                     backgroundWait: false,
                     managedSkillsIndex: null,
+                    agentInstructionsRevision: null,
                     runtime: undefined,
                   }),
                   Ref.set(interruptedPrompt, null),

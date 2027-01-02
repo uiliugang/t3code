@@ -1499,6 +1499,15 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("native subagent model override codex claude reasoning effort concurrency")],
   },
   {
+    id: "personal-agents",
+    targetId: "personal-agents",
+    title: msg("Agents"),
+    to: "/settings/agents",
+    searchTerms: [
+      msg("personal agents bundle instructions skill mcp scope model pool cross-machine"),
+    ],
+  },
+  {
     id: "delegation-profiles",
     title: msg("Agent profiles"),
     to: "/settings/agents",

@@ -546,6 +546,7 @@ import type { ThreadContextDropRef } from "./chat/threadContextDrop.logic";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
+import { useDraftAgentRoute } from "./chat/useDraftAgentRoute";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
@@ -1986,6 +1987,16 @@ export default function ChatView(props: ChatViewProps) {
     (!draftThread?.branch || draftThread.environmentSelection === "auto") &&
     !draftThread?.worktreePath,
   );
+  const agentRoutingAllowed = Boolean(
+    clientSettingsHydrated &&
+    draftId &&
+    !machineLocked &&
+    !draftThread?.promotedTo &&
+    draftThread?.environmentSelection !== "manual" &&
+    !composerHasAttachments &&
+    (!draftThread?.branch || draftThread.environmentSelection === "auto") &&
+    !draftThread?.worktreePath,
+  );
   const autoUpdateEnvironments = automaticEnvironment
     ? logicalProjectEnvironments.flatMap(({ environmentId }) => {
         const environment = environmentById.get(environmentId);
@@ -2618,6 +2629,22 @@ export default function ChatView(props: ChatViewProps) {
     terminalShortcutLabelOptions,
   );
 
+  const activeManagedSkillNames = timelineSkills.flatMap((skill) =>
+    skill.enabled !== false && skill.managedOrigin === "managed"
+      ? [skill.name, ...(skill.aliases ?? [])]
+      : [],
+  );
+  const draftAgentRoute = useDraftAgentRoute({
+    environmentId,
+    draftId: isLocalDraftThread ? draftId : null,
+    draftThread: isLocalDraftThread ? draftThread : null,
+    activeProject: activeProject ?? null,
+    activeProjectIsScratch,
+    composerHasAttachments,
+    crossMachineRoutingAllowed: agentRoutingAllowed,
+    activeManagedSkillNames,
+  });
+
   const {
     needsLoadBalancing,
     loadBalancing,
@@ -2633,6 +2660,7 @@ export default function ChatView(props: ChatViewProps) {
     draftThread,
     envLocked: machineLocked,
     automaticEnvironment,
+    agentRoutingAllowed,
     logicalProjectEnvironments,
     environmentById,
     providersByEnvironment,
@@ -2645,6 +2673,10 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectIsScratch,
     projectGroupingSettings,
     sendInFlightRef,
+    agentTargetEnvironmentId:
+      isLocalDraftThread && !draftAgentRoute.isOverridden
+        ? draftAgentRoute.resolvedEnvironmentId
+        : null,
   });
 
   const { focusComposer: focusComposerStable, scheduleComposerFocus: scheduleComposerFocusStable } =
@@ -3720,6 +3752,26 @@ export default function ChatView(props: ChatViewProps) {
     const extensionStatusItems = extensionStatusBanner === null ? [] : [extensionStatusBanner];
     const usageLimitsItems = usageLimitsBanner === null ? [] : [usageLimitsBanner];
     const projectCloneItems = projectCloneBannerItem === null ? [] : [projectCloneBannerItem];
+    const agentRouteItems: ComposerBannerStackItem[] =
+      !isServerThread && draftAgentRoute.blockedText
+        ? [
+            {
+              id: "agent-route-blocked",
+              variant: "error",
+              icon: <TriangleAlert aria-hidden />,
+              title: draftAgentRoute.blockedText,
+            },
+          ]
+        : !isServerThread && draftAgentRoute.warningText
+          ? [
+              {
+                id: "agent-route-warning",
+                variant: "warning",
+                icon: <TriangleAlert aria-hidden />,
+                title: draftAgentRoute.warningText,
+              },
+            ]
+          : [];
     // An approval's feedback goes to that approval; the armed session waits for the next message.
     const freshSessionItems =
       freshSessionPending && activePendingApproval === null
@@ -3742,6 +3794,7 @@ export default function ChatView(props: ChatViewProps) {
         ...extensionStatusItems,
         ...usageLimitsItems,
         ...projectCloneItems,
+        ...agentRouteItems,
         ...freshSessionItems,
         ...heldSendItems,
         ...systemComposerBannerItems,
@@ -3756,6 +3809,7 @@ export default function ChatView(props: ChatViewProps) {
       ...extensionStatusItems,
       ...usageLimitsItems,
       ...projectCloneItems,
+      ...agentRouteItems,
       ...freshSessionItems,
       ...heldSendItems,
       ...systemComposerBannerItems,
@@ -4171,6 +4225,17 @@ export default function ChatView(props: ChatViewProps) {
   const { onSend, captureDetachedSend } = useComposerSend({
     runtimeDebug,
     presetSkills: timelineSkills,
+    draftAgentSnapshot: isLocalDraftThread ? draftAgentRoute.agentSnapshot : null,
+    draftAgentModelSelection:
+      isLocalDraftThread && draftAgentRoute.agentEntry
+        ? draftAgentRoute.resolvedModelSelection
+        : null,
+    draftAgentResolvedEnvironmentId:
+      isLocalDraftThread && draftAgentRoute.agentEntry
+        ? draftAgentRoute.resolvedEnvironmentId
+        : null,
+    draftAgentIsOverridden: isLocalDraftThread && draftAgentRoute.isOverridden,
+    draftAgentBlockedText: isLocalDraftThread ? draftAgentRoute.blockedText : null,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -4931,6 +4996,7 @@ export default function ChatView(props: ChatViewProps) {
                     activeThreadId={activeThread.id}
                     isServerThread={isServerThread}
                     activeThreadTitle={activeThread.title}
+                    activeThreadAgentName={activeThreadShell?.agent?.name ?? null}
                     activeThreadLinkOrigin={
                       activeThreadShell?.linkOrigin == null
                         ? null
@@ -5548,6 +5614,7 @@ export default function ChatView(props: ChatViewProps) {
                                 setThreadError={setThreadError}
                                 onExpandImage={onExpandDraftImage}
                                 onFileOpen={openFileAttachmentStable}
+                                draftAgentRoute={isLocalDraftThread ? draftAgentRoute : null}
                                 editingQueuedAttachments={queuedRunEdit.editingAttachments}
                                 removedEditingQueuedAttachments={
                                   queuedRunEdit.removedEditingAttachments

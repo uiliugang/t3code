@@ -5710,6 +5710,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { scratchTags: resolvedInitialScratchTags }),
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+      ...(command.agent === undefined ? {} : { agent: command.agent }),
       activeProviderThreadId: null,
       pullRequests: [],
       ...(command.linkOrigin === undefined ? {} : { linkOrigin: command.linkOrigin }),
@@ -7211,6 +7212,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {}),
             ...(command.branch === undefined ? {} : { branch: command.branch }),
             ...(command.worktreePath === undefined ? {} : { worktreePath: command.worktreePath }),
+            ...(command.agent === undefined ? {} : { agent: command.agent }),
             ...(command.linkedPullRequest === undefined
               ? {}
               : {
@@ -13309,6 +13311,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(command.agent !== undefined ? { agent: command.agent } : {}),
         ...(delegatedContextSource === undefined ? {} : { delegatedContextSource }),
         ...(command.workspaceStrategy === undefined
           ? {}

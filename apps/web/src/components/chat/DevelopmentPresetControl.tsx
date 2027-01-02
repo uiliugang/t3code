@@ -54,6 +54,8 @@ import {
   usePrimaryEnvironmentId,
   useEnvironments,
 } from "../../state/environments";
+import { buildAvailableAgentsCatalog, agentRefsMatch } from "../../lib/agentDraft";
+import { useLinkedEnvironments, usePeerModelCatalog } from "../../state/peerLinks";
 import { useEnvironmentScope, useEnvironmentSessionId } from "../../state/session";
 import { Button } from "../ui/button";
 import {
@@ -203,6 +205,7 @@ function PresetPicker(props: Source & { host: EnvironmentId; owner: string; clos
     newWorktreeBase: sourceBranch,
     newWorktreeBranches: presetNewWorktreeBranches(sourceRoots, sourceBranch, session?.preset),
     startFromOrigin: session?.startFromOrigin ?? false,
+    ...(session?.agentRef ? { agent: session.agentRef } : {}),
   });
   const projectKey = presetProjectKey(environmentId, projectId);
   const visible = presets.filter((item) => item.project === null || item.project === projectKey);
@@ -449,6 +452,19 @@ function PresetPicker(props: Source & { host: EnvironmentId; owner: string; clos
         ? gt`Save preset`
         : gt`Development presets`;
   const existing = presets.find((item) => item.id === preset.id);
+  const linkedEnvironments = useLinkedEnvironments(environmentId);
+  const peerCatalog = usePeerModelCatalog(environmentId, linkedEnvironments.size > 0);
+  const availableAgents = buildAvailableAgentsCatalog({
+    activeEnvironmentId: environmentId,
+    environments: hosts,
+    peerEnvironments: peerCatalog.environments,
+  });
+  const selectedAgentValue = preset.agent
+    ? `${preset.agent.ownerEnvironmentId}\u0000${preset.agent.agentId}`
+    : "";
+  const selectedAgentEntry = preset.agent
+    ? (availableAgents.find((entry) => agentRefsMatch(entry.ref, preset.agent)) ?? null)
+    : null;
   const options = presetFields(preset, environments, providers, m);
   const rootBranches = presetWorktreeBranches(preset, targetRoots);
   const blocked =
@@ -615,6 +631,51 @@ function PresetPicker(props: Source & { host: EnvironmentId; owner: string; clos
                 </div>
               ))}
             </div>
+            {availableAgents.length > 0 || preset.agent ? (
+              <div className="grid min-w-0 gap-1">
+                <span className="text-xs text-muted-foreground">{gt`Agent (optional)`}</span>
+                <Select
+                  value={selectedAgentValue}
+                  onValueChange={(value) => {
+                    if (!value) {
+                      const { agent: _removed, ...rest } = preset;
+                      setEditor({ ...editor, preset: rest });
+                      return;
+                    }
+                    const matched = availableAgents.find(
+                      (entry) =>
+                        `${entry.ref.ownerEnvironmentId}\u0000${entry.ref.agentId}` === value,
+                    );
+                    if (matched) update({ agent: matched.ref });
+                  }}
+                >
+                  <SelectTrigger aria-label={gt`Associated agent`}>
+                    <span className="truncate">
+                      {selectedAgentEntry
+                        ? selectedAgentEntry.isLocal
+                          ? selectedAgentEntry.agent.name
+                          : `${selectedAgentEntry.agent.name} (${selectedAgentEntry.ownerLabel})`
+                        : preset.agent
+                          ? preset.agent.agentId
+                          : gt`None`}
+                    </span>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="">{gt`None`}</SelectItem>
+                    {availableAgents.map((entry) => (
+                      <SelectItem
+                        key={`${entry.ref.ownerEnvironmentId}\u0000${entry.ref.agentId}`}
+                        value={`${entry.ref.ownerEnvironmentId}\u0000${entry.ref.agentId}`}
+                      >
+                        {entry.isLocal
+                          ? entry.agent.name
+                          : `${entry.agent.name} (${entry.ownerLabel})`}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : null}
             {preset.workspace === "worktree" ? (
               rootBranches.length > 0 ? (
                 <div className="grid gap-2">

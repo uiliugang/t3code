@@ -3,6 +3,7 @@ import { virtualModelReference } from "@t3tools/shared/virtualModels";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  AgentId,
   CommandId,
   ContextTransferId,
   DEFAULT_SERVER_SETTINGS,
@@ -20,6 +21,7 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpThreadListResult,
   type Project,
+  OrchestratorMcpFailure,
   OrchestratorMcpTarget,
   type OrchestrationV2Command,
   type OrchestrationV2ContextTransfer,
@@ -9833,6 +9835,894 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               }),
             ),
           );
+        }),
+    );
+
+    it.effect(
+      "enforces agent routing locks, remote projectId mapping, balanced cursor, local-to-remote fallbacks, and parent toolOverrides",
+      () =>
+        Effect.gen(function* () {
+          const localEnvId = defaultEnvDescriptor.environmentId;
+          const peerA = EnvironmentId.make("env:agent-peer-a");
+          const peerB = EnvironmentId.make("env:agent-peer-b");
+          const localProjectId = ProjectId.make("project:local-agent-routing");
+          const remoteProjA = ProjectId.make("project:remote-a");
+          const remoteProjB = ProjectId.make("project:remote-b");
+          const agentParentThreadId = ThreadId.make("thread:agent-parent");
+          const agentChildThreadId = ThreadId.make("thread:agent-child");
+          const agentTaskId = NodeId.make("node:delegated-task:agent-route");
+          const agentScope: McpInvocationScope = {
+            environmentId: localEnvId,
+            requestNamespace: "provider:agent-route",
+            thread: {
+              threadId: agentParentThreadId,
+              providerSessionId: "provider:agent-route",
+              providerInstanceId: codexInstanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 0,
+          };
+
+          const baseCodexProvider = providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-local-a",
+          });
+          const agentCodexProvider: ServerProvider = {
+            ...baseCodexProvider,
+            models: [
+              {
+                slug: "gpt-local-a",
+                name: "GPT Local A",
+                isCustom: false,
+                capabilities: { optionDescriptors: [] },
+              },
+              {
+                slug: "gpt-local-b",
+                name: "GPT Local B",
+                isCustom: false,
+                capabilities: { optionDescriptors: [] },
+              },
+            ],
+          };
+          const agentClaudeProvider: ServerProvider = {
+            ...providerSnapshot({
+              instanceId: claudeInstanceId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              model: "claude-local",
+            }),
+            workspaceSnapshots: [],
+          };
+
+          const makeAgentPeerCatalog = (
+            peers: ReadonlyArray<{ readonly envId: EnvironmentId; readonly label: string }>,
+          ): PeerModelCatalogService.PeerModelCatalogService["Service"] => ({
+            localCatalog: Effect.succeed({
+              environmentId: localEnvId,
+              environmentLabel: defaultEnvDescriptor.label,
+              fetchedAt: "2027-01-02T00:00:00.000Z",
+              providers: [],
+            }),
+            listPeerCatalogs: () =>
+              Effect.succeed({
+                environments: peers.map((peer) => ({
+                  environmentId: peer.envId,
+                  label: peer.label,
+                  access: "full-access" as const,
+                  status: "reachable" as const,
+                  providers: [
+                    {
+                      providerInstanceId: codexInstanceId,
+                      driverKind: ProviderDriverKind.make("codex"),
+                      displayName: "Codex",
+                      models: [
+                        {
+                          slug: "gpt-remote",
+                          name: "GPT Remote",
+                          quotaStatus: "available" as const,
+                        },
+                      ],
+                      canRunChildTask: true,
+                      quotaStatus: "available" as const,
+                      unavailableReasons: [],
+                    },
+                  ],
+                  availableSkills: [],
+                  availableMcpServers: ["github"],
+                  fetchedAt: "2027-01-02T00:00:00.000Z",
+                })),
+              }),
+            evict: () => Effect.void,
+            start: Effect.void,
+          });
+
+          const peerForwardingStub = {
+            call: (_scope: unknown, _tool: unknown, envId: EnvironmentId) =>
+              Effect.succeed({
+                projects: [
+                  {
+                    id: envId === peerA ? remoteProjA : remoteProjB,
+                    title: "Acme Repo",
+                    workspaceRoot: "/remote/acme",
+                    repositoryIdentity: { canonicalKey: "github.com/acme/agent-repo" },
+                  },
+                ],
+                nextCursor: null,
+              }),
+          } as unknown as PeerForwarding.PeerForwarding["Service"];
+
+          const repoIdStub = {
+            resolve: () =>
+              Effect.succeed({
+                canonicalKey: "github.com/acme/agent-repo",
+                locator: "https://github.com/acme/agent-repo.git",
+              }),
+          } as unknown as RepositoryIdentityResolver.RepositoryIdentityResolver["Service"];
+
+          const parentProj = (
+            toolOverrides?: {
+              readonly mcpServers?: Readonly<Record<string, boolean>>;
+            },
+            subagents: ReadonlyArray<OrchestrationV2Subagent> = [],
+          ): OrchestrationV2ThreadProjection => {
+            const base = parentProjection(subagents);
+            return {
+              ...base,
+              thread: {
+                ...base.thread,
+                id: agentParentThreadId,
+                projectId: localProjectId,
+                providerInstanceId: codexInstanceId,
+                modelSelection: { instanceId: codexInstanceId, model: "gpt-local-a" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                ...(toolOverrides === undefined ? {} : { toolOverrides }),
+              },
+              runs: base.runs.map((run) => ({
+                ...run,
+                threadId: agentParentThreadId,
+                providerInstanceId: codexInstanceId,
+                modelSelection: { instanceId: codexInstanceId, model: "gpt-local-a" },
+              })),
+            };
+          };
+
+          const runAgentTest = (options: {
+            readonly agentId: AgentId;
+            readonly agent: {
+              readonly id: AgentId;
+              readonly name: string;
+              readonly model: { readonly kind: "virtual"; readonly virtualModelId: string };
+              readonly mcp?: {
+                readonly mode: "inherit" | "allowlist";
+                readonly include?: ReadonlyArray<string>;
+                readonly required?: ReadonlyArray<string>;
+              };
+              readonly skills?: {
+                readonly mode: "inherit" | "allowlist";
+                readonly include?: ReadonlyArray<string>;
+                readonly required?: ReadonlyArray<string>;
+              };
+            };
+            readonly virtualModel: {
+              readonly binding: null;
+              readonly strategy: "failover" | "balanced";
+              readonly targets: ReadonlyArray<{
+                readonly environmentId?: EnvironmentId;
+                readonly instanceId: ProviderInstanceId;
+                readonly model: string;
+                readonly weight?: number;
+              }>;
+            };
+            readonly delegationProfiles?: ReadonlyArray<{
+              readonly id: string;
+              readonly name: string;
+              readonly prompt: string;
+              readonly environmentId?: EnvironmentId;
+              readonly modelSelection?: {
+                readonly instanceId: ProviderInstanceId;
+                readonly model: string;
+              };
+            }>;
+            readonly parentOverrides?: { readonly mcpServers?: Readonly<Record<string, boolean>> };
+            readonly failFirstRemote?: boolean;
+            readonly providers?: ReadonlyArray<ServerProvider>;
+            readonly wrapProviderRegistry?: McpServiceOverrides["wrapProviderRegistry"];
+            readonly remoteCalls?: Array<{
+              readonly envId: EnvironmentId;
+              readonly providerInstanceId?: ProviderInstanceId | undefined;
+              readonly model?: string | undefined;
+              readonly sourceProjectId: ProjectId | undefined;
+              readonly remoteProjectId: ProjectId | undefined;
+              readonly targetProjectId: ProjectId | undefined;
+            }>;
+            readonly localCommands?: Array<{
+              readonly modelSelection: {
+                readonly instanceId: ProviderInstanceId;
+                readonly model: string;
+              };
+            }>;
+            readonly run: (
+              service: OrchestratorMcpService.OrchestratorMcpService["Service"],
+            ) => Effect.Effect<void, OrchestratorMcpFailure>;
+          }) => {
+            let remoteAttempt = 0;
+            let lastSubagent: OrchestrationV2Subagent | undefined;
+            const localDispatched = options.localCommands ?? [];
+            const remoteDispatched = options.remoteCalls ?? [];
+            return Effect.gen(function* () {
+              const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+              yield* options.run(service);
+            }).pipe(
+              Effect.provide(
+                layerOrchestratorMcp({
+                  providers: options.providers ?? [agentCodexProvider, agentClaudeProvider],
+                  ...(options.wrapProviderRegistry === undefined
+                    ? {}
+                    : { wrapProviderRegistry: options.wrapProviderRegistry }),
+                  adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                  settings: {
+                    mcpServers: {
+                      github: {
+                        enabled: true,
+                        transport: { type: "http", url: "https://gh.example/mcp", headers: [] },
+                      },
+                    },
+                    ...(options.delegationProfiles === undefined
+                      ? {}
+                      : { delegationProfiles: options.delegationProfiles as never }),
+                    agents: {
+                      [options.agentId]: options.agent as never,
+                    },
+                    virtualModels: {
+                      [options.agent.model.virtualModelId]: options.virtualModel,
+                    },
+                  },
+                  peerModelCatalog: makeAgentPeerCatalog([
+                    { envId: peerA, label: "PeerA" },
+                    { envId: peerB, label: "PeerB" },
+                  ]),
+                  peerForwarding: peerForwardingStub,
+                  repositoryIdentities: repoIdStub,
+                  wrapProjects: (real) =>
+                    ProjectService.ProjectService.of({
+                      ...real,
+                      getById: (id) =>
+                        id === localProjectId
+                          ? Effect.succeedSome({
+                              id: localProjectId,
+                              title: "Agent Repo",
+                              workspaceRoot: "/workspace/agent-repo",
+                              repositoryIdentity: {
+                                canonicalKey: "github.com/acme/agent-repo",
+                                locator: {
+                                  source: "git-remote",
+                                  remoteName: "origin",
+                                  remoteUrl: "https://github.com/acme/agent-repo.git",
+                                },
+                              },
+                              defaultModelSelection: null,
+                              scripts: [],
+                              createdAt: "2027-01-02T00:00:00.000Z",
+                              updatedAt: "2027-01-02T00:00:00.000Z",
+                              deletedAt: null,
+                            })
+                          : real.getById(id),
+                    }),
+                  wrapGit: (real) =>
+                    GitVcsDriver.GitVcsDriver.of({
+                      ...real,
+                      resolveCommit: () =>
+                        Effect.succeed({ commitSha: "0123456789abcdef0123456789abcdef01234567" }),
+                      execute: (() =>
+                        Effect.succeed({
+                          code: 0,
+                          exitCode: 0 as never,
+                          stdout: "",
+                          stderr: "",
+                          stdoutTruncated: false,
+                          stderrTruncated: false,
+                        })) as GitVcsDriver.GitVcsDriver["Service"]["execute"],
+                    }),
+                  wrapRemoteDelegation: (real) =>
+                    RemoteDelegation.RemoteDelegation.of({
+                      ...real,
+                      delegate: (_scope, input, extra) => {
+                        remoteAttempt += 1;
+                        remoteDispatched.push({
+                          envId: input.target.environmentId,
+                          providerInstanceId: input.target.providerInstanceId,
+                          model: input.target.model,
+                          sourceProjectId: extra?.sourceProjectId,
+                          remoteProjectId: extra?.remoteProjectId,
+                          targetProjectId: input.target.projectId,
+                        });
+                        if (options.failFirstRemote && remoteAttempt === 1) {
+                          return Effect.fail(
+                            new OrchestratorMcpFailure({
+                              code: "provider_unavailable",
+                              message: "PeerA unavailable",
+                            }),
+                          );
+                        }
+                        lastSubagent = {
+                          ...makeSubagent({
+                            id: agentTaskId,
+                            threadId: agentParentThreadId,
+                            childThreadId: agentChildThreadId,
+                            providerInstanceId: codexInstanceId,
+                            driver: ProviderDriverKind.make("codex"),
+                            model: "gpt-remote",
+                            status: "running",
+                          }),
+                          remoteChild: {
+                            environmentId: input.target.environmentId,
+                            label: "RemotePeer",
+                            threadId: agentChildThreadId,
+                            runId: RunId.make("run:remote-child"),
+                          },
+                        };
+                        return Effect.succeed({
+                          taskId: agentTaskId,
+                          initialRunStatus: "running",
+                        });
+                      },
+                    }),
+                  wrapThreads: (real) =>
+                    ThreadManagementService.ThreadManagementService.of({
+                      ...real,
+                      hasReceipt: () => Effect.succeed(false),
+                      isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                      getThreadRecords: (threadId) =>
+                        Effect.succeed(
+                          threadId === agentParentThreadId
+                            ? parentProj(
+                                options.parentOverrides,
+                                lastSubagent === undefined ? [] : [lastSubagent],
+                              )
+                            : makeThreadProjection(agentChildThreadId, {
+                                thread: {
+                                  projectId: localProjectId,
+                                  providerInstanceId: codexInstanceId,
+                                  modelSelection: {
+                                    instanceId: codexInstanceId,
+                                    model: "gpt-local-a",
+                                  },
+                                  runtimeMode: "full-access",
+                                  interactionMode: "default",
+                                },
+                              }),
+                        ),
+                      dispatch: (command) =>
+                        Effect.sync(() => {
+                          if (command.type === "delegated_task.request") {
+                            localDispatched.push({ modelSelection: command.modelSelection });
+                          }
+                          const subagent = makeSubagent({
+                            id: agentTaskId,
+                            threadId: agentParentThreadId,
+                            childThreadId: agentChildThreadId,
+                            providerInstanceId:
+                              command.type === "delegated_task.request"
+                                ? command.modelSelection.instanceId
+                                : codexInstanceId,
+                            driver: ProviderDriverKind.make("codex"),
+                            model:
+                              command.type === "delegated_task.request"
+                                ? command.modelSelection.model
+                                : "gpt-local-a",
+                            status: "running",
+                          });
+                          lastSubagent = subagent;
+                          return {
+                            sequence: 1,
+                            storedEvents: [subagentUpdatedEvent(1, subagent)],
+                          };
+                        }),
+                    }),
+                }),
+              ),
+            );
+          };
+
+          // P1 #2: Explicit local environmentId locks routing to local even when remote has higher weight.
+          const lockAgentId = AgentId.make("agent-lock-local");
+          const lockLocal: Array<{
+            readonly modelSelection: {
+              readonly instanceId: ProviderInstanceId;
+              readonly model: string;
+            };
+          }> = [];
+          const lockRemote: Array<{
+            readonly envId: EnvironmentId;
+            readonly sourceProjectId: ProjectId | undefined;
+            readonly remoteProjectId: ProjectId | undefined;
+            readonly targetProjectId: ProjectId | undefined;
+          }> = [];
+          yield* runAgentTest({
+            agentId: lockAgentId,
+            agent: {
+              id: lockAgentId,
+              name: "Lock Local",
+              model: { kind: "virtual", virtualModelId: "vm-lock" },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                {
+                  environmentId: peerA,
+                  instanceId: codexInstanceId,
+                  model: "gpt-remote",
+                  weight: 10,
+                },
+                {
+                  environmentId: localEnvId,
+                  instanceId: codexInstanceId,
+                  model: "gpt-local-a",
+                  weight: 1,
+                },
+              ],
+            },
+            localCommands: lockLocal,
+            remoteCalls: lockRemote,
+            run: (service) =>
+              Effect.gen(function* () {
+                yield* service.delegateTask(agentScope, {
+                  task: "Stay local",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: lockAgentId },
+                  target: { environmentId: localEnvId },
+                  isolation: "worktree",
+                  mode: "async",
+                });
+                assert.lengthOf(lockRemote, 0);
+                assert.deepEqual(lockLocal, [
+                  { modelSelection: { instanceId: codexInstanceId, model: "gpt-local-a" } },
+                ]);
+              }),
+          });
+
+          // P1 #3: Auto cross-machine routing uses remoteProjectIdByEnvironment on both primary and fallback.
+          const remoteMapAgentId = AgentId.make("agent-remote-map");
+          const mappedRemoteCalls: Array<{
+            readonly envId: EnvironmentId;
+            readonly providerInstanceId?: ProviderInstanceId | undefined;
+            readonly model?: string | undefined;
+            readonly sourceProjectId: ProjectId | undefined;
+            readonly remoteProjectId: ProjectId | undefined;
+            readonly targetProjectId: ProjectId | undefined;
+          }> = [];
+          yield* runAgentTest({
+            agentId: remoteMapAgentId,
+            agent: {
+              id: remoteMapAgentId,
+              name: "Remote Map",
+              model: { kind: "virtual", virtualModelId: "vm-remote-map" },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: peerA, instanceId: codexInstanceId, model: "gpt-remote" },
+                { environmentId: peerB, instanceId: codexInstanceId, model: "gpt-remote" },
+              ],
+            },
+            failFirstRemote: true,
+            remoteCalls: mappedRemoteCalls,
+            run: (service) =>
+              Effect.gen(function* () {
+                yield* service.delegateTask(agentScope, {
+                  task: "Route across peers",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: remoteMapAgentId },
+                  target: { projectId: localProjectId },
+                  isolation: "worktree",
+                  mode: "async",
+                });
+                assert.deepEqual(mappedRemoteCalls, [
+                  {
+                    envId: peerA,
+                    providerInstanceId: codexInstanceId,
+                    model: "gpt-remote",
+                    sourceProjectId: localProjectId,
+                    remoteProjectId: remoteProjA,
+                    targetProjectId: remoteProjA,
+                  },
+                  {
+                    envId: peerB,
+                    providerInstanceId: codexInstanceId,
+                    model: "gpt-remote",
+                    sourceProjectId: localProjectId,
+                    remoteProjectId: remoteProjB,
+                    targetProjectId: remoteProjB,
+                  },
+                ]);
+              }),
+          });
+
+          // P2 #1: Balanced strategy uses FNV-1a selectionCursor derived from commandId.
+          const balancedAgentId = AgentId.make("agent-balanced");
+          const balancedLocal: Array<{
+            readonly modelSelection: {
+              readonly instanceId: ProviderInstanceId;
+              readonly model: string;
+            };
+          }> = [];
+          yield* runAgentTest({
+            agentId: balancedAgentId,
+            agent: {
+              id: balancedAgentId,
+              name: "Balanced",
+              model: { kind: "virtual", virtualModelId: "vm-balanced" },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "balanced",
+              targets: [
+                {
+                  environmentId: localEnvId,
+                  instanceId: codexInstanceId,
+                  model: "gpt-local-a",
+                  weight: 1,
+                },
+                {
+                  environmentId: localEnvId,
+                  instanceId: codexInstanceId,
+                  model: "gpt-local-b",
+                  weight: 1,
+                },
+              ],
+            },
+            localCommands: balancedLocal,
+            run: (service) =>
+              Effect.gen(function* () {
+                const seen = new Set<string>();
+                for (let i = 0; i < 12; i += 1) {
+                  yield* service.delegateTask(agentScope, {
+                    task: `Balanced task ${i}`,
+                    agentRef: { ownerEnvironmentId: localEnvId, agentId: balancedAgentId },
+                    mode: "async",
+                    clientRequestId: `balanced-req-${i}`,
+                  });
+                  seen.add(balancedLocal.at(-1)!.modelSelection.model);
+                }
+                assert.deepEqual([...seen].sort(), ["gpt-local-a", "gpt-local-b"]);
+              }),
+          });
+
+          // P2 #2: Local primary deterministic pre-dispatch failure falls over to agentRouteFallbacks (remote with mapped projectId).
+          const localFailoverAgentId = AgentId.make("agent-local-failover");
+          const failoverRemoteCalls: Array<{
+            readonly envId: EnvironmentId;
+            readonly providerInstanceId?: ProviderInstanceId | undefined;
+            readonly model?: string | undefined;
+            readonly sourceProjectId: ProjectId | undefined;
+            readonly remoteProjectId: ProjectId | undefined;
+            readonly targetProjectId: ProjectId | undefined;
+          }> = [];
+          yield* runAgentTest({
+            agentId: localFailoverAgentId,
+            agent: {
+              id: localFailoverAgentId,
+              name: "Local Failover",
+              model: { kind: "virtual", virtualModelId: "vm-local-failover" },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: localEnvId, instanceId: claudeInstanceId, model: "claude-local" },
+                { environmentId: peerB, instanceId: codexInstanceId, model: "gpt-remote" },
+              ],
+            },
+            providers: [
+              agentCodexProvider,
+              {
+                ...agentClaudeProvider,
+                workspaceSnapshots: [
+                  {
+                    cwd: "/workspace/agent-repo",
+                    checkedAt: "2027-01-02T00:00:00.000Z",
+                    models: [
+                      {
+                        slug: "other-claude-model",
+                        name: "Other Claude",
+                        isCustom: false,
+                        capabilities: { optionDescriptors: [] },
+                      },
+                    ],
+                    slashCommands: [],
+                    skills: [],
+                  },
+                ],
+              },
+            ],
+            remoteCalls: failoverRemoteCalls,
+            run: (service) =>
+              Effect.gen(function* () {
+                yield* service.delegateTask(agentScope, {
+                  task: "Fallback from local to remote",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: localFailoverAgentId },
+                  target: { projectId: localProjectId },
+                  isolation: "worktree",
+                  mode: "async",
+                });
+                assert.deepEqual(failoverRemoteCalls, [
+                  {
+                    envId: peerB,
+                    providerInstanceId: codexInstanceId,
+                    model: "gpt-remote",
+                    sourceProjectId: localProjectId,
+                    remoteProjectId: remoteProjB,
+                    targetProjectId: remoteProjB,
+                  },
+                ]);
+              }),
+          });
+
+          // P2 #5: parent.thread.toolOverrides disabling required MCP excludes local candidate and rejects explicit local target.
+          const mcpAgentId = AgentId.make("agent-mcp-override");
+          const mcpRemoteCalls: Array<{
+            readonly envId: EnvironmentId;
+            readonly sourceProjectId: ProjectId | undefined;
+            readonly remoteProjectId: ProjectId | undefined;
+            readonly targetProjectId: ProjectId | undefined;
+          }> = [];
+          yield* runAgentTest({
+            agentId: mcpAgentId,
+            agent: {
+              id: mcpAgentId,
+              name: "MCP Required Agent",
+              model: { kind: "virtual", virtualModelId: "vm-mcp-override" },
+              mcp: { mode: "inherit", required: ["github"] },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: localEnvId, instanceId: codexInstanceId, model: "gpt-local-a" },
+                { environmentId: peerB, instanceId: codexInstanceId, model: "gpt-remote" },
+              ],
+            },
+            parentOverrides: { mcpServers: { github: false } },
+            remoteCalls: mcpRemoteCalls,
+            run: (service) =>
+              Effect.gen(function* () {
+                yield* service.delegateTask(agentScope, {
+                  task: "Needs github",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: mcpAgentId },
+                  isolation: "worktree",
+                  mode: "async",
+                });
+                assert.equal(mcpRemoteCalls[0]?.envId, peerB);
+
+                const explicitExit = yield* Effect.exit(
+                  service.delegateTask(agentScope, {
+                    task: "Needs github locally",
+                    agentRef: { ownerEnvironmentId: localEnvId, agentId: mcpAgentId },
+                    target: {
+                      environmentId: localEnvId,
+                      providerInstanceId: codexInstanceId,
+                      model: "gpt-local-a",
+                    },
+                    mode: "async",
+                  }),
+                );
+                assert.isTrue(Exit.isFailure(explicitExit));
+                if (Exit.isFailure(explicitExit)) {
+                  const explicitErr = explicitExit.cause.reasons.find(
+                    (reason) => reason._tag === "Fail",
+                  )?.error as OrchestratorMcpFailure;
+                  assert.equal(explicitErr.code, "provider_unavailable");
+                  assert.include(explicitErr.message, "github");
+                }
+              }),
+          });
+
+          // P1 #2 (profile): Explicit local environmentId lock + remote profile still stays local.
+          const lockProfileAgentId = AgentId.make("agent-lock-local-profile");
+          const lockProfileLocal: Array<{
+            readonly modelSelection: {
+              readonly instanceId: ProviderInstanceId;
+              readonly model: string;
+            };
+          }> = [];
+          const lockProfileRemote: Array<{
+            readonly envId: EnvironmentId;
+            readonly providerInstanceId?: ProviderInstanceId | undefined;
+            readonly model?: string | undefined;
+            readonly sourceProjectId: ProjectId | undefined;
+            readonly remoteProjectId: ProjectId | undefined;
+            readonly targetProjectId: ProjectId | undefined;
+          }> = [];
+          yield* runAgentTest({
+            agentId: lockProfileAgentId,
+            agent: {
+              id: lockProfileAgentId,
+              name: "Lock Local With Remote Profile",
+              model: { kind: "virtual", virtualModelId: "vm-lock-profile" },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: peerA, instanceId: codexInstanceId, model: "gpt-remote" },
+                { environmentId: localEnvId, instanceId: codexInstanceId, model: "gpt-local-a" },
+              ],
+            },
+            delegationProfiles: [
+              {
+                id: "remote-peer-profile",
+                name: "Remote Peer Profile",
+                prompt: "Be thorough.",
+                environmentId: peerA,
+                modelSelection: { instanceId: codexInstanceId, model: "gpt-remote" },
+              },
+            ],
+            localCommands: lockProfileLocal,
+            remoteCalls: lockProfileRemote,
+            run: (service) =>
+              Effect.gen(function* () {
+                yield* service.delegateTask(agentScope, {
+                  task: "Stay local despite remote profile",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: lockProfileAgentId },
+                  profile: "remote-peer-profile",
+                  target: { environmentId: localEnvId },
+                  isolation: "worktree",
+                  mode: "async",
+                });
+                assert.lengthOf(lockProfileRemote, 0);
+                assert.deepEqual(lockProfileLocal, [
+                  { modelSelection: { instanceId: codexInstanceId, model: "gpt-local-a" } },
+                ]);
+
+                // Without agentRef: explicit local lock with a remote-only model and remote profile
+                // must never fall through to cross-environment auto-routing.
+                const lockedRemoteModelExit = yield* Effect.exit(
+                  service.delegateTask(agentScope, {
+                    task: "Stay local even for remote-only model",
+                    profile: "remote-peer-profile",
+                    target: { environmentId: localEnvId, model: "gpt-remote" },
+                    isolation: "worktree",
+                    mode: "async",
+                  }),
+                );
+                assert.isTrue(Exit.isFailure(lockedRemoteModelExit));
+                assert.lengthOf(lockProfileRemote, 0);
+
+                // Without agentRef: explicitly naming the same remote environment as the profile
+                // (omitting model) preserves the profile's remote instance and model.
+                yield* service.delegateTask(agentScope, {
+                  task: "Use remote profile on matching explicit peer",
+                  profile: "remote-peer-profile",
+                  target: { environmentId: peerA },
+                  isolation: "worktree",
+                  mode: "async",
+                });
+                assert.lengthOf(lockProfileRemote, 1);
+                assert.equal(lockProfileRemote[0]?.envId, peerA);
+                assert.equal(lockProfileRemote[0]?.providerInstanceId, codexInstanceId);
+                assert.equal(lockProfileRemote[0]?.model, "gpt-remote");
+              }),
+          });
+
+          // P2 #2 (final quota recheck): When primary exhausts quota right before dispatch, fall over to next healthy candidate.
+          const finalQuotaAgentId = AgentId.make("agent-final-quota-fallback");
+          const finalQuotaLocal: Array<{
+            readonly modelSelection: {
+              readonly instanceId: ProviderInstanceId;
+              readonly model: string;
+            };
+          }> = [];
+          let providerReads = 0;
+          yield* runAgentTest({
+            agentId: finalQuotaAgentId,
+            agent: {
+              id: finalQuotaAgentId,
+              name: "Final Quota Fallback",
+              model: { kind: "virtual", virtualModelId: "vm-final-quota" },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: localEnvId, instanceId: codexInstanceId, model: "gpt-local-a" },
+                { environmentId: localEnvId, instanceId: codexInstanceId, model: "gpt-local-b" },
+              ],
+            },
+            wrapProviderRegistry: (real) => ({
+              ...real,
+              getProviders: Effect.sync(() => {
+                providerReads += 1;
+                if (providerReads >= 2) {
+                  return [
+                    {
+                      ...agentCodexProvider,
+                      usageLimits: {
+                        checkedAt: "2027-01-02T00:00:00.000Z",
+                        windows: [
+                          {
+                            id: "w-a",
+                            label: "gpt-local-a",
+                            modelIds: ["gpt-local-a"],
+                            usedPercent: 100,
+                            resetsAt: "2099-01-02T05:00:00.000Z",
+                          },
+                          {
+                            id: "w-b",
+                            label: "gpt-local-b",
+                            modelIds: ["gpt-local-b"],
+                            usedPercent: 10,
+                            resetsAt: "2099-01-02T05:00:00.000Z",
+                          },
+                        ],
+                      },
+                    },
+                    agentClaudeProvider,
+                  ] as ReadonlyArray<ServerProvider>;
+                }
+                return [agentCodexProvider, agentClaudeProvider];
+              }),
+            }),
+            localCommands: finalQuotaLocal,
+            run: (service) =>
+              Effect.gen(function* () {
+                yield* service.delegateTask(agentScope, {
+                  task: "Failover on fresh quota check",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: finalQuotaAgentId },
+                  mode: "async",
+                });
+                assert.deepEqual(finalQuotaLocal, [
+                  { modelSelection: { instanceId: codexInstanceId, model: "gpt-local-b" } },
+                ]);
+              }),
+          });
+
+          // P2 #4 (explicit model): Required skill check evaluates against the resolved target instance, not parent's instance.
+          const explicitSkillAgentId = AgentId.make("agent-explicit-resolved-skill");
+          const explicitSkillLocal: Array<{
+            readonly modelSelection: {
+              readonly instanceId: ProviderInstanceId;
+              readonly model: string;
+            };
+          }> = [];
+          yield* runAgentTest({
+            agentId: explicitSkillAgentId,
+            agent: {
+              id: explicitSkillAgentId,
+              name: "Claude Skill Agent",
+              model: { kind: "virtual", virtualModelId: "vm-claude-skill" },
+              skills: { mode: "allowlist", include: ["claude-only"], required: ["claude-only"] },
+            },
+            virtualModel: {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: localEnvId, instanceId: claudeInstanceId, model: "claude-local" },
+              ],
+            },
+            providers: [
+              { ...agentCodexProvider, skills: [] },
+              {
+                ...agentClaudeProvider,
+                skills: [{ name: "claude-only", path: "/skills/claude-only", enabled: true }],
+              },
+            ],
+            localCommands: explicitSkillLocal,
+            run: (service) =>
+              Effect.gen(function* () {
+                // Parent runs on codex (lacks claude-only); explicit model resolves to claudeAgent (has claude-only).
+                yield* service.delegateTask(agentScope, {
+                  task: "Use explicit claude model",
+                  agentRef: { ownerEnvironmentId: localEnvId, agentId: explicitSkillAgentId },
+                  target: { model: "claude-local" },
+                  mode: "async",
+                });
+                assert.deepEqual(explicitSkillLocal, [
+                  { modelSelection: { instanceId: claudeInstanceId, model: "claude-local" } },
+                ]);
+              }),
+          });
         }),
     );
   });
