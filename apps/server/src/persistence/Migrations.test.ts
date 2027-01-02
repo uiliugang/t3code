@@ -1037,7 +1037,9 @@ describe("runMigrations", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ toMigrationInclusive: 243 });
-      assert.deepStrictEqual(yield* runMigrations(), [[244, "CoordinationBoards"]]);
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 244 }), [
+        [244, "CoordinationBoards"],
+      ]);
 
       const tables = yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master
