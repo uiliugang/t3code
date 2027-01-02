@@ -3462,6 +3462,318 @@ describe("phone alert hold", () => {
   );
 
   it.effect.each([
+    { name: "quiet settled clear deadline", source: "quiet" as const },
+    { name: "hidden completion published clear deadline", source: "hidden" as const },
+  ])("does not reuse a stale $name for a new normal completion", ({ source }) =>
+    Effect.gen(function* () {
+      const { show, pass, phases } = yield* atDesk();
+      const t0 = yield* DateTime.now;
+      if (source === "quiet") {
+        yield* show(finished("run-1", t0, { latestRunQuiet: true, settledOverride: "settled" }));
+      } else {
+        yield* show(finished("run-1", t0, { title: "First" }));
+        yield* pass("5 seconds");
+        yield* show(finished("run-1", t0, { title: "First", settledOverride: "settled" }));
+        yield* pass("115 seconds");
+        assert.deepEqual(phases(), ["running", "completed"]);
+      }
+      // Enter the 5s clear-card deadline without an active heldCompletion, then observe run-2 4s later.
+      yield* pass("4 seconds");
+      yield* show(finished("run-2", yield* DateTime.now, { title: "Second" }));
+      // run-2 has only been completed for 1 second, so it must not confirm yet.
+      yield* pass("1 second");
+      yield* show(shell({ latestRunId: RunId.make("run-3"), title: "Third" }));
+      yield* pass("5 seconds");
+      yield* show(
+        finished("run-3", yield* DateTime.now, {
+          title: "Third",
+          latestRunQuiet: true,
+          settledOverride: "settled",
+        }),
+      );
+      for (const step of ["5 seconds", "5 minutes"] as const) {
+        yield* pass(step);
+      }
+      assert.deepEqual(
+        phases(),
+        source === "quiet"
+          ? ["running", "running", null]
+          : ["running", "completed", "running", null],
+      );
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "visited 2s after completion and settled 4s after completion",
+      visitOffsetMs: 2_000,
+      settleOffsetMs: 4_000,
+      startDelayMs: 22_000,
+      expectedPhases: [null] as ReadonlyArray<RelayAgentActivityState["phase"] | null>,
+    },
+    {
+      name: "settled 305s after completion without visit",
+      visitOffsetMs: null,
+      settleOffsetMs: 305_000,
+      startDelayMs: 312_000,
+      expectedPhases: [null] as ReadonlyArray<RelayAgentActivityState["phase"] | null>,
+    },
+    {
+      name: "confirmed at exactly 300,000ms after latestRunCompletedAt despite newer updatedAt",
+      visitOffsetMs: null,
+      settleOffsetMs: 290_000,
+      startDelayMs: 294_000,
+      expectedPhases: [null] as ReadonlyArray<RelayAgentActivityState["phase"] | null>,
+    },
+    {
+      name: "confirmed at 299,999ms after latestRunCompletedAt despite newer updatedAt",
+      visitOffsetMs: null,
+      settleOffsetMs: 290_000,
+      startDelayMs: 293_999,
+      expectedPhases: ["completed", null] as ReadonlyArray<RelayAgentActivityState["phase"] | null>,
+    },
+  ])(
+    "uses latestRunCompletedAt for nonQuietSettledSuccessor after restart ($name)",
+    ({ visitOffsetMs, settleOffsetMs, startDelayMs, expectedPhases }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("30 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        yield* TestClock.adjust("8 seconds");
+        const run2At = yield* DateTime.now;
+        yield* TestClock.adjust(Duration.millis(startDelayMs));
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", run2At, {
+            title: "Next",
+            updatedAt: DateTime.add(run2At, { milliseconds: settleOffsetMs }),
+            lastVisitedAt:
+              visitOffsetMs === null ? null : DateTime.add(run2At, { milliseconds: visitOffsetMs }),
+            settledOverride: "settled",
+          }),
+        );
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          expectedPhases,
+        );
+      }),
+  );
+
+  it.effect.each([
+    { name: "restart first sees run-1 completed (unsettled)", settled: false },
+    { name: "restart first sees run-1 completed and settled", settled: true },
+  ])("preserves effective dueMs across $name before run-2 starts", ({ settled }) =>
+    Effect.gen(function* () {
+      const sharedSecrets = yield* makeSharedSecrets();
+      let run1At = yield* DateTime.now;
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* atDesk({ sharedSecrets });
+          run1At = yield* DateTime.now;
+          yield* before.show(finished("run-1", run1At));
+          yield* before.pass("30 seconds");
+          assert.deepEqual(before.phases(), ["running"]);
+        }),
+      );
+
+      const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([
+        computer(yield* DateTime.now),
+      ]);
+      const after = yield* makeTestRelay({
+        sharedSecrets,
+        holdPhoneAlerts: true,
+        leases,
+      });
+      yield* Ref.set(
+        after.currentShell,
+        finished("run-1", run1At, {
+          updatedAt: run1At,
+          ...(settled ? { settledOverride: "settled" as const } : {}),
+        }),
+      );
+      yield* after.relay.start();
+      yield* TestClock.adjust("1 second");
+      yield* after.relay.drain;
+
+      // Start run-2 inside the 5s confirmation window at T+32s.
+      yield* TestClock.adjust("1 second");
+      yield* Ref.set(
+        after.currentShell,
+        shell({ latestRunId: RunId.make("run-2"), title: "Next" }),
+      );
+      yield* after.relay.publishThread(THREAD_ID);
+
+      // Complete and settle run-2 without a visit at T+38s.
+      yield* TestClock.adjust("6 seconds");
+      const run2At = yield* DateTime.now;
+      yield* Ref.set(
+        after.currentShell,
+        finished("run-2", run2At, {
+          title: "Next",
+          updatedAt: run2At,
+          settledOverride: "settled",
+        }),
+      );
+      yield* after.relay.publishThread(THREAD_ID);
+
+      // Must alert at T+120s (from run-1), not T+158s (from run-2).
+      yield* TestClock.adjust("81 seconds");
+      yield* after.relay.drain;
+      assert.deepEqual(
+        after.publications.map((publication) => publication.state?.phase ?? null),
+        ["running"],
+      );
+      yield* TestClock.adjust("1 second");
+      yield* after.relay.drain;
+      assert.deepEqual(
+        after.publications.map((publication) => publication.state?.phase ?? null),
+        ["running", "completed"],
+      );
+      assert.equal(after.publications[1]?.state?.threadTitle, "Next");
+      assert.equal(
+        after.publications[1]?.state?.updatedAt,
+        DateTime.formatIso(DateTime.add(run1At, { minutes: 2 })),
+      );
+    }),
+  );
+
+  it.effect.each([
+    { name: "without visit", visitedDuringRun3: false },
+    { name: "with visit during run-3", visitedDuringRun3: true },
+  ])(
+    "preserves inherited dueMs across three runs and restart while run-3 is running ($name)",
+    ({ visitedDuringRun3 }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            // run-2 completes unread at T+60s and inherits run-1's T+120s dueMs.
+            yield* before.pass("60 seconds");
+            const run2At = yield* DateTime.now;
+            yield* before.show(finished("run-2", run2At, { title: "Second" }));
+            // run-3 starts at T+70s; restart occurs at T+75s.
+            yield* before.pass("10 seconds");
+            yield* before.show(shell({ latestRunId: RunId.make("run-3"), title: "Third" }));
+            yield* before.pass("5 seconds");
+            assert.deepEqual(before.phases(), ["running", "running"]);
+          }),
+        );
+
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([
+          computer(yield* DateTime.now),
+        ]);
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const pulls = yield* Queue.unbounded<void>();
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts: true,
+          leases,
+          domainEvents: Stream.fromEffectRepeat(
+            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+          ),
+        });
+        yield* Ref.set(
+          after.currentShell,
+          shell({ latestRunId: RunId.make("run-3"), title: "Third" }),
+        );
+        yield* after.relay.start();
+        yield* Queue.take(pulls);
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+
+        let visitedAt: DateTime.Utc | null = null;
+        if (visitedDuringRun3) {
+          yield* TestClock.adjust("2 seconds");
+          visitedAt = yield* DateTime.now;
+          yield* Ref.set(
+            after.currentShell,
+            shell({ latestRunId: RunId.make("run-3"), title: "Third", lastVisitedAt: visitedAt }),
+          );
+          yield* Queue.offer(events, visit(visitedAt));
+          yield* Queue.take(pulls);
+          yield* after.relay.drain;
+          yield* TestClock.adjust("2 seconds");
+        } else {
+          yield* TestClock.adjust("4 seconds");
+        }
+
+        // Complete and settle run-3 at T+80s.
+        const run3At = yield* DateTime.now;
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-3", run3At, {
+            title: "Third",
+            updatedAt: run3At,
+            lastVisitedAt: visitedAt,
+            settledOverride: "settled",
+          }),
+        );
+        yield* after.relay.publishThread(THREAD_ID);
+
+        if (visitedDuringRun3) {
+          yield* TestClock.adjust("119 seconds");
+          yield* after.relay.drain;
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["running"],
+          );
+          yield* TestClock.adjust("1 second");
+          yield* after.relay.drain;
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["running", "completed"],
+          );
+          assert.equal(after.publications[1]?.state?.threadTitle, "Third");
+          assert.equal(
+            after.publications[1]?.state?.updatedAt,
+            DateTime.formatIso(DateTime.add(run3At, { minutes: 2 })),
+          );
+        } else {
+          // Must alert at T+120s (inherited from run-1), not T+180s (from run-2).
+          yield* TestClock.adjust("39 seconds");
+          yield* after.relay.drain;
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["running"],
+          );
+          yield* TestClock.adjust("1 second");
+          yield* after.relay.drain;
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["running", "completed"],
+          );
+          assert.equal(after.publications[1]?.state?.threadTitle, "Third");
+          assert.equal(
+            after.publications[1]?.state?.updatedAt,
+            DateTime.formatIso(DateTime.add(run1At, { minutes: 2 })),
+          );
+        }
+      }),
+  );
+
+  it.effect.each([
     { case: "unread", mode: "unread" as const, waitBeforeStart: "30 seconds" as const },
     { case: "read", mode: "read" as const, waitBeforeStart: "30 seconds" as const },
     { case: "expired", mode: "expired" as const, waitBeforeStart: "245 seconds" as const },
