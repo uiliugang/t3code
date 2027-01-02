@@ -5663,7 +5663,9 @@ describe("phone alert hold", () => {
 
         // Unsettled rename refreshes local display metadata without waking or bumping updatedAt.
         yield* desk.pass("2 seconds");
-        yield* desk.show(finished("run-1", run1At, { title: "Renamed" }));
+        yield* desk.show(
+          finished("run-1", run1At, { title: "Renamed", updatedAt: yield* DateTime.now }),
+        );
         assert.equal(desk.publications.length, wakeCountAfterComplete);
         const renamedCard = (yield* desk.relay.readActivity())[0];
         assert.equal(renamedCard?.phase, "completed");
@@ -5695,6 +5697,217 @@ describe("phone alert hold", () => {
         yield* desk.pass("10 seconds");
         assert.equal(desk.publications.length, wakeCountAfterClear);
         assert.deepEqual(yield* desk.relay.readActivity(), []);
+      }),
+  );
+
+  it.effect(
+    "recovers already-published completed card without re-holding or rewriting updatedAt when holdPhoneAlerts is enabled",
+    () =>
+      Effect.gen(function* () {
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([]);
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ latestRunId: RunId.make("run-1") })],
+            [CHILD_THREAD_ID, waitingChild({ pendingRuntimeRequest: null })],
+          ]),
+        );
+        const setShell = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(next.id, next));
+        const { relay, publications, httpAttempts, secrets } = yield* makeTestRelay({
+          holdPhoneAlerts: true,
+          leases,
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+          respond: (attempt) =>
+            attempt === 3
+              ? new Response("unavailable", { status: 503 })
+              : Response.json({ ok: true, deliveries: [] }),
+        });
+
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("1 second");
+        const run1At = yield* DateTime.now;
+        yield* setShell(finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((publication) => publication.state?.phase ?? null),
+          ["running", "completed"],
+        );
+        const originalUpdatedAt = (yield* relay.readActivity())[0]!.updatedAt;
+
+        // User starts using computer, then same run enters subagent approval which fails with 503.
+        yield* TestClock.adjust("2 seconds");
+        yield* Ref.set(leases, [computer(yield* DateTime.now)]);
+        yield* setShell(waitingChild());
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        assert.equal(httpAttempts.count, 3);
+        assert.equal((yield* relay.readActivity())[0]?.phase, "waiting_for_approval");
+
+        // Approval clears before retry fires; parent returns to same completed run-1 with newer updatedAt.
+        const recoveredAt = yield* DateTime.now;
+        yield* setShell(waitingChild({ pendingRuntimeRequest: null }));
+        yield* setShell(finished("run-1", run1At, { updatedAt: recoveredAt }));
+        assert.notEqual(DateTime.formatIso(recoveredAt), originalUpdatedAt);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        assert.isAtLeast(httpAttempts.count, 4);
+        const recoveredCard = (yield* relay.readActivity())[0];
+        assert.equal(recoveredCard?.phase, "completed");
+        assert.equal(recoveredCard?.updatedAt, originalUpdatedAt);
+        assert.equal(publications.at(-1)?.state?.updatedAt, originalUpdatedAt);
+
+        const saved = yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isSome(saved)) {
+          const decoded = JSON.parse(new TextDecoder().decode(saved.value)) as {
+            heldCompletions?: ReadonlyArray<unknown>;
+          };
+          assert.isEmpty(decoded.heldCompletions ?? []);
+        }
+      }),
+  );
+
+  it.effect(
+    "recovers official compatibility completed card after subagent approval 503 and rename",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.makeUnsafe(NOW).epochMilliseconds);
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ latestRunId: RunId.make("run-1") })],
+            [CHILD_THREAD_ID, waitingChild({ pendingRuntimeRequest: null })],
+          ]),
+        );
+        const setShell = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(next.id, next));
+        const { relay, publications, httpAttempts } = yield* makeTestRelay({
+          relayUrl: "https://relay.t3.codes/",
+          holdPhoneAlerts: false,
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+          respond: (attempt, url) =>
+            url.endsWith("/wake")
+              ? new Response(null, { status: 404 })
+              : attempt === 4
+                ? new Response("unavailable", { status: 503 })
+                : Response.json({ ok: true, deliveries: [] }),
+        });
+
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(
+          publications.map((p) => p.protocol),
+          ["wake", "legacy"],
+        );
+        const run1At = yield* DateTime.now;
+        yield* setShell(finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((p) => ({ protocol: p.protocol, phase: p.state?.phase ?? null })),
+          [
+            { protocol: "wake", phase: "running" },
+            { protocol: "legacy", phase: "running" },
+            { protocol: "legacy", phase: "completed" },
+          ],
+        );
+        const originalUpdatedAt = (yield* relay.readActivity())[0]!.updatedAt;
+
+        // Legacy publish for subagent approval fails with 503.
+        yield* TestClock.adjust("2 seconds");
+        yield* setShell(waitingChild());
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        assert.equal(httpAttempts.count, 4);
+        assert.equal((yield* relay.readActivity())[0]?.phase, "waiting_for_approval");
+
+        // Approval clears and parent renames with a newer updatedAt before retry fires.
+        const recoveredAt = yield* DateTime.now;
+        yield* setShell(waitingChild({ pendingRuntimeRequest: null }));
+        yield* setShell(finished("run-1", run1At, { title: "Renamed", updatedAt: recoveredAt }));
+        assert.notEqual(DateTime.formatIso(recoveredAt), originalUpdatedAt);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        assert.isAtLeast(httpAttempts.count, 5);
+        assert.equal(publications.at(-1)?.protocol, "legacy");
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+        assert.equal(publications.at(-1)?.state?.threadTitle, "Renamed");
+        assert.equal(publications.at(-1)?.state?.updatedAt, originalUpdatedAt);
+        const recoveredCard = (yield* relay.readActivity())[0];
+        assert.equal(recoveredCard?.phase, "completed");
+        assert.equal(recoveredCard?.threadTitle, "Renamed");
+        assert.equal(recoveredCard?.updatedAt, originalUpdatedAt);
+      }),
+  );
+
+  it.effect(
+    "recovers official compatibility completed card after same-run background running 503 and rename",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.makeUnsafe(NOW).epochMilliseconds);
+        const { relay, currentShell, publications, httpAttempts } = yield* makeTestRelay({
+          relayUrl: "https://relay.t3.codes/",
+          holdPhoneAlerts: false,
+          respond: (attempt, url) =>
+            url.endsWith("/wake")
+              ? new Response(null, { status: 404 })
+              : attempt === 4
+                ? new Response("unavailable", { status: 503 })
+                : Response.json({ ok: true, deliveries: [] }),
+        });
+
+        yield* Ref.set(currentShell, shell({ latestRunId: RunId.make("run-1") }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(
+          publications.map((p) => p.protocol),
+          ["wake", "legacy"],
+        );
+        const run1At = yield* DateTime.now;
+        yield* Ref.set(currentShell, finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((p) => ({ protocol: p.protocol, phase: p.state?.phase ?? null })),
+          [
+            { protocol: "wake", phase: "running" },
+            { protocol: "legacy", phase: "running" },
+            { protocol: "legacy", phase: "completed" },
+          ],
+        );
+        const originalUpdatedAt = (yield* relay.readActivity())[0]!.updatedAt;
+
+        // Legacy publish for same-run background running fails with 503.
+        yield* TestClock.adjust("2 seconds");
+        yield* Ref.set(currentShell, finished("run-1", run1At, inBackground));
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(httpAttempts.count, 4);
+        assert.equal((yield* relay.readActivity())[0]?.phase, "running");
+
+        // Background task finishes and parent renames with a newer updatedAt before retry fires.
+        const recoveredAt = yield* DateTime.now;
+        yield* Ref.set(
+          currentShell,
+          finished("run-1", run1At, { title: "Renamed", updatedAt: recoveredAt }),
+        );
+        assert.notEqual(DateTime.formatIso(recoveredAt), originalUpdatedAt);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        assert.isAtLeast(httpAttempts.count, 5);
+        assert.equal(publications.at(-1)?.protocol, "legacy");
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+        assert.equal(publications.at(-1)?.state?.threadTitle, "Renamed");
+        assert.equal(publications.at(-1)?.state?.updatedAt, originalUpdatedAt);
+        const recoveredCard = (yield* relay.readActivity())[0];
+        assert.equal(recoveredCard?.phase, "completed");
+        assert.equal(recoveredCard?.threadTitle, "Renamed");
+        assert.equal(recoveredCard?.updatedAt, originalUpdatedAt);
       }),
   );
 });

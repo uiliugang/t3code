@@ -776,7 +776,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   };
   // Last completed run published for this thread, so renames during the settle-clear window do not
   // republish the same run's completion.
-  const publishedCompletedRun = new Map<ThreadId, AgentAwarenessThread["latestRunId"]>();
+  const publishedCompletedRun = new Map<
+    ThreadId,
+    {
+      readonly runId: AgentAwarenessThread["latestRunId"];
+      readonly updatedAt: string;
+    }
+  >();
   let savedRemovals = yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
     Effect.map(Option.flatMap((bytes) => decodePendingRemovals(new TextDecoder().decode(bytes)))),
     Effect.orElseSucceed(() => Option.none()),
@@ -1086,6 +1092,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     environmentId: EnvironmentId,
     threadId: ThreadId,
   ) {
+    unconfirmedWakes.add(threadId);
     const activity = activityDetails.get(threadId);
     // Keep this allowlist aligned with the compatibility disclosure, not future private fields.
     const state = activity
@@ -1509,10 +1516,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       if ((!held?.confirmed && held?.holdUntilMs === undefined) || !nextRunWorks)
         heldCompletions.delete(threadId);
     };
+    const publishedCompleted = publishedCompletedRun.get(threadId);
     const alreadyPublishedCompleted =
       snapshot.state?.phase === "completed" &&
-      publishedCompletedRun.has(threadId) &&
-      publishedCompletedRun.get(threadId) === latestRunId;
+      publishedCompleted !== undefined &&
+      publishedCompleted.runId === latestRunId;
     if (
       (alreadyPublishedCompleted || publishedStateByThread.get(threadId) === publishIdentity) &&
       !unconfirmedWakes.has(threadId) &&
@@ -1555,7 +1563,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     // Confirm tombstones over live state to avoid removing active cards.
     // Confirm completion: a run can end moments before its continuation starts, and the relay
     // alerts on every move into completed.
-    const requiresConfirmation = snapshot.state === null || snapshot.state?.phase === "completed";
+    const requiresConfirmation =
+      snapshot.state === null ||
+      (snapshot.state?.phase === "completed" && !alreadyPublishedCompleted);
     if (snapshot.state === null && relayMayHoldRow) yield* setPendingRemoval(threadId, true);
     if (requiresConfirmation) {
       const nowMs = (yield* DateTime.now).epochMilliseconds;
@@ -1724,10 +1734,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         });
         if (
           unsettled.state?.phase === "completed" &&
-          !(
-            publishedCompletedRun.has(threadId) &&
-            publishedCompletedRun.get(threadId) === latestRunId
-          )
+          !(publishedCompleted !== undefined && publishedCompleted.runId === latestRunId)
         ) {
           held = holdCompletion(
             thread.value,
@@ -1933,7 +1940,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           });
           if (keepRetry) return true;
           unreadResultTimes.delete(threadId);
-          publishedCompletedRun.set(threadId, held.runId);
+          publishedCompletedRun.set(threadId, { runId: held.runId, updatedAt: alert.updatedAt });
           heldCompletions.delete(threadId);
           yield* setPersistedHeldCompletion(threadId, {
             runId: latestRunId,
@@ -1984,7 +1991,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             publishedWait !== undefined &&
             publishedWait.identity === waitIdentity(snapshot.state, snapshot.subagentWait)
           ? { ...snapshot.state, updatedAt: publishedWait.updatedAt }
-          : snapshot.state;
+          : alreadyPublishedCompleted && snapshot.state !== null
+            ? { ...snapshot.state, updatedAt: publishedCompleted.updatedAt }
+            : snapshot.state;
     // A fresh time makes the relay push again, which renews the activity's stale date.
     const state =
       heartbeatDue && projectedState !== null
@@ -2001,7 +2010,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       unreadResultTimes.delete(threadId);
     }
     if (state?.phase === "completed") {
-      publishedCompletedRun.set(threadId, latestRunId);
+      publishedCompletedRun.set(threadId, { runId: latestRunId, updatedAt: state.updatedAt });
     } else if (state !== null) {
       publishedCompletedRun.delete(threadId);
     }
