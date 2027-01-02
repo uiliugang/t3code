@@ -11,6 +11,7 @@ import {
   isBotLaneThreadId,
   type OrchestrationV2WorkflowOrigin,
   type VerificationThreadOrigin,
+  type RunAttemptId,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -118,6 +119,7 @@ export const make = Effect.gen(function* () {
       completedRun: {
         readonly id: RunId;
         readonly userMessageId: MessageId;
+        readonly activeAttemptId: RunAttemptId | null;
         readonly freshContext?: boolean | undefined;
       },
     ) {
@@ -127,12 +129,21 @@ export const make = Effect.gen(function* () {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
         if (isVerificationThread(thread)) return;
-        const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
-          ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
-          : thread.providerInstanceId === "claudeAgent";
+        const driver = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
+          ? current.providerInstances[thread.providerInstanceId]?.driver
+          : thread.providerInstanceId === "claudeAgent" ||
+              thread.providerInstanceId === "antigravity"
+            ? thread.providerInstanceId
+            : undefined;
+        const claudeInstance = driver === "claudeAgent";
         const mode = resolveIdleCompaction(current, thread.providerInstanceId);
+        const allowAntigravityBot =
+          driver === "antigravity" &&
+          current.botEnabled &&
+          current.botThreadId === threadId &&
+          mode === "beforeCacheExpires";
         if (
-          !claudeInstance ||
+          (!claudeInstance && !allowAntigravityBot) ||
           mode === "off" ||
           !resolveProjectProviderInstanceEnabled(
             current,
@@ -141,9 +152,10 @@ export const make = Effect.gen(function* () {
           )
         )
           return;
-        const scheduled = run.freshContext
-          ? null
-          : yield* scheduledContinuation(threadId, run.userMessageId);
+        const scheduled =
+          !claudeInstance || run.freshContext
+            ? null
+            : yield* scheduledContinuation(threadId, run.userMessageId);
         if (mode !== "beforeCacheExpires" && scheduled === null) return;
         const activeProviderThreadIds =
           thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId];
@@ -169,13 +181,30 @@ export const make = Effect.gen(function* () {
             // Without an active provider thread there is no session to compact.
             providerThreadIds: activeProviderThreadIds,
             providerTurnThreadIds: activeProviderThreadIds,
-            latestProviderTurnUsageOnly: true,
+            ...(allowAntigravityBot && run.activeAttemptId !== null
+              ? { providerTurnAttemptId: run.activeAttemptId }
+              : { latestProviderTurnUsageOnly: true }),
             runtimeRequestStatuses: ["pending"],
             contextTransferStatuses: ["pending"],
           },
         );
         const recordsMode = resolveIdleCompaction(current, records.thread.providerInstanceId);
+        const recordsDriver = Object.hasOwn(
+          current.providerInstances,
+          records.thread.providerInstanceId,
+        )
+          ? current.providerInstances[records.thread.providerInstanceId]?.driver
+          : records.thread.providerInstanceId === "claudeAgent" ||
+              records.thread.providerInstanceId === "antigravity"
+            ? records.thread.providerInstanceId
+            : undefined;
+        const recordsAllowAntigravityBot =
+          recordsDriver === "antigravity" &&
+          current.botEnabled &&
+          current.botThreadId === threadId &&
+          recordsMode === "beforeCacheExpires";
         if (
+          (recordsDriver !== "claudeAgent" && !recordsAllowAntigravityBot) ||
           recordsMode === "off" ||
           (recordsMode !== "beforeCacheExpires" && scheduled === null) ||
           !resolveProjectProviderInstanceEnabled(
@@ -197,11 +226,14 @@ export const make = Effect.gen(function* () {
           continue;
         }
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        const window = idleCompactionWindow(records, nowMs);
+        const window = idleCompactionWindow(records, nowMs, {
+          allowAntigravityBot: recordsAllowAntigravityBot,
+        });
         if (window?.runId !== run.id) return;
         // The next scheduled run would miss the cache, so compact while it is warm, unless
-        // this run's own native background work is still running.
+        // this run's own native background work is still running. Antigravity skips fast-path.
         let compactNow =
+          window.driver === "claudeAgent" &&
           scheduled !== null &&
           (scheduled.nextRunMs === null || scheduled.nextRunMs > window.endMs) &&
           !window.hasNativeBackgroundWork;
@@ -280,6 +312,10 @@ export const make = Effect.gen(function* () {
             (yield* session.value.owesBackgroundWake(providerThread))
           )
             return;
+        }
+        if (window.driver === "antigravity") {
+          const postFlushNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          if (postFlushNowMs < window.startMs || postFlushNowMs >= window.endMs) return;
         }
         yield* orchestrator.dispatch({
           type: "message.dispatch",

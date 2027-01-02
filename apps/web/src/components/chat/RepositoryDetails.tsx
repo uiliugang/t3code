@@ -6,6 +6,7 @@ import { OpenInPicker } from "./OpenInPicker";
 import type { ComponentProps, ReactNode } from "react";
 import type {
   EnvironmentId,
+  ProjectId,
   ThreadId,
   ThreadWorkspaceRevision,
   WorkspaceExecutionResource,
@@ -73,6 +74,8 @@ export function RepositorySummary({
 export function RepositoryDetails({
   environmentId,
   threadId,
+  projectId,
+  issueThreadId,
   workspace,
   resource,
   openInOptions,
@@ -84,6 +87,8 @@ export function RepositoryDetails({
 }: {
   environmentId: EnvironmentId;
   threadId: ThreadId;
+  projectId?: ProjectId | undefined;
+  issueThreadId?: ThreadId | undefined;
   workspace: ThreadWorkspaceRevision;
   resource: WorkspaceExecutionResource;
   openInOptions: Pick<
@@ -99,9 +104,7 @@ export function RepositoryDetails({
   const showTerminalButton = useClientSettings((settings) => settings.showRepositoryTerminalButton);
   const showIcon = useClientSettings((settings) => settings.showRepositoryIcons);
   const showIssues = useClientSettings(
-    (settings) =>
-      resolveThreadDetailsVisibility(settings).issues &&
-      settings.branchIssuesPlacement === "inline",
+    (settings) => resolveThreadDetailsVisibility(settings).issues,
   );
   const terminals = useThreadTerminalActions({ environmentId, threadId });
   const target = { threadId, workspaceRevisionId: workspace.id, resourceId: resource.id };
@@ -176,7 +179,12 @@ export function RepositoryDetails({
           : { actions })}
       />
       {showIssues ? (
-        <BranchIssuesPanel environmentId={environmentId} cwd={resource.checkoutRoot} />
+        <BranchIssuesPanel
+          environmentId={environmentId}
+          cwd={resource.checkoutRoot}
+          projectId={projectId}
+          threadId={issueThreadId}
+        />
       ) : null}
     </>
   );

@@ -1803,8 +1803,8 @@ html[data-theme-id="t3-chat"] [data-app-sidebar] {
   }
 }
 
-/* Keep themed sidebar border-color below @layer utilities so macOS collapsed-rail
-   border-r-transparent can hide the topbar divider under the traffic lights. */
+/* Keep themed sidebar border-color below @layer utilities so utility overrides
+   (such as border-r-0 in the macOS collapsed rail) stay cleanly layered. */
 @layer components {
   html[data-theme-id] [data-app-sidebar] {
     border-color: var(--sidebar-divider-color);

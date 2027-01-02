@@ -156,7 +156,6 @@ export interface Preferences {
   readonly branchIssuesVisible?: boolean;
   readonly branchIssuesExpanded?: boolean;
   readonly branchIssuesShowEmpty?: boolean;
-  readonly branchIssuesSeparate?: boolean;
   readonly showRepositoryIcons?: boolean;
   readonly capitalizeProjectNames?: boolean;
   readonly uiLanguage?: "en" | "zh-CN" | "system";
@@ -209,6 +208,7 @@ export interface Preferences {
   /** Whether the user has ever accepted a predicted composer message via double-tap. */
   readonly predictionDoubleTapAccepted?: boolean;
   readonly personalPromptsEnabled?: boolean;
+  readonly sidebarTriageEnabled?: boolean;
   /** Unset means off: haptic ticks stay silent until opted in. */
   readonly streamingHapticsEnabled?: boolean;
   /** Unset means on: attached images scale down to 2000px on the longest edge unless turned off. */
@@ -310,7 +310,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     branchIssuesVisible?: boolean;
     branchIssuesExpanded?: boolean;
     branchIssuesShowEmpty?: boolean;
-    branchIssuesSeparate?: boolean;
     showRepositoryIcons?: boolean;
     capitalizeProjectNames?: boolean;
     navigationTabOrder?: readonly string[];
@@ -357,6 +356,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     showPredictedMessages?: boolean;
     predictionDoubleTapAccepted?: boolean;
     personalPromptsEnabled?: boolean;
+    sidebarTriageEnabled?: boolean;
     streamingHapticsEnabled?: boolean;
     resizeImageAttachments?: boolean;
     language?: string;
@@ -483,8 +483,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.branchIssuesExpanded = parsed.branchIssuesExpanded;
   if (typeof parsed.branchIssuesShowEmpty === "boolean")
     preferences.branchIssuesShowEmpty = parsed.branchIssuesShowEmpty;
-  if (typeof parsed.branchIssuesSeparate === "boolean")
-    preferences.branchIssuesSeparate = parsed.branchIssuesSeparate;
   if (typeof parsed.capitalizeProjectNames === "boolean")
     preferences.capitalizeProjectNames = parsed.capitalizeProjectNames;
   if (parsed.androidNavigationStyle === "one-ui" || parsed.androidNavigationStyle === "material") {
@@ -564,6 +562,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.personalPromptsEnabled === "boolean") {
     preferences.personalPromptsEnabled = parsed.personalPromptsEnabled;
+  }
+  if (typeof parsed.sidebarTriageEnabled === "boolean") {
+    preferences.sidebarTriageEnabled = parsed.sidebarTriageEnabled;
   }
   if (typeof parsed.predictionDoubleTapAccepted === "boolean") {
     preferences.predictionDoubleTapAccepted = parsed.predictionDoubleTapAccepted;

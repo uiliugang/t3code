@@ -94,6 +94,8 @@ import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkItemToolkit } from "./toolkits/workItems/tools.ts";
+import { BoardToolkit } from "./toolkits/board/tools.ts";
+import * as BoardHandlers from "./toolkits/board/handlers.ts";
 import * as WorkItemHandlers from "./toolkits/workItems/handlers.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
@@ -1580,6 +1582,8 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerWorkItemToolkit = toolkitRegistration(WorkItemToolkit, WorkItemHandlers.layer);
 
+export const layerBoardToolkit = toolkitRegistration(BoardToolkit, BoardHandlers.layer);
+
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
@@ -1674,6 +1678,7 @@ export const layerTools = Layer.mergeAll(
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerWorkItemToolkit,
+  layerBoardToolkit,
   layerWorkflowToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,

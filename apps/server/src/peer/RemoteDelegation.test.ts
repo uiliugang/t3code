@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type AuthMcpClientAccess,
+  BoardMemberHandle,
   CommandId,
   EventId,
   MessageId,
@@ -82,6 +83,7 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
+import * as CoordinationBoardService from "../orchestration-v2/board/CoordinationBoardService.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -165,6 +167,7 @@ interface BoxThread {
   readonly releaseRead: Deferred.Deferred<void>;
   /** Messages sent to the thread there after its launch, each starting a later run. */
   readonly sent: Ref.Ref<ReadonlyArray<string>>;
+  readonly lastSender: Ref.Ref<ThreadManagement.ThreadManagementSendInput["linkedSender"]>;
   readonly queuedStarted: Deferred.Deferred<"started" | "promoted">;
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
@@ -211,6 +214,8 @@ const makeBoxThread = Effect.gen(function* () {
     readStarted: yield* Deferred.make<void>(),
     releaseRead: yield* Deferred.make<void>(),
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
+    lastSender:
+      yield* Ref.make<ThreadManagement.ThreadManagementSendInput["linkedSender"]>(undefined),
     queuedStarted: yield* Deferred.make<"started" | "promoted">(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
@@ -664,6 +669,7 @@ const boxToolkitLayer = (
     stopDelegatedTasks: (input) => recordStop(input.commandId, "delegated-tasks"),
     sendToThread: (input) =>
       Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
+        Effect.andThen(Ref.set(thread.lastSender, input.linkedSender)),
         Effect.as({
           dispatch: { sequence: 0, storedEvents: [] },
           message: {
@@ -1063,6 +1069,7 @@ const makeLaptop = (
     };
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provideMerge(CoordinationBoardService.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
           Layer.provide(
@@ -1133,6 +1140,7 @@ const makeLaptop = (
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
+      boards: Context.get(here, CoordinationBoardService.CoordinationBoardService),
       budgets: Context.get(here, TaskBudgets.TaskBudgets),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
@@ -3101,6 +3109,107 @@ it.effect(
         yield* a.budgets.change({ threadId: parentThreadId, revision: 1, action: { type: "end" } });
         expect((yield* send("After end")).isError).toBe(true);
         expect(yield* Ref.get(thread.sent)).toEqual(["Continue"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "follows a board wake on a finished remote child and blocks further sends after budget end",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a, database } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        const board = yield* a.boards.setupBoard({
+          ownerThreadId: parentThreadId,
+          guardrails: { targetCooldownSeconds: 0 },
+          members: [
+            {
+              handle: "reviewer",
+              environmentId: box.environmentId,
+              threadId: delegated.remoteChild.threadId,
+            },
+            {
+              handle: "outside",
+              environmentId: box.environmentId,
+              threadId: ThreadId.make("untracked"),
+            },
+          ],
+        });
+        const wake = (body: string, handle = "reviewer") =>
+          Effect.gen(function* () {
+            const post = yield* a.boards.postMessage(
+              { boardId: board.boardId, body, mentions: [BoardMemberHandle.make(handle)] },
+              handle === "outside"
+                ? { type: "user" }
+                : {
+                    type: "agent",
+                    environmentId: box.environmentId,
+                    threadId: ThreadId.make("untracked"),
+                  },
+            );
+            yield* a.boards.drainWakes();
+            const state = yield* a.boards.getBoardForThread(parentThreadId);
+            return state.board?.messages.find((m) => m.seq === post.seq)?.wakes[0];
+          });
+        expect(yield* wake("Untracked", "outside")).toMatchObject({
+          status: "failed",
+          reason: "untracked_remote_budget",
+        });
+        expect(yield* wake("Before completion")).toMatchObject({
+          status: "skipped_already_working",
+        });
+        expect(yield* Ref.get(thread.sent)).toHaveLength(0);
+        const sql = Context.get(database, SqlClient.SqlClient);
+        // The parent has a fresh run, but its previous Stop is still in the worker queue.
+        yield* sql`INSERT INTO orchestration_v2_effect_outbox
+          (effect_id, command_id, thread_id, effect_type, payload_json, status, available_at, created_at, updated_at)
+          VALUES ('stop-board', 'stop-parent', ${parentThreadId}, 'delegated-tasks.stop', '{}',
+            'running', '2026-01-01', '2026-01-01', '2026-01-01')`;
+        expect(yield* wake("Check again")).toMatchObject({ status: "queued" });
+        expect(yield* Ref.get(thread.sent)).toHaveLength(0);
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        yield* sql`UPDATE coordination_board_wake_outbox SET next_attempt_at = created_at WHERE status = 'pending'`;
+        yield* a.boards.drainWakes();
+        expect(yield* Ref.get(thread.sent)).toHaveLength(0);
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE effect_id = 'stop-board'`;
+        yield* sql`UPDATE coordination_board_wake_outbox SET next_attempt_at = created_at WHERE status = 'pending'`;
+        yield* a.boards.drainWakes();
+        const retried = yield* a.boards.getBoardForThread(parentThreadId);
+        expect(
+          retried.board?.messages.find((m) => m.body === "Check again")?.wakes[0],
+        ).toMatchObject({
+          status: "dispatched",
+        });
+        expect(yield* Ref.get(thread.lastSender)).toMatchObject({
+          environmentId: laptop.environmentId,
+          threadId: parentThreadId,
+        });
+        expect((yield* Ref.get(thread.sent))[0]).toContain("from @outside");
+        const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
+        expect(tasks).toHaveLength(2);
+        const followUp = tasks.find((task) => task.id !== delegated.taskId)!;
+        expect(followUp.remoteChild?.threadId).toBe(delegated.remoteChild.threadId);
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        yield* taskResult(a, followUp.id);
+        yield* a.orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("command:thread-stop:board-owner"),
+          threadId: parentThreadId,
+          reason: "User stopped",
+        });
+        expect(yield* wake("After stop")).toMatchObject({
+          status: "failed",
+          reason: "owner_stopped",
+        });
+        yield* a.budgets.change({ threadId: parentThreadId, revision: 0, action: { type: "end" } });
+        expect(yield* wake("After end")).toMatchObject({
+          status: "failed",
+          reason: "task_budget",
+        });
+        expect(yield* Ref.get(thread.sent)).toHaveLength(1);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

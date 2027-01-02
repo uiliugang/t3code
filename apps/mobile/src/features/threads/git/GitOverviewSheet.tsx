@@ -28,7 +28,6 @@ import {
 } from "@react-navigation/native";
 import { useGT, useMessages, plural, part, select } from "gt-react-native";
 import { use, useEffect, useState } from "react";
-import { View } from "react-native";
 import { RefreshControl } from "../../../components/ui/RefreshControl";
 import { NativeScrollView } from "../../../native/NativeScrollViewMarker";
 
@@ -231,34 +230,49 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
             )}`
           : statusSummary(gitStatus.data, t);
   const currentWorktreePath = repository === undefined ? selectedThreadWorktreePath : null;
+  const config = useEnvironmentServerConfig(environmentId);
   const issueProvider = gitStatus.data?.sourceControlProvider?.kind;
+  const meituanIssuesEnabled =
+    issueProvider !== "meituan" ||
+    (isMeituanServiceEnabled(config?.settings, "requirements") &&
+      isMeituanServiceEnabled(config?.settings, "sourceControl"));
+  const inlineIssuesInActionsSection = repository === undefined || isPinnedRepository;
   const linkedIssues =
     selectedThreadCwd &&
     gitStatus.data?.refName &&
     issuePreferences.branchIssuesVisible !== false &&
-    (issueProvider === "github" || issueProvider === "meituan") ? (
-      <View className="gap-2">
-        <BranchIssuesPanel
-          key={`${environmentId}:${selectedThreadCwd}:${gitStatus.data.refName}`}
-          target={{ environmentId, cwd: selectedThreadCwd, branch: gitStatus.data.refName }}
-          provider={issueProvider}
-          creationControl={
-            selectedThread ? (
-              <ThreadIssueCreationButton
-                environmentId={environmentId}
-                projectId={selectedThread.projectId}
-                threadId={selectedThread.id}
-              />
-            ) : null
-          }
-        />
-      </View>
+    (issueProvider === "github" || issueProvider === "meituan") &&
+    meituanIssuesEnabled ? (
+      <BranchIssuesPanel
+        key={`${environmentId}:${selectedThreadCwd}:${gitStatus.data.refName}`}
+        target={{ environmentId, cwd: selectedThreadCwd, branch: gitStatus.data.refName }}
+        provider={issueProvider}
+        asSection={!inlineIssuesInActionsSection}
+        creationControl={
+          selectedThread ? (
+            <ThreadIssueCreationButton
+              environmentId={environmentId}
+              projectId={selectedThread.projectId}
+              threadId={selectedThread.id}
+            />
+          ) : null
+        }
+        fallbackCreationControl={
+          !inlineIssuesInActionsSection && selectedThread ? (
+            <ThreadIssueCreationButton
+              environmentId={environmentId}
+              projectId={selectedThread.projectId}
+              threadId={selectedThread.id}
+              asSection
+            />
+          ) : null
+        }
+      />
     ) : null;
   const gitOperationLabel = gitState.gitOperationLabel;
   const busy = gitOperationLabel !== null;
   const hasPrimaryRemote = gitStatus.data?.hasPrimaryRemote ?? false;
   const isDefaultRef = gitStatus.data?.isDefaultRef ?? false;
-  const config = useEnvironmentServerConfig(environmentId);
   const pullRequestsEnabled =
     gitStatus.data?.sourceControlProvider?.kind !== "meituan" ||
     isMeituanServiceEnabled(config?.settings, "sourceControl");
@@ -562,7 +576,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         />
       ) : null}
 
-      {repository === undefined || isPinnedRepository ? (
+      {inlineIssuesInActionsSection ? (
         <ListSection>
           {repository === undefined ? (
             <>
@@ -627,7 +641,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
                 />
               ) : null}
             </>
-          ) : isPinnedRepository ? (
+          ) : (
             <ListRow
               icon="pin.slash"
               label={gt`Remove from this thread`}
@@ -638,14 +652,12 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
                 navigation.goBack();
               }}
             />
-          ) : null}
-          {!issuePreferences.branchIssuesSeparate ? linkedIssues : null}
+          )}
+          {linkedIssues}
         </ListSection>
-      ) : null}
-
-      {linkedIssues && issuePreferences.branchIssuesSeparate ? (
-        <ListSection>{linkedIssues}</ListSection>
-      ) : null}
+      ) : (
+        linkedIssues
+      )}
 
       {repository === undefined && linkedPrLines.length > 0 ? (
         <ListSection

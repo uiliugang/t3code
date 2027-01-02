@@ -39,6 +39,9 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
+  ANTIGRAVITY_IDLE_COMPACTION_CACHE_WINDOW_MS,
+  ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS,
+  BOT_ANTIGRAVITY_IDLE_COMPACTION_MIN_TOKENS,
   idleCompactionWindow,
   isStaleReturnCompaction,
   type IdleCompactionRecords,
@@ -444,6 +447,88 @@ describe("idleCompactionWindow", () => {
       lineage: { ...sideChat.thread.lineage, relationshipToParent: "fork", sideChat: true },
     };
     expect(idleCompactionWindow(sideChat, NOW_MS)).toBeNull();
+  });
+
+  it("computes the estimated warm-cache window only for an Antigravity Bot router thread with fresh active-attempt usage >= 120K", () => {
+    const agInstance = ProviderInstanceId.make("antigravity");
+    const activeAttemptId = RunAttemptId.make("attempt-active");
+    const staleAttemptId = RunAttemptId.make("attempt-stale");
+    const makeAgRecords = (options?: {
+      readonly usedTokens?: number;
+      readonly runAttemptId?: RunAttemptId;
+      readonly idleMs?: number;
+    }): IdleCompactionRecords => {
+      const base = records({ usedTokens: options?.usedTokens ?? 120_000 });
+      const completedAt = at(-(options?.idleMs ?? 0));
+      return {
+        ...base,
+        thread: {
+          ...base.thread,
+          providerInstanceId: agInstance,
+          modelSelection: { instanceId: agInstance, model: "gemini-3-pro" },
+        },
+        runs: [
+          {
+            ...base.runs[0]!,
+            activeAttemptId,
+            providerInstanceId: agInstance,
+            modelSelection: { instanceId: agInstance, model: "gemini-3-pro" },
+            completedAt,
+          },
+        ],
+        providerThreads: [
+          {
+            ...base.providerThreads[0]!,
+            driver: ProviderDriverKind.make("antigravity"),
+            providerInstanceId: agInstance,
+          },
+        ],
+        providerTurns: [
+          {
+            ...base.providerTurns[0]!,
+            runAttemptId: options?.runAttemptId ?? activeAttemptId,
+            tokenUsage: {
+              usedTokens: options?.usedTokens ?? BOT_ANTIGRAVITY_IDLE_COMPACTION_MIN_TOKENS,
+              updatedAt: DateTime.formatIso(completedAt),
+            },
+          },
+        ],
+      };
+    };
+
+    // Non-Bot Antigravity thread is never eligible.
+    expect(idleCompactionWindow(makeAgRecords(), NOW_MS)).toBeNull();
+    // Below 120,000 tokens is skipped.
+    expect(
+      idleCompactionWindow(makeAgRecords({ usedTokens: 119_999 }), NOW_MS, {
+        allowAntigravityBot: true,
+      }),
+    ).toBeNull();
+    // Stale retry attempt usage is ignored.
+    expect(
+      idleCompactionWindow(makeAgRecords({ runAttemptId: staleAttemptId }), NOW_MS, {
+        allowAntigravityBot: true,
+      }),
+    ).toBeNull();
+    // Fresh active-attempt usage >= 120K opens the [90s, 270s) estimated window.
+    const eligible = idleCompactionWindow(makeAgRecords(), NOW_MS, {
+      allowAntigravityBot: true,
+    });
+    expect(eligible).toEqual({
+      driver: "antigravity",
+      runId,
+      startMs: NOW_MS + ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS,
+      endMs: NOW_MS + ANTIGRAVITY_IDLE_COMPACTION_CACHE_WINDOW_MS,
+      hasNativeBackgroundWork: false,
+    });
+    // Past the 270s cache window is skipped.
+    expect(
+      idleCompactionWindow(
+        makeAgRecords({ idleMs: ANTIGRAVITY_IDLE_COMPACTION_CACHE_WINDOW_MS }),
+        NOW_MS,
+        { allowAntigravityBot: true },
+      ),
+    ).toBeNull();
   });
 });
 
@@ -1203,5 +1288,183 @@ describe("IdleCompactionService", () => {
         expect(after.runs).toHaveLength(test.compacts ? 2 : 1);
       }).pipe(Effect.provide(runtimeLayer));
     }),
+  );
+
+  it.effect(
+    "compacts an idle Antigravity Bot router thread inside [90s, 270s) and rejects stale runId or out-of-window dispatches in Orchestrator",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const agInstance = ProviderInstanceId.make("antigravity");
+        const activeAttemptId = RunAttemptId.make("attempt-ag-1");
+        const makeAgSeed = (idleMs: number): IdleCompactionRecords => {
+          const base = records({ usedTokens: 150_000 });
+          const completedAt = at(-idleMs);
+          return {
+            ...base,
+            thread: {
+              ...base.thread,
+              providerInstanceId: agInstance,
+              modelSelection: { instanceId: agInstance, model: "gemini-3-pro" },
+            },
+            runs: [
+              {
+                ...base.runs[0]!,
+                activeAttemptId,
+                providerInstanceId: agInstance,
+                modelSelection: { instanceId: agInstance, model: "gemini-3-pro" },
+                completedAt,
+              },
+            ],
+            providerThreads: [
+              {
+                ...base.providerThreads[0]!,
+                driver: ProviderDriverKind.make("antigravity"),
+                providerInstanceId: agInstance,
+              },
+            ],
+            providerTurns: [
+              {
+                ...base.providerTurns[0]!,
+                runAttemptId: activeAttemptId,
+                tokenUsage: {
+                  usedTokens: 150_000,
+                  updatedAt: DateTime.formatIso(completedAt),
+                },
+              },
+            ],
+          };
+        };
+
+        // 1. IdleCompactionService skips non-Bot Antigravity threads and dispatches for the Bot router thread at 90s.
+        const dispatched: Array<string> = [];
+        const dispatchedSignal = yield* Deferred.make<void>();
+        const botSettings = {
+          idleCompaction: "beforeCacheExpires" as const,
+          botEnabled: true,
+          botThreadId: threadId,
+          providerInstances: {
+            [agInstance]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+          },
+        };
+        const serviceLayer = makeIdleCompactionRuntime({
+          settings: botSettings,
+          onDispatch: (commandId) => {
+            dispatched.push(commandId);
+            Deferred.doneUnsafe(dispatchedSignal, Effect.void);
+          },
+        });
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const seed = makeAgSeed(0);
+          // Seed a stale retry attempt with a later usage timestamp so the test proves the service
+          // filters providerTurns by activeAttemptId in SQLite rather than taking global LIMIT 1.
+          const staleTurn = {
+            ...seed.providerTurns[0]!,
+            id: ProviderTurnId.make("provider-turn-stale-retry"),
+            ordinal: 2,
+            runAttemptId: RunAttemptId.make("attempt-ag-stale"),
+            tokenUsage: {
+              usedTokens: 50_000,
+              updatedAt: DateTime.formatIso(at(5_000)),
+            },
+          };
+          yield* sink.write({
+            events: seedEventsFromRecords(
+              { ...seed, providerTurns: [...seed.providerTurns, staleTurn] },
+              "ag-bot",
+            ),
+          });
+          const service = yield* IdleCompactionService.make;
+          yield* service.start();
+          yield* Effect.yieldNow;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("ag-bot-completed"),
+                type: "run.updated",
+                threadId,
+                runId,
+                occurredAt: at(),
+                payload: seed.runs[0]!,
+              },
+            ],
+          });
+          yield* TestClock.adjust(`${ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS - 1_000} millis`);
+          expect(dispatched).toEqual([]);
+          yield* TestClock.adjust("1 second");
+          yield* Deferred.await(dispatchedSignal);
+          expect(dispatched).toEqual([`server:idle-compact:${threadId}:${runId}`]);
+        }).pipe(Effect.provide(serviceLayer));
+
+        // 2. Orchestrator dispatch guard rejects early (< 90s), stale runId, and expired (>= 270s) dispatches, and accepts in-window matching runId.
+        const adapter = {
+          instanceId: agInstance,
+          driver: ProviderDriverKind.make("antigravity"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: () => Effect.die("no provider session expected"),
+        };
+        const runGuardCase = (input: {
+          readonly idleMs: number;
+          readonly messageIdRunId: RunId;
+          readonly expectAccepted: boolean;
+        }) =>
+          Effect.gen(function* () {
+            yield* TestClock.setTime(NOW_MS);
+            const runtimeLayer = Layer.mergeAll(
+              ProviderReplayHarness.layerWithRegistry(
+                { name: `ag-guard-${input.idleMs}-${input.messageIdRunId}` },
+                ProviderAdapterRegistry.layerFromAdapters([adapter] as unknown as Parameters<
+                  typeof ProviderAdapterRegistry.layerFromAdapters
+                >[0]),
+                {
+                  databaseLayer: SqlitePersistence.layerMemory,
+                  runEffectWorker: false,
+                  settings: botSettings,
+                },
+              ),
+              ServerSettings.layerTest(botSettings),
+            );
+            yield* Effect.gen(function* () {
+              const sink = yield* EventSink.EventSinkV2;
+              const orchestrator = yield* Orchestrator.OrchestratorV2;
+              const projections = yield* ProjectionStore.ProjectionStoreV2;
+              const seed = makeAgSeed(input.idleMs);
+              yield* sink.write({ events: seedEventsFromRecords(seed, "ag-guard") });
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`idle-compact:${threadId}:${input.messageIdRunId}`),
+                messageId: MessageId.make(`idle-compact:${threadId}:${input.messageIdRunId}`),
+                threadId,
+                text: IDLE_COMPACTION_TEXT,
+                attachments: [],
+                createdBy: "agent",
+                creationSource: "server",
+                idleCompaction: "beforeCacheExpires",
+                dispatchMode: { type: "queue_after_active" },
+              });
+              const after = yield* projections.getThreadProjection(threadId);
+              expect(after.runs).toHaveLength(input.expectAccepted ? 2 : 1);
+            }).pipe(Effect.provide(runtimeLayer));
+          });
+
+        // Early (< 90s): rejected.
+        yield* runGuardCase({ idleMs: 30_000, messageIdRunId: runId, expectAccepted: false });
+        // Stale runId (new run completed in window): rejected.
+        yield* runGuardCase({
+          idleMs: 120_000,
+          messageIdRunId: RunId.make("run-previous"),
+          expectAccepted: false,
+        });
+        // Expired (>= 270s): rejected.
+        yield* runGuardCase({
+          idleMs: ANTIGRAVITY_IDLE_COMPACTION_CACHE_WINDOW_MS,
+          messageIdRunId: runId,
+          expectAccepted: false,
+        });
+        // In-window matching runId: accepted.
+        yield* runGuardCase({ idleMs: 120_000, messageIdRunId: runId, expectAccepted: true });
+      }),
   );
 });

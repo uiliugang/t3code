@@ -35,6 +35,7 @@ import { RemoteBrowsingSettings } from "./RemoteBrowsingSettings";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
 import { PersonalPromptsRow } from "./PersonalPromptsRow";
+import { SidebarTriageRow } from "./SidebarTriageRow";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -120,6 +121,7 @@ export function LabsSettingsPanel() {
         <BrowserTestsRow />
         <MeituanIntegrationBetaRow />
         <PersonalPromptsRow />
+        <SidebarTriageRow />
       </SettingsSection>
     </SettingsPageContainer>
   );

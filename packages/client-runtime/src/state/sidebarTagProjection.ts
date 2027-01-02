@@ -115,6 +115,7 @@ export interface BuildSidebarGroupedSectionsInput<TThread extends ProjectionThre
   readonly showAllKeys?: ReadonlySet<string>;
   readonly selectedThreadKey?: string | null;
   readonly previousThreadKey?: string | null;
+  readonly hideEmptyPinnedTags?: boolean;
   readonly isUnread?: (thread: TThread) => boolean;
   readonly scratchLabel?: string;
   readonly previewCount?: number;
@@ -837,7 +838,7 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
   for (const tag of input.tagRegistry.tags) {
     const entries = tagBuckets.get(tag.id) ?? [];
     const isPinned = tag.pinnedAt !== null;
-    if (entries.length === 0 && !isPinned) continue;
+    if (entries.length === 0 && (!isPinned || input.hideEmptyPinnedTags === true)) continue;
     const section = finalizeSection({
       key: `tag:${tag.id}`,
       kind: "tag",

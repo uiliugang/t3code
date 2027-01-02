@@ -1,3 +1,13 @@
+import type { OrchestrationV2Subagent } from "@t3tools/contracts";
+
+export function needsRemoteStop({ status, remoteChild }: OrchestrationV2Subagent): boolean {
+  return (
+    remoteChild !== undefined &&
+    (remoteChild.stoppedThere === false ||
+      ((status === "cancelled" || status === "interrupted") && remoteChild.stoppedThere !== true))
+  );
+}
+
 /**
  * An app-owned subagent row for a task delegated to another environment: it has no child thread
  * here. The partial index on it is only used when the read spells this text the same way.

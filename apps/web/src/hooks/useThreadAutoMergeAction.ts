@@ -4,6 +4,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  formatAutoMergeSettlementSkipReason,
   resolveThreadAutoMergeMenuState,
   type ThreadAutoMergeTarget,
 } from "@t3tools/client-runtime/thread-pull-request-compatibility";
@@ -130,6 +131,21 @@ export function useThreadAutoMergeAction() {
       return;
     }
     if (reply.status === "merged") {
+      if (reply.settlement === "deferred") {
+        toastManager.add({
+          type: "success",
+          title: t("Merged #{number}; will settle when turn ends", { number: reply.number }),
+        });
+        return;
+      }
+      if (reply.settlement === "skipped") {
+        toastManager.add({
+          type: "warning",
+          title: t("Merged #{number}; thread left open", { number: reply.number }),
+          description: formatAutoMergeSettlementSkipReason(reply.settlementReason, t),
+        });
+        return;
+      }
       toastManager.add({
         type: "success",
         title: t("Merged #{number} and settled", { number: reply.number }),
@@ -137,6 +153,23 @@ export function useThreadAutoMergeAction() {
       return;
     }
     if (reply.status === "already-merged") {
+      if (reply.settlement === "deferred") {
+        toastManager.add({
+          type: "success",
+          title: t("#{number} is already merged; will settle when turn ends", {
+            number: reply.number,
+          }),
+        });
+        return;
+      }
+      if (reply.settlement === "skipped") {
+        toastManager.add({
+          type: "warning",
+          title: t("#{number} is already merged; thread left open", { number: reply.number }),
+          description: formatAutoMergeSettlementSkipReason(reply.settlementReason, t),
+        });
+        return;
+      }
       toastManager.add({
         type: "success",
         title: t("#{number} is already merged; thread settled", { number: reply.number }),

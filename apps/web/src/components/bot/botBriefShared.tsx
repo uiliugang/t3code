@@ -1,46 +1,28 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
   isSafeBotExternalUrl,
   resolveBotLaneAttention,
   resolveBotSupervisionLaneState,
 } from "@t3tools/client-runtime/bot-inbox";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type {
-  BotMemoryListResult,
   BotRouterInboxItem,
   EnvironmentId,
   EnvironmentMachineKind,
-  ServerSettingsPatch,
   ThreadId,
   ThreadPullRequestLink,
   WorkItemSummary,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useGT, useMessages } from "gt-react";
-import { ShieldCheckIcon } from "lucide-react";
-import { useState } from "react";
+import { useGT } from "gt-react";
 
 import { selectBotSupervisedThreads } from "../../lib/bot";
 import { cn } from "../../lib/utils";
-import { useProjects } from "../../state/entities";
-import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { resolveProjectRepositoryKey, useMergedTagRegistry } from "../../state/tags";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
-import { Spinner } from "../ui/spinner";
-import { Switch } from "../ui/switch";
-import { stackedThreadToast, toastManager } from "../ui/toast";
-import { deriveBotMemoryPreviewEntries, type BotMemoryPreviewEntry } from "./botSuperAgent.logic";
 import type { BotEnvironmentOverviewEntry } from "./useAllEnvironmentsBotData";
 import type { BotDecisionStreamEntry } from "./useMultiEnvBotInboxActions";
 
@@ -296,275 +278,4 @@ export function formatBotSupervisedThreadStatusLabel(
     case "idle":
       return gt`Supervised`;
   }
-}
-
-export type { BotMemoryPreviewEntry };
-
-function isStructuredMemoryList(value: unknown): value is BotMemoryListResult {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "items" in value &&
-    Array.isArray((value as { readonly items?: unknown }).items) &&
-    "scopeCounts" in value
-  );
-}
-
-export function useBotBrainMachineState(
-  target: BotEnvironmentOverviewEntry,
-  maxMemoryPreview: number,
-) {
-  const gt = useGT();
-  const m = useMessages();
-  const canUpdateSettings = useAtomValue(
-    serverEnvironment.updateSettings.permissionAtom(target.environmentId),
-  );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    reportFailure: false,
-  });
-  const structuredMemoryQuery = useEnvironmentQuery(
-    typeof serverEnvironment.botMemoryList === "function"
-      ? serverEnvironment.botMemoryList({
-          environmentId: target.environmentId,
-          input: {
-            includeInactive: false,
-            limit: maxMemoryPreview,
-          },
-        })
-      : null,
-  );
-  const memoryQuery = useEnvironmentQuery(
-    serverEnvironment.botMemory({ environmentId: target.environmentId, input: {} }),
-  );
-  const scheduledTasksQuery = useEnvironmentQuery(
-    serverEnvironment.scheduledTasksLive({ environmentId: target.environmentId, input: {} }),
-  );
-  const allProjects = useProjects();
-  const tagRegistry = useMergedTagRegistry();
-  const [savingField, setSavingField] = useState<string | null>(null);
-
-  const structuredData = isStructuredMemoryList(structuredMemoryQuery.data)
-    ? structuredMemoryQuery.data
-    : null;
-
-  const projectLabelByRepoKey = new Map<string, string>();
-  if (structuredData !== null) {
-    for (const project of Array.isArray(allProjects) ? allProjects : []) {
-      if (project.environmentId !== target.environmentId || project.isScratch) continue;
-      const repoKey = resolveProjectRepositoryKey(project);
-      if (repoKey !== null && !projectLabelByRepoKey.has(repoKey)) {
-        projectLabelByRepoKey.set(repoKey, project.title);
-      }
-    }
-  }
-  const tagLabelById = new Map<string, string>();
-  if (structuredData !== null) {
-    for (const tag of Array.isArray(tagRegistry?.tags) ? tagRegistry.tags : []) {
-      tagLabelById.set(String(tag.id), tag.name);
-    }
-  }
-  const previewEntries = deriveBotMemoryPreviewEntries({
-    structuredItems: structuredData?.items ?? null,
-    markdownContent: memoryQuery.data?.content ?? "",
-    maxEntries: maxMemoryPreview,
-    formatScopeLabel: (item) =>
-      item.scopeKind === "global"
-        ? gt({ context: "bot memory scope" })`Global`
-        : item.scopeKind === "env"
-          ? gt({ context: "bot memory scope" })`Local`
-          : item.scopeKind === "repo"
-            ? (projectLabelByRepoKey.get(item.scopeKey) ?? item.scopeKey)
-            : (tagLabelById.get(item.scopeKey) ?? item.scopeKey),
-  });
-  const enabledTasksCount = (scheduledTasksQuery.data?.tasks ?? []).filter(
-    (task) => task.enabled,
-  ).length;
-
-  const patchSetting = async (field: string, patch: ServerSettingsPatch) => {
-    if (!canUpdateSettings || savingField !== null) return;
-    setSavingField(field);
-    const result = await updateSettings({
-      environmentId: target.environmentId,
-      input: { patch },
-    });
-    setSavingField(null);
-    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not update Bot settings`,
-          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
-        }),
-      );
-    }
-  };
-
-  return {
-    canUpdateSettings,
-    saving: savingField !== null,
-    memoryLoading:
-      structuredData === null &&
-      memoryQuery.data === null &&
-      (structuredMemoryQuery.isPending || memoryQuery.isPending),
-    previewEntries,
-    enabledTasksCount,
-    patchSetting,
-  };
-}
-
-export function BotAutonomyBoundaryRows({
-  target,
-  canUpdateSettings,
-  saving,
-  onPatch,
-  density,
-}: {
-  readonly target: BotEnvironmentOverviewEntry;
-  readonly canUpdateSettings: boolean;
-  readonly saving: boolean;
-  readonly onPatch: (field: string, patch: ServerSettingsPatch) => Promise<void>;
-  readonly density: "compact" | "editorial";
-}) {
-  const gt = useGT();
-  const compact = density === "compact";
-  const rowClass = compact
-    ? "flex items-center justify-between gap-3 py-2.5"
-    : "flex items-center justify-between gap-4 py-3";
-  const titleClass = compact
-    ? "text-xs font-medium text-foreground"
-    : "text-sm font-medium text-foreground";
-  const descClass = compact ? "text-2xs text-muted-foreground" : "text-xs text-muted-foreground";
-
-  return (
-    <>
-      <div className={rowClass}>
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className={titleClass}>
-            {target.settings.botGlobalSupervision
-              ? gt`Supervise all active threads`
-              : gt`Only threads I @-mention`}
-          </span>
-          <span className={descClass}>
-            {compact
-              ? gt`Controls which threads ${{ name: target.botName }} watches automatically.`
-              : gt`Sentinel scope for ${{ name: target.botName }} on this machine.`}
-          </span>
-        </div>
-        <Switch
-          size="sm"
-          checked={target.settings.botGlobalSupervision}
-          disabled={!canUpdateSettings || saving}
-          aria-label={compact ? gt`Global supervision` : gt`Supervise all active threads`}
-          onCheckedChange={(checked) =>
-            void onPatch("botGlobalSupervision", {
-              botGlobalSupervision: Boolean(checked),
-            })
-          }
-        />
-      </div>
-
-      <div className={rowClass}>
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className={titleClass}>
-            {target.settings.botAutoRemediate ? gt`Auto-remediate on` : gt`Ask before fixing`}
-          </span>
-          <span className={descClass}>
-            {compact
-              ? gt`Allow background recovery on stalled runs before escalating.`
-              : gt`Automatically recover stalled runs within safe retry limits.`}
-          </span>
-        </div>
-        <Switch
-          size="sm"
-          checked={target.settings.botAutoRemediate}
-          disabled={!canUpdateSettings || saving}
-          aria-label={gt`Auto-remediate`}
-          onCheckedChange={(checked) =>
-            void onPatch("botAutoRemediate", { botAutoRemediate: Boolean(checked) })
-          }
-        />
-      </div>
-
-      <div className={rowClass}>
-        <div className="flex min-w-0 items-center gap-2">
-          <ShieldCheckIcon
-            aria-hidden
-            strokeWidth={1.5}
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-          <span className={titleClass}>
-            {compact ? gt`Command approvals` : gt`Command execution`}
-          </span>
-        </div>
-        <span className={cn("shrink-0", descClass)}>{gt`Always requires your approval`}</span>
-      </div>
-    </>
-  );
-}
-
-export function BotMemoryPreviewList({
-  loading,
-  entries,
-  density,
-}: {
-  readonly loading: boolean;
-  readonly entries: readonly BotMemoryPreviewEntry[];
-  readonly density: "compact" | "editorial";
-}) {
-  const gt = useGT();
-  const compact = density === "compact";
-
-  if (loading) {
-    return (
-      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Spinner size="xs" />
-        {gt`Loading memory…`}
-      </p>
-    );
-  }
-  if (entries.length === 0) {
-    return (
-      <p className={cn("text-xs text-muted-foreground", !compact && "ps-6")}>
-        {gt`No memory notes yet.`}
-      </p>
-    );
-  }
-  return (
-    <ol
-      className={cn(
-        "m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed",
-        compact ? "text-foreground/85" : "ps-6 text-muted-foreground",
-      )}
-    >
-      {entries.map((entry) => (
-        <li
-          key={entry.key}
-          className={cn("grid grid-cols-[1.25rem_minmax(0,1fr)]", compact ? "gap-1.5" : "gap-1")}
-        >
-          <span
-            className={cn(
-              "font-mono text-2xs tabular-nums",
-              compact ? "text-muted-foreground/75" : "text-muted-foreground/70",
-            )}
-          >
-            {String(entry.number).padStart(2, "0")}
-          </span>
-          <span
-            data-privacy="message"
-            className={cn("min-w-0 break-words", !compact && "text-foreground/85")}
-          >
-            {entry.scopeLabel !== undefined ? (
-              <span
-                data-privacy="project"
-                className="mr-1.5 inline-block rounded bg-muted px-1.5 py-0.5 align-baseline text-2xs font-medium text-muted-foreground"
-              >
-                {entry.scopeLabel}
-              </span>
-            ) : null}
-            {entry.text}
-          </span>
-        </li>
-      ))}
-    </ol>
-  );
 }

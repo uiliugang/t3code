@@ -55,6 +55,12 @@ export interface McpProviderManagedSkillsPlan {
   readonly mcpFallbackSkills: ReadonlyArray<EffectiveSkill>;
   /** Enabled MCP-fallback managed skill IDs matched by explicit tag-group scope. */
   readonly tagMatchedSkillIds?: ReadonlyArray<SkillId> | undefined;
+  /**
+   * Enabled MCP-fallback managed skill IDs already verified present in the provider's native
+   * prompt index; omitted only from `<t3_managed_skills>` index injection while keeping MCP tools
+   * and explicit `/<name>` / `$<name>` resolution unchanged.
+   */
+  readonly nativeIndexedSkillIds?: ReadonlyArray<SkillId> | undefined;
   /** Leased Claude SDK local plugin projection directory (`t3` plugin). */
   readonly claudePluginDir?: string | undefined;
   /** External Claude CLI export entry names to disable via `sdkSettings.skillOverrides`. */

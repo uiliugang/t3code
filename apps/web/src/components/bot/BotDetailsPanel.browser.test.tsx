@@ -33,6 +33,7 @@ const state = vi.hoisted(() => {
       for (const listener of listeners) listener();
     },
     commandHandler: null as ((call: unknown) => Promise<unknown>) | null,
+    atomPermission: true,
     refresh: vi.fn(),
     navigate: vi.fn(),
   };
@@ -45,7 +46,7 @@ vi.mock(import("@tanstack/react-router"), async (importOriginal) => ({
 // The permission atom resolves through the app registry, which this test does not build.
 vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useAtomValue: (() => true) as never,
+  useAtomValue: (() => state.atomPermission) as never,
 }));
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -76,9 +77,34 @@ vi.mock(import("../../state/query"), async (importOriginal) => ({
     };
   }) as never,
 }));
-vi.mock(import("../../state/environments"), async (importOriginal) => ({
+vi.mock(import("../../lib/botSupervisionUpdates"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useEnvironmentProviders: (() => new Map()) as never,
+  updateBotSupervision: (async (
+    _environmentId: EnvironmentId,
+    threadId: ThreadId,
+    action: "pause" | "resume",
+  ) => {
+    if (state.settings !== null) {
+      const patch = buildBotSupervisionPatch(
+        state.settings as unknown as typeof DEFAULT_SERVER_SETTINGS,
+        threadId,
+        action,
+      );
+      if (patch !== null) {
+        const nextSettings = { ...state.settings, ...patch };
+        state.settings = nextSettings;
+        if (state.configs instanceof Map) {
+          const nextConfigs = new Map(state.configs);
+          const existing = nextConfigs.get(ENV) as Record<string, unknown> | undefined;
+          if (existing !== undefined) {
+            nextConfigs.set(ENV, { ...existing, settings: nextSettings });
+            state.configs = nextConfigs;
+          }
+        }
+      }
+    }
+    return { _tag: "Success" as const, value: undefined };
+  }) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -88,7 +114,16 @@ vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
       return state.commandHandler(call);
     }
     if (state.settings !== null && call.input?.patch !== undefined) {
-      Object.assign(state.settings, call.input.patch);
+      const nextSettings = { ...state.settings, ...call.input.patch };
+      state.settings = nextSettings;
+      if (state.configs instanceof Map) {
+        const nextConfigs = new Map(state.configs);
+        const existing = nextConfigs.get(ENV) as Record<string, unknown> | undefined;
+        if (existing !== undefined) {
+          nextConfigs.set(ENV, { ...existing, settings: nextSettings });
+          state.configs = nextConfigs;
+        }
+      }
     }
     return Promise.resolve({ _tag: "Success" });
   }) as never,
@@ -116,13 +151,13 @@ vi.mock(import("../chat/ThreadDetailsMachineLoad"), () => ({
   ThreadDetailsMachineLoad: () => <div data-testid="bot-machine-load">Machine load</div>,
 }));
 
+import { buildBotSupervisionPatch } from "../../lib/bot";
 import { act, render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { PopoverCreateHandle } from "../ui/popover";
+import type { BotPanelBackgroundWork } from "./BotBackgroundWorkCard";
 import { BotDetailsPanel } from "./BotDetailsPanel";
-import { BotInstructionsPanel } from "./BotInstructionsPanel";
 import { BotMemoryPanel } from "./BotMemoryPanel";
-import { BotSupervisedThreadsPanel } from "./BotSupervisedThreadsPanel";
 import "../../index.css";
 
 const ENV = EnvironmentId.make("env:local");
@@ -158,7 +193,14 @@ function setupState(settings: Record<string, unknown>) {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   state.settings = settings;
   state.configs = new Map([
-    [ENV, { settings, environment: { capabilities: { commandOutputStreaming: false } } }],
+    [
+      ENV,
+      {
+        settings,
+        workItems: true,
+        environment: { capabilities: { commandOutputStreaming: false } },
+      },
+    ],
   ]);
   state.threads = [shell("alpha", { title: "Alpha" })];
   state.projects = [];
@@ -167,6 +209,7 @@ function setupState(settings: Record<string, unknown>) {
   state.queryError = null;
   state.queryUpdatedAt = 1;
   state.commandHandler = null;
+  state.atomPermission = true;
   state.refresh.mockClear();
   state.navigate.mockClear();
 }
@@ -179,12 +222,17 @@ function setClientSettings(overrides: Partial<typeof DEFAULT_CLIENT_SETTINGS>) {
   });
 }
 
-function renderBotDetailsPanel() {
+function renderBotDetailsPanel(props?: {
+  readonly backgroundWork?: BotPanelBackgroundWork | null;
+  readonly contextWindow?: React.ComponentProps<typeof BotDetailsPanel>["contextWindow"];
+}) {
   return render(
     <BotDetailsPanel
       environmentId={ENV}
       threadId={THREAD}
       taskList={null}
+      backgroundWork={props?.backgroundWork}
+      contextWindow={props?.contextWindow}
       anchor={{ current: null }}
       handle={PopoverCreateHandle()}
     />,
@@ -210,11 +258,11 @@ it("renders Bot details items independently of regular thread details items", as
   // The Bot card shows its own sections even though the regular details card hides all three.
   await expect.element(page.getByTestId("bot-lineage")).toBeVisible();
   await expect.element(page.getByTestId("bot-machine-load")).toBeVisible();
-  await expect.element(page.getByRole("region", { name: "Supervised threads" })).toBeVisible();
-  await expect.element(page.getByRole("region", { name: "Inbox & work items" })).toBeVisible();
-  await expect.element(page.getByRole("region", { name: "Memory" })).toBeVisible();
+  await expect.element(page.getByRole("region", { name: /Supervised threads/ })).toBeVisible();
+  await expect.element(page.getByRole("region", { name: /Todos & deliveries/ })).toBeVisible();
+  expect(page.getByRole("region", { name: "Memory" }).query()).toBeNull();
   expect(page.getByRole("region", { name: "Standing instructions" }).query()).toBeNull();
-  await expect.element(page.getByRole("button", { name: /Customize/ })).toBeVisible();
+  expect(page.getByRole("button", { name: /Choose what to show/ }).query()).toBeNull();
 
   const card = document.querySelector("[data-thread-details-card]");
   await act(async () => {
@@ -224,21 +272,21 @@ it("renders Bot details items independently of regular thread details items", as
   });
 
   for (const name of [
-    "Standing instructions",
-    "Inbox & work items",
     "Supervised threads",
-    "Lineage",
-    "Memory",
+    "Todos & deliveries",
+    "Subagents & lineage",
+    "Automations",
     "Agent tasks",
-    "Machine load",
+    "Context & machine load",
   ]) {
     await expect.element(page.getByRole("menuitemcheckbox", { name })).toBeVisible();
   }
   await expect.element(page.getByRole("menuitem", { name: "Reset to default" })).toBeVisible();
-  expect(page.getByRole("menuitemcheckbox", { name: "Automations" }).query()).toBeNull();
+  expect(page.getByRole("menuitemcheckbox", { name: "Memory" }).query()).toBeNull();
+  expect(page.getByRole("menuitemcheckbox", { name: "Standing instructions" }).query()).toBeNull();
 });
 
-it("offers Customize when every Bot item is hidden and restores one", async () => {
+it("offers Choose what to show when every Bot item is hidden and restores one", async () => {
   setupState({
     ...DEFAULT_SERVER_SETTINGS,
     botEnabled: true,
@@ -246,11 +294,10 @@ it("offers Customize when every Bot item is hidden and restores one", async () =
   });
   setClientSettings({
     botDetailsItems: {
-      instructions: false,
       inbox: false,
       supervisedThreads: false,
       lineage: false,
-      memory: false,
+      automations: false,
       tasks: false,
       machineLoad: false,
     },
@@ -258,11 +305,11 @@ it("offers Customize when every Bot item is hidden and restores one", async () =
 
   await using _screen = await renderBotDetailsPanel();
 
-  const choose = page.getByRole("button", { name: "Customize" });
+  const choose = page.getByRole("button", { name: "Choose what to show" });
   await expect.element(choose).toBeVisible();
   await choose.click();
 
-  const lineage = page.getByRole("menuitemcheckbox", { name: "Lineage" });
+  const lineage = page.getByRole("menuitemcheckbox", { name: "Subagents & lineage" });
   await expect.element(lineage).not.toBeChecked();
   await lineage.click();
 
@@ -279,24 +326,38 @@ it("pauses and resumes supervision from the Bot details card", async () => {
     botWatchedThreadIds: [],
   });
 
-  await using screen = await render(<BotSupervisedThreadsPanel environmentId={ENV} />);
+  await using screen = await renderBotDetailsPanel();
 
   await expect.element(page.getByText("Alpha", { exact: true })).toBeVisible();
-  await page.getByText("Alpha", { exact: true }).hover();
+  await page.getByRole("button", { name: "Show details" }).click();
+  await page.getByRole("button", { name: "Pause supervision" }).click();
+  await screen.rerender(
+    <BotDetailsPanel
+      environmentId={ENV}
+      threadId={THREAD}
+      taskList={null}
+      anchor={{ current: null }}
+      handle={PopoverCreateHandle()}
+    />,
+  );
 
-  await page.getByRole("button", { name: "Pause Bot supervision" }).click();
-  await screen.rerender(<BotSupervisedThreadsPanel environmentId={ENV} />);
-
-  await expect.element(page.getByText("No active threads to supervise.")).toBeVisible();
+  await expect.element(page.getByText("No active supervised threads.")).toBeVisible();
   const pausedGroup = page.getByRole("button", { name: /Paused/ });
   await expect.element(pausedGroup).toBeVisible();
 
   await pausedGroup.click();
-  await page.getByText("Alpha", { exact: true }).hover();
-  await expect.element(page.getByRole("button", { name: "Resume Bot supervision" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Resume" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Resume Bot supervision" }).click();
-  await screen.rerender(<BotSupervisedThreadsPanel environmentId={ENV} />);
+  await page.getByRole("button", { name: "Resume" }).click();
+  await screen.rerender(
+    <BotDetailsPanel
+      environmentId={ENV}
+      threadId={THREAD}
+      taskList={null}
+      anchor={{ current: null }}
+      handle={PopoverCreateHandle()}
+    />,
+  );
 
   await expect.element(page.getByText("Alpha", { exact: true })).toBeVisible();
   expect(page.getByRole("button", { name: /Paused/ }).query()).toBeNull();
@@ -312,19 +373,34 @@ it("pauses and resumes supervision in mention-only mode from the Bot details car
     botWatchedThreadIds: [ThreadId.make("alpha")],
   });
 
-  await using screen = await render(<BotSupervisedThreadsPanel environmentId={ENV} />);
+  await using screen = await renderBotDetailsPanel();
 
   await expect.element(page.getByText("Alpha", { exact: true })).toBeVisible();
-  await page.getByText("Alpha", { exact: true }).hover();
-  await page.getByRole("button", { name: "Pause Bot supervision" }).click();
-  await screen.rerender(<BotSupervisedThreadsPanel environmentId={ENV} />);
+  await page.getByRole("button", { name: "Show details" }).click();
+  await page.getByRole("button", { name: "Pause supervision" }).click();
+  await screen.rerender(
+    <BotDetailsPanel
+      environmentId={ENV}
+      threadId={THREAD}
+      taskList={null}
+      anchor={{ current: null }}
+      handle={PopoverCreateHandle()}
+    />,
+  );
 
   const pausedGroup = page.getByRole("button", { name: /Paused/ });
   await expect.element(pausedGroup).toBeVisible();
   await pausedGroup.click();
-  await page.getByText("Alpha", { exact: true }).hover();
-  await page.getByRole("button", { name: "Resume Bot supervision" }).click();
-  await screen.rerender(<BotSupervisedThreadsPanel environmentId={ENV} />);
+  await page.getByRole("button", { name: "Resume" }).click();
+  await screen.rerender(
+    <BotDetailsPanel
+      environmentId={ENV}
+      threadId={THREAD}
+      taskList={null}
+      anchor={{ current: null }}
+      handle={PopoverCreateHandle()}
+    />,
+  );
 
   await expect.element(page.getByText("Alpha", { exact: true })).toBeVisible();
   expect(page.getByRole("button", { name: /Paused/ }).query()).toBeNull();
@@ -365,10 +441,8 @@ it("merges Bot self-check and the Watchdog entry into the supervised threads sec
   await expect.element(section).toBeVisible();
   // No separate Watchdog section survives the merge.
   expect(page.getByRole("region", { name: "Watchdog" }).query()).toBeNull();
-  await expect.element(section.getByText("Bot", { exact: true })).toBeVisible();
-  await expect.element(section.getByRole("button", { name: /Bot Healthy/ })).toBeVisible();
 
-  const watchdogButton = section.getByRole("button", { name: "Watchdog" });
+  const watchdogButton = section.getByRole("button", { name: "Healthy" });
   await expect.element(watchdogButton).toBeVisible();
   await watchdogButton.click();
   expect(state.navigate).toHaveBeenCalledWith({
@@ -377,88 +451,104 @@ it("merges Bot self-check and the Watchdog entry into the supervised threads sec
   });
 });
 
-it("explains how to opt in when no thread is supervised", async () => {
+it("shows active background work and context window inside the configured Bot details blocks", async () => {
   setupState({
     ...DEFAULT_SERVER_SETTINGS,
     botEnabled: true,
     botThreadId: null,
     botGlobalSupervision: false,
   });
-
-  await using _screen = await render(<BotSupervisedThreadsPanel environmentId={ENV} />);
-
-  await expect.element(page.getByText(/No supervised threads yet/)).toBeVisible();
-  await expect.element(page.getByText(/Mention @Bot in a thread/)).toBeVisible();
-});
-
-it("pins active background work at the top of Supervised threads with Stop", async () => {
-  setupState({
-    ...DEFAULT_SERVER_SETTINGS,
-    botEnabled: true,
-    botThreadId: null,
-    botGlobalSupervision: false,
+  setClientSettings({
+    botDetailsItems: { lineage: true, machineLoad: true },
   });
   const onStop = vi.fn(async () => {});
 
-  await using _screen = await render(
-    <BotSupervisedThreadsPanel
+  await using screen = await renderBotDetailsPanel({
+    backgroundWork: {
+      threadId: THREAD,
+      tasks: [
+        {
+          taskId: "bg:1",
+          kind: "subagent",
+          description: "Inspect BotQueueDock count bug",
+          status: "running",
+        } as never,
+      ],
+      turnItems: [],
+      stopDisabled: false,
+      stopping: false,
+      onStop,
+      onOpenThread: vi.fn(),
+    },
+    contextWindow: {
+      usedTokens: 42_000,
+      totalProcessedTokens: 42_000,
+      maxTokens: 200_000,
+      remainingTokens: 158_000,
+      usedPercentage: 21,
+      remainingPercentage: 79,
+      inputTokens: null,
+      cachedInputTokens: null,
+      outputTokens: null,
+      reasoningOutputTokens: null,
+      lastUsedTokens: null,
+      lastInputTokens: null,
+      lastCachedInputTokens: null,
+      lastOutputTokens: null,
+      lastReasoningOutputTokens: null,
+      toolUses: null,
+      durationMs: null,
+      compactsAutomatically: true,
+      autoCompactThreshold: null,
+      cost: null,
+      updatedAt: "2026-08-07T10:00:00Z",
+    },
+  });
+
+  await expect.element(page.getByText("Inspect BotQueueDock count bug")).toBeVisible();
+  await expect.element(page.getByText("42k / 200k")).toBeVisible();
+  await expect.element(page.getByRole("img", { name: /21% used/ })).toBeVisible();
+  await expect.element(page.getByTestId("bot-machine-load")).toBeVisible();
+  await page.getByRole("button", { name: "Stop" }).click();
+  expect(onStop).toHaveBeenCalledTimes(1);
+
+  // When background work has zero tasks, no background work card wrapper stays mounted.
+  await screen.rerender(
+    <BotDetailsPanel
       environmentId={ENV}
-      lanes={[]}
+      threadId={THREAD}
+      taskList={null}
       backgroundWork={{
         threadId: THREAD,
-        tasks: [
-          {
-            taskId: "bg:1",
-            kind: "subagent",
-            description: "Inspect BotQueueDock count bug",
-            status: "running",
-          } as never,
-        ],
+        tasks: [],
         turnItems: [],
         stopDisabled: false,
         stopping: false,
         onStop,
         onOpenThread: vi.fn(),
       }}
+      anchor={{ current: null }}
+      handle={PopoverCreateHandle()}
     />,
   );
-
-  await expect.element(page.getByText("Inspect BotQueueDock count bug")).toBeVisible();
-  await page.getByRole("button", { name: "Stop" }).click();
-  expect(onStop).toHaveBeenCalledTimes(1);
+  expect(document.querySelector("[data-bot-background-work-card]")).toBeNull();
 });
 
-it("resets open standing instructions editor when switching environments", async () => {
-  const ENV_TWO = EnvironmentId.make("env:remote");
-  setupState({
-    ...DEFAULT_SERVER_SETTINGS,
-    botEnabled: true,
-    botCustomInstructions: "Env one rule",
-  });
-  state.configs = new Map([
-    [
-      ENV,
-      {
-        settings: { ...DEFAULT_SERVER_SETTINGS, botCustomInstructions: "Env one rule" },
-        environment: { capabilities: { commandOutputStreaming: false } },
-      },
-    ],
-    [
-      ENV_TWO,
-      {
-        settings: { ...DEFAULT_SERVER_SETTINGS, botCustomInstructions: "Env two rule" },
-        environment: { capabilities: { commandOutputStreaming: false } },
-      },
-    ],
-  ]);
+it("keeps BotMemoryPanel browsable in read-only mode while hiding write actions", async () => {
+  setupState({ ...DEFAULT_SERVER_SETTINGS, botEnabled: true });
+  state.atomPermission = false;
+  state.watchdog = {
+    exists: true,
+    content: "- Keep PRs concise\n",
+    updatedAt: "2026-08-07T10:00:00Z",
+    revision: "rev-1",
+  };
 
-  await using screen = await render(<BotInstructionsPanel environmentId={ENV} />);
-  await page.getByRole("button", { name: "Edit standing instructions" }).click();
-  await expect.element(page.getByRole("textbox", { name: "Standing instructions" })).toBeVisible();
+  await using _screen = await render(<BotMemoryPanel environmentId={ENV} />);
 
-  await screen.rerender(<BotInstructionsPanel environmentId={ENV_TWO} />);
-  expect(page.getByRole("textbox", { name: "Standing instructions" }).query()).toBeNull();
-  await expect.element(page.getByText("Env two rule")).toBeVisible();
+  await expect.element(page.getByText("Keep PRs concise")).toBeVisible();
+  expect(page.getByRole("button", { name: "Add memory note" }).query()).toBeNull();
+  expect(page.getByRole("button", { name: "Edit MEMORY.md" }).query()).toBeNull();
 });
 
 it("passes expectedRevision when replacing MEMORY.md and surfaces conflict reload", async () => {
