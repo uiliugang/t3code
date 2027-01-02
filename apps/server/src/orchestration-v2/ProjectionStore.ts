@@ -1635,6 +1635,32 @@ export const projectionReadsStoredRow = (event: OrchestrationV2DomainEvent) => {
     case "thread.pull-request-link-updated":
     case "thread.visit-recorded":
       return true;
+    case "thread.created":
+    case "thread.archived":
+    case "thread.unarchived":
+    case "thread.deleted":
+    case "thread.settled":
+    case "thread.unsettled":
+    case "thread.snoozed":
+    case "thread.unsnoozed":
+    case "thread.auto-settle-set":
+    case "thread.pinned":
+    case "thread.unpinned":
+    case "thread.pin-reordered":
+    case "thread.active-reordered":
+    case "thread.tags-updated":
+    case "thread.tool-overrides-updated":
+    case "thread.visited":
+    case "thread.marked-unread":
+    case "thread.metadata-updated":
+    case "thread.pull-request-synced":
+    case "thread.issue-synced":
+    case "thread.runtime-mode-updated":
+    case "thread.interaction-mode-updated":
+    case "thread.model-selection-updated":
+    case "thread.provider-switched":
+    case "thread.guest-share-updated":
+      return event.payload.workspace !== undefined;
     case "provider-thread.updated": {
       const incomingTasks = event.payload.pendingBackgroundTasks ?? [];
       return (

@@ -90,6 +90,7 @@ import {
   threadCreatedEvent,
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+import { workspaceFixture, workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 
 const layer = EventSink.layer.pipe(
   Layer.provideMerge(
@@ -3466,6 +3467,49 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
 
         const stored = yield* projections.getThread(threadId);
         assert.equal(DateTime.toEpochMillis(stored.updatedAt), DateTime.toEpochMillis(t2));
+      }).pipe(Effect.provide(layerWorkerSink()), Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "rejects overwriting an immutable workspace revision within the same EventSink.write batch",
+    () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const workspace = workspaceFixture();
+        const thread = workspaceThreadFixture(workspace);
+
+        const error = yield* sink
+          .write({
+            events: [
+              {
+                id: EventId.make("ev:ws-batch:created"),
+                type: "thread.created",
+                threadId: thread.id,
+                occurredAt: thread.createdAt,
+                payload: thread,
+              },
+              {
+                id: EventId.make("ev:ws-batch:overwrite"),
+                type: "thread.metadata-updated",
+                threadId: thread.id,
+                occurredAt: thread.updatedAt,
+                payload: { ...thread, workspace: { ...workspace, mode: "existing" } },
+              },
+            ],
+          })
+          .pipe(Effect.flip);
+
+        assert.instanceOf(error, EventSink.EventSinkWriteError);
+        assert.instanceOf(error.cause, ProjectionStore.ProjectionStoreApplyEventError);
+        assert.instanceOf(error.cause.cause, ProjectionStore.ProjectionStoreApplyEventError);
+        assert.equal(error.cause.cause.eventType, "thread.metadata-updated");
+        assert.equal(
+          error.cause.cause.cause,
+          "An immutable workspace revision cannot be overwritten.",
+        );
+        const missing = yield* projections.getThread(thread.id).pipe(Effect.flip);
+        assert.instanceOf(missing, ProjectionStore.ProjectionStoreThreadNotFoundError);
       }).pipe(Effect.provide(layerWorkerSink()), Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
