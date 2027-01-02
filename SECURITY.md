@@ -69,6 +69,13 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 9. **Filesystem writes escaping workspace path rules.** Reads are separate:
    `filesystem:read` intentionally covers the whole OS account.
 
+## Experimental message bookmarks
+
+A private bookmark key grants access to one collection within an environment. It must be
+used together with a session holding orchestration read access. Protect the key like a
+password. The session-bound unlock proof can be revoked by signing out of bookmarks.
+The environment administrator retains the normal OS-level access to stored notes.
+
 ## Experimental remote browsing
 
 A local desktop administrator can designate a device key for approving remote browsing.

@@ -79,6 +79,7 @@ import {
   type BotMissionDetailsView,
 } from "./BotMissionDetailsCard";
 import type { BotWatchingRuntime } from "./BotWatchingPanel";
+import { TaskBudgetControl } from "../chat/TaskBudgetControl";
 import { BotPendingSummaryBar } from "./BotPendingSummaryBar";
 import { BotPetIcon } from "./BotPetIcon";
 import { deriveBotPetVisualState } from "./botPetState";
@@ -209,6 +210,9 @@ export function BotPage() {
   if (routeView === undefined && !hasAssistantCitation) {
     return (
       <BotWorkspaceShell>
+        {botTargets.map(({ environmentId }) => (
+          <TaskBudgetControl key={environmentId} environmentId={environmentId} notice />
+        ))}
         <BotBriefView
           preferredEnvironmentId={routeEnvironmentId ?? resolvedTarget.environmentId}
           onOpenRouter={(envId) =>
@@ -850,12 +854,15 @@ function BotRouterView({
             botHeaderAddon={routerHeaderAddon}
             botHeaderTrailing={renderHeaderTrailing}
             botSubHeader={
-              <BotPendingSummaryBar
-                environmentId={environmentId}
-                inbox={inbox}
-                onOpenReview={onOpenReview}
-                onOpenLane={onOpenLane}
-              />
+              <>
+                <TaskBudgetControl environmentId={environmentId} notice />
+                <BotPendingSummaryBar
+                  environmentId={environmentId}
+                  inbox={inbox}
+                  onOpenReview={onOpenReview}
+                  onOpenLane={onOpenLane}
+                />
+              </>
             }
             botMissionDetails={missionDetails}
           />

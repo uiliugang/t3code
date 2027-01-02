@@ -1,6 +1,7 @@
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
+import { presetBaseRefByRootId } from "@t3tools/client-runtime/development-presets";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useMessages, mSource } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -189,6 +190,53 @@ export function branchBadgeLabel(
   return null;
 }
 
+function resolvePresetBranches(
+  workspaceSelection: ComposerDraftWorkspaceSelection,
+  preset: ReturnType<typeof getComposerDraftSnapshot>["preset"],
+  roots: NonNullable<EnvironmentProject["workspaceConfig"]>["roots"] | undefined,
+) {
+  return workspaceSelection.mode === "worktree" && !workspaceSelection.worktreePath
+    ? preset?.workspace?.mode === "worktree" &&
+      preset.workspace.branch === workspaceSelection.branch
+      ? presetBaseRefByRootId(
+          {
+            workspace: "worktree",
+            branch: workspaceSelection.branch ?? "",
+            branchesByRoot: preset.branchesByRoot,
+          },
+          roots,
+        )
+      : restoredPresetBaseRefs(workspaceSelection, roots)
+    : undefined;
+}
+
+/** Per-root base refs restored from a failed task, still matching the project's current roots. */
+function restoredPresetBaseRefs(
+  selection: ComposerDraftWorkspaceSelection,
+  roots: ReadonlyArray<{ readonly id: string; readonly defaultSelected?: boolean }> | undefined,
+): Readonly<Record<string, string>> | undefined {
+  const stored = selection.baseRefByRootId;
+  if (
+    stored === undefined ||
+    selection.mode !== "worktree" ||
+    selection.worktreePath !== null ||
+    !selection.branch?.trim() ||
+    !roots?.length
+  ) {
+    return undefined;
+  }
+  const selected = roots.filter((root) => root.defaultSelected !== false);
+  const candidates = selected.length > 0 ? selected : roots;
+  if (candidates.length < 2) return undefined;
+  const result: Record<string, string> = {};
+  for (const root of candidates) {
+    const branch = stored[root.id];
+    if (!branch?.trim()) return undefined;
+    result[root.id] = branch;
+  }
+  return result;
+}
+
 type NewTaskFlowContextValue = {
   readonly activeNewTask: { readonly pendingKey: string | null } | null;
   readonly projects: ReadonlyArray<EnvironmentProject>;
@@ -198,6 +246,7 @@ type NewTaskFlowContextValue = {
   readonly selectedProjectKey: string | null;
   readonly selectedModelKey: string | null;
   readonly workspaceMode: WorkspaceMode;
+  readonly baseRefByRootId?: Readonly<Record<string, string>> | undefined;
   readonly isGitRepo: boolean;
   readonly isGitRepoKnown: boolean;
   /** The project tracks a Git folder, so a worktree is possible without a Git project folder. */
@@ -598,6 +647,7 @@ export function NewTaskFlowProvider(
   });
   const knownIsGitRepo = projectGitStatus.data?.isRepo ?? projectBranches.data?.isRepo ?? null;
   const isGitRepo = knownIsGitRepo ?? true;
+  const multiRoot = (selectedProject?.workspaceConfig?.roots.length ?? 0) >= 2;
   const {
     choices: worktreeRepositoryChoices,
     tracksGitRepositories,
@@ -620,12 +670,19 @@ export function NewTaskFlowProvider(
       defaultMode: defaultWorkspaceMode,
       defaultModeSettled: projectDefaults.defaultWorkspaceModeSettled,
       isGitRepo,
+      multiRoot,
       tracksGitRepositories,
       branches: allBranchRefs,
       projectCwd: selectedProject?.workspaceRoot ?? null,
       mainBranchOnly: newWorktreesMainBranchOnly,
+      presetApplied: !!selectedProjectDraft.preset,
     });
   const workspaceSelection = resolveWorkspaceSelection(selectedProjectDraft.workspaceSelection);
+  const baseRefByRootId = resolvePresetBranches(
+    workspaceSelection,
+    selectedProjectDraft.preset,
+    selectedProject?.workspaceConfig?.roots,
+  );
   const workspaceMode = workspaceSelection.mode;
   const availableBranches = pipe(
     allBranchRefs,
@@ -658,7 +715,8 @@ export function NewTaskFlowProvider(
     messages,
   );
   const startFromOrigin =
-    isGitRepo && (draftStartFromOrigin ?? projectSettings.settings.newWorktreesStartFromOrigin);
+    (isGitRepo || multiRoot) &&
+    (draftStartFromOrigin ?? projectSettings.settings.newWorktreesStartFromOrigin);
   const defaultRuntimeMode = projectSettings.settings.defaultRuntimeMode;
   const managedPolicy = selectedEnvironmentServerConfig?.managedPolicy;
   const runtimeMode = resolveNewThreadRuntimeMode(
@@ -974,8 +1032,9 @@ export function NewTaskFlowProvider(
         newWorktreeBase(workspaceSelection) !== base
       )
         return;
+      const { baseRefByRootId: _baseRefByRootId, ...selection } = workspaceSelection;
       updateComposerDraftSettings(draftKey, {
-        workspaceSelection: { ...workspaceSelection, branch: null },
+        workspaceSelection: { ...selection, branch: null },
       });
     });
     return true;
@@ -1256,6 +1315,9 @@ export function NewTaskFlowProvider(
         branch: selectedBranchName,
         worktreePath: selectedWorktreePath,
         startFromOrigin: value,
+        ...(workspaceSelection.baseRefByRootId
+          ? { baseRefByRootId: workspaceSelection.baseRefByRootId }
+          : {}),
         ...(draftRepositories !== undefined ? { repositories: draftRepositories } : {}),
         ...(selectedBranchName === null && workspaceSelection.followsCurrentCheckout
           ? { followsCurrentCheckout: true }
@@ -1365,6 +1427,16 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
+    const creationBranch = resolveProjectThreadCreationBranch({
+      workspaceMode: mode,
+      selectedBranch: workspaceSelection?.branch ?? null,
+      currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
+    });
+    const presetBranches = resolvePresetBranches(
+      workspaceSelection,
+      draft.preset,
+      selectedProject.workspaceConfig?.roots,
+    );
     return {
       environmentId: selectedProject.environmentId,
       threadId: ThreadId.make(metadata.threadId),
@@ -1379,7 +1451,9 @@ export function NewTaskFlowProvider(
         defaultRuntimeMode,
         managedPolicy,
       ),
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      interactionMode: draft.preset
+        ? (draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
+        : DEFAULT_PROVIDER_INTERACTION_MODE,
       creation: {
         projectId: selectedProject.id,
         projectTitle: selectedProject.title,
@@ -1389,16 +1463,13 @@ export function NewTaskFlowProvider(
           ? { pullRequestReference: workspaceSelection.pullRequestReference }
           : {}),
         // Queued local tasks use drain-time checkout; snapshot branches only for immediate sends or explicit choices.
-        branch: resolveProjectThreadCreationBranch({
-          workspaceMode: mode,
-          selectedBranch: workspaceSelection?.branch ?? null,
-          currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
-        }),
+        branch: creationBranch,
         worktreePath: mode === "worktree" ? null : (workspaceSelection?.worktreePath ?? null),
-        ...((workspaceSelection?.startFromOrigin ?? startFromOrigin)
-          ? { startFromOrigin: true }
+        ...(workspaceSelection.startFromOrigin !== undefined || startFromOrigin
+          ? { startFromOrigin: workspaceSelection.startFromOrigin ?? startFromOrigin }
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
+        ...(presetBranches ? { baseRefByRootId: presetBranches } : {}),
         ...(draft.botSupervision !== undefined ? { botSupervision: draft.botSupervision } : {}),
         ...(selectedProject.isScratch === true &&
         draft.initialScratchTagIds !== undefined &&
@@ -1557,9 +1628,10 @@ export function NewTaskFlowProvider(
     selectedProjectKey,
     selectedModelKey,
     workspaceMode,
+    baseRefByRootId,
     isGitRepo,
     isGitRepoKnown: knownIsGitRepo !== null,
-    tracksGitRepositories,
+    tracksGitRepositories: tracksGitRepositories || multiRoot,
     worktreeRepositoryChoices,
     refreshWorktreeRepositoryChoices,
     worktreeRepositorySelection,

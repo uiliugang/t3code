@@ -1,3 +1,7 @@
+import { BookmarkHostView, useBookmarkJump } from "./chat/MessageBookmarks";
+import { useRuntimeDebug } from "./chat/RuntimeDebug";
+import { verificationTaskLink } from "@t3tools/client-runtime/work-item";
+import { useModelComparison } from "../state/modelComparison";
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import { resolveWorkspaceCwd, resolveWorkspaceSummaryBinding } from "@t3tools/contracts";
 import {
@@ -490,6 +494,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
+import { TaskBudgetControl } from "./chat/TaskBudgetControl";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
@@ -1028,13 +1033,13 @@ export default function ChatView(props: ChatViewProps) {
   const citationActivation = poppedOut
     ? (popoutCitation?.activation ?? "")
     : (routeCitationKey ?? routeCitationHref ?? "");
-  const citationRequest = (
-    locationCitation &&
+  const citationRequest =
+    useBookmarkJump(environmentId, threadId) ??
+    ((locationCitation &&
     locationCitation.environmentId === environmentId &&
     locationCitation.threadId === threadId
       ? { citation: locationCitation, key: citationActivation }
-      : null
-  ) as AssistantCitationRequest | null;
+      : null) as AssistantCitationRequest | null);
   useSideChatCitationReveal(
     embedded || poppedOut ? null : routeThreadRef,
     locationCitation,
@@ -1431,14 +1436,21 @@ export default function ChatView(props: ChatViewProps) {
         },
       };
     }
-    if (activeThread?.verificationRun) {
-      const { workItemId } = activeThread.verificationRun;
-      const detailEnvironmentId = activeThread.environmentId;
+    const task = verificationTaskLink(
+      activeThread,
+      activeThread
+        ? environmentById.get(activeThread.environmentId)?.serverConfig?.environment.capabilities
+        : undefined,
+    );
+    if (task) {
       return {
-        title: activeThread.title || workItemId,
+        title: activeThread?.title || task.workItemId,
         relation: { label: gt`Verified run for task`, actionLabel: gt`Open task` },
         open: () => {
-          void navigate({ to: "/requirements", search: { workItemId, detailEnvironmentId } });
+          void navigate({
+            to: "/requirements",
+            search: { environmentId: task.detailEnvironmentId, ...task },
+          });
         },
       };
     }
@@ -2810,7 +2822,9 @@ export default function ChatView(props: ChatViewProps) {
   const visiblePullRequestCount = visiblePullRequests.length;
   const pullRequestsSurfaceAvailable =
     isServerThread && supportsThreadPullRequests && visiblePullRequestCount > 0;
+  const comparison = useModelComparison(isServerThread ? activeThreadRef : null);
   const linkedItemsSurfaceAvailable =
+    comparison.data !== null ||
     pullRequestsSurfaceAvailable ||
     (isServerThread && (activeThreadShell?.issues?.length ?? 0) > 0);
   const { eligible: projectedSubagents, rolledBackOnlyChildThreadIds } =
@@ -3199,6 +3213,7 @@ export default function ChatView(props: ChatViewProps) {
   const prepareWorktreeOnEdit = useStableCallback(() => {
     if (
       !isLocalDraftThread ||
+      draftThread?.preset ||
       sendEnvMode !== "worktree" ||
       activeWorktreePath ||
       worktreeRepositoryChoices.tracksGitRepositories ||
@@ -4141,7 +4156,19 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
+  const runtimeDebug = useRuntimeDebug(
+    routeThreadRef,
+    settings.runtimeDebugEnabled,
+    serverConfig?.environment.capabilities.runtimeDebug === true &&
+      !embedded &&
+      !botPage &&
+      !isProviderSubagent,
+    routeThreadKey,
+    isLocalDraftThread,
+  );
   const { onSend, captureDetachedSend } = useComposerSend({
+    runtimeDebug,
+    presetSkills: timelineSkills,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -5004,187 +5031,203 @@ export default function ChatView(props: ChatViewProps) {
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
-                <ThreadTimeline
-                  turnNavigationRef={turnNavigationRef}
-                  pendingApprovals={pendingApprovals}
-                  heldApprovalRequestIds={heldApprovalRequestIds}
-                  respondingRequestIds={respondingRequestIds}
-                  onRespondToApproval={onRespondToApprovalStable}
-                  canOperateThread={canOperateThread}
-                  runRetry={
-                    canResume && resumableRunId !== null
-                      ? {
-                          runId: resumableRunId,
-                          pending:
-                            isResuming ||
-                            isSendBusy ||
-                            isRevertingCheckpoint ||
-                            threadDetailLoading ||
-                            activeEnvironmentUnavailable,
-                          onRetry: onComposerResumeStable,
-                        }
-                      : null
+                <BookmarkHostView
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  quote={async (citation, signal) =>
+                    !signal.aborted &&
+                    canOperateThread &&
+                    composerRef.current?.insertBookmarkedPassage?.(citation) === true
                   }
-                  threadDetailRef={routeThreadDetailRef}
-                  entriesInput={timelineEntriesInput}
-                  draftEntries={isServerThread ? null : draftTimelineEntries}
-                  activeThreadKey={activeThreadKey}
-                  syncing={threadSyncPhase !== null}
-                  detailLoading={threadDetailLoading}
-                  citationRequest={citationRequest}
-                  citationHistory={citationHistory}
-                  onCiteAssistantText={citeAssistantTextStable}
-                  getShortcutContext={getShortcutContextStable}
-                  {...(sideChat.available && sideChatDisabledReason === null
-                    ? { onAskAssistantTextInSideChat: askInSideChatStable }
-                    : {})}
-                  onReplyToResponse={replyToResponseStable}
-                  {...(activeProject && canRunShellCommandInHost
-                    ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
-                    : {})}
-                  isWorking={isWorking}
-                  runlessWorkActive={runlessWorkStartedAt !== null}
-                  runlessOutputTokensPerSecond={
-                    providerSubagentStatus?.runningOutputTokensPerSecond
-                  }
-                  runlessGenerationTokensPerSecond={
-                    providerSubagentStatus?.runningGenerationTokensPerSecond
-                  }
-                  runlessUpstreamQuietSince={providerSubagentStatus?.upstreamQuietSince}
-                  isCompacting={isCompacting}
-                  awaitingUser={
-                    activePendingApproval !== null
-                      ? "approval"
-                      : activePendingUserInput !== null ||
-                          // A secret request has no runtime request; the shell carries it.
-                          activeThreadShell?.hasPendingUserInput === true
-                        ? "input"
+                >
+                  <ThreadTimeline
+                    turnNavigationRef={turnNavigationRef}
+                    pendingApprovals={pendingApprovals}
+                    heldApprovalRequestIds={heldApprovalRequestIds}
+                    respondingRequestIds={respondingRequestIds}
+                    onRespondToApproval={onRespondToApprovalStable}
+                    canOperateThread={canOperateThread}
+                    runRetry={
+                      canResume && resumableRunId !== null
+                        ? {
+                            runId: resumableRunId,
+                            pending:
+                              isResuming ||
+                              isSendBusy ||
+                              isRevertingCheckpoint ||
+                              threadDetailLoading ||
+                              activeEnvironmentUnavailable,
+                            onRetry: onComposerResumeStable,
+                          }
                         : null
-                  }
-                  awaitingRequestId={
-                    activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
-                  }
-                  activeTurnStartedAt={activeWorkStartedAt}
-                  providerStartingLabel={
-                    providerStartingRun?.providerStartingLabelMsg
-                      ? messages(providerStartingRun.providerStartingLabelMsg)
-                      : null
-                  }
-                  providerStarting={
-                    providerStartingRun?.providerStartingLabelMsg
-                      ? (providerStartingRun.providerStarting ?? null)
-                      : null
-                  }
-                  worktreeSetup={worktreeSetup}
-                  onCancelWorktreeSetup={onCancelWorktreeSetupStable}
-                  retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
-                  {...(canOperateThread
-                    ? { onRetryWorkspacePreparation: onRetryWorkspacePreparationStable }
-                    : {})}
-                  {...(draftId
-                    ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
-                    : {})}
-                  {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
-                  isPreparingWorktree={isPreparingWorktree}
-                  footer={timelineFooter}
-                  footerStatus={
-                    shownThreadSyncPhase === null ? null : (
-                      <ThreadSyncStatus phase={shownThreadSyncPhase} loadError={threadLoadError} />
-                    )
-                  }
-                  listRef={legendListRef}
-                  runs={serverProjection?.runs ?? []}
-                  latestRun={activeActivityRun}
-                  announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
-                  detailBehindShell={isDetailBehindShell(
-                    activeLatestRun,
-                    activeThreadShell?.latestRun ?? null,
-                  )}
-                  runningRunId={activeRunningTurnId}
-                  turnDiffSummaries={turnDiffSummaries}
-                  activeThreadEnvironmentId={
-                    displayedThreadRef?.environmentId ?? activeThread.environmentId
-                  }
-                  routeThreadKey={displayedTimelineKey}
-                  displayThreadKey={displayedTimelineKey}
-                  announceTurnStatus={!isProviderSubagent}
-                  onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
-                  // Side chat runs keep no checkpoints to diff; only regular forks of side chats stay allowed.
-                  {...(embedded && sideThreadKind !== "side-chat"
-                    ? {}
-                    : {
-                        ...(canOperateThread ? { onForkFromRun: onForkFromRunStable } : {}),
-                        forkDestinationMenu:
-                          !embedded &&
-                          canOperateThread &&
-                          serverConfig?.environment.capabilities.worktreeForkCarryChanges ===
-                            true &&
-                          activeThread.projectId !== null &&
-                          !activeProjectIsScratch &&
-                          canOfferWorktreeForkDestination({
-                            isGitRepo,
-                            hasBoundWorkspaceRepositories,
-                            hasWorktreePath: activeThread.worktreePath !== null,
-                            tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-                          })
-                            ? {
-                                inWorktree:
-                                  activeThread.worktreePath !== null ||
-                                  activeThread.workspace?.mode === "isolated",
-                              }
-                            : null,
-                      })}
-                  onOpenThread={onOpenRelatedThreadStable}
-                  subagentRequests={subagentRequests}
-                  parentThreadLink={parentThreadLink}
-                  delegatedContextLink={delegatedContextLink}
-                  workflowOpening={workflowOpening}
-                  supportsConversationRollback={supportsConversationRollback}
-                  threadStartCheckpointAvailable={threadStartCheckpointAvailable}
-                  availableRevertTurnCounts={availableRevertTurnCounts}
-                  onRevertToTurnCount={onRevertTimelineTurnStable}
-                  onUseArtifactTemplate={insertArtifactTemplateStable}
-                  onSendAppMessage={sendAppMessageStable}
-                  isRevertingCheckpoint={isRevertingCheckpoint}
-                  rewindingFromMessageId={rewindingTarget?.messageId ?? null}
-                  onImageExpand={onExpandTimelineImageStable}
-                  onFileOpen={openFileAttachmentStable}
-                  onFileDownload={downloadFileAttachmentStable}
-                  markdownCwd={gitCwd ?? undefined}
-                  resolvedTheme={resolvedTheme}
-                  timestampFormat={timestampFormat}
-                  workspaceRoot={activeWorkspaceRoot}
-                  workspaceDisplayLabel={
-                    activeProject && isMultiRootProject(activeProject) ? activeProject.title : null
-                  }
-                  skills={timelineSkills}
-                  anchorMessageId={timelineAnchorMessageId}
-                  onAnchorReady={onTimelineAnchorReadyStable}
-                  onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
-                  contentInsetEndAdjustment={composerTimelineInset}
-                  liveFollowEnabled={timelineLiveFollowEnabled}
-                  onIsAtEndChange={onIsAtEndChangeStable}
-                  onViewportAttach={attachTimelineViewport}
-                  onFooterGrow={onTimelineFooterGrowStable}
-                  hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
-                  emptyState={
-                    botPage ? (
-                      <BotEmptyWelcome
-                        environmentId={environmentId}
-                        botName={botDisplayName}
-                        globalSupervision={settings.botGlobalSupervision}
-                        visualState={botPetVisualState}
-                        activeTaskCount={botActiveTaskCount}
-                        onSelectPrompt={selectBotEmptyPromptStable}
-                      />
-                    ) : null
-                  }
-                  emptyPlaceholderInset={composerReservedHeight}
-                  topFadeEnabled={!hasTimelineTopBanner}
-                  {...(threadHistoryControls === undefined
-                    ? {}
-                    : { historyControls: threadHistoryControls })}
-                />
+                    }
+                    threadDetailRef={routeThreadDetailRef}
+                    entriesInput={timelineEntriesInput}
+                    draftEntries={isServerThread ? null : draftTimelineEntries}
+                    activeThreadKey={activeThreadKey}
+                    syncing={threadSyncPhase !== null}
+                    detailLoading={threadDetailLoading}
+                    citationRequest={citationRequest}
+                    citationHistory={citationHistory}
+                    onCiteAssistantText={citeAssistantTextStable}
+                    getShortcutContext={getShortcutContextStable}
+                    {...(sideChat.available && sideChatDisabledReason === null
+                      ? { onAskAssistantTextInSideChat: askInSideChatStable }
+                      : {})}
+                    onReplyToResponse={replyToResponseStable}
+                    {...(activeProject && canRunShellCommandInHost
+                      ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
+                      : {})}
+                    isWorking={isWorking}
+                    runlessWorkActive={runlessWorkStartedAt !== null}
+                    runlessOutputTokensPerSecond={
+                      providerSubagentStatus?.runningOutputTokensPerSecond
+                    }
+                    runlessGenerationTokensPerSecond={
+                      providerSubagentStatus?.runningGenerationTokensPerSecond
+                    }
+                    runlessUpstreamQuietSince={providerSubagentStatus?.upstreamQuietSince}
+                    isCompacting={isCompacting}
+                    awaitingUser={
+                      activePendingApproval !== null
+                        ? "approval"
+                        : activePendingUserInput !== null ||
+                            // A secret request has no runtime request; the shell carries it.
+                            activeThreadShell?.hasPendingUserInput === true
+                          ? "input"
+                          : null
+                    }
+                    awaitingRequestId={
+                      activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
+                    }
+                    activeTurnStartedAt={activeWorkStartedAt}
+                    providerStartingLabel={
+                      providerStartingRun?.providerStartingLabelMsg
+                        ? messages(providerStartingRun.providerStartingLabelMsg)
+                        : null
+                    }
+                    providerStarting={
+                      providerStartingRun?.providerStartingLabelMsg
+                        ? (providerStartingRun.providerStarting ?? null)
+                        : null
+                    }
+                    worktreeSetup={worktreeSetup}
+                    onCancelWorktreeSetup={onCancelWorktreeSetupStable}
+                    retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
+                    {...(canOperateThread
+                      ? { onRetryWorkspacePreparation: onRetryWorkspacePreparationStable }
+                      : {})}
+                    {...(draftId
+                      ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
+                      : {})}
+                    {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
+                    isPreparingWorktree={isPreparingWorktree}
+                    footer={timelineFooter}
+                    footerStatus={
+                      shownThreadSyncPhase === null ? null : (
+                        <ThreadSyncStatus
+                          phase={shownThreadSyncPhase}
+                          loadError={threadLoadError}
+                        />
+                      )
+                    }
+                    listRef={legendListRef}
+                    runs={serverProjection?.runs ?? []}
+                    latestRun={activeActivityRun}
+                    announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
+                    detailBehindShell={isDetailBehindShell(
+                      activeLatestRun,
+                      activeThreadShell?.latestRun ?? null,
+                    )}
+                    runningRunId={activeRunningTurnId}
+                    turnDiffSummaries={turnDiffSummaries}
+                    activeThreadEnvironmentId={
+                      displayedThreadRef?.environmentId ?? activeThread.environmentId
+                    }
+                    routeThreadKey={displayedTimelineKey}
+                    displayThreadKey={displayedTimelineKey}
+                    announceTurnStatus={!isProviderSubagent}
+                    onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
+                    // Side chat runs keep no checkpoints to diff; only regular forks of side chats stay allowed.
+                    {...(embedded && sideThreadKind !== "side-chat"
+                      ? {}
+                      : {
+                          ...(canOperateThread ? { onForkFromRun: onForkFromRunStable } : {}),
+                          forkDestinationMenu:
+                            !embedded &&
+                            canOperateThread &&
+                            serverConfig?.environment.capabilities.worktreeForkCarryChanges ===
+                              true &&
+                            activeThread.projectId !== null &&
+                            !activeProjectIsScratch &&
+                            canOfferWorktreeForkDestination({
+                              isGitRepo,
+                              hasBoundWorkspaceRepositories,
+                              hasWorktreePath: activeThread.worktreePath !== null,
+                              tracksGitRepositories:
+                                worktreeRepositoryChoices.tracksGitRepositories,
+                            })
+                              ? {
+                                  inWorktree:
+                                    activeThread.worktreePath !== null ||
+                                    activeThread.workspace?.mode === "isolated",
+                                }
+                              : null,
+                        })}
+                    onOpenThread={onOpenRelatedThreadStable}
+                    subagentRequests={subagentRequests}
+                    parentThreadLink={parentThreadLink}
+                    delegatedContextLink={delegatedContextLink}
+                    workflowOpening={workflowOpening}
+                    supportsConversationRollback={supportsConversationRollback}
+                    threadStartCheckpointAvailable={threadStartCheckpointAvailable}
+                    availableRevertTurnCounts={availableRevertTurnCounts}
+                    onRevertToTurnCount={onRevertTimelineTurnStable}
+                    onUseArtifactTemplate={insertArtifactTemplateStable}
+                    onSendAppMessage={sendAppMessageStable}
+                    isRevertingCheckpoint={isRevertingCheckpoint}
+                    rewindingFromMessageId={rewindingTarget?.messageId ?? null}
+                    onImageExpand={onExpandTimelineImageStable}
+                    onFileOpen={openFileAttachmentStable}
+                    onFileDownload={downloadFileAttachmentStable}
+                    markdownCwd={gitCwd ?? undefined}
+                    resolvedTheme={resolvedTheme}
+                    timestampFormat={timestampFormat}
+                    workspaceRoot={activeWorkspaceRoot}
+                    workspaceDisplayLabel={
+                      activeProject && isMultiRootProject(activeProject)
+                        ? activeProject.title
+                        : null
+                    }
+                    skills={timelineSkills}
+                    anchorMessageId={timelineAnchorMessageId}
+                    onAnchorReady={onTimelineAnchorReadyStable}
+                    onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
+                    contentInsetEndAdjustment={composerTimelineInset}
+                    liveFollowEnabled={timelineLiveFollowEnabled}
+                    onIsAtEndChange={onIsAtEndChangeStable}
+                    onViewportAttach={attachTimelineViewport}
+                    onFooterGrow={onTimelineFooterGrowStable}
+                    hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+                    emptyState={
+                      botPage ? (
+                        <BotEmptyWelcome
+                          environmentId={environmentId}
+                          botName={botDisplayName}
+                          globalSupervision={settings.botGlobalSupervision}
+                          visualState={botPetVisualState}
+                          activeTaskCount={botActiveTaskCount}
+                          onSelectPrompt={selectBotEmptyPromptStable}
+                        />
+                      ) : null
+                    }
+                    emptyPlaceholderInset={composerReservedHeight}
+                    topFadeEnabled={!hasTimelineTopBanner}
+                    {...(threadHistoryControls === undefined
+                      ? {}
+                      : { historyControls: threadHistoryControls })}
+                  />
+                </BookmarkHostView>
               </ThreadWorkspaceMutationIdProvider>
 
               {showScrollToBottom && !isThreadFindActive && (
@@ -5321,6 +5364,14 @@ export default function ChatView(props: ChatViewProps) {
                                 {unboundModelMessage}
                               </p>
                             ) : null}
+                            {composerMounted && isServerThread ? (
+                              <TaskBudgetControl
+                                environmentId={detailsEnvironmentId}
+                                threadId={detailsThreadId}
+                                notice
+                              />
+                            ) : null}
+                            {composerMounted ? runtimeDebug.controls : null}
                             {!composerMounted ? null : (
                               <ChatComposer
                                 onPromptEdit={prepareWorktreeOnEdit}

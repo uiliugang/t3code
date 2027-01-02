@@ -1,3 +1,4 @@
+import { developmentPresetsEnabled } from "../../hooks/useDevelopmentPresets";
 import type { KeybindingCommand } from "@t3tools/contracts";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { BranchToolbarHandle } from "../BranchToolbar";
@@ -12,6 +13,7 @@ const COMPOSER_SHORTCUT_KEYS = [
   "composer.host",
   "composer.effort",
   "composer.mode",
+  "composer.preset",
   "composer.workspace",
   "composer.branch",
   "composer.previousWorktree",
@@ -46,6 +48,10 @@ export function composerShortcutCommands(
     },
     "composer.host": openControl(composerRef, "composer.host"),
     "composer.effort": openControl(composerRef, "composer.effort"),
+    "composer.preset": ({ event }) => {
+      if (!developmentPresetsEnabled()) return false;
+      if (!event.repeat) composerRef.current?.openControl("composer.preset");
+    },
     "composer.mode": openControl(composerRef, "composer.mode"),
     "composer.workspace": openControl(composerRef, "composer.workspace"),
     "composer.branch": ({ event }) => {

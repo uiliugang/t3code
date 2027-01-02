@@ -1,3 +1,5 @@
+import { BookmarkActions, BookmarkViewport, MobileBookmarkSource } from "./MessageBookmarks";
+import { getBookmarkJump } from "@t3tools/client-runtime/messageBookmarks";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkPastedSecretReferences,
@@ -114,6 +116,7 @@ import {
   assistantCitationLabel,
   parseAssistantCitationHref,
 } from "@t3tools/shared/assistantCitations";
+import type { CodeProvenanceCitationLocator } from "@t3tools/shared/codeProvenanceCitations";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
   hasThreadLinks,
@@ -131,6 +134,12 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { ComposerContextSheet } from "../../components/ComposerContextSheet";
+import {
+  codeProvenanceCitationEnvironmentAllowed,
+  codeProvenanceCitationFromMessage,
+  codeProvenanceCitationKeepsLocatorAtClick,
+} from "../../lib/codeProvenanceCitations";
+import { CodeProvenanceCitationSheet } from "./CodeProvenanceCitationSheet";
 import { writeComposerContextClipboard } from "../../lib/composerContextClipboard";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { codexArtifactTemplatePresentationLabel } from "@t3tools/shared/codexArtifactTemplatesCopy";
@@ -2377,20 +2386,28 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: {
     >
       {renderedText.trim().length > 0 ? (
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
-          <AssistantMarkdownContent
-            markdown={blankCodexQuestionFences(renderedText)}
-            environmentId={props.environmentId}
-            citationSource={{ threadId: props.threadId, messageId: message.id }}
-            onCiteAssistantText={props.onCiteAssistantText}
-            markdownStyles={props.markdownStyles}
-            linkHandlers={props.markdownLinkHandlers}
-            reply={message.projectedItem}
-            onUseArtifactTemplate={props.onUseArtifactTemplate}
-            renderImage={props.renderMarkdownImage}
-            skills={props.skills}
-            citeFormulas={!message.streaming}
-            streaming={message.streaming}
-          />
+          <MobileBookmarkSource
+            messageId={message.id}
+            threadId={props.threadId}
+            text={renderedText}
+          >
+            {(markdown) => (
+              <AssistantMarkdownContent
+                markdown={blankCodexQuestionFences(markdown)}
+                environmentId={props.environmentId}
+                citationSource={{ threadId: props.threadId, messageId: message.id }}
+                onCiteAssistantText={props.onCiteAssistantText}
+                markdownStyles={props.markdownStyles}
+                linkHandlers={props.markdownLinkHandlers}
+                reply={message.projectedItem}
+                onUseArtifactTemplate={props.onUseArtifactTemplate}
+                renderImage={props.renderMarkdownImage}
+                skills={props.skills}
+                citeFormulas={!message.streaming}
+                streaming={message.streaming}
+              />
+            )}
+          </MobileBookmarkSource>
         </MarkdownImageAvailableWidthContext>
       ) : null}
       <MessageAttachmentList
@@ -2401,6 +2418,9 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: {
       />
       {props.showAssistantMeta ? (
         <View className="mt-1 flex-row flex-wrap items-center gap-1">
+          {!message.streaming ? (
+            <BookmarkActions messageId={message.id} threadId={props.threadId} />
+          ) : null}
           <CopyTextButton
             accessibilityLabel={t("Copy message")}
             text={renderedText}
@@ -3131,27 +3151,35 @@ function renderFeedEntry(
                     <MarkdownImageAvailableWidthContext
                       value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
                     >
-                      <CollapsibleUserMessageBody
-                        collapsible={foldRowId === null}
-                        expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
-                        onToggle={() =>
-                          props.onToggleUserMessage(`message:${message.id}`, entry.id)
-                        }
-                        bubbleColor={userBubbleColor}
+                      <MobileBookmarkSource
+                        messageId={message.id}
+                        threadId={props.threadId}
+                        text={presentation.text}
                       >
-                        <UserMessageContent
-                          text={presentation.text}
-                          environmentId={props.environmentId}
-                          context={message.context}
-                          markdownStyles={styles}
-                          reviewCommentColors={props.reviewCommentColors}
-                          skills={props.skills}
-                          linkHandlers={props.markdownLinkHandlers}
-                          renderImage={props.renderMarkdownImage}
-                          onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
-                          reply={message.projectedItem}
-                        />
-                      </CollapsibleUserMessageBody>
+                        {(markdown, expanded) => (
+                          <CollapsibleUserMessageBody
+                            collapsible={!expanded && foldRowId === null}
+                            expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
+                            onToggle={() =>
+                              props.onToggleUserMessage(`message:${message.id}`, entry.id)
+                            }
+                            bubbleColor={userBubbleColor}
+                          >
+                            <UserMessageContent
+                              text={markdown}
+                              environmentId={props.environmentId}
+                              context={message.context}
+                              markdownStyles={styles}
+                              reviewCommentColors={props.reviewCommentColors}
+                              skills={props.skills}
+                              linkHandlers={props.markdownLinkHandlers}
+                              renderImage={props.renderMarkdownImage}
+                              onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
+                              reply={message.projectedItem}
+                            />
+                          </CollapsibleUserMessageBody>
+                        )}
+                      </MobileBookmarkSource>
                     </MarkdownImageAvailableWidthContext>
                   ) : null}
                 </View>
@@ -3216,21 +3244,24 @@ function renderFeedEntry(
                 </Pressable>
               ) : null}
               {presentation.text.trim().length > 0 ? (
-                <UserMessageCopyButton
-                  text={presentation.text}
-                  onBeforeCopy={props.onCancelPendingWorkRowCopy}
-                  onCopy={
-                    message.context && presentation.attribution !== "guest"
-                      ? () =>
-                          writeComposerContextClipboard(message.text, {
-                            version: 1,
-                            source: { environmentId: props.environmentId, messageId: message.id },
-                            records: message.context!.records,
-                          })
-                      : undefined
-                  }
-                  tintColor={iconSubtleColor}
-                />
+                <>
+                  <BookmarkActions messageId={message.id} threadId={props.threadId} />
+                  <UserMessageCopyButton
+                    text={presentation.text}
+                    onBeforeCopy={props.onCancelPendingWorkRowCopy}
+                    onCopy={
+                      message.context && presentation.attribution !== "guest"
+                        ? () =>
+                            writeComposerContextClipboard(message.text, {
+                              version: 1,
+                              source: { environmentId: props.environmentId, messageId: message.id },
+                              records: message.context!.records,
+                            })
+                        : undefined
+                    }
+                    tintColor={iconSubtleColor}
+                  />
+                </>
               ) : null}
             </View>
           ) : null}
@@ -3356,6 +3387,9 @@ function UserMessageContent(props: UserMessageContentProps) {
   const locale = useFormattingLocale();
   const [selected, setSelected] = useState<{ contextId: string; label: string } | null>(null);
   const [selectedCitation, setSelectedCitation] = useState<AssistantCitation | null>(null);
+  const [selectedProvenance, setSelectedProvenance] = useState<{
+    readonly locator: CodeProvenanceCitationLocator | null;
+  } | null>(null);
   const navigation = useNavigation();
   const openThreadLink = useOpenThreadLink(props.environmentId);
   const { selectedThread } = useThreadSelection();
@@ -3367,6 +3401,13 @@ function UserMessageContent(props: UserMessageContentProps) {
       linkedThreadEnvironmentIds(props.text, props.environmentId),
     ),
   );
+  const linkedProvenanceEnvironments = useLinkedEnvironments(
+    props.text.includes("t3-provenance://") ? props.environmentId : null,
+  );
+  const provenanceLinkedEnvironments =
+    linkedProvenanceEnvironments instanceof Map
+      ? linkedProvenanceEnvironments
+      : new Map<EnvironmentId, string>();
   const threadIcons = useThreadChipIcons(props.environmentId, liveText, props.context?.records);
   const checkpoints = useFileLinkCheckpoints(props.text, props.linkHandlers, props.reply);
   const displayLabel = (label: string, contextId: string) => {
@@ -3386,8 +3427,34 @@ function UserMessageContent(props: UserMessageContentProps) {
     }),
   );
   const onLinkPress = (href: string) => {
+    const provenance = codeProvenanceCitationFromMessage(props.context?.records, href);
+    if (provenance) {
+      setSelected(null);
+      setSelectedCitation(null);
+      const candidate = provenance.locator;
+      let locator: CodeProvenanceCitationLocator | null = null;
+      if (
+        candidate !== null &&
+        codeProvenanceCitationEnvironmentAllowed(
+          candidate,
+          props.environmentId,
+          provenanceLinkedEnvironments,
+        )
+      ) {
+        const session = appAtomRegistry.get(
+          environmentSession.sessionStateAtom(candidate.environmentId),
+        );
+        // Re-check the current identity and scopes at click time; a revalidating or temporarily
+        // unreachable session keeps the locator so the sheet verifies again after it reconnects,
+        // while a settled success with revoked scopes still denies it.
+        if (codeProvenanceCitationKeepsLocatorAtClick(candidate, session)) locator = candidate;
+      }
+      setSelectedProvenance({ locator });
+      return;
+    }
     const citation = parseAssistantCitationHref(href);
     if (citation) {
+      setSelectedProvenance(null);
       setSelectedCitation(citation);
       return;
     }
@@ -3422,6 +3489,7 @@ function UserMessageContent(props: UserMessageContentProps) {
       });
       return;
     }
+    setSelectedProvenance(null);
     setSelected({
       contextId: reference.contextId,
       label: record ? displayLabel(record.label, record.contextId) : gt`Context unavailable`,
@@ -3534,6 +3602,13 @@ function UserMessageContent(props: UserMessageContentProps) {
             setSelected(null);
             setSelectedCitation(null);
           }}
+        />
+      ) : null}
+      {selectedProvenance ? (
+        <CodeProvenanceCitationSheet
+          locator={selectedProvenance.locator}
+          onClose={() => setSelectedProvenance(null)}
+          onOpenThread={openThreadLink}
         />
       ) : null}
     </>
@@ -4907,7 +4982,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const jumpIndex = jumpReady
     ? presentedFeed.findIndex((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
     : null;
+  const dismissedBookmark = useRef<string | null>(null);
   const landJump = useEffectEvent((index: number) => {
+    const bookmark = getBookmarkJump();
+    if (bookmark && bookmark.messageId !== jumpToMessageId)
+      dismissedBookmark.current = bookmark.key;
     const list = listRef.current;
     if (!list) return;
     let cancelled = false;
@@ -4945,6 +5024,23 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   }, [jumpToMessageId, jumpIndex]);
 
   const viewportRef = useRef<ViewInstance>(null);
+  const revealBookmark = useStableCallback((view: ViewInstance) => {
+    const list = listRef.current;
+    const viewport = viewportRef.current;
+    const bookmark = getBookmarkJump();
+    if (
+      !list ||
+      !viewport ||
+      !view.isConnected ||
+      !bookmark ||
+      dismissedBookmark.current === bookmark.key
+    )
+      return;
+    const y = view.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    const delta = y - anchorTopInset - CHAT_LIST_ANCHOR_OFFSET;
+    if (Math.abs(delta) > 1)
+      void list.scrollToOffset({ offset: list.getState().scroll + delta, animated: false });
+  });
 
   const handleViewportLayout = (event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -5760,6 +5856,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onItemSizeChanged={handleItemSizeChanged}
             onScroll={handleScroll}
             onScrollBeginDrag={(event) => {
+              dismissedBookmark.current = getBookmarkJump()?.key ?? null;
               isDraggingRef.current = true;
               keyboardDismissDragOriginRef.current =
                 Platform.OS === "ios" && KeyboardController.isVisible()
@@ -5918,7 +6015,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             }
       }
     >
-      {feedContent}
+      <BookmarkViewport value={jumpToMessageId ? null : revealBookmark}>
+        {feedContent}
+      </BookmarkViewport>
     </RunningOutputSpeedContext>
   );
 });

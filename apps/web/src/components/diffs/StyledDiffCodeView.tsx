@@ -230,6 +230,9 @@ type StyledDiffCodeViewProps<LAnnotation> = (
 ) & {
   readonly options?: StyledDiffCodeViewOptions<LAnnotation>;
   readonly viewerRef?: Ref<CodeViewHandle<LAnnotation, undefined>>;
+  readonly onTextRange?:
+    | ((range: ReturnType<DiffTextSelection<LAnnotation>["selectedLines"]>) => void)
+    | undefined;
   readonly unsafeCSSExtra?: string;
 };
 
@@ -238,6 +241,7 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
   viewerRef,
   className,
   unsafeCSSExtra,
+  onTextRange,
   ...props
 }: StyledDiffCodeViewProps<LAnnotation>) {
   const gt = useGT();
@@ -260,7 +264,15 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
         if (!isScopedSelectAllEvent(event) || isEditableOrSearchTarget(event.nativeEvent)) return;
         if (selection.selectAll(event.currentTarget)) event.preventDefault();
       }}
-      onPointerDown={(event) => selection.press(event.currentTarget, event.nativeEvent)}
+      onPointerDown={(event) => {
+        onTextRange?.(null);
+        selection.press(event.currentTarget, event.nativeEvent);
+      }}
+      onPointerUp={
+        onTextRange
+          ? (event) => onTextRange(selection.selectedLines(event.currentTarget))
+          : undefined
+      }
     >
       <DiffWorkerPoolProvider>
         <CodeView<LAnnotation>

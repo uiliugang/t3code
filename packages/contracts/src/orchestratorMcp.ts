@@ -1,3 +1,4 @@
+import { LinkedTaskUsage } from "./taskBudget.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -788,6 +789,15 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
+  linkedTaskUsage: Schema.optionalKey(LinkedTaskUsage),
+  budgetRequest: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String.check(Schema.isUUID()),
+      action: Schema.Literals(["turn", "agents", "retries", "both"]),
+      reserve: Schema.Boolean,
+      releaseGrantId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
+    }),
+  ),
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),

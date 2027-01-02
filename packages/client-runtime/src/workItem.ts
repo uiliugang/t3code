@@ -3,11 +3,14 @@ import {
   DEFAULT_VERIFICATION_BUDGET,
   DEFAULT_VERIFICATION_PROTECTED_PATHS,
   VerificationSpec,
+  type EnvironmentId,
+  type VerificationThreadOrigin,
   type VerificationInspectProjectResult,
   type VerificationRepoTarget,
   type VerificationRun,
   type VerificationRunStatus,
   type VerificationReasonCode,
+  type VerificationAttempt,
   type VerificationCheckResult,
   type VerificationBudget,
   type VerificationSuggestedDraft,
@@ -206,12 +209,14 @@ export function deliveryStages(
 
 export function canManageMeituanRelease(
   provider: IssueProvider,
-  summary?: Pick<DeliverySummary, "progress" | "releaseSkipped">,
+  summary?: Pick<DeliverySummary, "progress" | "releaseSkipped"> &
+    Partial<Pick<DeliverySummary, "synced">>,
 ): boolean {
   return (
     provider === "meituan" &&
     summary !== undefined &&
     summary.releaseSkipped !== true &&
+    summary.synced !== true &&
     (summary.progress === "awaiting_plan" ||
       summary.progress === "awaiting_release" ||
       summary.progress === "partially_released")
@@ -391,7 +396,8 @@ export function mergeRequirementEntries(
             ? issue.stateInfo.category === "closed"
             : issue.stateCategory === "done";
           if (!matchesIssueStateFilter(isClosed, options.issueState)) continue;
-          const summary = tracked.get(issue.url)?.deliverySummary;
+          const item = tracked.get(issue.url);
+          const summary = item?.deliverySummary;
           entries.set(issue.url, {
             key: issue.url,
             kind: "issue",
@@ -401,7 +407,10 @@ export function mergeRequirementEntries(
             state: issue.state,
             createdAt: issue.createdAt,
             updatedAt: issue.updatedAt,
-            group: requirementGroup(issue.stateCategory, summary),
+            group:
+              item && workItemNeedsDeliveryAcceptance(item)
+                ? "active"
+                : requirementGroup(issue.stateCategory, summary),
             summary,
             issue,
             provider: group.source.provider,
@@ -413,7 +422,10 @@ export function mergeRequirementEntries(
   }
   const query = options.query?.trim().toLowerCase() ?? "";
   for (const item of items) {
-    const group = requirementGroup(item.status, item.deliverySummary);
+    const group =
+      item.deliverySummary && workItemNeedsDeliveryAcceptance(item)
+        ? "active"
+        : requirementGroup(item.status, item.deliverySummary);
     if (
       (item.issue && entries.has(item.issue.url)) ||
       (options.source &&
@@ -600,8 +612,33 @@ export function prepareWorkItemCommandRetry(
   return { key, input: { ...input, commandId } };
 }
 
+export function prepareVerificationCommandRetry(
+  retryCommands: Map<string, CommandId>,
+  key: string,
+  proposedId: CommandId,
+) {
+  const commandId = retryCommands.get(key) ?? proposedId;
+  retryCommands.set(key, commandId);
+  return { key, commandId };
+}
+
 export function supportsVerifiedRuns(capabilities?: { readonly verifiedRuns?: boolean }) {
   return capabilities?.verifiedRuns === true;
+}
+
+export function verificationTaskLink(
+  thread:
+    | {
+        readonly environmentId: EnvironmentId;
+        readonly verificationRun?: VerificationThreadOrigin | undefined;
+      }
+    | null
+    | undefined,
+  capabilities: { readonly verifiedRuns?: boolean } | undefined,
+) {
+  return thread?.verificationRun && supportsVerifiedRuns(capabilities)
+    ? { detailEnvironmentId: thread.environmentId, workItemId: thread.verificationRun.workItemId }
+    : null;
 }
 
 export function matchingApprovedVerificationSpecs(inspection: VerificationInspectProjectResult) {
@@ -620,12 +657,13 @@ export function matchingApprovedVerificationSpecs(inspection: VerificationInspec
     .sort((a, b) => Date.parse(b.approvedAt) - Date.parse(a.approvedAt));
 }
 
-const verificationStatus = {
+export const verificationStatus = {
   queued: msg("Queued"),
   preparing: msg("Preparing worktree"),
   agent_running: msg("Agent running"),
   checkpoint_wait: msg("Waiting for checkpoint"),
   checking: msg("Verifying"),
+  reviewing: msg("Blind review in progress"),
   finalizing: msg("Finalizing"),
   paused: msg("Paused"),
   stopping: msg("Stopping"),
@@ -636,6 +674,8 @@ const verificationStatus = {
 
 export const verificationReason = {
   check_failed: msg("Check failed"),
+  review_rejected: msg("Blind review rejected the changes"),
+  review_unavailable: msg("Blind review unavailable"),
   check_timed_out: msg("Check timed out"),
   output_guard_failed: msg("Output guard failed"),
   no_changes: msg("No changes"),
@@ -652,6 +692,20 @@ export const verificationReason = {
   budget_exhausted: msg("Run budget exhausted"),
   cancelled: msg("Stopped"),
 } satisfies Record<VerificationReasonCode, string>;
+
+export function verificationLogTarget(
+  environmentId: EnvironmentId,
+  attempt: Pick<VerificationAttempt, "id" | "startedAt">,
+  check: Pick<VerificationCheckResult, "checkId" | "logId">,
+) {
+  // Resume reuses the attempt id. Older hosts reset startedAt but have no per-file id.
+  const input = {
+    attemptId: attempt.id,
+    checkId: check.checkId,
+    logId: check.logId ?? attempt.startedAt,
+  };
+  return { environmentId, input, key: JSON.stringify([environmentId, input]) };
+}
 
 export function verificationCheckStatus(check: VerificationCheckResult) {
   if (check.skipped) return msg("Skipped");
@@ -702,7 +756,11 @@ export function workItemBlockedByVerification(item: {
   );
 }
 
-export function verificationReview(item: WorkItem) {
+export function workItemNeedsDeliveryAcceptance(item: WorkItem | WorkItemSummary) {
+  return item.deliveryAcceptanceRequired === true || workItemBlockedByVerification(item);
+}
+
+export function verificationReview(item: WorkItem, selectedTrackId?: string) {
   const summary = item.verification;
   const evidence = item.submission?.verificationEvidence;
   const active = verificationActive(summary?.status);
@@ -712,13 +770,10 @@ export function verificationReview(item: WorkItem) {
   const current = summary?.specRevision === item.specRevision;
   return {
     active,
-    canStart:
-      available &&
-      !item.delivery &&
-      item.status !== "done" &&
-      !(item.status === "in_review" && evidence),
+    canStart: available && item.status !== "done" && !(item.status === "in_review" && evidence),
     canAccept:
       review &&
+      (!evidence?.requiresTrackSelection || !!selectedTrackId) &&
       (!evidence ||
         (current &&
           summary.status === "passed" &&
@@ -728,7 +783,6 @@ export function verificationReview(item: WorkItem) {
     reverifyParent:
       review &&
       current &&
-      !item.delivery &&
       evidence &&
       summary.staleReason !== "spec_changed" &&
       (summary.staleReason === "workspace_changed" ||
@@ -738,6 +792,26 @@ export function verificationReview(item: WorkItem) {
   };
 }
 
+export function verificationTrackDetails(
+  run: VerificationRun | undefined,
+  attempts: ReadonlyArray<VerificationAttempt> | undefined,
+) {
+  return run?.tracks?.map((track) => {
+    const attempt = attempts?.find((a) => a.id === track.latestAttemptId);
+    return {
+      track,
+      attempt,
+      seconds: track.endedAt
+        ? Math.max(0, Math.round((Date.parse(track.endedAt) - Date.parse(track.startedAt)) / 1000))
+        : null,
+      selectable:
+        run.parallelStrategy === "all_complete" &&
+        run.status === "passed" &&
+        track.status === "passed" &&
+        !!attempt?.passed,
+    };
+  });
+}
 export function verificationProgress(
   summary: WorkItemVerificationSummary,
   run: VerificationRun | undefined,
@@ -748,7 +822,8 @@ export function verificationProgress(
     current.status === "paused"
       ? Math.max(current.attemptCount, current.latestReasonCode ? 1 : current.attemptCount)
       : current.attemptCount +
-          (verificationActive(current.status) &&
+          (!run?.parallelStrategy &&
+          verificationActive(current.status) &&
           current.status !== "queued" &&
           current.status !== "stopping"
             ? 1
@@ -772,8 +847,10 @@ export function verificationActions(run: VerificationRun): VerificationRunAction
   if (!verificationActive(run.status) || run.status === "stopping") return [];
   const target = { runId: run.id, expectedVersion: run.version };
   const actions: VerificationRunActionInput[] = [];
-  if (run.status !== "paused") actions.push({ ...target, action: "pause" });
-  else if (!run.staleReason) actions.push({ ...target, action: "resume" });
+  if (run.status === "paused") {
+    if (!run.staleReason) actions.push({ ...target, action: "resume" });
+  } else if (!run.parallelStrategy || run.status === "agent_running")
+    actions.push({ ...target, action: "pause" });
   actions.push({ ...target, action: "stop" });
   return actions;
 }
@@ -808,7 +885,12 @@ export function newVerificationCheck(
 }
 export function verificationDefaults(name: string) {
   return {
+    optimization: undefined as VerificationSpec["optimization"],
     checks: [newVerificationCheck([], name)],
+    services: [] as ReadonlyArray<
+      NonNullable<VerificationSpec["services"]>[number] & { rowKey: string }
+    >,
+    repositoryPatterns: new Map<string, string>(),
     protectedPaths: DEFAULT_VERIFICATION_PROTECTED_PATHS.join("\n"),
     protectBaselineTests: true,
     requireChanges: true,
@@ -819,20 +901,35 @@ export function verificationDefaults(name: string) {
 export function verificationDraftFromSpec(
   spec: VerificationSpec | VerificationSuggestedDraft,
 ): VerificationDraft {
+  const approved = "repositories" in spec ? spec : undefined;
+  const multiRepo = approved && approved.repositories.length > 1 ? approved : undefined;
   return {
+    optimization: approved?.optimization,
     checks: spec.checks.map((check) => ({
       id: check.id,
       name: check.name,
       command: check.command,
-      ...(check.repoKey === null ? { repoKey: null } : {}),
+      repoKey: check.repoKey,
       cwd: check.cwd ?? "",
       timeoutSeconds: check.timeoutSeconds,
       mustContain: (check.outputGuards?.mustContain ?? []).join("\n"),
       mustNotContain: (check.outputGuards?.mustNotContain ?? []).join("\n"),
     })),
-    protectedPaths: spec.protectedPaths
-      .map((entry) => (typeof entry === "string" ? entry : entry.pattern))
-      .join("\n"),
+    services: (approved?.services ?? []).map((service) => ({ ...service, rowKey: service.id })),
+    protectedPaths: multiRepo
+      ? ""
+      : spec.protectedPaths
+          .map((entry) => (typeof entry === "string" ? entry : entry.pattern))
+          .join("\n"),
+    repositoryPatterns: new Map(
+      multiRepo?.repositories.map(({ repoKey }) => [
+        repoKey,
+        multiRepo.protectedPaths
+          .filter((rule) => rule.repoKey === repoKey)
+          .map((rule) => rule.pattern)
+          .join("\n"),
+      ]),
+    ),
     protectBaselineTests: spec.protectBaselineTests,
     requireChanges: spec.requireChanges,
     budget: { ...spec.budget },
@@ -843,10 +940,14 @@ const literalLines = (text: string) => text.split(/\r?\n/).filter(Boolean);
 const validSpec = Schema.is(VerificationSpec);
 
 export function buildVerificationSpec(
-  repository: VerificationRepoTarget,
+  repository: VerificationRepoTarget | ReadonlyArray<VerificationRepoTarget>,
   draft: VerificationDraft,
 ): VerificationSpec | null {
-  const { repoKey } = repository;
+  const repositories = "repoKey" in repository ? [repository] : repository;
+  const keys = new Set(repositories.map((repo) => repo.repoKey));
+  if (keys.size !== repositories.length || !repositories.some((repo) => !repo.readOnly))
+    return null;
+  const repoKey = repositories[0]!.repoKey;
   const checks = draft.checks.map(
     ({
       id,
@@ -861,7 +962,7 @@ export function buildVerificationSpec(
       id,
       name: name.trim(),
       command,
-      repoKey: checkRepoKey === null ? null : repoKey,
+      repoKey: checkRepoKey === undefined ? repoKey : checkRepoKey,
       timeoutSeconds,
       ...(cwd ? { cwd } : {}),
       outputGuards: {
@@ -870,9 +971,17 @@ export function buildVerificationSpec(
       },
     }),
   );
+  const services = draft.services.map(({ rowKey: _rowKey, ...service }) => service);
   if (
+    (draft.optimization &&
+      !checks.some((check) => check.id === draft.optimization?.metricCheckId)) ||
+    checks.some((check) => check.repoKey !== null && !keys.has(check.repoKey)) ||
+    (services.length > 0 && !checks.some((check) => check.repoKey === null)) ||
+    services.some((service) => !keys.has(service.repoKey) || service.id.toUpperCase() === "BASE") ||
+    new Set(services.map((service) => service.id.toUpperCase())).size !== services.length ||
+    new Set(services.map((service) => service.readiness.portOffset)).size !== services.length ||
     new Set(checks.map((check) => check.id)).size !== checks.length ||
-    checks.some(
+    [...checks, ...services].some(
       ({ id, cwd }) =>
         !/^[-\w.]+$/.test(id) ||
         (cwd && (/^(?:\/|[a-z]:)|[\\\0]/i.test(cwd) || cwd.split("/").includes(".."))),
@@ -882,12 +991,58 @@ export function buildVerificationSpec(
   const spec = {
     digestVersion: 1,
     baselineTestPresetVersion: DEFAULT_BASELINE_TEST_PRESET_VERSION,
-    repositories: [repository],
+    repositories,
     checks,
-    protectedPaths: literalLines(draft.protectedPaths).map((pattern) => ({ repoKey, pattern })),
+    ...(services.length ? { services } : {}),
+    protectedPaths: repositories.flatMap(({ repoKey, readOnly }) =>
+      [
+        ...(readOnly ? [] : literalLines(draft.protectedPaths)),
+        ...literalLines(draft.repositoryPatterns.get(repoKey) ?? ""),
+      ].map((pattern) => ({ repoKey, pattern })),
+    ),
     protectBaselineTests: draft.protectBaselineTests,
     requireChanges: draft.requireChanges,
     budget: draft.budget,
+    ...(draft.optimization ? { optimization: draft.optimization } : {}),
   };
   return validSpec(spec) ? spec : null;
+}
+
+export function verificationRepositoryGroups(
+  attempt: VerificationAttempt,
+  spec: VerificationSpec | undefined,
+) {
+  type Group = {
+    repoKey: string | null;
+    snapshot: NonNullable<VerificationAttempt["manifest"]>["repoSnapshots"][number] | undefined;
+    changedPaths: string[];
+    violatedPaths: string[];
+    checks: VerificationCheckResult[];
+  };
+  const groups = new Map<string | null, Group>();
+  const groupFor = (repoKey: string | null) => {
+    const current = groups.get(repoKey);
+    if (current) return current;
+    const group: Group = {
+      repoKey,
+      snapshot: undefined,
+      changedPaths: [],
+      violatedPaths: [],
+      checks: [],
+    };
+    groups.set(repoKey, group);
+    return group;
+  };
+  for (const snapshot of attempt.manifest?.repoSnapshots ?? [])
+    groupFor(snapshot.repoKey).snapshot = snapshot;
+  for (const entry of attempt.changedPaths) groupFor(entry.repoKey).changedPaths.push(entry.path);
+  for (const entry of attempt.violatedPaths) groupFor(entry.repoKey).violatedPaths.push(entry.path);
+  for (const check of attempt.checks) {
+    const key =
+      check.repoKey === undefined
+        ? (spec?.checks.find((c) => c.id === check.checkId)?.repoKey ?? null)
+        : check.repoKey;
+    groupFor(key).checks.push(check);
+  }
+  return [...groups.values()];
 }

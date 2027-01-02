@@ -24,9 +24,13 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
-export function requestThreadMessageJump(threadKey: string, messageId: MessageId): void {
-  pending = { threadKey, messageId, at: Date.now() };
+export function requestThreadMessageJump(threadKey: string, messageId: MessageId) {
+  const request = { threadKey, messageId, at: Date.now() };
+  pending = request;
   notify();
+  return () => {
+    if (pending === request) finishThreadMessageJump(threadKey);
+  };
 }
 
 /** The message this thread should open at, if a palette pick asked for one. */

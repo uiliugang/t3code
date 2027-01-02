@@ -535,7 +535,13 @@ function usesLiveThreadTitle(kind: BotRouterInboxItemKind): boolean {
 function isSupervisedTarget(
   shell: Pick<
     OrchestrationV2ThreadShell,
-    "id" | "deletedAt" | "archivedAt" | "lineage" | "workflowRun" | "verificationRun"
+    | "id"
+    | "deletedAt"
+    | "archivedAt"
+    | "lineage"
+    | "delegatedFrom"
+    | "workflowRun"
+    | "verificationRun"
   >,
   settings: Pick<
     ServerSettings,
@@ -546,7 +552,7 @@ function isSupervisedTarget(
   if (shell.id === settings.botThreadId) return false;
   if (isBotLaneThreadId(shell.id)) return false;
   if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
-  if (isManagedExecutionThread(shell)) return false;
+  if (isManagedExecutionThread(shell) || shell.delegatedFrom != null) return false;
   if (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true) {
     return false;
   }

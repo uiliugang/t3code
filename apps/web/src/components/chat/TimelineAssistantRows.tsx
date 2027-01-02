@@ -1,3 +1,4 @@
+import { BookmarkActions } from "./MessageBookmarks";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
@@ -314,6 +315,9 @@ function AssistantMessageMeta({
     >
       {projectedItem && projectedItem.item.status !== "completed" ? (
         <AssistantStatusBadge status={projectedItem.item.status} />
+      ) : null}
+      {ctx.threadRef && !message.streaming ? (
+        <BookmarkActions messageId={message.id} threadId={ctx.threadRef.threadId} />
       ) : null}
       <AssistantCopyButton
         message={message}

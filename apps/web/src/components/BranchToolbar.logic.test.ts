@@ -48,6 +48,14 @@ it.each([
   { branch: null, allowed: false, lookupPending: true, lookupHasData: false, preserve: false },
   { branch: "main", allowed: true, lookupPending: true, lookupHasData: true, preserve: true },
   {
+    branch: "release",
+    presetApplied: true,
+    allowed: false,
+    lookupPending: false,
+    lookupHasData: true,
+    preserve: true,
+  },
+  {
     branch: "feature/task",
     allowed: false,
     lookupPending: true,

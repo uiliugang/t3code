@@ -210,10 +210,12 @@ interface StartThreadBootstrap {
     readonly title: string;
   };
   readonly prepareWorktree?: {
+    readonly pinnedCommits?: ReadonlyArray<import("@t3tools/contracts").ComparisonBaseline>;
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
     readonly baseBranch?: string;
     readonly plainProjectBaseBranch?: string;
+    readonly baseRefByRootId?: Readonly<Record<string, string>>;
     readonly branch?: string;
     readonly startFromOrigin?: boolean;
     /** Tracked repositories to give a worktree; absent leaves the choice to the server. */
@@ -996,12 +998,18 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       prepareWorktree !== undefined
         ? {
             type: "worktree" as const,
+            ...(prepareWorktree.pinnedCommits
+              ? { pinnedCommits: prepareWorktree.pinnedCommits }
+              : {}),
             ...(prepareWorktree.baseBranch === undefined
               ? {}
               : { baseRef: prepareWorktree.baseBranch }),
             ...(prepareWorktree.plainProjectBaseBranch === undefined
               ? {}
               : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
+            ...(prepareWorktree.baseRefByRootId === undefined
+              ? {}
+              : { baseRefByRootId: prepareWorktree.baseRefByRootId }),
             ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
             ...(prepareWorktree.startFromOrigin === undefined
               ? {}

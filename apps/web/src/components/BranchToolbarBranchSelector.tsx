@@ -1007,6 +1007,7 @@ export function BranchToolbarBranchSelector({
       activeWorktreePath ||
       shouldPreserveWorktreeBaseBranch({
         branch: activeThreadBranch,
+        presetApplied: !!draftThread?.preset,
         allowed: activeWorktreeBaseAllowed,
         lookupPending: activeBranchRefQuery.isPending,
         lookupHasData: activeBranchRefQuery.data !== null,
@@ -1019,6 +1020,7 @@ export function BranchToolbarBranchSelector({
   }, [
     activeThreadBranch,
     activeWorktreeBaseAllowed,
+    draftThread?.preset,
     activeBranchRefQuery.isPending,
     activeBranchRefQuery.data,
     activeWorktreePath,

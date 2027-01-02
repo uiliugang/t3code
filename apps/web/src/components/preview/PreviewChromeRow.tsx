@@ -49,6 +49,7 @@ interface Props {
   pickActive?: boolean | undefined;
   pickDisabled?: boolean | undefined;
   pickDisabledReason?: string | undefined;
+  testActions?: ReactNode;
   trailingActions?: ReactNode;
   leadingActions?: ReactNode;
 }
@@ -79,6 +80,7 @@ export function PreviewChromeRow({
   pickActive,
   pickDisabled,
   pickDisabledReason,
+  testActions,
   trailingActions,
   leadingActions,
 }: Props) {
@@ -240,6 +242,7 @@ export function PreviewChromeRow({
             <MousePointerClick className={cn(pickActive && "text-primary")} />
           </SharedTooltipTrigger>
         ) : null}
+        {testActions}
         {onCapture ? (
           <SharedTooltipTrigger
             render={

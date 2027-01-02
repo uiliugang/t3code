@@ -436,6 +436,7 @@ function isCompletedRunTargetEligible(
     thread.id !== settings.botThreadId &&
     !isBotLaneThreadId(thread.id) &&
     !isManagedExecutionThread(thread) &&
+    thread.delegatedFrom == null &&
     thread.deletedAt === null &&
     thread.archivedAt === null &&
     !isSettledThreadShell(thread) &&
@@ -460,6 +461,7 @@ function isThreadEligibleForWake(
     shell !== null &&
     !isBotLaneThreadId(shell.id) &&
     !isManagedExecutionThread(shell) &&
+    shell.delegatedFrom == null &&
     shell.deletedAt === null &&
     shell.archivedAt === null &&
     !isSettledThreadShell(shell) &&
@@ -5739,6 +5741,7 @@ const make = Effect.gen(function* () {
       thread.deletedAt !== null ||
       thread.archivedAt !== null ||
       isManagedExecutionThread(thread) ||
+      thread.delegatedFrom != null ||
       isSettledThreadShell(thread) ||
       thread.lineage.relationshipToParent === "subagent" ||
       thread.lineage.sideChat === true

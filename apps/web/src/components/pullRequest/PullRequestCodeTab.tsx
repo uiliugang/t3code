@@ -1,6 +1,10 @@
 import type { PullRequestChatSubject } from "./pullRequestDetail.logic";
 import type { PullRequestFinding } from "./pullRequestDetail.logic";
 import type { PendingReviewComment } from "./pullRequestReviewStore";
+import { IncrementalReviewContext, ReviewProgressBar } from "./IncrementalReviewSession";
+import { IncrementalComparison, ReviewRangePicker } from "./IncrementalComparison";
+import { resolveReviewRange, type ReviewSelection } from "./incrementalComparison.logic";
+import { nextReviewScope, type ReviewScope } from "./incrementalReview.logic";
 import { useCodeTheme } from "~/hooks/useCodeTheme";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -435,6 +439,7 @@ function PullRequestCodeTab({
   reference,
   detail,
   selectedCommitOid,
+  shownHeadSha,
   onSelectedCommitChange,
   pendingFinding,
   fixFindingLabel: requestedFixFindingLabel,
@@ -454,6 +459,7 @@ function PullRequestCodeTab({
   reference: PullRequestRef;
   detail: PullRequestDetailView;
   selectedCommitOid: string | null;
+  shownHeadSha?: string | undefined;
   onSelectedCommitChange: (oid: string | null) => void;
   pendingFinding?: string | null;
   fixFindingLabel?: string;
@@ -529,6 +535,50 @@ function PullRequestCodeTab({
   // part of the pull request; read it as "All commits" instead of requesting its diff.
   const selectedCommit = detail.commits.find((entry) => entry.oid === selectedCommitOid);
   const commit = selectedCommit?.oid ?? null;
+  const incremental = use(IncrementalReviewContext);
+  const reviewScopeBase = incremental?.key ?? "";
+  const reviewIdentity = incremental?.progress
+    ? JSON.stringify([incremental.progress.accountId, incremental.progress.epoch])
+    : null;
+  const reviewScope: ReviewScope = { base: reviewScopeBase, identity: reviewIdentity };
+  const [comparison, setComparison] = useState<{
+    scope: ReviewScope;
+    range: ReviewSelection;
+  } | null>(null);
+  const [picking, setPicking] = useState<ReviewScope | null>(null);
+  const comparisonScope = comparison
+    ? nextReviewScope(
+        comparison.scope,
+        reviewScopeBase,
+        reviewIdentity,
+        commit !== null || revealUrl !== undefined,
+      )
+    : null;
+  if (comparison && comparisonScope !== comparison.scope) {
+    setComparison(comparisonScope === null ? null : { ...comparison, scope: comparisonScope });
+  }
+  const pickingScope = picking
+    ? nextReviewScope(
+        picking,
+        reviewScopeBase,
+        reviewIdentity,
+        commit !== null || revealUrl !== undefined,
+      )
+    : null;
+  if (picking && pickingScope !== picking) setPicking(pickingScope);
+  const selectedRange = incremental && comparison && comparisonScope ? comparison.range : null;
+  const range = resolveReviewRange(selectedRange, incremental?.progress ?? null);
+  const chooseRange = (next: ReviewSelection) => {
+    onSelectedCommitChange(null);
+    setComparison({ scope: reviewScope, range: next });
+    setPicking(null);
+  };
+  const showOriginal = (oid: string | null) => {
+    setComparison(null);
+    onSelectedCommitChange(oid);
+  };
+  const canCompare =
+    detail.capabilities.compareCommits && detail.commits.length > 0 && detail.headSha;
   const scopeKey = JSON.stringify([environmentId, referenceKey, commit]);
   // The panel keeps this mounted across pull requests, so an open composer would otherwise
   // survive the switch and attach its comment to whichever one is on screen when it is sent.
@@ -546,14 +596,16 @@ function PullRequestCodeTab({
   const loadedSlices = sliceState.key === scopeKey ? sliceState.slices : NO_SLICES;
   const cursor = sliceState.key === scopeKey ? sliceState.cursor : null;
   const diffQuery = useEnvironmentQuery(
-    pullRequestEnvironment.diff({
-      environmentId,
-      input: {
-        ...reference,
-        ...(cursor === null ? {} : { cursor }),
-        ...(commit === null ? {} : { commit }),
-      },
-    }),
+    range
+      ? null
+      : pullRequestEnvironment.diff({
+          environmentId,
+          input: {
+            ...reference,
+            ...(cursor === null ? {} : { cursor }),
+            ...(commit === null ? {} : { commit }),
+          },
+        }),
     messages,
   );
   const [appliedPage, setAppliedPage] = useState<{
@@ -1227,9 +1279,9 @@ function PullRequestCodeTab({
       key={`${reference.projectId}#${reference.number}:${thread.id}`}
       thread={thread}
       workspaceRoot={detail.workspaceRoot}
-      canReply={review.reply}
-      canResolve={review.resolve && canResolvePullRequestThread(detail, thread)}
-      canReact={detail.capabilities.reactions === true}
+      canReply={!range && review.reply}
+      canResolve={!range && review.resolve && canResolvePullRequestThread(detail, thread)}
+      canReact={!range && detail.capabilities.reactions === true}
       environmentId={environmentId}
       reference={reference}
       completionScope={completionScope}
@@ -1243,7 +1295,11 @@ function PullRequestCodeTab({
       onLoadMore={async (cursor): Promise<PullRequestThreadCommentsResult | null> => {
         const result = await loadThreadComments({
           environmentId,
-          input: { ...reference, threadId: thread.id, cursor },
+          input: {
+            ...((range ? incremental?.accountRef : reference) ?? reference),
+            threadId: thread.id,
+            cursor,
+          },
         });
         if (result._tag === "Failure") {
           toastManager.add({
@@ -1263,6 +1319,7 @@ function PullRequestCodeTab({
         )
       }
       canEditComment={(comment) =>
+        !range &&
         canEditPullRequestComment(detail, {
           author: comment.author,
           kind: "review-comment",
@@ -1373,7 +1430,13 @@ function PullRequestCodeTab({
   );
 
   const filtersActive = fileFilters.hideTestFiles || fileFilters.hideMarkdownFiles;
-  const scopeLabel = selectedCommit ? selectedCommit.messageHeadline : t("All commits");
+  const scopeLabel = range
+    ? range.mode === "since"
+      ? gt`Since last review`
+      : gt`Compare two versions`
+    : selectedCommit
+      ? selectedCommit.messageHeadline
+      : t("All commits");
   const reportedFileCount = selectedCommit ? selectedCommit.changedFiles : detail.changedFiles;
   const scopeFileCount = filtersActive ? 0 : (reportedFileCount ?? 0);
   const fileCount = Math.max(scopeFileCount, files.length);
@@ -1398,73 +1461,120 @@ function PullRequestCodeTab({
     setDraft(null);
     setSelectedLines(null);
   };
+  const scopeMenu =
+    orderedCommits.length > 0 || incremental ? (
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={<Button size="xs" variant="secondary" />}
+          className="min-w-0 max-w-64 shrink-[999]"
+          aria-label={t("Diff scope: {scope}", { scope: scopeLabel })}
+        >
+          <span
+            className={cn("truncate", selectedCommit && "hidden @xl:inline")}
+            dir={textDirection(scopeLabel)}
+          >
+            {scopeLabel}
+          </span>
+          {selectedCommit ? (
+            <span className="truncate font-mono @xl:hidden">{selectedCommit.oid.slice(0, 7)}</span>
+          ) : null}
+          <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="max-w-[min(28rem,calc(100vw-2rem))]">
+          {incremental && canCompare ? (
+            <>
+              <DropdownMenuItem
+                disabled={incremental.loading}
+                onClick={() =>
+                  chooseRange({
+                    mode: "since",
+                    to: canCompare,
+                  })
+                }
+              >
+                {gt`Since last review`}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setPicking(reviewScope)}>
+                {gt`Compare two versions`}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
+          <DropdownMenuRadioGroup
+            value={range?.mode ?? commit ?? "all"}
+            onValueChange={(value) => showOriginal(value === "all" ? null : value)}
+          >
+            <DropdownMenuRadioItem value="all" closeOnClick>
+              <span>{t("All commits")}</span>
+            </DropdownMenuRadioItem>
+            {orderedCommits.slice(0, visibleCommitCount).map((entry) => (
+              <DropdownMenuRadioItem key={entry.oid} value={entry.oid} closeOnClick>
+                <span className="flex items-center gap-2">
+                  <SharedTooltipTrigger
+                    render={
+                      <span className="min-w-0 truncate" dir={textDirection(entry.messageHeadline)}>
+                        {entry.messageHeadline}
+                      </span>
+                    }
+                    label={entry.messageHeadline}
+                  />
+                  <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
+                    {entry.oid.slice(0, 7)}
+                  </span>
+                </span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+          {orderedCommits.length > visibleCommitCount ? (
+            <DropdownMenuItem
+              closeOnClick={false}
+              onClick={() => setVisibleCommitCount((count) => count + COMMIT_PAGE_SIZE)}
+            >
+              <span className="text-muted-foreground">
+                {t("Show more ({count} left)", {
+                  count: orderedCommits.length - visibleCommitCount,
+                })}
+              </span>
+            </DropdownMenuItem>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    ) : null;
+  const reviewBar = incremental ? (
+    <>
+      {pickingScope && detail.headSha ? (
+        <ReviewRangePicker
+          commits={detail.commits}
+          head={detail.headSha}
+          baseline={incremental.progress?.sha ?? null}
+          onApply={chooseRange}
+          onCancel={() => setPicking(null)}
+        />
+      ) : null}
+      {!canCompare ? (
+        <div className="flex flex-wrap items-center gap-2 border-b px-4 py-1 text-xs text-muted-foreground">
+          {detail.capabilities.compareCommits
+            ? gt`No commit list or head is available for comparison.`
+            : gt`This host does not support comparing two PR versions.`}
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => showOriginal(null)}
+          >{gt`View full diff`}</Button>
+        </div>
+      ) : null}
+      {detail.capabilities.compareCommits && !incremental.denied ? (
+        <ReviewProgressBar
+          environmentId={environmentId}
+          sha={range?.to ?? commit ?? shownHeadSha ?? detail.headSha}
+        />
+      ) : null}
+    </>
+  ) : null;
   const toolbar = (
     <div className="@container flex h-10 min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background px-4 text-xs text-muted-foreground">
       <div className="flex min-w-0 flex-1 items-center gap-3 overflow-x-clip">
-        {orderedCommits.length > 0 ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={<Button size="xs" variant="secondary" />}
-              className="min-w-0 max-w-64 shrink-[999]"
-              aria-label={t("Diff scope: {scope}", { scope: scopeLabel })}
-            >
-              <span
-                className={cn("truncate", selectedCommit && "hidden @xl:inline")}
-                dir={textDirection(scopeLabel)}
-              >
-                {scopeLabel}
-              </span>
-              {selectedCommit ? (
-                <span className="truncate font-mono @xl:hidden">
-                  {selectedCommit.oid.slice(0, 7)}
-                </span>
-              ) : null}
-              <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="max-w-[min(28rem,calc(100vw-2rem))]">
-              <DropdownMenuRadioGroup
-                value={commit ?? "all"}
-                onValueChange={(value) => onSelectedCommitChange(value === "all" ? null : value)}
-              >
-                <DropdownMenuRadioItem value="all" closeOnClick>
-                  <span>{t("All commits")}</span>
-                </DropdownMenuRadioItem>
-                {orderedCommits.slice(0, visibleCommitCount).map((entry) => (
-                  <DropdownMenuRadioItem key={entry.oid} value={entry.oid} closeOnClick>
-                    <span className="flex items-center gap-2">
-                      <SharedTooltipTrigger
-                        render={
-                          <span
-                            className="min-w-0 truncate"
-                            dir={textDirection(entry.messageHeadline)}
-                          >
-                            {entry.messageHeadline}
-                          </span>
-                        }
-                        label={entry.messageHeadline}
-                      />
-                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
-                        {entry.oid.slice(0, 7)}
-                      </span>
-                    </span>
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-              {orderedCommits.length > visibleCommitCount ? (
-                <DropdownMenuItem
-                  closeOnClick={false}
-                  onClick={() => setVisibleCommitCount((count) => count + COMMIT_PAGE_SIZE)}
-                >
-                  <span className="text-muted-foreground">
-                    {t("Show more ({count} left)", {
-                      count: orderedCommits.length - visibleCommitCount,
-                    })}
-                  </span>
-                </DropdownMenuItem>
-              ) : null}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
+        {scopeMenu}
         <PullRequestMetaLine>
           <span className="shrink-0 tabular-nums">
             {t(fileCount === 1 ? "{count} file" : "{count} files", { count: fileCount })}
@@ -1793,6 +1903,7 @@ function PullRequestCodeTab({
   const withToolbar = (body: ReactNode) => (
     <div className="flex h-full min-h-0 flex-col">
       {toolbar}
+      {reviewBar}
       {/* Keyed so the diff replaces this node: a reused one keeps focus without its tabIndex. */}
       <div
         key="status"
@@ -1806,6 +1917,47 @@ function PullRequestCodeTab({
     </div>
   );
 
+  if (incremental?.denied) {
+    return (
+      <PullRequestMetaLine>{gt`Cannot verify access to this pull request. Refresh to try again.`}</PullRequestMetaLine>
+    );
+  }
+  if (range && incremental) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border/60 px-4 py-1.5">
+          {scopeMenu}
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => showOriginal(null)}
+          >{gt`View full diff`}</Button>
+        </div>
+        {reviewBar}
+        <IncrementalComparison
+          key={JSON.stringify([reviewScope, range, refreshToken])}
+          range={range}
+          environmentId={environmentId}
+          detail={detail}
+          scrollerRef={scrollerRef}
+          renderThread={renderThreadCard}
+          onUpdate={() =>
+            detail.headSha &&
+            chooseRange(
+              range.mode === "manual" && range.from
+                ? {
+                    mode: "manual",
+                    from: range.from,
+                    to: detail.headSha,
+                    headAtSelection: detail.headSha,
+                  }
+                : { mode: "since", to: detail.headSha },
+            )
+          }
+        />
+      </div>
+    );
+  }
   const term = sourceControlClients.get(detail.provider).changeRequest.singular;
   const diffLoading = (
     <DiffPanelLoadingState label={t("Loading {term} diff...", { term: t(term) })} />
@@ -1864,6 +2016,7 @@ function PullRequestCodeTab({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {toolbar}
+      {reviewBar}
       {orphanFiles.size > 0 ? (
         <div className="shrink-0 border-b border-border/60">
           <Collapsible open={orphansOpen} onOpenChange={setOrphansOpen}>

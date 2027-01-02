@@ -16,6 +16,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { Menu } from "../../components/ui/Menu";
+import { TaskBudgetNotice } from "../threads/TaskBudgetNotice";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
@@ -499,6 +500,9 @@ export function BotBriefHomeScreen() {
               </View>
             </View>
 
+            {visibleTargets.map(({ environmentId }) => (
+              <TaskBudgetNotice key={environmentId} environmentId={environmentId} />
+            ))}
             <View className="pb-2">
               <BotBriefSegmentedControl
                 activeTab={activeTab}

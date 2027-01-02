@@ -1221,6 +1221,31 @@ export function decodeMergeRequestChangesJson(
   });
 }
 
+const decodeComparison = decodeJsonResult(
+  Schema.Struct({
+    diffs: Schema.Array(Schema.Unknown),
+    compare_timeout: Schema.optional(Schema.Boolean),
+    overflow: Schema.optional(Schema.Boolean),
+  }),
+);
+
+export function decodeComparisonJson(raw: string, offset: number, limit: number) {
+  return Result.map(decodeComparison(raw), (comparison) => {
+    const patch = mergeRequestPatch(comparison.diffs.slice(offset, offset + limit));
+    return {
+      patch: patch.patch,
+      truncated:
+        patch.truncated || comparison.compare_timeout === true || comparison.overflow === true,
+      nextCursor: offset + limit < comparison.diffs.length ? String(offset + limit) : null,
+    };
+  });
+}
+
+export const decodeMergeBaseJson = decodeJsonResult(Schema.Struct({ id: Schema.NonEmptyString }));
+export const decodeReviewIdentityJson = decodeJsonResult(
+  Schema.Struct({ id: Schema.Int.check(Schema.isGreaterThan(0)), username: Schema.NonEmptyString }),
+);
+
 function mergeRequestPatch(entries: ReadonlyArray<unknown>): GitLabMergeRequestPatch {
   const sections: string[] = [];
   const withheldPaths: string[] = [];

@@ -1,3 +1,5 @@
+import { BookmarkHostView } from "./MessageBookmarks";
+import { RuntimeDebugStatus } from "./RuntimeDebugStatus";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -13,6 +15,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { Button as BrowserTestButton } from "../../components/ui/Button";
+import { browserTestReport } from "@t3tools/shared/browserTest";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { ParallelEditNotice } from "../review/ParallelEditsScreen";
@@ -210,6 +214,7 @@ import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
+import { TaskBudgetNotice } from "./TaskBudgetNotice";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { ProviderSubagentBar } from "./ProviderSubagentBar";
@@ -522,6 +527,42 @@ function ThreadDetailBody(
       environmentId: props.environmentId,
       threadId: props.selectedThread.id,
     });
+  };
+  const canReadTests = useAtomValue(previewEnvironment.tests.permissionAtom(props.environmentId));
+  const readTests = useAtomCommand(previewEnvironment.tests);
+  const showTests = async () => {
+    const result = await readTests({
+      environmentId: props.environmentId,
+      input: { projectId: props.selectedThread.projectId, action: { kind: "list" } },
+    });
+    if (result._tag === "Failure") return;
+    const runs = result.value.runs ?? [];
+    if (!runs.length) {
+      Dialog.alert(gt`No browser test runs yet`);
+      return;
+    }
+    Dialog.choose(
+      gt`Browser test results`,
+      runs.map((run) => ({
+        text: [run.test.name, run.source, run.status, run.build].join(" · "),
+        onPress: () => {
+          const report = browserTestReport(run, props.environmentId);
+          if (!props.canOperateThread || props.composerDraftKey === null)
+            return Dialog.alert(run.test.name, report);
+          const key = props.composerDraftKey;
+          Dialog.confirm({
+            title: run.test.name,
+            message: report,
+            confirmText: gt`Add to current draft`,
+            onConfirm: () => {
+              props.onChangeDraftMessage(
+                [getComposerDraftSnapshot(key).text, report].filter(Boolean).join("\n\n"),
+              );
+            },
+          });
+        },
+      })),
+    );
   };
   const serverBrowserEnabled =
     !props.draftMode && props.serverConfig?.environment.capabilities.serverBrowser === true;
@@ -1734,131 +1775,148 @@ function ThreadDetailBody(
             <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
               <ColumnWidth width={columnWidth}>
                 <McpServerIconsProvider environmentId={props.environmentId}>
-                  <ThreadFeed
-                    runRetry={props.canOperateThread ? (props.runRetry ?? null) : null}
-                    toolCallVisibility={toolCallVisibility}
-                    windowsHost={props.serverConfig?.environment.platform.os === "windows"}
-                    cutOffRun={cutOffRun(
-                      props.historyControls?.hasMoreHistory
-                        ? structure?.projection.visibleTurnItems[0]?.item
-                        : undefined,
-                      structure?.projection.runs ?? [],
-                    )}
+                  <BookmarkHostView
                     environmentId={props.environmentId}
                     threadId={props.selectedThread.id}
-                    detailRef={props.selectedThreadDetailRef}
-                    workspaceRoot={props.threadCwd}
-                    feed={props.selectedThreadFeed}
-                    childThreadInputs={childThreadInputs}
-                    onOpenAgents={
-                      hasSubagents
-                        ? () => {
-                            Keyboard.dismiss();
-                            if (props.onOpenAgentsInspector) {
-                              props.onOpenAgentsInspector();
-                              return;
-                            }
-                            navigation.navigate("ThreadAgents", {
-                              environmentId: props.environmentId,
-                              threadId: props.selectedThread.id,
-                            });
-                          }
-                        : undefined
-                    }
-                    pendingHandoff={props.pendingHandoff}
-                    mergeBackPending={mergeBackPending}
-                    statusLines={statusLines}
-                    footer={
-                      props.missingWorkspace !== null && props.missingWorkspace !== undefined ? (
-                        <MissingWorkspaceCard
-                          thread={props.selectedThread}
-                          workspace={props.missingWorkspace}
-                        />
-                      ) : null
-                    }
-                    // The Bot cards are a real trailing row, not a footer: an empty feed must still
-                    // have data so LegendList applies its inset-aware end padding.
-                    botFooter={props.botFeedFooter}
-                    hideEmptyPlaceholder={Boolean(props.botFeedFooter)}
-                    worktreeSetup={props.worktreeSetup}
-                    preparingWorktree={
-                      props.creationState?.kind === "preparing" &&
-                      props.creationState.preparingWorktree &&
-                      !props.worktreeSetup
-                    }
-                    queuedMessages={props.queuedMessages}
-                    dispatchingMessageId={props.dispatchingMessageId}
-                    // A native subagent has no composer to edit a pending message in;
-                    // Cancel on the edit banner would discard it.
-                    onEditPendingMessage={
-                      isProviderSubagent || pendingMessageEditBlocked
-                        ? null
-                        : handleEditPendingMessage
-                    }
-                    contentPresentation={props.contentPresentation}
-                    syncing={props.syncing}
-                    threadTitle={props.selectedThread.title}
-                    canForkThread={
-                      props.canOperateThread && props.selectedThread.lineage.sideChat !== true
-                    }
-                    forkSettings={{
-                      supportsWorktreeForkCarryChanges:
-                        props.serverConfig?.environment.capabilities.worktreeForkCarryChanges ===
-                        true,
-                      modelSelection: props.selectedThread.modelSelection,
-                      runtimeMode: props.selectedThread.runtimeMode,
-                      interactionMode: props.selectedThread.interactionMode,
-                      branch: props.selectedThread.branch,
+                    quote={async (citation, signal) => {
+                      const key = props.composerDraftKey;
+                      if (!key || !canCiteAssistantText || signal.aborted) return false;
+                      await composerEditorRef.current?.flushPendingInput();
+                      return (
+                        !signal.aborted &&
+                        !threadScope.current.signal.aborted &&
+                        insertComposerCitation(key, citation, true)
+                      );
                     }}
-                    forkDestinationMenu={props.forkDestinationMenu ?? null}
-                    latestRun={props.activityRun}
-                    activeWorkStartedAt={props.activeWorkStartedAt}
-                    runlessWorkActive={props.runlessWorkActive ?? false}
-                    runlessOutputTokensPerSecond={
-                      props.providerSubagentStatus?.runningOutputTokensPerSecond
-                    }
-                    runlessGenerationTokensPerSecond={
-                      props.providerSubagentStatus?.runningGenerationTokensPerSecond
-                    }
-                    runlessUpstreamQuietSince={props.providerSubagentStatus?.upstreamQuietSince}
-                    listRef={listRef}
-                    freeze={freeze}
-                    anchorMessageId={anchorMessageId}
-                    openAtLastUserMessage={openAtLastUserMessage}
-                    jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
-                    onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
-                    contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
-                    keyboardOffset={composerKeyboardOffset}
-                    sendingWithKeyboard={sendingWithKeyboard}
-                    fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
-                    contentBottomInset={
-                      questionInFlow
-                        ? 0
-                        : estimatedOverlayHeight +
-                          (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
-                    }
-                    contentMaxWidth={contentMaxWidth}
-                    historyControls={props.historyControls}
-                    contentSideInsets={deriveContentSideInsets(nativeMetrics)}
-                    layoutVariant={layoutVariant}
-                    usesAutomaticContentInsets={props.usesAutomaticContentInsets}
-                    onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
-                    onIsAtEndChange={setIsAtEnd}
-                    skills={selectedProviderSkills}
-                    canCiteInThread={canCiteInThread}
-                    onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
-                    onAttachPreviewFile={
-                      props.canOperateThread &&
-                      !isProviderSubagent &&
-                      !composerSlotHidden &&
-                      !props.isSavingQueuedEdit &&
-                      props.composerDraftKey !== null
-                        ? props.onAttachPreviewFile
-                        : undefined
-                    }
-                    onUseArtifactTemplate={handleUseArtifactTemplate}
-                    onQuote={canCiteAssistantText ? handleQuote : undefined}
-                  />
+                  >
+                    <ThreadFeed
+                      runRetry={props.canOperateThread ? (props.runRetry ?? null) : null}
+                      toolCallVisibility={toolCallVisibility}
+                      windowsHost={props.serverConfig?.environment.platform.os === "windows"}
+                      cutOffRun={cutOffRun(
+                        props.historyControls?.hasMoreHistory
+                          ? structure?.projection.visibleTurnItems[0]?.item
+                          : undefined,
+                        structure?.projection.runs ?? [],
+                      )}
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
+                      detailRef={props.selectedThreadDetailRef}
+                      workspaceRoot={props.threadCwd}
+                      feed={props.selectedThreadFeed}
+                      childThreadInputs={childThreadInputs}
+                      onOpenAgents={
+                        hasSubagents
+                          ? () => {
+                              Keyboard.dismiss();
+                              if (props.onOpenAgentsInspector) {
+                                props.onOpenAgentsInspector();
+                                return;
+                              }
+                              navigation.navigate("ThreadAgents", {
+                                environmentId: props.environmentId,
+                                threadId: props.selectedThread.id,
+                              });
+                            }
+                          : undefined
+                      }
+                      pendingHandoff={props.pendingHandoff}
+                      mergeBackPending={mergeBackPending}
+                      statusLines={statusLines}
+                      footer={
+                        props.missingWorkspace !== null && props.missingWorkspace !== undefined ? (
+                          <MissingWorkspaceCard
+                            thread={props.selectedThread}
+                            workspace={props.missingWorkspace}
+                          />
+                        ) : null
+                      }
+                      // The Bot cards are a real trailing row, not a footer: an empty feed must still
+                      // have data so LegendList applies its inset-aware end padding.
+                      botFooter={props.botFeedFooter}
+                      hideEmptyPlaceholder={Boolean(props.botFeedFooter)}
+                      worktreeSetup={props.worktreeSetup}
+                      preparingWorktree={
+                        props.creationState?.kind === "preparing" &&
+                        props.creationState.preparingWorktree &&
+                        !props.worktreeSetup
+                      }
+                      queuedMessages={props.queuedMessages}
+                      dispatchingMessageId={props.dispatchingMessageId}
+                      // A native subagent has no composer to edit a pending message in;
+                      // Cancel on the edit banner would discard it.
+                      onEditPendingMessage={
+                        isProviderSubagent || pendingMessageEditBlocked
+                          ? null
+                          : handleEditPendingMessage
+                      }
+                      contentPresentation={props.contentPresentation}
+                      syncing={props.syncing}
+                      threadTitle={props.selectedThread.title}
+                      canForkThread={
+                        props.canOperateThread && props.selectedThread.lineage.sideChat !== true
+                      }
+                      forkSettings={{
+                        supportsWorktreeForkCarryChanges:
+                          props.serverConfig?.environment.capabilities.worktreeForkCarryChanges ===
+                          true,
+                        modelSelection: props.selectedThread.modelSelection,
+                        runtimeMode: props.selectedThread.runtimeMode,
+                        interactionMode: props.selectedThread.interactionMode,
+                        branch: props.selectedThread.branch,
+                      }}
+                      forkDestinationMenu={props.forkDestinationMenu ?? null}
+                      latestRun={props.activityRun}
+                      activeWorkStartedAt={props.activeWorkStartedAt}
+                      runlessWorkActive={props.runlessWorkActive ?? false}
+                      runlessOutputTokensPerSecond={
+                        props.providerSubagentStatus?.runningOutputTokensPerSecond
+                      }
+                      runlessGenerationTokensPerSecond={
+                        props.providerSubagentStatus?.runningGenerationTokensPerSecond
+                      }
+                      runlessUpstreamQuietSince={props.providerSubagentStatus?.upstreamQuietSince}
+                      listRef={listRef}
+                      freeze={freeze}
+                      anchorMessageId={anchorMessageId}
+                      openAtLastUserMessage={openAtLastUserMessage}
+                      jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
+                      onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
+                      contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
+                      keyboardOffset={composerKeyboardOffset}
+                      sendingWithKeyboard={sendingWithKeyboard}
+                      fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
+                      contentBottomInset={
+                        questionInFlow
+                          ? 0
+                          : estimatedOverlayHeight +
+                            (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
+                      }
+                      contentMaxWidth={contentMaxWidth}
+                      historyControls={props.historyControls}
+                      contentSideInsets={deriveContentSideInsets(nativeMetrics)}
+                      layoutVariant={layoutVariant}
+                      usesAutomaticContentInsets={props.usesAutomaticContentInsets}
+                      onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
+                      onIsAtEndChange={setIsAtEnd}
+                      skills={selectedProviderSkills}
+                      canCiteInThread={canCiteInThread}
+                      onCiteAssistantText={
+                        canCiteAssistantText ? handleCiteAssistantText : undefined
+                      }
+                      onAttachPreviewFile={
+                        props.canOperateThread &&
+                        !isProviderSubagent &&
+                        !composerSlotHidden &&
+                        !props.isSavingQueuedEdit &&
+                        props.composerDraftKey !== null
+                          ? props.onAttachPreviewFile
+                          : undefined
+                      }
+                      onUseArtifactTemplate={handleUseArtifactTemplate}
+                      onQuote={canCiteAssistantText ? handleQuote : undefined}
+                    />
+                  </BookmarkHostView>
                 </McpServerIconsProvider>
               </ColumnWidth>
             </WorkspaceMutationIdProvider>
@@ -2013,6 +2071,15 @@ function ThreadDetailBody(
                     >
                       <ThreadHandoffCard thread={props.selectedThread} />
                     </View>
+                    {!props.draftMode &&
+                    canReadTests &&
+                    props.serverConfig?.settings.browserTestsEnabled ? (
+                      <BrowserTestButton
+                        label={gt`Browser test results`}
+                        size="inline"
+                        onPress={() => void showTests()}
+                      />
+                    ) : null}
                     <UsageLimitRecoveryCard
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}
@@ -2092,6 +2159,10 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
+                    <TaskBudgetNotice
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
+                    />
                     {usageLimitsReport && activeUserInputRequestId === null ? (
                       <Animated.View
                         className="shrink-0 px-4"
@@ -2189,6 +2260,15 @@ function ThreadDetailBody(
                       </Animated.View>
                     ) : null}
                   </ComposerPanels>
+                  {!composerSlotHidden &&
+                  !props.draftMode &&
+                  props.serverConfig?.settings.runtimeDebugEnabled &&
+                  props.serverConfig.environment.capabilities.runtimeDebug ? (
+                    <RuntimeDebugStatus
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
+                    />
+                  ) : null}
                   {/* Keep the dock outside ComposerPanels: that Android Animated.ScrollView does
                       not grow the measured overlay, so a dock inside it never reaches
                       contentInsetEndAdjustment and the last card hides behind it. Here its

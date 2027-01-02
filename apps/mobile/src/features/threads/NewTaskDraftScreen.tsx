@@ -1,3 +1,4 @@
+import { checkMobilePresetSend } from "./mobilePresetSend";
 import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { T, useGT, useMessages, Var } from "gt-react-native";
@@ -793,6 +794,7 @@ export function NewTaskDraftScreen(props: {
   const changeDraft = (text: string) => {
     flow.setPrompt(text);
     if (
+      draft.preset ||
       flow.workspaceMode !== "worktree" ||
       flow.pullRequestReference ||
       flow.tracksGitRepositories ||
@@ -820,6 +822,14 @@ export function NewTaskDraftScreen(props: {
     locked: isComposerInteractionLocked,
   });
 
+  const presetCheck = useRef<object | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancel a pending preflight when the new-task route changes
+  useEffect(() => {
+    const key = flow.draftKey;
+    return () => {
+      if (key) presetCheck.current = null;
+    };
+  }, [flow.draftKey]);
   async function handleStart(): Promise<import("@t3tools/contracts").MessageId | null> {
     const selectedProject = flow.selectedProject;
     const draftKey = flow.draftKey;
@@ -926,6 +936,27 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
+    if (draft.preset) {
+      if (presetCheck.current) return null;
+      const request = {};
+      presetCheck.current = request;
+      const issues = await checkMobilePresetSend(
+        draftKey,
+        selectedProject,
+        selectedEnvironmentServerConfig,
+        environmentConnected,
+        modelSelection,
+        flow.runtimeMode,
+        workspaceSelection,
+        m,
+      );
+      if (presetCheck.current !== request) return null;
+      presetCheck.current = null;
+      if (issues.length) {
+        Dialog.alert(gt`Review preset settings`, issues.join("\n"));
+        return null;
+      }
+    }
     const message = flow.buildPendingTaskMessage(creationMetadata, {
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,
     });
@@ -1333,7 +1364,11 @@ export function NewTaskDraftScreen(props: {
       {startsNewWorktree && !flow.isGitRepo ? (
         <View className="min-h-[34px] min-w-0 shrink justify-center px-1">
           <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-            <T>Each repository starts from its own default branch</T>
+            {flow.baseRefByRootId ? (
+              Object.values(flow.baseRefByRootId).join(" · ")
+            ) : (
+              <T>Each repository starts from its own default branch</T>
+            )}
           </Text>
         </View>
       ) : (
@@ -1449,7 +1484,9 @@ export function NewTaskDraftScreen(props: {
       threadId: ThreadId.make(creationMetadata.threadId),
       modelSelection: flow.selectedModel,
       runtimeMode: flow.runtimeMode,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      interactionMode: draft.preset
+        ? (draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
+        : DEFAULT_PROVIDER_INTERACTION_MODE,
       branch: flow.selectedBranchName,
       worktreePath: flow.selectedWorktreePath,
       createdAt: creationMetadata.createdAt,

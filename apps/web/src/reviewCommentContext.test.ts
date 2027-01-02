@@ -30,6 +30,7 @@ import {
   formatReviewCommentFence,
   resolveDiffReviewAnchor,
   resolveDiffReviewPosition,
+  selectedDiffSource,
   restoreDiffReviewCommentRange,
 } from "./reviewCommentContext";
 
@@ -101,6 +102,7 @@ describe("review comment context parsing", () => {
     const [fileDiff] = parsePatchFiles(
       [
         "diff --git a/src/app.ts b/src/app.ts",
+        "index 1122334..2233445 100644",
         "--- a/src/app.ts",
         "+++ b/src/app.ts",
         "@@ -1,4 +1,4 @@",
@@ -113,6 +115,21 @@ describe("review comment context parsing", () => {
       { cacheKeyPrefix: "review-comment-test" },
     )[0]!.files;
 
+    expect(selectedDiffSource(fileDiff!, { start: 2, end: 2, side: "deletions" })).toEqual({
+      startLine: 2,
+      side: "old",
+      lines: ["two"],
+      blob: "1122334",
+    });
+    expect(selectedDiffSource(fileDiff!, { start: 2, end: 3, side: "additions" })).toEqual({
+      startLine: 2,
+      side: "new",
+      lines: ["TWO", "three"],
+      blob: "2233445",
+    });
+    expect(
+      selectedDiffSource(fileDiff!, { start: 2, end: 2, side: "deletions", endSide: "additions" }),
+    ).toBeNull();
     const comment = buildDiffReviewComment({
       id: "comment-2",
       sectionId: "turn:2",

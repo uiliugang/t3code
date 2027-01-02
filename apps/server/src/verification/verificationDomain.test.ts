@@ -5,6 +5,8 @@ import {
   DEFAULT_VERIFICATION_BUDGET,
   DEFAULT_VERIFICATION_PROTECTED_PATHS,
   ProjectId,
+  ProviderInstanceId,
+  ThreadId,
   VerificationError,
   VerificationReasonCode,
   VerificationRunId,
@@ -14,9 +16,17 @@ import {
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+import { resolveReview } from "./VerificationBlindReview.ts";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Store from "./VerificationStore.ts";
+import optimizationMigration from "../persistence/Migrations/241_VerificationOptimization.ts";
+import repoTracksMigration from "../persistence/Migrations/237_VerificationRepoTracks.ts";
+import reviewMigration from "../persistence/Migrations/242_VerificationBlindReview.ts";
+import parallelMigration from "../persistence/Migrations/243_VerificationParallelTracks.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import { decideVerificationAttempt, formatReworkFeedback } from "./decide.ts";
 import {
@@ -26,6 +36,7 @@ import {
   computeSpecHash,
   normalizeVerificationSpec,
 } from "./hash.ts";
+import { extractMetric, improvesMetric, reachedTarget } from "./optimization.ts";
 import { evaluateVerificationScope } from "./scopeGuard.ts";
 
 const api = { repoKey: "api", repoIdentity: { kind: "remote", canonicalId: "A" } } as const;
@@ -56,6 +67,49 @@ const spec: VerificationSpec = {
 };
 
 describe("verification approval and evidence", () => {
+  it.effect(
+    "interrupts a timed-out review and only reuses matching terminal evidence on recovery",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("review-thread");
+        const recorded = {
+          reviewThreadId: threadId,
+          verdict: "pass",
+          summary: "OK",
+          durationMs: 1,
+          findings: [],
+        } as const;
+        const started = yield* Deferred.make<void>();
+        let attempts = 0;
+        let active = false;
+        const execute = Effect.gen(function* () {
+          attempts++;
+          active = true;
+          yield* Deferred.succeed(started, undefined);
+          return yield* Effect.never;
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              active = false;
+            }),
+          ),
+        );
+        const timed = yield* resolveReview(threadId, null, false, 30000, execute).pipe(
+          Effect.flip,
+          Effect.forkChild,
+        );
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* Fiber.join(timed)).reasonCode).toBe("review_unavailable");
+        expect(active).toBe(false);
+        expect(yield* resolveReview(threadId, recorded, true, 0, execute)).toEqual(recorded);
+        for (const result of [null, { ...recorded, reviewThreadId: ThreadId.make("other") }]) {
+          const error = yield* Effect.flip(resolveReview(threadId, result, true, 30000, execute));
+          expect(error.reasonCode).toBe("review_unavailable");
+        }
+        expect(attempts).toBe(1);
+      }),
+  );
   it("binds each repo key to its identity and tree, independent of order and checkpoint commits", () => {
     const swapped = [
       { ...api, repoIdentity: web.repoIdentity },
@@ -105,6 +159,24 @@ describe("verification approval and evidence", () => {
         projectId: ProjectId.make("project"),
         spec: { ...spec, ...overrides },
       });
+    const blindReview = {
+      enabled: true,
+      modelSelection: { instanceId: ProviderInstanceId.make("reviewer"), model: "review" },
+      timeoutSeconds: 180,
+    };
+    expect(hash({ blindReview: { ...blindReview, enabled: false } })).toBe(hash({}));
+    expect(hash({ blindReview })).not.toBe(hash({}));
+    expect(hash({ blindReview })).not.toBe(
+      hash({ blindReview: { ...blindReview, timeoutSeconds: 30 } }),
+    );
+    expect(hash({ blindReview })).not.toBe(
+      hash({
+        blindReview: {
+          ...blindReview,
+          modelSelection: { ...blindReview.modelSelection, model: "other" },
+        },
+      }),
+    );
     const second = { ...check, id: "lint", command: "vp run check" };
     const expected = hash({ checks: [check, second] });
     expect(
@@ -140,6 +212,53 @@ describe("verification approval and evidence", () => {
     ).toBe("pkg/api");
   });
 
+  it("preserves P0 single-checkout approvals and binds service ports, probes, commands and working directories", () => {
+    const single = {
+      ...spec,
+      repositories: [{ ...api, repoKey: "." }],
+      checks: [{ ...check, repoKey: "." }],
+      protectedPaths: [],
+    };
+    const hash = (value: VerificationSpec) =>
+      computeSpecHash({ projectId: ProjectId.make("project"), spec: value });
+    expect(hash(single)).toBe("ad900da9af33d9d615d51b5b3748ad1150b76260ee7aec16768e9e0f51853e22");
+    expect(hash({ ...single, services: [] })).toBe(hash(single));
+    const service = {
+      id: "api",
+      name: "API",
+      repoKey: "api",
+      command: "start",
+      readiness: { type: "http", portOffset: 1, path: "/health" },
+      startupTimeoutSeconds: 10,
+    } as const;
+    const combined = { ...spec, checks: [{ ...check, repoKey: null }], services: [service] };
+    expect(hash({ ...combined, services: [{ ...service, name: "Other label", cwd: "./" }] })).toBe(
+      hash(combined),
+    );
+    for (const change of [
+      { cwd: "pkg" },
+      { command: "other" },
+      { repoKey: "web" },
+      { startupTimeoutSeconds: 11 },
+      { readiness: { ...service.readiness, path: "/other" } },
+      { readiness: { ...service.readiness, portOffset: 2 } },
+    ]) {
+      expect(hash({ ...combined, services: [{ ...service, ...change }] })).not.toBe(hash(combined));
+    }
+    for (const change of [
+      { cwd: "../web" },
+      { id: "base" },
+      { repoKey: "other" },
+      { readiness: { ...service.readiness, path: "//remote" } },
+    ])
+      expect(() => hash({ ...combined, services: [{ ...service, ...change }] })).toThrow(
+        VerificationError,
+      );
+    expect(() => hash({ ...combined, services: [service, { ...service, id: "second" }] })).toThrow(
+      VerificationError,
+    );
+  });
+
   it("refuses ambiguous targets, dangling references and cwd traversal before approval", () => {
     for (const override of [
       { repositories: [api, { ...web, repoKey: "api" }] },
@@ -153,6 +272,58 @@ describe("verification approval and evidence", () => {
       expect(() => normalizeVerificationSpec({ ...spec, ...override })).toThrow(VerificationError);
     }
   });
+});
+
+describe("metric verification", () => {
+  const optimization = {
+    metricCheckId: "unit",
+    extractor: { type: "json_path", path: "metrics.p95Ms" },
+    direction: "maximize",
+    minImprovementDelta: 2,
+    targetValue: 95,
+  } as const;
+
+  it("binds the extraction and comparison rules to approval and rejects dangling or unsafe extractors", () => {
+    const hash = (value: VerificationSpec) =>
+      computeSpecHash({ projectId: ProjectId.make("project"), spec: value });
+    const approved = hash({ ...spec, optimization });
+    expect(approved).not.toBe(hash(spec));
+    for (const change of [
+      { targetValue: 90 },
+      { minImprovementDelta: 1 },
+      { direction: "minimize" as const },
+      { extractor: { type: "json_path" as const, path: "metrics.total" } },
+    ])
+      expect(hash({ ...spec, optimization: { ...optimization, ...change } })).not.toBe(approved);
+    expect(() =>
+      hash({ ...spec, optimization: { ...optimization, metricCheckId: "absent" } }),
+    ).toThrow(VerificationError);
+    for (const pattern of ["(", "x".repeat(201)])
+      expect(() =>
+        hash({
+          ...spec,
+          optimization: { ...optimization, extractor: { type: "regex", pattern, group: 1 } },
+        }),
+      ).toThrow(VerificationError);
+  });
+
+  it.live("extracts only finite values and cuts off malicious patterns", () =>
+    Effect.gen(function* () {
+      const read = (text: string) => extractMetric(optimization.extractor, Buffer.from(text));
+      expect(yield* read('{"metrics":{"p95Ms":0}}')).toBe(0);
+      for (const text of ['{"metrics":{"p95Ms":"90"}}', '{"metrics":{"p95Ms":1e999}}', "NaN", "{}"])
+        expect(yield* read(text)).toBeNull();
+      expect(
+        yield* extractMetric(
+          { type: "regex", pattern: "(a+)+$", group: 1 },
+          Buffer.from("a".repeat(60000) + "!"),
+        ),
+      ).toBeNull();
+      expect(improvesMetric(optimization, 91, 90)).toBe(false);
+      expect(improvesMetric(optimization, 92, 90)).toBe(true);
+      expect(reachedTarget(optimization, 95)).toBe(true);
+    }),
+  );
 });
 
 describe("verification scope", () => {
@@ -219,6 +390,8 @@ describe("verification decisions", () => {
   it("only retries code failures and never sends verify-only runs back to the agent", () => {
     const decisions = {
       check_failed: "rework",
+      review_rejected: "rework",
+      review_unavailable: "pause",
       check_timed_out: "rework",
       output_guard_failed: "rework",
       no_changes: "rework",
@@ -292,6 +465,7 @@ describe("verification decisions", () => {
 
   it("bounds feedback and quotes log output and repository paths", () => {
     const feedback = formatReworkFeedback({
+      decisionMessage: null,
       reasonCode: "check_failed",
       violatedPaths: [{ repoKey: "api", path: "package.json" }],
       checks: Array.from({ length: 8 }, (_, i) => ({
@@ -332,9 +506,18 @@ it.effect("migration 230 keeps paused runs exclusive and frees the work item on 
       VALUES (${id}, 'second', 1, 'editing', 'start')
     `;
     yield* attempt("a");
+    yield* reviewMigration;
+    yield* sql`UPDATE verification_runs SET status = 'reviewing' WHERE id = 'second'`;
+    expect(yield* Effect.isFailure(insert("third", "checking"))).toBe(true);
+    yield* parallelMigration;
+    yield* sql`INSERT INTO verification_parallel_tracks
+      (track_id,run_id,label,thread_id,participant_json,status,started_at)
+      VALUES ('a','second','A','one','{}','checking','start')`;
+    expect(yield* Effect.isFailure(insert("third", "queued"))).toBe(true);
     expect(yield* Effect.isFailure(attempt("b"))).toBe(true);
     yield* sql`DELETE FROM verification_runs WHERE id = 'second'`;
     expect(yield* sql`SELECT id FROM verification_attempts`).toEqual([]);
+    expect(yield* sql`SELECT track_id FROM verification_parallel_tracks`).toEqual([]);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
@@ -343,6 +526,8 @@ it.effect(
   () =>
     Effect.gen(function* () {
       yield* migration;
+      yield* repoTracksMigration;
+      yield* reviewMigration;
       const store = yield* Store.VerificationStore;
       const workItemId = WorkItemId.make("task");
       const input = {
@@ -357,6 +542,8 @@ it.effect(
       } as const;
       expect(yield* store.listActiveRunsForRecovery()).toEqual([]);
       const run = yield* store.createRun(input);
+      yield* optimizationMigration;
+      expect(yield* store.getRun(run.id)).toEqual(run);
       const second = { ...input, id: VerificationRunId.make("second"), requestKey: "second" };
       expect(yield* store.createRun({ ...input, id: second.id })).toEqual(run);
       const cas = {

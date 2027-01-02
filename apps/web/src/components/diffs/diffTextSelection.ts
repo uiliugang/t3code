@@ -294,6 +294,35 @@ export class DiffTextSelection<LAnnotation> {
     else this.#selection.endPress();
   }
 
+  selectedLines(viewer: HTMLElement) {
+    this.#sync(viewer);
+    const root = this.#root();
+    const rows = this.#file && diffRows(this.#file);
+    if (!root || !rows || !this.#file) return null;
+    const selection = this.#selection.selectedLineRange(root, rows);
+    if (!selection) return null;
+    const { diff, unified } = rows;
+    const first = selection.startLine - 1;
+    const last = selection.endLine - 1;
+    if (last - first >= 100 || (!unified && first < NEW_COLUMN && last >= NEW_COLUMN))
+      return "mixed";
+    const endpoints = [first, last].map((index) => {
+      for (const element of root.querySelectorAll<HTMLElement>("[data-line][data-line-index]")) {
+        if (rows.lineOf(element) !== index) continue;
+        const old = unified ? element.dataset.lineType === "change-deletion" : index < NEW_COLUMN;
+        return {
+          side: old ? ("deletions" as const) : ("additions" as const),
+          line: Number(element.dataset.line),
+        };
+      }
+      return null;
+    });
+    const [start, end] = endpoints;
+    if (!start || !end || start.side !== end.side || end.line - start.line !== last - first)
+      return "mixed";
+    return { diff, range: { side: start.side, start: start.line, end: end.line } };
+  }
+
   /** Whether a copy event is for this viewer. */
   #answers(viewer: HTMLElement, event: Event) {
     if (viewer.contains(event.target as Node)) return true;

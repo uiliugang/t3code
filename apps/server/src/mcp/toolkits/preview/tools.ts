@@ -1,3 +1,4 @@
+import * as BrowserTests from "../../../preview/BrowserTests.ts";
 import {
   BrowserNavigationTarget,
   OrchestratorMcpFailure,
@@ -277,7 +278,29 @@ const PreviewRecordingStopTool = safeBrowserTool(
   }).annotate(Tool.Title, "Stop browser recording"),
 );
 
+const PreviewTestTool = browserTool(
+  Tool.make("preview_test", {
+    description:
+      "Replay an explicitly authorized browser test in this thread’s project. Require the exact test ID and version from the user. Reuse requestId on delivery retries. No edits or secret inputs.",
+    parameters: Schema.Struct({
+      id: Schema.String,
+      version: Schema.Int,
+      requestId: Schema.String.check(Schema.isMaxLength(128)),
+    }),
+    success: Schema.Struct({
+      runId: Schema.String,
+      status: Schema.String,
+      reason: Schema.String,
+      completed: Schema.Number,
+      build: Schema.String,
+    }),
+    failure: PreviewToolFailure,
+    dependencies: [...dependencies, BrowserTests.BrowserTests],
+  }).annotate(Tool.Title, "Replay browser test"),
+);
+
 export const PreviewToolkit = Toolkit.make(
+  PreviewTestTool,
   PreviewDialogTool,
   PreviewStatusTool,
   PreviewOpenTool,
@@ -295,6 +318,7 @@ export const PreviewToolkit = Toolkit.make(
 );
 
 export const PreviewStandardToolkit = Toolkit.make(
+  PreviewTestTool,
   PreviewDialogTool,
   PreviewStatusTool,
   PreviewOpenTool,

@@ -62,6 +62,20 @@ export function normalizeVerificationSpec(input: VerificationSpec): Verification
     }
     targets.set(repoKey, { repoKey, repoIdentity, ...(readOnly ? { readOnly } : {}) });
   }
+  const serviceIds = new Set(["BASE"]);
+  const ports = new Set<number>();
+  const services = spec.services?.map(({ cwd, ...service }) => {
+    const key = service.id.toUpperCase();
+    if (serviceIds.has(key) || ports.has(service.readiness.portOffset))
+      return invalid("Verification services must have unique port names and offsets.");
+    if (!targets.has(service.repoKey)) return invalid("Unknown service repository.");
+    serviceIds.add(key);
+    ports.add(service.readiness.portOffset);
+    const directory = normalizeCwd(cwd ?? "");
+    return { ...service, ...(directory ? { cwd: directory } : {}) };
+  });
+  if (services?.length && !spec.checks.some((check) => check.repoKey === null))
+    return invalid("Verification services require a combined check.");
   const ids = new Set<string>();
   const checks = spec.checks.map(({ cwd, outputGuards, ...check }) => {
     if (ids.has(check.id)) return invalid("Duplicate verification check ID.");
@@ -80,13 +94,27 @@ export function normalizeVerificationSpec(input: VerificationSpec): Verification
       ...(guards ? { outputGuards: guards } : {}),
     };
   });
+  if (spec.optimization) {
+    const { metricCheckId, extractor } = spec.optimization;
+    if (!ids.has(metricCheckId)) return invalid("Unknown metric check.");
+    if (extractor.type === "regex") {
+      try {
+        void new RegExp(extractor.pattern);
+      } catch {
+        return invalid("Invalid metric pattern.");
+      }
+    }
+  }
   const rules = new Map<string, VerificationSpec["protectedPaths"][number]>();
   for (const rule of spec.protectedPaths) {
     if (!targets.has(rule.repoKey)) return invalid("Unknown protected path repository.");
     rules.set(stableStringify(rule), rule);
   }
+  const { services: _services, blindReview, ...policy } = spec;
   return {
-    ...spec,
+    ...policy,
+    ...(blindReview?.enabled ? { blindReview } : {}),
+    ...(services?.length ? { services } : {}),
     repositories: [...targets.values()].sort(byRepoKey),
     checks,
     protectedPaths: [...rules.values()].sort(
@@ -115,13 +143,14 @@ export function computeCandidateBundleSha(repoSnapshots: ReadonlyArray<Verificat
 }
 
 export function computeSpecHash(input: { projectId: ProjectId; spec: VerificationSpec }) {
-  const { repositories, checks, ...policy } = normalizeVerificationSpec(input.spec);
+  const { repositories, checks, services, ...policy } = normalizeVerificationSpec(input.spec);
   return sha256({
     projectId: input.projectId,
     ...policy,
     repoIdentitiesHash: computeRepoIdentitiesHash(repositories),
     readOnlyRepoKeys: repositories.filter((repo) => repo.readOnly).map((repo) => repo.repoKey),
     checks: checks.map(({ name: _name, ...check }) => check),
+    ...(services ? { services: services.map(({ name: _name, ...service }) => service) } : {}),
   });
 }
 

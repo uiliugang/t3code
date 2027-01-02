@@ -166,6 +166,11 @@ export class WorkspaceFileSystem extends Context.Service<
       ProjectReadFileResult,
       WorkspaceFileSystemError | WorkspacePaths.WorkspacePathOutsideRootError
     >;
+    /** Serializes checked replacements with editor saves on the canonical file path. */
+    readonly withWriteLock: <A, E, R>(
+      path: string,
+      operation: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
     /** Writes inside a known workspace only. */
     readonly writeFile: (
       input: ProjectWriteFileInput,
@@ -857,7 +862,12 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });
+  return WorkspaceFileSystem.of({
+    getMetadata,
+    readFile,
+    writeFile,
+    withWriteLock: writeLocks.withLock,
+  });
 });
 
 export const layer = Layer.effect(WorkspaceFileSystem, make);

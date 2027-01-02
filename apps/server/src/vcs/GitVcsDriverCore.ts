@@ -265,7 +265,7 @@ const STATUS_UPSTREAM_REFRESH_ENV = Object.freeze({
   SSH_ASKPASS_REQUIRE: "never",
 } satisfies NodeJS.ProcessEnv);
 const FETCH_MISSING_REMOTE_REF_PATTERN = /couldn't find remote ref/iu;
-const FETCH_LS_REMOTE_BATCH_SIZE = 64;
+const FETCH_LS_REMOTE_MAX_REFS_PER_BATCH = 512;
 const FETCH_LS_REMOTE_CONCURRENCY = 4;
 const FETCH_SURVIVING_REFSPECS_CACHE_TTL = Duration.minutes(15);
 // Stay well under POSIX command-line limits while letting one fetch carry accumulated exact
@@ -322,6 +322,30 @@ export function batchExplicitFetchRefspecs(
   if (current.length > 0) batches.push([...current, ...negative]);
   return batches;
 }
+
+export function batchLsRemoteRefs(
+  refs: readonly string[],
+  maxBatchChars = FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS,
+  maxBatchRefs = FETCH_LS_REMOTE_MAX_REFS_PER_BATCH,
+): ReadonlyArray<ReadonlyArray<string>> {
+  const batches: Array<Array<string>> = [];
+  let current: Array<string> = [];
+  let currentChars = 0;
+  for (const ref of refs) {
+    const nextChars = currentChars + ref.length + 1;
+    if (current.length > 0 && (nextChars > maxBatchChars || current.length >= maxBatchRefs)) {
+      batches.push(current);
+      current = [ref];
+      currentChars = ref.length + 1;
+    } else {
+      current.push(ref);
+      currentChars = nextChars;
+    }
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
 const DEFAULT_BASE_BRANCH_CANDIDATES = ["main", "master"] as const;
 const GIT_LIST_BRANCHES_DEFAULT_LIMIT = 100;
 const NON_REPOSITORY_STATUS_DETAILS = Object.freeze<GitVcsDriver.GitStatusDetails>({
@@ -3251,10 +3275,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ...new Set(parsed.flatMap((entry) => (entry.kind === "exact" ? [entry.src] : []))),
       ];
       if (exactSrcs.length === 0) return null;
-      const chunks: Array<ReadonlyArray<string>> = [];
-      for (let index = 0; index < exactSrcs.length; index += FETCH_LS_REMOTE_BATCH_SIZE) {
-        chunks.push(exactSrcs.slice(index, index + FETCH_LS_REMOTE_BATCH_SIZE));
-      }
+      const chunks = batchLsRemoteRefs(exactSrcs);
       const listedChunks = yield* Effect.forEach(
         chunks,
         (batch) =>

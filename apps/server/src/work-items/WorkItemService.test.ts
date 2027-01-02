@@ -1,4 +1,6 @@
 import * as Option from "effect/Option";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import { TextGenerators } from "../textGeneration/TextGenerators.ts";
 import * as Verification from "../verification/VerificationService.ts";
 import * as Approvals from "../verification/VerificationCommandApprovals.ts";
 import * as Materializer from "../verification/VerificationWorkspaceMaterializer.ts";
@@ -8,7 +10,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProjectFile from "../project/T3ProjectFileLoader.ts";
 import * as SetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as RepositoryIdentity from "../project/RepositoryIdentityResolver.ts";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -65,8 +67,14 @@ import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as VerificationStore from "../verification/VerificationStore.ts";
 import * as Checkpoints from "../orchestration-v2/CheckpointService.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
+import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
+import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import { verificationGit } from "../verification/git.ts";
 import * as WorkItems from "./WorkItemService.ts";
+import { decideWorkItem } from "./decide.ts";
+import { resolveDeliveryWorkItemStatus } from "./deliveryDecision.ts";
 import * as AttachmentTransfer from "../assets/AttachmentTransfer.ts";
 import * as AttachmentUpload from "../assets/AttachmentUpload.ts";
 import { parseThreadSegmentFromAttachmentId } from "../attachmentStore.ts";
@@ -74,6 +82,8 @@ import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as DeliveryAutomation from "./DeliveryAutomationService.ts";
 import * as Issues from "../sourceControl/IssueService.ts";
+import * as DeliverySync from "./DeliverySyncReactor.ts";
+import * as Mcm from "./McmReleaseService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -89,7 +99,7 @@ import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
-import { workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
+import { workspaceFixture, workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Providers from "../provider/ProviderInstanceRegistry.ts";
@@ -97,6 +107,29 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+
+const verificationOccupancyTestLayer = Layer.mergeAll(
+  Layer.succeed(TerminalManager.TerminalManager, {
+    listMetadata: Effect.succeed([]),
+  } as unknown as TerminalManager.TerminalManager["Service"]),
+  Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
+    isLive: () => Effect.succeed(false),
+    releaseIfIdle: () => Effect.succeed(true),
+  } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
+  Layer.succeed(PendingSettleScripts.PendingSettleScripts, {
+    has: () => false,
+    isQueued: () => false,
+    track:
+      () =>
+      <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect,
+    unstarted: [],
+    enqueue: () => Effect.succeed(false),
+    settle: () => Effect.void,
+    dequeue: () => Effect.void,
+    isPersisted: () => Effect.succeed(false),
+  } as unknown as PendingSettleScripts.PendingSettleScripts["Service"]),
+);
 
 const projectId = ProjectId.make("project:tasks");
 const encodeVerificationError = Schema.encodeSync(Schema.fromJsonString(VerificationError));
@@ -477,16 +510,14 @@ it.effect(
           url: "https://github.com/acme/app/issues/1",
         },
       });
-      assert.equal(
-        (yield* Effect.flip(service.beginVerification(verificationInput(linked.item, "delivery"))))
-          .code,
-        "invalid_state",
-      );
+      const run = yield* service.beginVerification(verificationInput(linked.item, "delivery"));
+      const active = yield* service.get(item.id);
+      yield* checkVerificationExclusion(service, active);
       const confirmed = yield* service.mutate({
         type: "confirm_scope",
         commandId: command("confirm"),
         id: item.id,
-        expectedVersion: linked.item.version,
+        expectedVersion: active.version,
         scopeRevision: 1,
       });
       const synced = yield* service.recordDelivery(item.id, confirmed.item.version, {
@@ -516,6 +547,22 @@ it.effect(
         }),
       );
       assert.equal(stale._tag, "Failure");
+      const refreshed = yield* service.get(item.id);
+      assert.equal(refreshed.specRevision, item.specRevision);
+      assert.equal(refreshed.verification?.status, "queued");
+      assert.isNull(refreshed.verification?.staleReason);
+      const edited = yield* service.mutate({
+        ...createInput("edit-delivery"),
+        type: "update",
+        id: item.id,
+        description: "New goal",
+        expectedVersion: refreshed.version,
+      });
+      assert.equal(edited.item.specRevision, item.specRevision + 1);
+      const stopping = (yield* service.get(item.id)).verification;
+      assert.equal(stopping?.runId, run.id);
+      assert.equal(stopping?.status, "stopping");
+      assert.equal(stopping?.staleReason, "spec_changed");
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
@@ -4428,6 +4475,28 @@ it.effect("rejects creating MCM plans outside eligible Meituan delivery states",
     });
     yield* expectRejected(done.item.id, "This task is already complete.");
 
+    const verifying = yield* createMeituanDelivery(service, "mcm-verifying", { issueId: "5" });
+    yield* service.beginVerification(verificationInput(verifying.item, "before-mcm"));
+    yield* expectRejected(
+      verifying.item.id,
+      "Stop verification and wait for cleanup before changing this task.",
+    );
+    const current = yield* service.get(verifying.item.id);
+    const skippedDuringVerification = yield* Effect.flip(
+      service.mutate({
+        type: "skip_release",
+        commandId: command("skip-while-verifying"),
+        id: current.id,
+        expectedVersion: current.version,
+        scopeRevision: verifying.revision,
+      }),
+    );
+    assert.equal(skippedDuringVerification.code, "invalid_state");
+    const sql = yield* SqlClient.SqlClient;
+    assert.isEmpty(
+      yield* sql`SELECT 1 FROM work_item_delivery_actions WHERE work_item_id = ${current.id} AND kind = 'create_mcm'`,
+    );
+
     const missing = yield* Effect.result(
       automation.createMcmPlan({ id: WorkItemId.make("missing-item") }),
     );
@@ -5088,6 +5157,14 @@ const checkVerificationExclusion = Effect.fn("test.checkVerificationExclusion")(
     },
     completeTodo(item),
   ];
+  if (item.delivery)
+    commands.push({
+      type: "start_delivery",
+      commandId: command("duplicate-delivery"),
+      projectId: item.projectId,
+      title: item.title,
+      issue: item.delivery.issue,
+    });
   for (const input of commands)
     assert.equal((yield* Effect.flip(service.mutate(input))).code, "invalid_state");
   assert.equal(
@@ -5165,10 +5242,73 @@ it.effect(
   },
 );
 
-it.live(
-  "rechecks the actual Git tree on ordinary review, refusing drift until a successful recheck",
-  () => {
-    const { layer } = setup();
+it.effect("serializes issue closure with verification on just the closing card", () =>
+  Effect.gen(function* () {
+    const closing = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
+    let closed = false;
+    const detail = () => ({
+      id: "1",
+      url: "https://github.com/acme/app/issues/1",
+      title: "Ship it",
+      state: closed ? "completed" : "open",
+      stateCategory: closed ? ("done" as const) : ("todo" as const),
+      type: "issue",
+      assignees: [],
+      priority: "",
+      updatedAt: now,
+      body: "",
+      bodyFormat: "markdown" as const,
+      transitions: [],
+    });
+    const unexpected = () => Effect.die("Unexpected external request");
+    const layer = DeliverySync.layer.pipe(
+      Layer.provide(Layer.succeed(Mcm.McmReleaseService, { read: unexpected })),
+      Layer.provide(
+        Layer.succeed(Issues.IssueService, {
+          trackerSources: unexpected(),
+          sources: unexpected,
+          list: unexpected,
+          metadata: unexpected,
+          people: unexpected,
+          create: unexpected,
+          read: () => Effect.sync(detail),
+          setState: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(closing, undefined);
+              yield* Deferred.await(finish);
+              closed = true;
+              return detail();
+            }),
+        }),
+      ),
+      Layer.provideMerge(setup().layer),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      const { item } = yield* createGithubDelivery(service, "closing");
+      const { item: other } = yield* create(service, "unrelated");
+      const refresh = yield* sync.refresh(item.id).pipe(Effect.forkChild);
+      yield* Deferred.await(closing);
+      const start = yield* service
+        .beginVerification(verificationInput(item, "same-card"))
+        .pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
+      yield* service.beginVerification(verificationInput(other, "another-card"));
+      assert.isUndefined((yield* service.get(item.id)).verification);
+      yield* Deferred.succeed(finish, undefined);
+      assert.equal((yield* Fiber.join(refresh)).item.status, "done");
+      const denied = yield* Fiber.join(start);
+      assert.equal(denied._tag, "Failure");
+      if (denied._tag === "Failure") assert.equal(denied.failure.code, "invalid_state");
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
+);
+
+it.live.each(["github", "meituan"] as const)(
+  "rechecks the actual Git tree before accepting a %s delivery despite concurrent sync",
+  (provider) => {
+    const { layer } = meituanAutomationSetup();
     return Effect.gen(function* () {
       const service = yield* WorkItems.WorkItemService;
       const store = yield* VerificationStore.VerificationStore;
@@ -5193,7 +5333,9 @@ it.live(
         repoIdentity: { kind: "local", canonicalId: identity.commonDir },
       } as const;
       const hostBindings = [{ ...target, cwd, identity }];
-      const { item } = yield* create(service);
+      const { item } = yield* provider === "github"
+        ? createGithubDelivery(service, "verified-github")
+        : createMeituanDelivery(service, "verified-ones");
       const input = verificationInput(item, "verified");
       const baselineManifest = yield* checkpoints.captureVerificationManifest({
         repositories: hostBindings,
@@ -5215,6 +5357,17 @@ it.live(
       };
       const run = yield* service.beginVerification(start);
       assert.deepEqual(run.baselineManifest, baselineManifest);
+      const active = yield* service.get(item.id);
+      yield* checkVerificationExclusion(service, active);
+      const synced = yield* service.recordDelivery(item.id, active.version, {
+        ...active.delivery!,
+        ...(provider === "github"
+          ? { externalStateCategory: "done", syncedRevision: active.delivery!.scope.revision }
+          : {}),
+        lastSyncedAt: now,
+      });
+      assert.equal(synced.status, "in_progress");
+      assert.equal(synced.specRevision, item.specRevision);
       const finish = (current: VerificationStore.StoredRun, passed: boolean) =>
         service.finishVerification({
           runId: current.id,
@@ -5252,9 +5405,64 @@ it.live(
         });
       const passed = yield* finish(run, true);
       assert.deepEqual(yield* finish(run, true), passed);
-      const review = yield* service.get(item.id);
+      if (provider === "github") {
+        const { item: rejected } = yield* service.mutate({
+          type: "review",
+          commandId: command("reject-merged"),
+          id: item.id,
+          decision: "changes",
+          note: "",
+          expectedVersion: (yield* service.get(item.id)).version,
+        });
+        const refreshed = yield* service.recordDelivery(item.id, rejected.version, {
+          ...rejected.delivery!,
+          syncError: null,
+        });
+        assert.equal(refreshed.status, "in_progress");
+        assert.isNull(refreshed.submission);
+        assert.isUndefined(
+          (yield* service.list({ id: item.id })).items[0]?.hasVerificationEvidence,
+        );
+        const next = yield* service.beginVerification({
+          ...start,
+          id: VerificationRunId.make("after-rejection"),
+          requestKey: "after-rejection",
+        });
+        yield* finish(next, true);
+      }
+      const submitted = yield* service.get(item.id);
+      const review = yield* service.recordDelivery(item.id, submitted.version, {
+        ...submitted.delivery!,
+        syncError: null,
+      });
       assert.equal(review.status, "in_review");
-      assert.equal(review.submission?.verificationEvidence?.runId, run.id);
+      assert.deepEqual(review.submission, submitted.submission);
+      assert.equal(review.specRevision, item.specRevision);
+      for (const edit of [{ title: "Revised title" }, { description: "Revised requirements" }]) {
+        const revised = decideWorkItem({
+          item: review,
+          command: {
+            type: "update",
+            id: review.id,
+            commandId: command("edit"),
+            expectedVersion: review.version,
+            title: review.title,
+            description: review.description,
+            constraints: review.constraints,
+            acceptanceCriteria: review.acceptanceCriteria,
+            sources: review.sources,
+            priority: review.priority,
+            ...edit,
+          },
+          now: review.updatedAt,
+        });
+        assert.equal(revised.specRevision, review.specRevision + 1);
+        assert.isNull(revised.submission);
+        assert.isTrue(revised.deliveryAcceptanceRequired);
+        assert.equal(resolveDeliveryWorkItemStatus(revised, review.delivery!), "in_progress");
+      }
+      const parentRunId = review.submission!.verificationEvidence!.runId;
+      assert.equal(parentRunId, provider === "github" ? "after-rejection" : run.id);
       yield* checkVerificationExclusion(service, review);
       const accept = {
         type: "review",
@@ -5274,7 +5482,7 @@ it.live(
           id: VerificationRunId.make(key),
           requestKey: key,
           mode: "verify_only",
-          parentRunId: run.id,
+          parentRunId,
         });
       const retry = yield* recheck("retry");
       assert.equal(
@@ -5298,6 +5506,15 @@ it.live(
         expectedVersion: (yield* service.get(item.id)).version,
       });
       assert.equal(done.item.status, "done");
+      assert.deepEqual(done.item.delivery, review.delivery);
+      const listed = (yield* service.list({ id: item.id })).items[0]!;
+      assert.equal(listed.canManageAcceptedRelease, provider === "meituan" ? true : undefined);
+      const summary = listed.deliverySummary;
+      assert.equal(
+        summary?.progress,
+        provider === "github" ? "delivery_complete" : "awaiting_plan",
+      );
+      assert.equal(summary?.synced, provider === "github");
       assert.equal(
         done.item.submission?.verificationEvidence?.acceptedBundleSha,
         manifest.candidateBundleSha,
@@ -5306,6 +5523,44 @@ it.live(
         done.item.submission?.verificationEvidence?.acceptedVerifiedAt,
         done.item.acceptedAt,
       );
+      if (provider === "meituan") {
+        const automation = yield* DeliveryAutomation.DeliveryAutomationService;
+        const scopeRevision = done.item.delivery!.scope.revision;
+        assert.isEmpty(done.item.executions);
+        const forged = yield* Effect.flip(
+          service.mutate({
+            type: "start",
+            commandId: command("untrusted-delivery-start"),
+            id: item.id,
+            deliveryRevision: scopeRevision,
+            specRevision: done.item.specRevision,
+            participants: [participant],
+          }),
+        );
+        assert.equal(forged.code, "invalid_state");
+        const draft = yield* automation.createMcmPlan({ id: item.id });
+        assert.equal(draft.item.status, "done");
+        assert.deepEqual(draft.item.submission, done.item.submission);
+        assert.equal(draft.item.acceptedAt, done.item.acceptedAt);
+        assert.equal(draft.item.executions[0]?.deliveryRevision, scopeRevision);
+        const bound = yield* service.mutate({
+          type: "release_plans",
+          commandId: command("bind-after-accept"),
+          id: item.id,
+          expectedVersion: draft.item.version,
+          planIds: ["123"],
+        });
+        const skipped = yield* service.mutate({
+          type: "skip_release",
+          commandId: command("skip-after-accept"),
+          id: item.id,
+          expectedVersion: bound.item.version,
+          scopeRevision,
+        });
+        assert.equal(skipped.item.delivery?.releaseSkippedRevision, scopeRevision);
+        assert.equal(skipped.item.status, "done");
+        assert.deepEqual(skipped.item.submission, done.item.submission);
+      }
     }).pipe(Effect.provide(layer), Effect.scoped);
   },
 );
@@ -5348,21 +5603,44 @@ it.effect(
     }).pipe(Effect.provide(layer), Effect.scoped);
   },
 );
-it.live(
-  "reworks false greens in isolation, rechecks the original baseline and retires stale evidence",
-  () =>
+describe("verification execution", () => {
+  type Race =
+    | "revoked"
+    | "all_complete"
+    | "first_pass"
+    | "cancel"
+    | "spec_changed"
+    | "budget"
+    | "blocked";
+  type Mode = "single" | "combined" | "split" | "blind" | "revoked";
+  type Scenario =
+    | "target"
+    | "budget"
+    | "none"
+    | "blocked"
+    | "wall"
+    | "restored"
+    | "timeout"
+    | "drift";
+  const runVerificationFixture = (mode: Mode, optimize?: Scenario, race?: Race) => () =>
     Effect.gen(function* () {
+      const combined = mode === "combined" || mode === "split";
+      const split = mode === "split";
+      const blind = mode === "blind";
+      const expireWall = optimize === "wall" || optimize === "restored";
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
-      const cwd = root + "/project";
-      const agent = root + "/executor";
+      const source = root + "/project";
+      const executor = root + "/executor";
+      const cwd = combined ? source + "/api" : source;
+      const agent = combined ? executor + "/api" : executor;
       const service = yield* WorkItems.WorkItemService;
       const store = yield* VerificationStore.VerificationStore;
       const projects = yield* ProjectStore.ProjectStoreV2;
       const project = yield* projects
         .get(projectId)
         .pipe(Effect.orDie, Effect.map(Option.getOrThrow));
-      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(cwd, { recursive: true });
       yield* verificationGit(cwd, ["init"]);
       yield* fs.writeFileString(cwd + "/old.test.ts", "original");
       yield* verificationGit(cwd, ["add", "."]);
@@ -5376,9 +5654,69 @@ it.live(
         "base",
       ]);
       yield* verificationGit(cwd, ["worktree", "add", "--detach", agent, "HEAD"]);
-      const { item } = yield* create(service);
-      let current = projection(ThreadId.make("placeholder"));
+      if (split) yield* verificationGit(agent, ["switch", "-c", "api-feature"]);
+      if (combined) {
+        yield* verificationGit(source, ["init", "web"]);
+        yield* fs.writeFileString(source + "/web/contract", "passed");
+        yield* verificationGit(source + "/web", ["add", "."]);
+        yield* verificationGit(source + "/web", [
+          "-c",
+          "user.name=test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "-m",
+          "base",
+        ]);
+        yield* verificationGit(source + "/web", [
+          "worktree",
+          "add",
+          "--detach",
+          executor + "/web",
+          "HEAD",
+        ]);
+        if (split) {
+          yield* verificationGit(executor + "/web", ["switch", "-c", "web-feature"]);
+          const folders = yield* TaskFolderStore.TaskFolderStore;
+          for (const name of ["api", "web"]) {
+            const worktree = executor + "/" + name;
+            yield* folders.put({
+              projectId,
+              root: worktree,
+              projectRoot: source,
+              anchor: source + "/" + name,
+              projectPath: worktree,
+              projectIsWorktree: true,
+              repositories: [],
+            });
+          }
+        } else
+          yield* (yield* TaskFolderStore.TaskFolderStore).put({
+            projectId,
+            root: executor,
+            projectRoot: source,
+            anchor: source,
+            projectPath: executor,
+            projectIsWorktree: false,
+            repositories: ["web", "api"].map((name) => ({
+              name,
+              repositoryPath: source + "/" + name,
+              worktreePath: executor + "/" + name,
+            })),
+          });
+      }
+      const { item } = yield* createMeituanDelivery(service, "loop-ones");
+      const sessions = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+      const deletedSessions = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+      const getThreadShell = (id: ThreadId) =>
+        Effect.succeed(sessions.has(id) ? threadShellFromProjection(sessions.get(id)!) : null);
+      const second = root + "/second";
+      if (race) yield* verificationGit(cwd, ["worktree", "add", "--detach", second, "HEAD"]);
+      const webStarted = yield* Deferred.make<void>();
+      const apiRetried = yield* Deferred.make<void>();
       const messages: string[] = [];
+      const previousFiles: string[] = [];
+      const database = yield* SqlClient.SqlClient;
       const running = yield* Deferred.make<void>();
       const runner = yield* ProcessRunner.make();
       const setupTracker = yield* SetupTracker.WorktreeSetupTracker;
@@ -5386,12 +5724,220 @@ it.live(
       yield* fs.makeDirectory(scratch, { recursive: true });
       const multi = ProjectId.make("multi");
       const plain = ProjectId.make("plain");
+      const empty = root + "/empty";
+      yield* fs.makeDirectory(empty);
       const scratchId = ProjectId.make("scratch");
       const prompts: string[] = [];
       const draftDirectories: string[] = [];
       let suggestedDirectory = "";
       let failGeneration = false;
+      const reviews: string[] = [];
+      const reviewDirectories: string[] = [];
+      const reviewStarted = yield* Queue.unbounded<void>();
+      let reviewMode: "normal" | "block" | "invalid" | "offline" = "normal";
+      let aborted = 0;
+      let timeoutPending = optimize === "timeout";
+      const threads = Layer.succeed(ThreadManagement.ThreadManagementService, {
+        ...(yield* ThreadManagement.ThreadManagementService),
+        getThreadProjection: (id) => Effect.succeed(sessions.get(id) ?? deletedSessions.get(id)!),
+        getThreadRecords: (id) => Effect.sync(() => sessions.get(id) ?? deletedSessions.get(id)!),
+        getThreadShell,
+        dispatch: (input) =>
+          Effect.sync(() => {
+            assert.equal(input.type, "thread.delete");
+            if (input.type === "thread.delete") {
+              const current = sessions.get(input.threadId);
+              if (current) {
+                sessions.delete(input.threadId);
+                deletedSessions.set(input.threadId, {
+                  ...current,
+                  thread: { ...current.thread, deletedAt: DateTime.makeUnsafe(now) },
+                });
+              }
+            }
+            return { sequence: 1, storedEvents: [] };
+          }),
+        getThreadEventSequence: () => Effect.succeed(0),
+        sendToThread: (input) =>
+          Effect.gen(function* () {
+            const current = sessions.get(input.threadId)!;
+            const other = current.thread.worktreePath === second;
+            messages.push(input.text);
+            const id = RunId.make("owned-" + messages.length);
+            const checkpointId = CheckpointId.make("end-" + id);
+            const run = {
+              ...projection(input.threadId).runs[0]!,
+              id,
+              userMessageId: input.messageId,
+              status: "completed" as const,
+              checkpointId,
+            };
+            if (split) {
+              if (current.thread.worktreePath === agent) {
+                yield* Deferred.await(webStarted);
+                if (current.runs.length === 1) {
+                  assert.include(input.text, "unit-api");
+                  yield* Deferred.succeed(apiRetried, undefined);
+                }
+                if (current.runs.length > 0)
+                  yield* fs.writeFileString(
+                    agent + "/new.test.ts",
+                    current.runs.length === 1 ? "empty" : "passed",
+                  );
+              } else {
+                yield* Deferred.succeed(webStarted, undefined);
+                yield* Deferred.await(apiRetried);
+              }
+              const task = yield* service.get(item.id);
+              assert.equal(task.status, "in_progress");
+              assert.isNull(task.submission);
+            } else if (optimize) {
+              previousFiles.push(
+                yield* fs
+                  .readFileString(agent + "/score")
+                  .pipe(Effect.orElseSucceed(() => "baseline")),
+              );
+              if (expireWall && messages.length === 2) {
+                yield* database`UPDATE verification_runs SET deadline_at = '2000-01-01T00:00:00.000Z' WHERE id = ${current.thread.verificationRun!.runId}`;
+              }
+              const values =
+                optimize === "none"
+                  ? ["NaN", "100"]
+                  : optimize === "budget"
+                    ? ["90", "NaN"]
+                    : ["90", "95", "78"];
+              yield* fs.writeFileString(agent + "/score", values[messages.length - 1] ?? "0");
+            } else
+              yield* fs.writeFileString(
+                (other ? second : agent) + "/new.test.ts",
+                race === "cancel" || race === "spec_changed" || (race === "first_pass" && other)
+                  ? "cancel"
+                  : race === "blocked"
+                    ? "blocked"
+                    : race === "budget"
+                      ? "empty"
+                      : race
+                        ? other
+                          ? "other"
+                          : "passed"
+                        : messages.length === 1
+                          ? "empty"
+                          : "passed",
+              );
+            sessions.set(input.threadId, {
+              ...current,
+              runs: [...current.runs, run],
+              checkpoints: [
+                {
+                  id: checkpointId,
+                  threadId: input.threadId,
+                  scopeId: CheckpointScopeId.make("root"),
+                  runId: id,
+                  nodeId: NodeId.make("root"),
+                  parentCheckpointId: null,
+                  ordinalWithinScope: 1,
+                  appRunOrdinal: 1,
+                  ref: CheckpointRef.make("refs/test"),
+                  status: combined && !split ? "missing" : "ready",
+                  files: [],
+                  capturedAt: DateTime.makeUnsafe(now),
+                },
+              ],
+            });
+            if (race === "first_pass" && !other) yield* Deferred.await(running);
+            return {
+              run,
+              message: {
+                id: input.messageId,
+                threadId: input.threadId,
+                runId: id,
+                nodeId: null,
+                role: "user",
+                text: input.text,
+                attachments: [],
+                streaming: false,
+                createdBy: input.createdBy,
+                creationSource: input.creationSource,
+                createdAt: DateTime.makeUnsafe(now),
+                updatedAt: DateTime.makeUnsafe(now),
+              },
+              delivery: "started",
+              turnItem: null,
+              dispatch: { sequence: 1, storedEvents: [] },
+            } satisfies ThreadManagement.ThreadManagementSendResult;
+          }).pipe(Effect.orDie),
+        waitForThread: (input) => {
+          const timedOut = timeoutPending && messages.length === 2;
+          if (timedOut) timeoutPending = false;
+          return Effect.succeed({
+            threadId: input.threadId,
+            run: sessions.get(input.threadId)!.runs.find((r) => r.id === input.runId) ?? null,
+            timedOut,
+          });
+        },
+        interruptThread: () => Effect.succeed({ type: "no_active_run" }),
+        stopDelegatedTasks: () => Effect.void,
+      });
       const dependencies = Layer.mergeAll(
+        Layer.succeed(TextGenerators, {
+          listModels: () => Effect.succeed({ models: [] }),
+          runner: (id, opts) =>
+            Effect.sync(() => {
+              assert.equal(id, "isolated");
+              assert.isTrue(opts?.strictJson);
+              if (reviewMode === "offline") return undefined;
+              return (request) =>
+                Effect.gen(function* () {
+                  assert.notEqual(request.cwd, agent);
+                  assert.deepEqual(yield* fs.readDirectory(request.cwd).pipe(Effect.orDie), []);
+                  const directory = yield* fs.stat(request.cwd).pipe(Effect.orDie);
+                  assert.equal(directory.mode & 0o777, 0o500);
+                  assert.notInclude(reviewDirectories, request.cwd);
+                  reviewDirectories.push(request.cwd);
+                  assert.isUndefined(request.investigate);
+                  assert.isUndefined(request.attachments);
+                  reviews.push(request.prompt);
+                  if (reviewMode === "block") {
+                    return yield* Queue.offer(reviewStarted, undefined).pipe(
+                      Effect.andThen(Effect.never),
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          aborted++;
+                        }),
+                      ),
+                    );
+                  }
+                  const result =
+                    reviews.length === 1
+                      ? {
+                          verdict: "fail",
+                          summary: "Needs changes",
+                          findings: [
+                            {
+                              severity: "blocking",
+                              file: "new.test.ts",
+                              message: "first defect",
+                            },
+                            { severity: "blocking", message: "second defect" },
+                          ],
+                        }
+                      : { verdict: "pass", summary: "Reviewed", findings: [] };
+                  // oxlint-disable-next-line t3code/no-inline-schema-compile -- The fixture validates the request's actual output schema.
+                  return yield* Schema.decodeEffect(request.outputSchema)(
+                    reviewMode === "invalid" ? "not JSON" : result,
+                  ).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new TextGenerationError({
+                          operation: request.operation,
+                          detail: "invalid",
+                          cause,
+                        }),
+                    ),
+                  );
+                });
+            }),
+        }),
         Layer.succeed(TextGeneration.TextGeneration, {
           ...(yield* TextGeneration.TextGeneration),
           generateVerificationDraft: ({ context, cwd: directory }) =>
@@ -5425,12 +5971,18 @@ it.live(
             Effect.succeedSome({
               ...project,
               projectId: id,
-              workspaceRoot: id === scratchId ? scratch : id === plain ? root : cwd,
+              workspaceRoot: id === scratchId ? scratch : id === plain ? empty : source,
               trackedFolders: id === multi ? [{ path: agent, name: "second" }] : [],
             }),
         }),
         Layer.succeed(Approvals.VerificationCommandApprovals, {
-          isApproved: () => Effect.succeed(true),
+          isApproved: () =>
+            race !== "revoked" && mode !== "revoked"
+              ? Effect.succeed(true)
+              : database`SELECT id FROM verification_runs WHERE status = 'finalizing'`.pipe(
+                  Effect.map((rows) => rows.length === 0),
+                  Effect.orDie,
+                ),
           listApprovedForProject: () => Effect.succeed([]),
         }),
         Layer.succeed(ThreadLaunch.ThreadLaunchService, {
@@ -5447,88 +5999,54 @@ it.live(
               });
               yield* setupTracker.finish(threadId, "done");
               const base = projection(threadId);
-              current = {
+              const selected =
+                input.workspaceStrategy.type === "worktree"
+                  ? input.workspaceStrategy.repositories
+                  : undefined;
+              if (split) assert.lengthOf(selected!, 1);
+              const worktreePath = split
+                ? selected![0]!.path.replace(source, executor)
+                : input.modelSelection?.model === "other"
+                  ? second
+                  : executor;
+              const workspaceTemplate = workspaceFixture({ projectId: input.projectId });
+              const trackWorkspace = race
+                ? {
+                    ...workspaceTemplate,
+                    resources: [
+                      {
+                        ...workspaceTemplate.resources[0]!,
+                        name: "track",
+                        checkoutRoot: worktreePath,
+                        identity: {
+                          ...workspaceTemplate.resources[0]!.identity,
+                          checkoutRoot: worktreePath,
+                        },
+                      },
+                    ],
+                    bindings: [
+                      {
+                        ...workspaceTemplate.bindings[0]!,
+                        alias: "track",
+                        sourcePathAtBind: worktreePath,
+                        executionPath: worktreePath,
+                      },
+                    ],
+                  }
+                : undefined;
+              const current = {
                 ...base,
                 thread: {
                   ...base.thread,
-                  worktreePath: agent,
+                  worktreePath,
+                  ...(trackWorkspace ? { workspace: trackWorkspace } : {}),
                   verificationRun: input.verificationRun!,
                 },
                 runs: [],
               };
+              sessions.set(threadId, current);
               return { threadId, projection: current, resumed: false };
             }),
-        }),
-        Layer.succeed(ThreadManagement.ThreadManagementService, {
-          ...(yield* ThreadManagement.ThreadManagementService),
-          getThreadProjection: () => Effect.succeed(current),
-          getThreadShell: () => Effect.succeed(threadShellFromProjection(current)),
-          getThreadEventSequence: () => Effect.succeed(0),
-          sendToThread: (input) =>
-            Effect.gen(function* () {
-              messages.push(input.text);
-              const id = RunId.make("owned-" + messages.length);
-              const checkpointId = CheckpointId.make("end-" + id);
-              const run = {
-                ...projection(input.threadId).runs[0]!,
-                id,
-                userMessageId: input.messageId,
-                status: "completed" as const,
-                checkpointId,
-              };
-              yield* fs.writeFileString(
-                agent + "/new.test.ts",
-                messages.length === 1 ? "empty" : "passed",
-              );
-              current = {
-                ...current,
-                runs: [...current.runs, run],
-                checkpoints: [
-                  {
-                    id: checkpointId,
-                    threadId: input.threadId,
-                    scopeId: CheckpointScopeId.make("root"),
-                    runId: id,
-                    nodeId: NodeId.make("root"),
-                    parentCheckpointId: null,
-                    ordinalWithinScope: 1,
-                    appRunOrdinal: 1,
-                    ref: CheckpointRef.make("refs/test"),
-                    status: "ready",
-                    files: [],
-                    capturedAt: DateTime.makeUnsafe(now),
-                  },
-                ],
-              };
-              return {
-                run,
-                message: {
-                  id: input.messageId,
-                  threadId: input.threadId,
-                  runId: id,
-                  nodeId: null,
-                  role: "user",
-                  text: input.text,
-                  attachments: [],
-                  streaming: false,
-                  createdBy: input.createdBy,
-                  creationSource: input.creationSource,
-                  createdAt: DateTime.makeUnsafe(now),
-                  updatedAt: DateTime.makeUnsafe(now),
-                },
-                delivery: "started",
-                turnItem: null,
-                dispatch: { sequence: 1, storedEvents: [] },
-              } satisfies ThreadManagement.ThreadManagementSendResult;
-            }).pipe(Effect.orDie),
-          waitForThread: (input) =>
-            Effect.succeed({
-              threadId: input.threadId,
-              run: current.runs.find((r) => r.id === input.runId) ?? null,
-              timedOut: false,
-            }),
-          interruptThread: () => Effect.succeed({ type: "no_active_run" }),
-          stopDelegatedTasks: () => Effect.void,
         }),
         RepositoryIdentity.layer,
         ProjectFile.layer,
@@ -5544,114 +6062,136 @@ it.live(
               },
             }),
         }),
-        Materializer.layer,
+        Materializer.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              threads,
+              verificationOccupancyTestLayer,
+              Layer.succeed(WorkspaceCleanup.WorkspaceCleanup, {
+                remove: () => Effect.void,
+              }),
+            ),
+          ),
+        ),
       );
       yield* Effect.gen(function* () {
         const verification = yield* Verification.VerificationService;
-        assert.deepEqual(yield* verification.inspectProject({ projectId }), {
-          eligible: true,
-          reason: null,
-          repository: { repoKey: ".", repoIdentity: { kind: "local", canonicalId: cwd + "/.git" } },
-        });
-        const configPath = cwd + "/t3.json";
-        const check = { name: "Tests", command: "npm test" };
-        const preset = { id: "quick", name: "Quick", checks: [check] };
-        yield* fs.writeFileString(
-          configPath,
-          JSON.stringify({
-            verification: {
-              presets: [
-                preset,
-                {
-                  ...preset,
-                  id: "full",
-                  checks: [
-                    check,
-                    {
-                      ...check,
-                      cwd: "web",
-                      outputGuards: { mustContain: ["OK"], mustNotContain: [] },
-                    },
-                  ],
-                  protectedPaths: [],
-                  budget: { maxAttempts: 2 },
-                },
-              ],
-            },
-          }),
-        );
-        const templates = (yield* verification.inspectProject({ projectId })).presets!;
-        assert.equal(templates[0]?.checks[0]?.timeoutSeconds, 180);
-        assert.isNotEmpty(templates[0]?.protectedPaths ?? []);
-        assert.deepEqual(templates[1]?.protectedPaths, []);
-        assert.deepEqual(templates[1]?.budget, { ...DEFAULT_VERIFICATION_BUDGET, maxAttempts: 2 });
-        assert.deepEqual(templates[1]?.checks[1], {
-          ...check,
-          id: "check-2",
-          repoKey: ".",
-          timeoutSeconds: 180,
-          cwd: "web",
-          outputGuards: { mustContain: ["OK"], mustNotContain: [] },
-        });
-        for (const bad of [
-          '{"verification":',
-          JSON.stringify({ verification: { presets: [preset, preset] } }),
-          JSON.stringify({
-            verification: { presets: [{ ...preset, checks: [{ ...check, cwd: "../escape" }] }] },
-          }),
-        ]) {
-          yield* fs.writeFileString(configPath, bad);
-          const inspection = yield* verification.inspectProject({ projectId });
-          assert.isTrue(inspection.eligible);
-          assert.isUndefined(inspection.presets);
-          assert.isNotEmpty(inspection.presetError ?? "");
+        const inspection = yield* verification.inspectProject({ projectId });
+        assert.isTrue(inspection.eligible);
+        if (!combined) {
+          assert.deepEqual(inspection.repository, {
+            repoKey: ".",
+            repoIdentity: { kind: "local", canonicalId: cwd + "/.git" },
+          });
+          const shared = yield* verification.inspectProject({ projectId: multi });
+          assert.isTrue(shared.eligible);
+          assert.isNull(shared.repository);
+          assert.lengthOf(shared.repositories!, 2);
+          for (const [id, reason] of [
+            [scratchId, "Scratch"],
+            [plain, "root of a Git repository"],
+          ] as const) {
+            const result = yield* verification.inspectProject({ projectId: id });
+            assert.isFalse(result.eligible);
+            assert.isNull(result.repository);
+            assert.include(result.reason, reason);
+          }
         }
-        yield* fs.writeFileString(
-          configPath,
-          JSON.stringify({ worktreeLayout: { create: "custom" }, verification: { presets: 1 } }),
-        );
-        const custom = yield* verification.inspectProject({ projectId });
-        assert.isFalse(custom.eligible);
-        assert.include(custom.reason, "Custom worktree layouts");
-        yield* fs.remove(configPath);
-        const request = { projectId, workItemId: item.id };
-        const denied = yield* Effect.flip(
-          verification.suggestSpec({ ...request, projectId: multi }),
-        );
-        assert.equal(denied.code, "invalid_request");
-        assert.isEmpty(prompts);
-        yield* fs.writeFileString(
-          cwd + "/package.json",
-          JSON.stringify({ scripts: { "test:unit": "private-script-body" } }),
-        );
-        const suggestion = yield* verification.suggestSpec(request);
-        assert.deepEqual(suggestion.detectedSources, ["package.json"]);
-        assert.deepEqual(JSON.parse(prompts[0]!), {
-          title: item.title,
-          description: item.description,
-          constraints: item.constraints,
-          acceptanceCriteria: item.acceptanceCriteria,
-          detected: [{ source: "package.json", scripts: ["test:unit"] }],
-        });
-        assert.isFalse(yield* fs.exists(draftDirectories[0]!));
-        assert.equal(suggestion.draft.checks[0]?.repoKey, ".");
-        suggestedDirectory = "../escape";
-        assert.equal((yield* Effect.flip(verification.suggestSpec(request))).code, "execution");
-        failGeneration = true;
-        const draftFailure = yield* Effect.flip(verification.suggestSpec(request));
-        assert.equal(draftFailure.code, "execution");
-        assert.notInclude(encodeVerificationError(draftFailure), "private-api-error");
-        assert.isFalse(yield* fs.exists(draftDirectories[2]!));
-        yield* fs.remove(cwd + "/package.json");
-        for (const [id, reason] of [
-          [multi, "single repository"],
-          [scratchId, "Scratch"],
-          [plain, "root of a Git repository"],
-        ] as const) {
-          const result = yield* verification.inspectProject({ projectId: id });
-          assert.isFalse(result.eligible);
-          assert.isNull(result.repository);
-          assert.include(result.reason, reason);
+        if (mode === "single" && !optimize && !race) {
+          assert.isNull(inspection.reason);
+          const configPath = cwd + "/t3.json";
+          const check = { name: "Tests", command: "npm test" };
+          const preset = { id: "quick", name: "Quick", checks: [check] };
+          yield* fs.writeFileString(
+            configPath,
+            JSON.stringify({
+              verification: {
+                presets: [
+                  preset,
+                  {
+                    ...preset,
+                    id: "full",
+                    checks: [
+                      check,
+                      {
+                        ...check,
+                        cwd: "web",
+                        outputGuards: { mustContain: ["OK"], mustNotContain: [] },
+                      },
+                    ],
+                    protectedPaths: [],
+                    budget: { maxAttempts: 2 },
+                  },
+                ],
+              },
+            }),
+          );
+          const templates = (yield* verification.inspectProject({ projectId })).presets!;
+          assert.equal(templates[0]?.checks[0]?.timeoutSeconds, 180);
+          assert.isNotEmpty(templates[0]?.protectedPaths ?? []);
+          assert.deepEqual(templates[1]?.protectedPaths, []);
+          assert.deepEqual(templates[1]?.budget, {
+            ...DEFAULT_VERIFICATION_BUDGET,
+            maxAttempts: 2,
+          });
+          assert.deepEqual(templates[1]?.checks[1], {
+            ...check,
+            id: "check-2",
+            repoKey: ".",
+            timeoutSeconds: 180,
+            cwd: "web",
+            outputGuards: { mustContain: ["OK"], mustNotContain: [] },
+          });
+          for (const bad of [
+            '{"verification":',
+            JSON.stringify({ verification: { presets: [preset, preset] } }),
+            JSON.stringify({
+              verification: { presets: [{ ...preset, checks: [{ ...check, cwd: "../escape" }] }] },
+            }),
+          ]) {
+            yield* fs.writeFileString(configPath, bad);
+            const invalid = yield* verification.inspectProject({ projectId });
+            assert.isTrue(invalid.eligible);
+            assert.isUndefined(invalid.presets);
+            assert.isNotEmpty(invalid.presetError ?? "");
+          }
+          yield* fs.writeFileString(
+            configPath,
+            JSON.stringify({ worktreeLayout: { create: "custom" }, verification: { presets: 1 } }),
+          );
+          const custom = yield* verification.inspectProject({ projectId });
+          assert.isFalse(custom.eligible);
+          assert.include(custom.reason, "Custom worktree layouts");
+          yield* fs.remove(configPath);
+          const request = { projectId, workItemId: item.id };
+          const denied = yield* Effect.flip(
+            verification.suggestSpec({ ...request, projectId: multi }),
+          );
+          assert.equal(denied.code, "invalid_request");
+          assert.isEmpty(prompts);
+          yield* fs.writeFileString(
+            cwd + "/package.json",
+            JSON.stringify({ scripts: { "test:unit": "private-script-body" } }),
+          );
+          const suggestion = yield* verification.suggestSpec(request);
+          assert.deepEqual(suggestion.detectedSources, ["package.json"]);
+          assert.deepEqual(JSON.parse(prompts[0]!), {
+            title: item.title,
+            description: item.description,
+            constraints: item.constraints,
+            acceptanceCriteria: item.acceptanceCriteria,
+            detected: [{ source: "package.json", scripts: ["test:unit"] }],
+          });
+          assert.isFalse(yield* fs.exists(draftDirectories[0]!));
+          assert.equal(suggestion.draft.checks[0]?.repoKey, ".");
+          suggestedDirectory = "../escape";
+          assert.equal((yield* Effect.flip(verification.suggestSpec(request))).code, "execution");
+          failGeneration = true;
+          const draftFailure = yield* Effect.flip(verification.suggestSpec(request));
+          assert.equal(draftFailure.code, "execution");
+          assert.notInclude(encodeVerificationError(draftFailure), "private-api-error");
+          assert.isFalse(yield* fs.exists(draftDirectories[2]!));
+          yield* fs.remove(cwd + "/package.json");
         }
         const settled = Effect.fn("test.settled")(function* (runId: VerificationRunId) {
           return (yield* verification.subscribeRun({ runId }).pipe(
@@ -5662,8 +6202,393 @@ it.live(
             Effect.map(Option.getOrThrow),
           )).run;
         });
+        if (optimize) {
+          const spec = {
+            ...verificationInput(item, "optimize").spec,
+            repositories: [inspection.repository!],
+            checks: [
+              {
+                id: "unit",
+                name: "Unit",
+                command:
+                  optimize === "drift"
+                    ? 'if test "$(cat score)" = 95; then echo changed > old.test.ts; fi'
+                    : "test -f score",
+                repoKey: ".",
+                timeoutSeconds: 10,
+              },
+              {
+                id: "metric",
+                name: "Score",
+                command:
+                  optimize === "blocked"
+                    ? "echo NaN"
+                    : "if test -f score; then cat score; else echo 100; fi",
+                repoKey: ".",
+                timeoutSeconds: 10,
+              },
+            ],
+            optimization: {
+              metricCheckId: "metric",
+              direction: "minimize" as const,
+              extractor: { type: "regex" as const, pattern: "([0-9]+)", group: 1 },
+              targetValue: 80,
+            },
+            budget: {
+              ...DEFAULT_VERIFICATION_BUDGET,
+              maxAttempts: optimize === "target" || expireWall || optimize === "timeout" ? 5 : 2,
+            },
+          };
+          const started = yield* verification.start({
+            commandId: command("optimize"),
+            workItemId: item.id,
+            specRevision: 1,
+            spec,
+            participant,
+          });
+          const result = yield* settled(started.run.id);
+          assert.equal(result.mode, "optimize");
+          if (optimize === "blocked") {
+            assert.deepEqual(
+              [result.status, result.latestReasonCode, messages.length],
+              ["paused", "environment_blocked", 0],
+            );
+            assert.isUndefined(result.baselineMetricValue);
+            assert.isNotNull(result.baselineBundleSha);
+            return;
+          }
+          assert.equal(result.baselineMetricValue, 100);
+          const { attempts } = yield* verification.listAttempts({ runId: result.id });
+          const review = yield* service.get(item.id);
+          assert.isFalse(yield* fs.exists(source + "/score"));
+          if (optimize === "drift" || expireWall || optimize === "timeout") {
+            const reason = optimize === "drift" ? "workspace_changed" : "candidate_incomplete";
+            assert.deepEqual([result.status, result.latestReasonCode], ["paused", reason]);
+            assert.deepEqual([attempts[1]!.decision, attempts[1]!.reasonCode], ["pause", reason]);
+            assert.equal(attempts[1]!.decisionMessage, result.pauseMessage);
+            assert.isNotNull(result.pauseMessage);
+            assert.equal(result.bestAttemptId, attempts[0]!.id);
+            assert.equal(yield* fs.readFileString(agent + "/score"), "95");
+            assert.isNull(review.submission);
+            if (optimize === "drift") return;
+            const restored = optimize !== "wall";
+            yield* fs.writeFileString(agent + "/score", restored ? "90" : "user edit");
+            yield* verification.resume({
+              runId: result.id,
+              expectedVersion: result.version,
+              action: "resume",
+            });
+            const ended = yield* settled(result.id);
+            assert.deepEqual(
+              [ended.status, ended.latestReasonCode],
+              restored ? ["passed", null] : ["failed", "candidate_incomplete"],
+            );
+            assert.equal(ended.deadlineAt, result.deadlineAt);
+            if (optimize === "timeout") {
+              assert.equal(ended.attemptCount, 3);
+              assert.deepEqual(previousFiles, ["baseline", "90", "90"]);
+              const history = (yield* verification.listAttempts({ runId: ended.id })).attempts;
+              assert.equal(history[1]!.reasonCode, "candidate_incomplete");
+              assert.equal(history[1]!.startedAt, attempts[1]!.startedAt);
+              assert.equal(ended.verifiedAttemptId, history[2]!.id);
+              return;
+            }
+            assert.equal(ended.attemptCount, 2);
+            assert.lengthOf(messages, 2);
+            assert.equal(yield* fs.readFileString(agent + "/score"), restored ? "90" : "user edit");
+            const submitted = (yield* service.get(item.id)).submission;
+            if (restored) assert.equal(submitted?.verificationEvidence?.attemptId, attempts[0]!.id);
+            else assert.isNull(submitted);
+            assert.isUndefined(yield* store.getActiveRunForWorkItem(item.id));
+            return;
+          }
+          if (optimize === "none") {
+            assert.deepEqual(
+              [result.status, result.latestReasonCode],
+              ["failed", "budget_exhausted"],
+            );
+            assert.isUndefined(result.bestAttemptId);
+            assert.deepEqual(previousFiles, ["baseline", "baseline"]);
+            assert.isFalse(yield* fs.exists(agent + "/score"));
+            assert.isNull(review.submission);
+            return;
+          }
+          const target = optimize === "target";
+          assert.deepEqual(
+            [result.status, result.latestReasonCode, result.pauseMessage],
+            ["passed", null, null],
+          );
+          assert.equal(review.status, "in_review");
+          assert.deepEqual(previousFiles, target ? ["baseline", "90", "90"] : ["baseline", "90"]);
+          assert.deepEqual(
+            attempts.map((a) => [a.metricValue, a.kept]),
+            target
+              ? [
+                  [90, true],
+                  [95, false],
+                  [78, true],
+                ]
+              : [
+                  [90, true],
+                  [null, false],
+                ],
+          );
+          if (target) assert.include(messages[2]!, "metric 95, previous best 90");
+          const winner = attempts[target ? 2 : 0]!;
+          assert.equal(result.attemptCount, attempts.length);
+          assert.equal(result.bestAttemptId, winner.id);
+          assert.equal(result.bestMetricValue, target ? 78 : 90);
+          assert.equal(result.bestBundleSha, winner.manifest?.candidateBundleSha);
+          assert.equal(review.submission?.verificationEvidence?.attemptId, winner.id);
+          assert.equal(yield* fs.readFileString(agent + "/score"), target ? "78" : "90");
+          if (optimize === "budget") {
+            const rechecked = yield* verification.reverify({
+              parentRunId: result.id,
+              commandId: command("recheck-score"),
+            });
+            const again = yield* settled(rechecked.run.id);
+            assert.deepEqual(
+              [again.mode, again.status, again.baselineMetricValue, again.bestMetricValue],
+              ["verify_only", "passed", 100, 90],
+            );
+            assert.equal(again.verifiedBundleSha, result.bestBundleSha);
+          }
+          return;
+        }
+        if (combined) {
+          assert.isNull(inspection.repository);
+          const repositories = inspection.repositories!.map(({ repoKey, repoIdentity }) => ({
+            repoKey,
+            repoIdentity,
+            readOnly: !split && repoKey === "web",
+          }));
+          assert.sameMembers(
+            repositories.map((repo) => repo.repoKey),
+            ["api", "web"],
+          );
+          const spec = {
+            ...verificationInput(item, "combined").spec,
+            repositories,
+            checks: [
+              {
+                id: "unit-api",
+                repoKey: "api",
+                command: 'test -f new.test.ts && test -n "$T3_VERIFY_PORT_API"',
+              },
+              { id: "unit-web", repoKey: "web", command: "test -f contract" },
+              {
+                id: "contract",
+                repoKey: null,
+                command: `if test -f api/drift; then echo drift > "${executor}/web/contract"; fi; cmp web/contract api/new.test.ts`,
+              },
+              {
+                id: "e2e",
+                repoKey: null,
+                command: `node -e 'fetch("http://127.0.0.1:"+process.env.T3_VERIFY_PORT_API).then(r=>r.text()).then(t=>{if(t!=="passed")process.exit(1)})'`,
+              },
+            ].map((check) => ({ ...check, name: check.id, timeoutSeconds: 10 })),
+            services: [
+              {
+                id: "api",
+                name: "API",
+                repoKey: "api",
+                command: `node -e 'require("http").createServer((_,r)=>r.end(require("fs").readFileSync("new.test.ts"))).listen(+process.env.T3_VERIFY_PORT_API,"127.0.0.1")'`,
+                readiness: { type: "http" as const, portOffset: 2, path: "/健康" },
+                startupTimeoutSeconds: 10,
+              },
+            ],
+          };
+          const repoParticipants = {
+            api: participant,
+            web: { ...participant, assignment: "Implement frontend" },
+          };
+          if (split) {
+            const request = {
+              commandId: command("invalid"),
+              workItemId: item.id,
+              specRevision: 1,
+              spec,
+            };
+            for (const input of [
+              request,
+              { ...request, repoParticipants: { api: participant } },
+              { ...request, participant, repoParticipants },
+              {
+                ...request,
+                repoParticipants,
+                spec: {
+                  ...spec,
+                  optimization: {
+                    metricCheckId: "unit-api",
+                    direction: "maximize" as const,
+                    extractor: { type: "json_path" as const, path: "score" },
+                  },
+                },
+              },
+              {
+                ...request,
+                repoParticipants,
+                spec: {
+                  ...spec,
+                  repositories: repositories.map((r) => ({
+                    ...r,
+                    readOnly: r.repoKey === "api",
+                  })),
+                },
+              },
+            ]) {
+              assert.equal((yield* Effect.flip(verification.start(input))).code, "invalid_request");
+            }
+          }
+          const started = yield* verification.start({
+            commandId: command("combined"),
+            workItemId: item.id,
+            specRevision: 1,
+            spec,
+            ...(split ? { repoParticipants } : { participant }),
+          });
+          const result = yield* settled(started.run.id);
+          assert.deepEqual(
+            [result.status, result.latestReasonCode, result.pauseMessage],
+            ["passed", null, null],
+          );
+          const { attempts } = yield* verification.listAttempts({ runId: result.id });
+          assert.deepEqual(
+            attempts[0]!.checks.map((c) => [c.repoKey, c.passed, c.skipped ?? false]),
+            [
+              ["api", true, false],
+              ["web", true, false],
+              [null, false, false],
+              [null, false, true],
+            ],
+          );
+          if (split) {
+            assert.deepEqual(
+              result.repoTracks?.map((t) => [t.repoKey, t.status, t.attemptCount]),
+              [
+                ["api", "ready", 3],
+                ["web", "ready", 2],
+              ],
+            );
+            assert.equal(sessions.size, 2);
+            assert.equal(
+              new Set([...sessions.values()].flatMap((s) => s.runs.map((r) => r.userMessageId)))
+                .size,
+              5,
+            );
+            for (const message of messages.slice(-2)) {
+              assert.include(message, "contract");
+              assert.include(message, "candidateTreeSha");
+              assert.include(message, "web");
+              assert.include(message, "api");
+            }
+          } else assert.include(messages[1]!, "contract");
+          assert.deepEqual(attempts[1]!.changedPaths, [{ repoKey: "api", path: "new.test.ts" }]);
+          const review = yield* service.get(item.id);
+          assert.equal(review.status, "in_review");
+          yield* fs.writeFileString(executor + "/web/contract", "edited");
+          const accept = (current: WorkItem) =>
+            service.mutate({
+              ...createInput("accept-" + current.version),
+              type: "review",
+              id: item.id,
+              expectedVersion: current.version,
+              decision: "accept",
+              note: "done",
+            });
+          const drifted = yield* Effect.flip(accept(review));
+          assert.equal(drifted.code, "invalid_state");
+          assert.include(drifted.message, "web");
+          if (split) yield* fs.writeFileString(executor + "/web/contract", "passed");
+          const again = yield* verification.reverify({
+            parentRunId: result.id,
+            commandId: command("readonly"),
+          });
+          if (split) {
+            const guard = yield* makeVerificationGuard;
+            for (const entry of sessions.values()) assert.isTrue(yield* guard(entry.thread));
+            const rechecked = yield* settled(again.run.id);
+            assert.equal(rechecked.status, "passed");
+            assert.equal(rechecked.baselineBundleSha, result.baselineBundleSha);
+            const accepted = yield* accept(yield* service.get(item.id));
+            assert.equal(accepted.item.status, "done");
+            const preflight = verification.getRun({
+              runId: rechecked.id,
+              checkAcceptedTrees: true,
+            });
+            assert.deepEqual((yield* preflight).driftedRepoKeys, ["api"]);
+            yield* verificationGit(agent, ["add", "."]);
+            yield* verificationGit(agent, [
+              "-c",
+              "user.name=test",
+              "-c",
+              "user.email=test@example.com",
+              "commit",
+              "-m",
+              "release",
+            ]);
+            assert.deepEqual((yield* preflight).driftedRepoKeys, []);
+            yield* fs.writeFileString(executor + "/web/contract", "stale");
+            assert.deepEqual((yield* preflight).driftedRepoKeys, ["web"]);
+            return;
+          }
+          const paused = yield* settled(again.run.id);
+          assert.equal(paused.latestReasonCode, "protected_path_changed");
+          assert.deepEqual(
+            (yield* verification.listAttempts({ runId: paused.id })).attempts[0]!.violatedPaths,
+            [{ repoKey: "web", path: "contract" }],
+          );
+          yield* fs.writeFileString(executor + "/web/contract", "passed");
+          yield* fs.writeFileString(agent + "/drift", "during checks");
+          yield* verification.resume({
+            runId: paused.id,
+            expectedVersion: paused.version,
+            action: "resume",
+          });
+          const interfered = yield* settled(paused.id);
+          assert.equal(interfered.latestReasonCode, "workspace_changed");
+          assert.include(interfered.pauseMessage, "web");
+          yield* fs.remove(agent + "/drift");
+          yield* fs.writeFileString(executor + "/web/contract", "passed");
+          yield* verification.resume({
+            runId: interfered.id,
+            expectedVersion: interfered.version,
+            action: "resume",
+          });
+          const passed = yield* settled(paused.id);
+          assert.equal(passed.status, "passed");
+          assert.equal(passed.baselineBundleSha, result.baselineBundleSha);
+          yield* verificationGit(executor, ["init", "unexpected"]);
+          const extraRepo = yield* Effect.flip(accept(yield* service.get(item.id)));
+          assert.equal(extraRepo.code, "invalid_state");
+          assert.include(extraRepo.message, "verification only");
+          yield* fs.remove(executor + "/unexpected", { recursive: true });
+          const clean = yield* verification.reverify({
+            parentRunId: passed.id,
+            commandId: command("clean"),
+          });
+          assert.equal((yield* settled(clean.run.id)).status, "passed");
+          assert.equal((yield* accept(yield* service.get(item.id))).item.status, "done");
+          const sql = yield* SqlClient.SqlClient;
+          assert.isEmpty(
+            yield* sql`SELECT * FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind IN ('temp_check_dir','service_group')`,
+          );
+          return;
+        }
         const spec = {
           ...verificationInput(item, "loop").spec,
+          ...(blind
+            ? {
+                blindReview: {
+                  enabled: true,
+                  modelSelection: {
+                    instanceId: ProviderInstanceId.make("isolated"),
+                    model: "review",
+                  },
+                  timeoutSeconds: 30,
+                },
+              }
+            : {}),
           repositories: [
             {
               repoKey: "app",
@@ -5675,18 +6600,180 @@ it.live(
               id: "test",
               name: "Tests",
               repoKey: "app",
-              timeoutSeconds: 10,
+              timeoutSeconds: race ? 120 : 10,
               command: `touch artifact; case "$(cat new.test.ts)" in
-                  cancel) echo running; exec sleep 30 ;;
-                  blocked) exit 127 ;;
-                  drift) echo changed > "${agent}/new.test.ts"; echo OK ;;
-                  passed) echo OK ;;
-                  *) echo '0 tests'; head -c 2300000 /dev/zero; echo OK ;;
+                  cancel) echo running; exec sleep 120 ;;
+                  blocked) echo BEFORE; head -c 40000 /dev/zero; exit 127 ;;
+                  drift) echo changed > "${agent}/new.test.ts"; echo AFTER; head -c 40000 /dev/zero; echo OK ;;
+                  passed|other) echo OK ;;
+                  *) echo '0 tests验证🚀'; head -c 2300000 /dev/zero; echo OK ;;
                 esac`,
               outputGuards: { mustContain: ["OK"], mustNotContain: ["0 tests"] },
             },
           ],
         };
+        if (race) {
+          const start = {
+            workItemId: item.id,
+            commandId: command("race"),
+            specRevision: 1,
+            spec: { ...spec, budget: { ...spec.budget, maxAttempts: race === "budget" ? 3 : 2 } },
+            tracks: {
+              strategy: race === "first_pass" ? "first_pass" : "all_complete",
+              participants: [
+                participant,
+                { ...participant, modelSelection: { ...modelSelection, model: "other" } },
+              ],
+            },
+          } as const;
+          if (race === "first_pass") {
+            const mixed = yield* Effect.flip(
+              verification.start({
+                ...start,
+                spec: {
+                  ...start.spec,
+                  blindReview: { enabled: true, modelSelection, timeoutSeconds: 180 },
+                },
+              }),
+            );
+            assert.equal(mixed.code, "invalid_request");
+            assert.isUndefined(yield* store.getActiveRunForWorkItem(item.id));
+          }
+          const { run } = yield* verification.start(start);
+          const runId = run.id;
+          const sql = yield* SqlClient.SqlClient;
+          if (race === "cancel" || race === "spec_changed") {
+            yield* Deferred.await(running);
+            const live = (yield* verification.subscribeRun({ runId }).pipe(
+              Stream.filter(
+                ({ run }) => run.tracks?.every((t) => t.status === "checking") === true,
+              ),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            )).run;
+            if (race === "cancel")
+              yield* verification.cancel({
+                runId,
+                expectedVersion: live.version,
+                action: "stop",
+              });
+            else {
+              const current = yield* service.get(item.id);
+              yield* service.mutate({
+                type: "update",
+                commandId: command("edit"),
+                id: item.id,
+                expectedVersion: current.version,
+                title: current.title,
+                description: current.description + " changed",
+                constraints: current.constraints,
+                acceptanceCriteria: current.acceptanceCriteria,
+                priority: current.priority,
+                sources: current.sources,
+              });
+            }
+          }
+          const result = yield* settled(runId);
+          const attempts = (yield* verification.listAttempts({ runId })).attempts;
+          assert.equal(attempts.length, start.spec.budget.maxAttempts);
+          assert.equal(new Set(attempts.map((a) => a.threadId)).size, 2);
+          assert.isEmpty(
+            yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind = 'temp_check_dir'`,
+          );
+          assert.isUndefined(yield* store.getActiveRunForWorkItem(item.id));
+          if (race === "blocked") {
+            assert.deepEqual(
+              attempts.map((a) => a.checks[0]?.exitCode),
+              [127, 127],
+            );
+            assert.deepEqual(
+              [result.status, result.latestReasonCode],
+              ["failed", "environment_blocked"],
+            );
+            assert.isNull((yield* service.get(item.id)).submission);
+            assert.isEmpty([...sessions.keys()]);
+            return;
+          }
+          if (race === "revoked") {
+            assert.equal(result.status, "failed");
+            assert.equal(result.latestReasonCode, "approval_revoked");
+            assert.isNull((yield* service.get(item.id)).submission);
+            assert.isEmpty([...sessions.keys()]);
+            return;
+          }
+          assert.sameMembers(
+            [...sessions.keys()],
+            result
+              .tracks!.filter((track) => track.status === "passed")
+              .map((track) => track.threadId),
+          );
+          assert.isEmpty(
+            yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind IN ('track_thread', 'git_ref')`,
+          );
+          if (race === "budget" || race === "cancel" || race === "spec_changed") {
+            assert.equal(result.status, race === "budget" ? "failed" : "cancelled");
+            assert.equal(
+              result.latestReasonCode,
+              race === "budget"
+                ? "budget_exhausted"
+                : race === "cancel"
+                  ? "cancelled"
+                  : "spec_changed",
+            );
+            assert.isNull((yield* service.get(item.id)).submission);
+            return;
+          }
+          assert.equal(result.status, "passed");
+          assert.deepEqual(
+            result.tracks?.map((t) => t.status),
+            ["passed", race === "first_pass" ? "cancelled" : "passed"],
+          );
+          const review = yield* service.get(item.id);
+          assert.equal(review.status, "in_review");
+          if (race === "first_pass") {
+            assert.equal(review.submission?.verificationEvidence?.attemptId, attempts[0]!.id);
+            return;
+          }
+          const accept = {
+            type: "review",
+            id: item.id,
+            expectedVersion: review.version,
+            commandId: command("select"),
+            decision: "accept",
+            note: "",
+          } as const;
+          yield* Effect.flip(service.mutate(accept));
+          yield* Effect.flip(service.mutate({ ...accept, trackId: "missing" }));
+          const trackId = result.tracks![1]!.trackId;
+          yield* fs.writeFileString(agent + "/new.test.ts", "unselected workspace drift");
+          const selected = (yield* service.mutate({ ...accept, trackId })).item;
+          assert.equal(selected.status, "done");
+          assert.equal(selected.submission?.verificationEvidence?.trackId, trackId);
+          assert.equal(
+            selected.submission?.verificationEvidence?.acceptedBundleSha,
+            attempts[1]!.manifest!.candidateBundleSha,
+          );
+          assert.notEqual(
+            attempts[0]!.manifest!.candidateBundleSha,
+            attempts[1]!.manifest!.candidateBundleSha,
+          );
+          yield* Effect.flip(
+            service.mutate({
+              ...accept,
+              commandId: command("again"),
+              trackId: result.tracks![0]!.trackId,
+            }),
+          );
+          assert.deepEqual(
+            yield* sql`SELECT target_path FROM verification_resource_cleanups WHERE kind = 'track_thread'`,
+            [{ target_path: result.tracks![0]!.threadId }],
+          );
+          assert.deepEqual(
+            yield* sql`SELECT ref_name FROM verification_resource_cleanups WHERE kind = 'git_ref'`,
+            [{ ref_name: attempts[0]!.manifest!.repoSnapshots[0]!.checkpointRef }],
+          );
+          return;
+        }
         const started = yield* verification.start({
           commandId: command("loop"),
           workItemId: item.id,
@@ -5695,7 +6782,145 @@ it.live(
           participant,
         });
         const result = yield* settled(started.run.id);
+        if (mode === "revoked") {
+          const attempts = (yield* verification.listAttempts({ runId: result.id })).attempts;
+          assert.isTrue(attempts.at(-1)?.checks[0]?.passed);
+          assert.deepEqual(
+            [result.status, result.latestReasonCode],
+            ["failed", "approval_revoked"],
+          );
+          assert.isNull((yield* service.get(item.id)).submission);
+          return;
+        }
         assert.deepEqual([result.status, result.latestReasonCode], ["passed", null]);
+        if (blind) {
+          assert.equal(messages.length, 3);
+          assert.equal(reviews.length, 2);
+          for (const dir of reviewDirectories) assert.isFalse(yield* fs.exists(dir));
+          assert.include(messages[2]!, "first defect");
+          assert.include(messages[2]!, "second defect");
+          assert.include(reviews[0]!, "+passed");
+          assert.include(reviews[0]!, item.title);
+          assert.notInclude(reviews[0]!, "0 tests");
+          assert.notInclude(reviews[0]!, "touch artifact");
+          assert.notInclude(reviews[1]!, "first defect");
+          const attempts = (yield* verification.listAttempts({ runId: result.id })).attempts;
+          assert.isNotOk(attempts[0]?.blindReview);
+          assert.equal(attempts[1]?.reasonCode, "review_rejected");
+          assert.equal(attempts[1]?.blindReview?.findings.length, 2);
+          assert.notEqual(
+            attempts[1]?.blindReview?.reviewThreadId,
+            attempts[2]?.blindReview?.reviewThreadId,
+          );
+          const reviewed = yield* service.get(item.id);
+          assert.equal(reviewed.status, "in_review");
+          assert.deepEqual(
+            reviewed.submission?.verificationEvidence?.blindReview,
+            attempts[2]?.blindReview,
+          );
+          reviewMode = "invalid";
+          const retry = yield* verification.reverify({
+            parentRunId: result.id,
+            commandId: command("review-retry"),
+          });
+          const runId = retry.run.id;
+          const invalid = yield* settled(runId);
+          assert.equal(invalid.latestReasonCode, "review_unavailable");
+          assert.equal(invalid.consecutiveCodeFailures, 0);
+          reviewMode = "offline";
+          yield* verification.resume({
+            runId,
+            expectedVersion: invalid.version,
+            action: "resume",
+          });
+          const offline = yield* settled(runId);
+          assert.equal(offline.latestReasonCode, "review_unavailable");
+          reviewMode = "block";
+          yield* verification.resume({
+            runId,
+            expectedVersion: offline.version,
+            action: "resume",
+          });
+          yield* Queue.take(reviewStarted);
+          const active = (yield* verification.getRun({ runId })).run;
+          assert.equal(active.status, "reviewing");
+          const original = yield* store.getAttempt(VerificationAttemptId.make(runId + "-1"));
+          assert.isOk(original?.reviewThreadId);
+          const paused = (yield* verification.pause({
+            runId,
+            expectedVersion: active.version,
+            action: "pause",
+          })).run;
+          assert.equal(aborted, 1);
+          assert.equal(paused.status, "paused");
+          yield* verification.resume({
+            runId,
+            expectedVersion: paused.version,
+            action: "resume",
+          });
+          yield* Queue.take(reviewStarted);
+          const reviewing = yield* verification.getRun({ runId });
+          const resumed = yield* store.getAttempt(VerificationAttemptId.make(runId + "-1"));
+          assert.isOk(resumed?.reviewThreadId);
+          assert.notEqual(resumed!.reviewThreadId, original!.reviewThreadId);
+          assert.isNull(resumed!.blindReview);
+          assert.equal(
+            (yield* verification.cancel({
+              runId,
+              expectedVersion: reviewing.run.version,
+              action: "stop",
+            })).run.status,
+            "cancelled",
+          );
+          assert.equal(aborted, 2);
+          const late = yield* Effect.flip(
+            service.finishVerification({
+              workItemId: item.id,
+              runId,
+              expectedRunVersion: reviewing.run.version,
+              attempt: {
+                ...resumed!,
+                phase: "decided",
+                decision: "accept_for_review",
+                passed: true,
+                finishedAt: DateTime.formatIso(yield* DateTime.now),
+                blindReview: {
+                  verdict: "pass",
+                  summary: "Late verdict",
+                  findings: [],
+                  reviewThreadId: resumed!.reviewThreadId!,
+                  durationMs: 1,
+                },
+              },
+              status: "passed",
+            }),
+          );
+          assert.equal(late.code, "conflict");
+          assert.equal((yield* verification.getRun({ runId })).run.status, "cancelled");
+          assert.equal(
+            (yield* service.get(item.id)).submission?.verificationEvidence?.runId,
+            result.id,
+          );
+          const changed = yield* verification.reverify({
+            parentRunId: result.id,
+            commandId: command("review-update"),
+          });
+          yield* Queue.take(reviewStarted);
+          yield* service.mutate({
+            ...createInput("edit-while-reviewing"),
+            type: "update",
+            id: item.id,
+            expectedVersion: (yield* service.get(item.id)).version,
+            description: "new requirements",
+          });
+          assert.equal((yield* settled(changed.run.id)).latestReasonCode, "spec_changed");
+          assert.equal(aborted, 3);
+          const sql = yield* SqlClient.SqlClient;
+          assert.isEmpty(
+            yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind = 'temp_check_dir'`,
+          );
+          return;
+        }
         assert.equal(messages.length, 2);
         assert.include(messages[1]!, "output_guard_failed");
         const { attempts } = yield* verification.listAttempts({ runId: result.id });
@@ -5707,6 +6932,18 @@ it.live(
           limit: 7,
         });
         assert.deepEqual(log, { text: "0 tests", nextOffset: 7 });
+        const page = (offset: number, limit: number) =>
+          verification.getAttemptLog({
+            attemptId: attempts[0]!.id,
+            checkId: "test",
+            offset,
+            limit,
+          });
+        const first = yield* page(log.nextOffset!, 4);
+        const second = yield* page(first.nextOffset!, 4);
+        const third = yield* page(second.nextOffset!, 3);
+        assert.equal(first.text + second.text + third.text, "验证🚀\n");
+        assert.equal(third.nextOffset, 18);
         assert.isFalse(yield* fs.exists(agent + "/artifact"));
         assert.equal((yield* service.get(item.id)).status, "in_review");
         const again = yield* verification.reverify({
@@ -5735,6 +6972,16 @@ it.live(
         const blocked = yield* settled(retry.run.id);
         assert.equal(blocked.latestReasonCode, "environment_blocked");
         assert.equal(blocked.consecutiveCodeFailures, 0);
+        const [before] = (yield* verification.listAttempts({ runId: blocked.id })).attempts;
+        const oldLog = {
+          attemptId: before!.id,
+          checkId: "test",
+          logId: before!.checks[0]!.logId!,
+          limit: 16384,
+        };
+        const beforePage = yield* verification.getAttemptLog(oldLog);
+        assert.isTrue(beforePage.text.startsWith("BEFORE"));
+        assert.equal(beforePage.nextOffset, 16384);
         yield* fs.writeFileString(agent + "/new.test.ts", "drift");
         yield* verification.resume({
           runId: blocked.id,
@@ -5743,6 +6990,17 @@ it.live(
         });
         const drift = yield* settled(blocked.id);
         assert.equal(drift.latestReasonCode, "workspace_changed");
+        const [after] = (yield* verification.listAttempts({ runId: drift.id })).attempts;
+        assert.equal(after!.id, before!.id);
+        const nextLog = { ...oldLog, logId: after!.checks[0]!.logId! };
+        assert.isString(oldLog.logId);
+        assert.isString(nextLog.logId);
+        assert.notEqual(nextLog.logId, oldLog.logId);
+        const stalePage = yield* Effect.flip(
+          verification.getAttemptLog({ ...oldLog, offset: beforePage.nextOffset! }),
+        );
+        assert.equal(stalePage.code, "conflict");
+        assert.isTrue((yield* verification.getAttemptLog(nextLog)).text.startsWith("AFTER"));
         const cancelled = yield* verification.cancel({
           runId: drift.id,
           expectedVersion: drift.version,
@@ -5793,13 +7051,15 @@ it.live(
         assert.equal((yield* service.get(item.id)).status, "in_review");
         assert.equal((yield* store.getRun(refreshed.id))?.staleReason, "workspace_changed");
         assert.equal(messages.length, 2);
-        yield* service.mutate({
+        const edited = yield* service.mutate({
           ...createInput("edit-verified"),
           type: "update",
           id: item.id,
           expectedVersion: (yield* service.get(item.id)).version,
           description: "changed",
         });
+        assert.isNull(edited.item.submission);
+        assert.equal((yield* store.getRun(refreshed.id))?.staleReason, "spec_changed");
         assert.equal(
           (yield* Effect.flip(
             verification.reverify({ parentRunId: refreshed.id, commandId: command("stale") }),
@@ -5814,6 +7074,15 @@ it.live(
           expectedVersion: queued.version,
           patch: { status: "checking" },
         });
+        const reviewing = yield* service.beginVerification(
+          verificationInput((yield* create(service, "reviewing")).item, "reviewing"),
+        );
+        yield* store.transitionRun({
+          runId: reviewing.id,
+          expectedStatus: "queued",
+          expectedVersion: reviewing.version,
+          patch: { status: "reviewing" },
+        });
         const stopping = yield* service.beginVerification(
           verificationInput((yield* create(service, "stop")).item, "stop"),
         );
@@ -5826,9 +7095,81 @@ it.live(
         assert.equal(paused.latestReasonCode, "crash_during_check");
         assert.equal(paused.consecutiveCodeFailures, 0);
         assert.equal((yield* settled(stopping.id)).status, "cancelled");
+        assert.equal((yield* settled(reviewing.id)).latestReasonCode, "review_unavailable");
+        assert.isEmpty(reviews);
       }).pipe(Effect.provide(Verification.layer.pipe(Layer.provide(dependencies))));
-    }).pipe(Effect.provide(Layer.merge(SetupTracker.layer, setup().layer)), Effect.scoped),
-);
+    }).pipe(
+      Effect.provide(
+        TaskFolderStore.layer.pipe(
+          Layer.provideMerge(Layer.merge(SetupTracker.layer, setup().layer)),
+        ),
+      ),
+      Effect.scoped,
+    );
+  it.live.each([
+    "first_pass",
+    "all_complete",
+    "revoked",
+    "blocked",
+    "budget",
+    "cancel",
+    "spec_changed",
+  ] as const)("parallel verification %s", (race) =>
+    runVerificationFixture("single", undefined, race)(),
+  );
+  it.live(
+    "rejects a single agent submission when approval is revoked after the last check",
+    runVerificationFixture("revoked"),
+  );
+  it.live(
+    "isolates blind reviews, reworks findings, rechecks and interrupts an outstanding review",
+    runVerificationFixture("blind"),
+  );
+  it.live(
+    "restores the best metric tree before the next turn and submits on target",
+    runVerificationFixture("single", "target"),
+  );
+  it.live(
+    "keeps earlier evidence when an invalid final metric exhausts the budget",
+    runVerificationFixture("single", "budget"),
+  );
+  it.live(
+    "pauses optimization without rolling back when a check reports workspace drift",
+    runVerificationFixture("single", "drift"),
+  );
+  it.live(
+    "preserves edits when the wall budget expires before the candidate is captured",
+    runVerificationFixture("single", "wall"),
+  );
+  it.live(
+    "submits only the restored best snapshot on resume after the wall budget expires",
+    runVerificationFixture("single", "restored"),
+  );
+  it.live(
+    "counts an uncaptured timed out attempt before continuing from the restored best tree",
+    runVerificationFixture("single", "timeout"),
+  );
+  it.live(
+    "restores baseline and fails the budget without a strict improvement",
+    runVerificationFixture("single", "none"),
+  );
+  it.live(
+    "pauses before dispatch when the frozen baseline metric is invalid",
+    runVerificationFixture("single", "blocked"),
+  );
+  it.live(
+    "reworks false greens in isolation, rechecks the original baseline and retires stale evidence",
+    runVerificationFixture("single"),
+  );
+  it.live(
+    "reworks a combined repository contract, checks a managed HTTP service and blocks read-only drift before acceptance",
+    runVerificationFixture("combined"),
+  );
+  it.live(
+    "isolates repository agents, retries L1 locally and verifies assembled trees through acceptance",
+    runVerificationFixture("split"),
+  );
+});
 
 it.live(
   "protects reverify thread guard, pauses provider failures without rework loops, rotates preparing resume threads, and surfaces revocable approvals",
@@ -5863,6 +7204,9 @@ it.live(
       let nextTurnStatus: "completed" | "failed" | "interrupted" = "failed";
       let failSetupOnce = true;
       let stuckStop = false;
+      const splitSessions = new Map<ThreadId, typeof current>();
+      const interrupted = new Set<ThreadId>();
+      const stoppedChildren = new Set<ThreadId>();
       let onInterrupt: (() => void) | undefined;
       let touchProtectedOnce = false;
       let failCheckpointOnce = false;
@@ -5872,6 +7216,10 @@ it.live(
       const launchedThreadIds: string[] = [];
       const runner = yield* ProcessRunner.make();
       const dependencies = Layer.mergeAll(
+        Layer.succeed(TextGenerators, {
+          runner: () => Effect.undefined,
+          listModels: () => Effect.succeed({ models: [] }),
+        }),
         Layer.succeed(ProcessRunner.ProcessRunner, runner),
         Layer.succeed(ProjectStore.ProjectStoreV2, {
           ...projects,
@@ -5911,8 +7259,9 @@ it.live(
         }),
         Layer.succeed(ThreadManagement.ThreadManagementService, {
           ...(yield* ThreadManagement.ThreadManagementService),
-          getThreadProjection: () => Effect.succeed(current),
-          getThreadShell: () => Effect.succeed(threadShellFromProjection(current)),
+          getThreadProjection: (id) => Effect.succeed(splitSessions.get(id) ?? current),
+          getThreadShell: (id) =>
+            Effect.succeed(threadShellFromProjection(splitSessions.get(id) ?? current)),
           getThreadEventSequence: () => Effect.succeed(0),
           sendToThread: (input) =>
             Effect.gen(function* () {
@@ -6011,13 +7360,19 @@ it.live(
           waitForThread: (input) =>
             Effect.succeed({
               threadId: input.threadId,
-              run: current.runs.find((r) => r.id === input.runId) ?? null,
+              run:
+                (splitSessions.get(input.threadId) ?? current).runs.find(
+                  (r) => r.id === input.runId,
+                ) ?? null,
               timedOut: stuckStop,
             }),
           interruptThread: (input) => {
             onInterrupt?.();
             onInterrupt = undefined;
-            const target = current.runs.find((r) => r.id === input.runId);
+            interrupted.add(input.threadId);
+            const target = (splitSessions.get(input.threadId) ?? current).runs.find(
+              (r) => r.id === input.runId,
+            );
             if (!target && input.runId)
               return Effect.fail(
                 new ThreadManagement.ThreadManagementRunNotFoundError({
@@ -6041,13 +7396,16 @@ it.live(
             );
           },
           forceStopThread: () => Effect.succeed({ status: "releasing" } as never),
-          stopDelegatedTasks: () => Effect.void,
+          stopDelegatedTasks: ({ threadId }) =>
+            Effect.sync(() => {
+              stoppedChildren.add(threadId);
+            }),
         }),
         RepositoryIdentity.layer,
         ProjectFile.layer,
         ManagedPolicy.layerTest(),
         Approvals.layer,
-        Materializer.layer,
+        Materializer.layer.pipe(Layer.provide(verificationOccupancyTestLayer)),
       );
       yield* Effect.gen(function* () {
         const verification = yield* Verification.VerificationService;
@@ -6063,6 +7421,17 @@ it.live(
           ],
           checks: [{ id: "ok", name: "OK", repoKey: ".", command: "echo ok", timeoutSeconds: 10 }],
         };
+        const unapproved = (yield* create(service, "unapproved")).item;
+        const rejected = yield* Effect.flip(
+          verification.start({
+            commandId: command("unapproved"),
+            workItemId: unapproved.id,
+            specRevision: unapproved.specRevision,
+            spec,
+            participant: verificationInput(unapproved, "unapproved").participant!,
+          }),
+        );
+        assert.equal(rejected.code, "approval_required");
         const approved = yield* Approvals.approvalIdentity({ projectId, spec });
         const approvedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
         yield* sql`
@@ -6084,7 +7453,7 @@ it.live(
           )).run;
         });
 
-        const { item } = yield* create(service, "resume-prepare-and-provider-fail");
+        const { item } = yield* createGithubDelivery(service, "resume-prepare-and-provider-fail");
         const started = yield* verification.start({
           commandId: command("start-prepare"),
           workItemId: item.id,
@@ -6094,6 +7463,7 @@ it.live(
         });
         const prepPaused = yield* settled(started.run.id);
         assert.equal(prepPaused.status, "paused");
+        yield* checkVerificationExclusion(service, yield* service.get(item.id));
         assert.equal(prepPaused.latestReasonCode, "environment_blocked");
         assert.isNull(prepPaused.baselineBundleSha);
         const firstThreadId = prepPaused.threadId!;
@@ -6120,7 +7490,11 @@ it.live(
           action: "resume",
         });
         const passed = yield* settled(prepPaused.id);
-        assert.equal(passed.status, "passed");
+        assert.equal(
+          passed.status,
+          "passed",
+          JSON.stringify([passed.latestReasonCode, passed.pauseMessage]),
+        );
         assert.isNull((yield* store.getAttempt(passed.verifiedAttemptId!))?.decisionMessage);
         assert.equal(sentMessageIds.length, 2);
         assert.isTrue(sentMessageIds[1]!.endsWith(":r1"));
@@ -6169,6 +7543,43 @@ it.live(
           action: "stop",
         });
         assert.isFalse(yield* guard(current.thread));
+
+        for (const archived of [true, false]) {
+          const result = yield* service.mutate({
+            type: "archive",
+            commandId: command("review-archive-" + archived),
+            id: item.id,
+            expectedVersion: (yield* service.get(item.id)).version,
+            archived,
+          });
+          assert.equal(result.item.submission?.verificationEvidence?.runId, passed.id);
+        }
+        const changes = yield* service.mutate({
+          type: "review",
+          commandId: command("request-changes"),
+          id: item.id,
+          expectedVersion: (yield* service.get(item.id)).version,
+          decision: "changes",
+          note: "Please revise",
+        });
+        assert.equal(changes.item.status, "in_progress");
+        assert.isNull(changes.item.submission);
+        assert.isUndefined(
+          (yield* service.list({ id: item.id })).items[0]?.hasVerificationEvidence,
+        );
+        const ordinary = yield* service.mutate({
+          type: "start",
+          commandId: command("start-after-changes"),
+          id: item.id,
+          specRevision: item.specRevision,
+          participants: [participant],
+        });
+        assert.lengthOf(ordinary.item.executions, 1);
+        assert.equal(
+          (yield* Effect.flip(service.beginVerification(verificationInput(item, "while-active"))))
+            .code,
+          "invalid_state",
+        );
 
         // Expired preparing during crash recovery must classify as environment_blocked (paused), not check_timed_out rework.
         const expiredItem = (yield* create(service, "expired-preparing")).item;
@@ -6246,6 +7657,107 @@ it.live(
         stuckStop = false;
         current = { ...current, runs: [] };
         assert.equal((yield* settled(runningStop.id)).status, "cancelled");
+
+        for (const action of ["cancel", "edit", "deadline"] as const) {
+          const key = "repo-stop-" + action;
+          const task = (yield* create(service, key)).item;
+          const { participant: _single, ...base } = verificationInput(task, key);
+          const repoTracks = ["api", "web"].map((repoKey) => ({
+            repoKey,
+            threadId: ThreadId.make(key + repoKey),
+            launchCommandId: command(key + repoKey),
+            participant,
+            status: "editing" as const,
+            executorRunId: RunId.make(key + repoKey),
+            attemptCount: 1,
+            latestSnapshot: null,
+            assembly: 1,
+            failures: 0,
+            feedback: null,
+          }));
+          const parent = yield* service.beginVerification({
+            ...base,
+            repoTracks,
+            deadlineAt: DateTime.formatIso(
+              DateTime.makeUnsafe(
+                (yield* Clock.currentTimeMillis) + (action === "deadline" ? -1 : 60000),
+              ),
+            ),
+            spec: {
+              ...spec,
+              repositories: repoTracks.map(({ repoKey }) => ({
+                repoKey,
+                repoIdentity: { kind: "local" as const, canonicalId: repoKey },
+              })),
+              checks: [{ ...spec.checks[0]!, repoKey: null }],
+            },
+          });
+          for (const track of repoTracks) {
+            const shell = projection(track.threadId);
+            splitSessions.set(track.threadId, {
+              ...shell,
+              thread: {
+                ...shell.thread,
+                verificationRun: { workItemId: task.id, runId: parent.id },
+              },
+              runs: [{ ...shell.runs[0]!, id: track.executorRunId, status: "running" }],
+            });
+          }
+          const active = yield* store.transitionRun({
+            runId: parent.id,
+            expectedStatus: "queued",
+            expectedVersion: parent.version,
+            patch: { status: action === "edit" ? "paused" : "agent_running" },
+          });
+          stuckStop = true;
+          if (action === "cancel") {
+            assert.equal(
+              (yield* verification.cancel({
+                runId: active.id,
+                expectedVersion: active.version,
+                action: "stop",
+              })).run.status,
+              "stopping",
+            );
+          } else {
+            if (action === "edit")
+              yield* service.mutate({
+                ...createInput(key + "-edit"),
+                type: "update",
+                id: task.id,
+                expectedVersion: (yield* service.get(task.id)).version,
+                description: "changed",
+              });
+            yield* verification.recover;
+            yield* verification.subscribeRun({ runId: active.id }).pipe(
+              Stream.filter(({ run }) => run.status === "stopping"),
+              Stream.runHead,
+            );
+          }
+          const first = splitSessions.get(repoTracks[0]!.threadId)!;
+          splitSessions.set(first.thread.id, { ...first, runs: [] });
+          for (const track of repoTracks)
+            assert.isTrue(yield* guard(splitSessions.get(track.threadId)!.thread));
+          assert.equal((yield* store.getActiveRunForWorkItem(task.id))?.id, active.id);
+          const last = splitSessions.get(repoTracks[1]!.threadId)!;
+          splitSessions.set(last.thread.id, { ...last, runs: [] });
+          stuckStop = false;
+          const cancelled = yield* settled(active.id);
+          assert.equal(cancelled.status, "cancelled");
+          assert.equal(
+            cancelled.latestReasonCode,
+            action === "edit"
+              ? "spec_changed"
+              : action === "deadline"
+                ? "budget_exhausted"
+                : "cancelled",
+          );
+          for (const track of repoTracks) {
+            assert.isTrue(interrupted.has(track.threadId));
+            assert.isTrue(stoppedChildren.has(track.threadId));
+            assert.isFalse(yield* guard(splitSessions.get(track.threadId)!.thread));
+          }
+        }
 
         // Crash recovery rotating preparing followed by setup failure must settle cleanly to paused, not strand in preparing.
         const rotItem = (yield* create(service, "rotate-fail")).item;

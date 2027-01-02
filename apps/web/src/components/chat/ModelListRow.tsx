@@ -3,6 +3,7 @@ import { memo } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
 import { getDisplayModelName } from "./providerIconUtils";
 import { ComboboxItem } from "../ui/combobox";
+import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Kbd } from "../ui/kbd";
@@ -39,6 +40,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   disabledReason?: string | null;
   /** In the stacked picker the rows are roomier and the selected one keeps its star in view. */
   stacked?: boolean;
+  onToggleModel?: ((instanceId: ProviderInstanceId, slug: string) => void) | undefined;
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
   const t = useUiTranslation();
@@ -131,7 +133,18 @@ export const ModelListRow = memo(function ModelListRow(props: {
           </span>
         ) : null}
         <span className="flex size-4 shrink-0 items-center justify-center">
-          {props.isSelected ? (
+          {props.onToggleModel ? (
+            <Checkbox
+              checked={props.isSelected}
+              disabled={Boolean(props.disabledReason)}
+              aria-label={getDisplayModelName(model)}
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                if (event.key === " ") event.stopPropagation();
+              }}
+              onCheckedChange={() => props.onToggleModel?.(props.instanceId, props.slug)}
+            />
+          ) : props.isSelected ? (
             <CheckIcon className="size-3.5 text-primary" aria-hidden="true" />
           ) : null}
         </span>

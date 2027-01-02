@@ -76,6 +76,7 @@ const CODEX_THREAD_SOURCE = {
   generatePrContent: "pr_content",
   generateBranchName: "branch_name",
   generateReviewGuide: "review_guide",
+  generateCodeProvenanceSummary: "code_provenance_summary",
   generateTranscriptionPostProcessing: "transcription_post_processing",
   generatePredictedMessage: "predicted_message",
   generateWorkItemDraft: "work_item_draft",

@@ -3,6 +3,7 @@ import {
   AuthEnvironmentMaintainScope,
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
+  AuthFilesystemWriteScope,
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
@@ -21,6 +22,7 @@ import {
   AuthOrchestrationReadScope,
   AuthSourceControlWriteScope,
   AuthTerminalReadScope,
+  AuthPreviewOperateScope,
   AuthTerminalOperateScope,
   mcpClientScopes,
   MessageId,
@@ -50,6 +52,17 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("requires file, history and model permissions together for a code provenance summary", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.reviewCodeProvenance)).toBe(
+      AuthFilesystemReadScope,
+    );
+    expect(clientRpcRequiredScopes(WS_METHODS.reviewCodeProvenanceSummary, {})).toEqual([
+      AuthFilesystemReadScope,
+      AuthOrchestrationReadScope,
+      AuthOrchestrationOperateScope,
+    ]);
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,
@@ -58,6 +71,61 @@ describe("RPC authorization scopes", () => {
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
+  });
+  it("limits debug evidence, file approval and command execution independently", () => {
+    const read = [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthTerminalReadScope];
+    expect(clientRpcRequiredScopes(WS_METHODS.runtimeDebugGet, {})).toEqual(read);
+    const scopes = (type: string) =>
+      clientRpcRequiredScopes(WS_METHODS.runtimeDebugAct, { request: { type } });
+    expect(scopes("report")).toEqual([...read, AuthOrchestrationOperateScope]);
+    for (const action of ["confirm", "write", "cleanup", "confirmExpansion"])
+      expect(scopes(action)).toEqual([
+        ...read,
+        AuthOrchestrationOperateScope,
+        AuthFilesystemWriteScope,
+      ]);
+    expect(scopes("preview")).toEqual([
+      ...read,
+      AuthOrchestrationOperateScope,
+      AuthPreviewOperateScope,
+    ]);
+    expect(scopes("run")).toEqual([
+      ...read,
+      AuthOrchestrationOperateScope,
+      AuthTerminalOperateScope,
+    ]);
+  });
+  it("separates browser test viewing, replay and rule management scopes", () => {
+    const scopes = (kind: string) =>
+      clientRpcRequiredScopes(WS_METHODS.previewTests, { action: { kind } });
+    expect(scopes("list")).toEqual([AuthOrchestrationReadScope]);
+    for (const kind of ["save", "remove", "record", "run", "cancel"])
+      expect(scopes(kind)).toEqual([AuthPreviewOperateScope]);
+    expect(scopes("rule")).toEqual([AuthPreviewOperateScope, AuthSettingsWriteScope]);
+    expect(clientRpcRequiredScopes(WS_METHODS.previewTests, undefined)).toEqual([
+      AuthOrchestrationReadScope,
+    ]);
+  });
+  it("protects comparison evidence, independent reviews and shell verification separately", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.modelComparisonGet)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(clientRpcRequiredScopes(WS_METHODS.modelComparisonGet, { evidence: true })).toEqual([
+      AuthOrchestrationReadScope,
+      AuthFilesystemReadScope,
+    ]);
+    const scopes = [
+      AuthOrchestrationOperateScope,
+      AuthOrchestrationReadScope,
+      AuthFilesystemReadScope,
+    ];
+    expect(clientRpcRequiredScopes(WS_METHODS.modelComparisonAct, { type: "review" })).toEqual(
+      scopes,
+    );
+    expect(clientRpcRequiredScopes(WS_METHODS.modelComparisonAct, { type: "verify" })).toEqual([
+      ...scopes,
+      AuthTerminalOperateScope,
+    ]);
   });
   it("reserves approvals for terminal operators and requires both scopes to run checks", () => {
     for (const method of [
@@ -68,6 +136,11 @@ describe("RPC authorization scopes", () => {
       expect(clientRpcRequiredScopes(method, {})).toEqual([
         AuthOrchestrationOperateScope,
         AuthTerminalOperateScope,
+      ]);
+    for (const method of [WS_METHODS.verificationGetRun, WS_METHODS.verificationSubscribeRun])
+      expect(clientRpcRequiredScopes(method, { checkAcceptedTrees: true })).toEqual([
+        AuthOrchestrationReadScope,
+        AuthFilesystemReadScope,
       ]);
     for (const method of [WS_METHODS.verificationApproveSpec, WS_METHODS.verificationRevokeSpec])
       expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);
@@ -83,6 +156,24 @@ describe("RPC authorization scopes", () => {
     ])
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
   });
+  it("rejects verification controls from a read-only linked token", () => {
+    const readOnly: ReadonlyArray<string> = mcpClientScopes("read-only");
+    for (const [method, input] of [
+      [WS_METHODS.verificationApproveSpec, {}],
+      [WS_METHODS.verificationRevokeSpec, {}],
+      [WS_METHODS.verificationStart, {}],
+      [WS_METHODS.verificationReverify, {}],
+      [WS_METHODS.verificationPause, {}],
+      [WS_METHODS.verificationResume, {}],
+      [WS_METHODS.verificationCancel, {}],
+      [WS_METHODS.verificationGetRun, { checkAcceptedTrees: true }],
+    ] as const) {
+      const required = clientRpcRequiredScopes(method, input);
+      expect(required.length).toBeGreaterThan(0);
+      expect(required.some((scope) => !readOnly.includes(scope))).toBe(true);
+    }
+  });
+
   it("protects delivery automation with source-control write access", () => {
     for (const method of [
       WS_METHODS.workItemsCreateIssue,

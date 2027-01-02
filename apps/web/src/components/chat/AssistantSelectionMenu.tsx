@@ -11,6 +11,7 @@ export function AssistantSelectionMenu({
   onKeyUp,
   citeButtonRef,
   tooLong,
+  onBookmark,
   onCite,
   onAskInSideChat,
   onOpenInBrowser,
@@ -18,6 +19,7 @@ export function AssistantSelectionMenu({
 }: Pick<ComponentPropsWithRef<"div">, "ref" | "className" | "onBlur" | "onKeyUp"> & {
   citeButtonRef?: Ref<HTMLButtonElement>;
   tooLong: boolean;
+  onBookmark?: (() => void) | undefined;
   onCite: MouseEventHandler<HTMLButtonElement> | undefined;
   onAskInSideChat: (() => void) | undefined;
   onOpenInBrowser?: MouseEventHandler<HTMLButtonElement> | undefined;
@@ -60,6 +62,9 @@ export function AssistantSelectionMenu({
             ? gt`Shorten selection`
             : gt({ context: "verb, button that quotes the selected text" })`Cite`}
         </Button>
+      ) : null}
+      {onBookmark ? (
+        <Button size="sm" variant="ghost" onClick={onBookmark}>{gt`Bookmark`}</Button>
       ) : null}
       {onAskInSideChat ? (
         <Button

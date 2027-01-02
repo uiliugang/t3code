@@ -61,6 +61,7 @@ import type { MessageResolver } from "~/i18n/messages";
 
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { type PullRequestDetailTab, useRightPanelStore } from "~/rightPanelStore";
+import { IncrementalReviewContext, useIncrementalReview } from "./IncrementalReviewSession";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
@@ -789,6 +790,13 @@ export function PullRequestDetailPanel({
     refreshNativeStack();
   };
   const [refreshToken, setRefreshToken] = useState(0);
+  const incrementalReview = useIncrementalReview(
+    environmentId,
+    reference,
+    detail,
+    refreshToken,
+    !!detailQuery.error,
+  );
   const seenHeadKey = `${environmentId}:${pullRequestKey}`;
   const [storedSeenHead, setSeenHead] = useState<ReturnType<typeof seenPullRequestHead> | null>(
     null,
@@ -1714,7 +1722,7 @@ export function PullRequestDetailPanel({
   const detailFailure = detailQuery.failure;
   const settingsProvider = pullRequestAuthenticationSettingsProvider(detailFailure);
 
-  return (
+  const panel = (
     <div className="relative flex h-full min-h-0 w-full flex-col bg-background">
       {threadPickerOpen && detail ? (
         <PullRequestThreadLinks
@@ -2439,6 +2447,7 @@ export function PullRequestDetailPanel({
                     threadRef={threadRef}
                     reference={reference}
                     detail={detail}
+                    shownHeadSha={shownHeadSha}
                     selectedCommitOid={selectedCodeCommitOid}
                     onSelectedCommitChange={selectCodeCommit}
                     pendingFinding={handoff}
@@ -2483,4 +2492,5 @@ export function PullRequestDetailPanel({
       ) : null}
     </div>
   );
+  return <IncrementalReviewContext value={incrementalReview}>{panel}</IncrementalReviewContext>;
 }

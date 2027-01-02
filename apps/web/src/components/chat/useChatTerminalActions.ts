@@ -45,7 +45,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { confirmTerminalClose } from "../../lib/terminalCloseConfirm";
 import { findReusableProjectScriptTerminal } from "../../lib/projectScriptTerminal";
 import { closingTerminalIds } from "../terminal/closingTerminals";
-import { type TerminalContextSelection } from "../../lib/terminalContext";
+import type { AddTerminalContext } from "~/components/terminal/commandBlocks";
 import {
   focusActiveDrawerTerminal,
   focusActivePanelTerminal,
@@ -146,7 +146,16 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const hasReachedSplitLimit =
     (activeTerminalGroup?.terminalIds.length ?? 0) >= MAX_TERMINALS_PER_GROUP;
   /*__HOOK__*/
-  const addTerminalContextToDraft = (selection: TerminalContextSelection) => {
+  const addTerminalContextToDraft: AddTerminalContext = (selection) => {
+    if ("threadRef" in selection) {
+      if (
+        !activeThreadRef ||
+        scopedThreadKey(activeThreadRef) !== scopedThreadKey(selection.threadRef) ||
+        !readEnvironmentScope(environmentId, AuthTerminalReadScope)
+      )
+        return false;
+      return composerRef.current?.editTerminalExcerpt(selection) ?? false;
+    }
     composerRef.current?.addTerminalContext(selection);
   };
   const addTerminalContextToDraftStable = useStableCallback(addTerminalContextToDraft);

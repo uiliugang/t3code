@@ -41,6 +41,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
+import { TaskBudgetControl } from "./TaskBudgetControl";
 import { ThreadDetailsContext, ThreadDetailsUsage } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import type { TaskListPlan } from "../../session-logic";
@@ -574,7 +575,12 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
           usage: visible.usage ? (
-            <ThreadDetailsUsage environmentId={props.environmentId} {...props.usage} />
+            <>
+              <ThreadDetailsUsage environmentId={props.environmentId} {...props.usage} />
+              {props.isServerThread ? (
+                <TaskBudgetControl environmentId={props.environmentId} threadId={props.threadId} />
+              ) : null}
+            </>
           ) : null,
           context:
             visible.context && props.usage.contextWindow ? (
