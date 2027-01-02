@@ -2774,11 +2774,6 @@ const make = Effect.gen(function* () {
         if (metered && (tracked.length === 0 || !remote)) {
           return { status: "failed", reason: "untracked_remote_budget" };
         }
-        // A follower owns only its current run. Until its result is recorded,
-        // a queued second run could start without anyone answering admission.
-        if (tracked.some((task) => task.result === null)) {
-          return { status: "skipped_already_working", reason: "target_working" };
-        }
         if (tracked.length > 0) {
           const run = followUpOwnerRun(owner.runs);
           if (
@@ -2795,6 +2790,11 @@ const make = Effect.gen(function* () {
               reason: "remote_stop_pending",
             };
           }
+        }
+        // A follower owns only its current run. Until its result is recorded,
+        // a queued second run could start without anyone answering admission.
+        if (tracked.some((task) => task.result === null)) {
+          return { status: "skipped_already_working", reason: "target_working" };
         }
       }
       // After a local takeover, only a message from the delegating parent restores

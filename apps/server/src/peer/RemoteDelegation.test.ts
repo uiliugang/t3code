@@ -3160,9 +3160,6 @@ it.effect(
           status: "skipped_already_working",
         });
         expect(yield* Ref.get(thread.sent)).toHaveLength(0);
-        yield* Ref.set(thread.status, "completed");
-        yield* Deferred.succeed(thread.finished, undefined);
-        yield* taskResult(a, delegated.taskId);
         const sql = Context.get(database, SqlClient.SqlClient);
         // The parent has a fresh run, but its previous Stop is still in the worker queue.
         yield* sql`INSERT INTO orchestration_v2_effect_outbox
@@ -3170,6 +3167,12 @@ it.effect(
           VALUES ('stop-board', 'stop-parent', ${parentThreadId}, 'delegated-tasks.stop', '{}',
             'running', '2026-01-01', '2026-01-01', '2026-01-01')`;
         expect(yield* wake("Check again")).toMatchObject({ status: "queued" });
+        expect(yield* Ref.get(thread.sent)).toHaveLength(0);
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        yield* sql`UPDATE coordination_board_wake_outbox SET next_attempt_at = created_at WHERE status = 'pending'`;
+        yield* a.boards.drainWakes();
         expect(yield* Ref.get(thread.sent)).toHaveLength(0);
         yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE effect_id = 'stop-board'`;
         yield* sql`UPDATE coordination_board_wake_outbox SET next_attempt_at = created_at WHERE status = 'pending'`;
